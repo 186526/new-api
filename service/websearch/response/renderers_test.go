@@ -1,6 +1,7 @@
 package response
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
@@ -113,21 +114,21 @@ func TestRenderSearch(t *testing.T) {
 			name:     "alpha/search with every member known",
 			contract: abstract.ContractAlphaSearch,
 			results:  []abstract.Result{fullyKnownResult()},
-			want: `{"id":"","results":[{"type":"text_result","title":"Example title",` +
-				`"url":"https://example.com/page","snippet":"A short snippet."}]}`,
+			want: `{"id":"","output":"Example title — A short snippet.（https://example.com/page）",` +
+				`"results":[{"type":"text_result","title":"Example title","url":"https://example.com/page","snippet":"A short snippet."}]}`,
 		},
 		{
 			name:     "alpha/search with no optional member known",
 			contract: abstract.ContractAlphaSearch,
 			results:  []abstract.Result{fullyUnknownResult()},
-			want: `{"id":"","results":[{"type":"text_result","title":"Example title",` +
-				`"url":"https://example.com/page","snippet":"A short snippet."}]}`,
+			want: `{"id":"","output":"Example title — A short snippet.（https://example.com/page）",` +
+				`"results":[{"type":"text_result","title":"Example title","url":"https://example.com/page","snippet":"A short snippet."}]}`,
 		},
 		{
 			name:     "alpha/search without a hit keeps an empty list",
 			contract: abstract.ContractAlphaSearch,
 			results:  nil,
-			want:     `{"id":"","results":[]}`,
+			want:     `{"id":"","output":"","results":[]}`,
 		},
 		{
 			name:     "moonshot/search with every member known",
@@ -163,6 +164,45 @@ func TestRenderSearch(t *testing.T) {
 				t.Fatalf("RenderSearch =\n%s\nwant\n%s", body, testCase.want)
 			}
 		})
+	}
+}
+
+func TestAlphaSearchDoesNotRenderEncryptedOutput(t *testing.T) {
+	parser, err := abstract.ParserFor("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := abstract.ParseSearchAnswer(parser, []byte(`{"encrypted_output":"ciphertext","results":[]}`))
+	if !errors.Is(err, abstract.ErrEmptyResults) {
+		t.Fatalf("ParseSearchAnswer returned %v, want ErrEmptyResults", err)
+	}
+	if answer.Output != "" || answer.EncryptedOutput != "ciphertext" {
+		t.Fatalf("output = %q, encrypted_output = %q", answer.Output, answer.EncryptedOutput)
+	}
+	answer.RequestID = "client-id"
+	body, err := For(abstract.ContractAlphaSearch).RenderSearch(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"id":"client-id","output":"","results":[]}`; string(body) != want {
+		t.Fatalf("RenderSearch = %s, want %s", body, want)
+	}
+}
+
+func TestAlphaSearchOutputFormatsOneLinePerHit(t *testing.T) {
+	answer := searchOf(
+		abstract.Result{Title: "First\r\ntitle", Snippet: "First\nsnippet", Summary: "Ignored", URL: "https://example.com/1"},
+		abstract.Result{Title: "Second title", Summary: "Second\rsummary", URL: "https://example.com/2"},
+	)
+	body, err := For(abstract.ContractAlphaSearch).RenderSearch(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"id":"","output":"First title — First snippet（https://example.com/1）\nSecond title — Second summary（https://example.com/2）",` +
+		`"results":[{"type":"text_result","title":"First\r\ntitle","url":"https://example.com/1","snippet":"First\nsnippet"},` +
+		`{"type":"text_result","title":"Second title","url":"https://example.com/2","snippet":""}]}`
+	if string(body) != want {
+		t.Fatalf("RenderSearch = %s, want %s", body, want)
 	}
 }
 

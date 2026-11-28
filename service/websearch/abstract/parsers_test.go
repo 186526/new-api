@@ -144,15 +144,19 @@ func TestDeepSeekParseFetchEmptyContent(t *testing.T) {
 	}
 }
 
-func TestCodexParseSearchReadsOnlyThreeFields(t *testing.T) {
-	body := []byte(`{"id":"search-1","results":[
+func TestCodexParseSearchReadsOutputAndThreeFieldsPerHit(t *testing.T) {
+	body := []byte(`{"id":"search-1","output":"two results","encrypted_output":"ciphertext","results":[
 	  {"type":"text_result","title":"One","url":"https://a.example","snippet":"s1","summary":"ignored"},
 	  {"type":"text_result","title":"Two","url":"https://b.example","snippet":"s2"}
 	]}`)
-	results, err := parserFor(t, "codex").ParseSearch(body)
+	answer, err := ParseSearchAnswer(parserFor(t, "codex"), body)
 	if err != nil {
-		t.Fatalf("ParseSearch: %v", err)
+		t.Fatalf("ParseSearchAnswer: %v", err)
 	}
+	if answer.Output != "two results" || answer.EncryptedOutput != "ciphertext" {
+		t.Errorf("output = %q, encrypted_output = %q", answer.Output, answer.EncryptedOutput)
+	}
+	results := answer.Results
 	if len(results) != 2 {
 		t.Fatalf("got %d results, want 2", len(results))
 	}

@@ -63,11 +63,14 @@ type Page struct {
 // whose contract equals RawContract emits Raw instead of re-serializing, which
 // is how a client keeps reading the bytes its own upstream sent.
 type Search struct {
-	Results     []Result
-	Raw         []byte
-	RawContract Contract
-	StatusCode  int
-	Header      http.Header
+	RequestID       string
+	Output          string
+	EncryptedOutput string
+	Results         []Result
+	Raw             []byte
+	RawContract     Contract
+	StatusCode      int
+	Header          http.Header
 }
 
 // Fetch mirrors Search for a fetched page.

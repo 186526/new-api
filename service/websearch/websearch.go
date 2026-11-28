@@ -275,15 +275,13 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 	}
 
 	if search {
-		results, err := parser.ParseSearch(upstream.Body)
+		parsed, err := abstract.ParseSearchAnswer(parser, upstream.Body)
 		if err != nil {
 			return answer, err
 		}
-		parsed := abstract.Search{
-			Results:    results,
-			StatusCode: upstream.StatusCode,
-			Header:     upstream.Header,
-		}
+		parsed.RequestID = query.RequestID
+		parsed.StatusCode = upstream.StatusCode
+		parsed.Header = upstream.Header
 		if resolvesCitations(answer.Provider) {
 			request.ResolveSearchRedirects(ctx, channel, &parsed)
 			if len(parsed.Results) == 0 {

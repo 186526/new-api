@@ -27,26 +27,45 @@ import (
 // Codex channel is the native candidate for this contract, so the answer the
 // client reads is the upstream's own bytes and not a document rendered from the
 // abstract answer.
-const alphaSearchAnswer = `{"id":"s_1","results":[{"type":"text_result","title":"t","url":"https://a.example/","snippet":"s"}],"future_field":{"nested":true}}`
+const alphaSearchAnswer = `{"id":"s_1","output":"s","encrypted_output":"opaque","results":[{"type":"text_result","title":"t","url":"https://a.example/","snippet":"s"}],"future_field":{"nested":true}}`
 
 func TestAlphaSearchHandlerReturnsTheUpstreamAnswerVerbatim(t *testing.T) {
 	assertAlphaSearchNativeAnswer(t, alphaSearchAnswer, true)
 }
 
 func TestAlphaSearchHandlerRefundsAnEmptyNativeAnswer(t *testing.T) {
-	assertAlphaSearchNativeAnswer(t, `{"id":"s_1","results":[],"future_field":true}`, false)
+	assertAlphaSearchNativeAnswer(t, `{"id":"s_1","output":"","results":[],"future_field":true}`, false)
 }
 
 func TestAlphaSearchHandlerRefundsAnEmptyRenderedAnswer(t *testing.T) {
-	assertAlphaSearchAnswer(t, `{"results":[]}`, false, false)
+	assertAlphaSearchAnswer(t, alphaSearchReplay{
+		upstream: `{"results":[]}`,
+		response: `{"id":"req_1","output":"","results":[]}`,
+	})
+}
+
+func TestAlphaSearchHandlerRendersResultsWithTheClientID(t *testing.T) {
+	assertAlphaSearchAnswer(t, alphaSearchReplay{
+		upstream: `{"results":[{"title":"Weather\nforecast","url":"https://a.example/","highlights":["Monday","Sunny"]}]}`,
+		response: `{"id":"req_1","output":"Weather forecast — Monday Sunny（https://a.example/）",` +
+			`"results":[{"type":"text_result","title":"Weather\nforecast","url":"https://a.example/","snippet":"Monday\nSunny"}]}`,
+		billable: true,
+	})
 }
 
 func assertAlphaSearchNativeAnswer(t *testing.T, upstreamBody string, billable bool) {
 	t.Helper()
-	assertAlphaSearchAnswer(t, upstreamBody, billable, true)
+	assertAlphaSearchAnswer(t, alphaSearchReplay{upstream: upstreamBody, response: upstreamBody, billable: billable, native: true})
 }
 
-func assertAlphaSearchAnswer(t *testing.T, upstreamBody string, billable, native bool) {
+type alphaSearchReplay struct {
+	upstream string
+	response string
+	billable bool
+	native   bool
+}
+
+func assertAlphaSearchAnswer(t *testing.T, replay alphaSearchReplay) {
 	t.Helper()
 	initLegacyWebsearchTest(t)
 
@@ -56,10 +75,10 @@ func assertAlphaSearchAnswer(t *testing.T, upstreamBody string, billable, native
 		raw, _ := io.ReadAll(r.Body)
 		gotBody = string(raw)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, upstreamBody)
+		_, _ = io.WriteString(w, replay.upstream)
 	}))
 	t.Cleanup(upstream.Close)
-	if !native {
+	if !replay.native {
 		settings := config.GlobalConfig.Get("websearch_setting").(*websearch_setting.WebSearchSetting)
 		previous := *settings
 		t.Cleanup(func() {
@@ -96,15 +115,15 @@ func assertAlphaSearchAnswer(t *testing.T, upstreamBody string, billable, native
 
 	apiErr := AlphaSearchHelper(c, info)
 	require.Nil(t, apiErr)
-	if native {
+	if replay.native {
 		assert.Equal(t, "/backend-api/codex/alpha/search", gotPath)
 		assert.Equal(t, body, gotBody, "the Codex request body reaches the upstream untouched")
-		assert.Equal(t, upstreamBody, recorder.Body.String(), "the Codex answer reaches the client untouched")
+		assert.Equal(t, replay.response, recorder.Body.String(), "the Codex answer reaches the client untouched")
 	} else {
 		assert.Equal(t, "/search", gotPath)
-		assert.JSONEq(t, `{"id":"","results":[]}`, recorder.Body.String())
+		assert.JSONEq(t, replay.response, recorder.Body.String())
 	}
-	if !billable {
+	if !replay.billable {
 		assert.Empty(t, settlement.settled)
 		assert.Equal(t, 1, settlement.refundCalls)
 		assert.Zero(t, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)

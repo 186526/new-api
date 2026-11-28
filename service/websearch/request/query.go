@@ -9,7 +9,8 @@ import (
 
 // Query is one request on its way to a provider.
 type Query struct {
-	Contract abstract.Contract
+	Contract  abstract.Contract
+	RequestID string
 	// Text and URL are what a provider that does not speak Contract reads. A
 	// native provider ignores them and forwards Raw instead.
 	Text        string
