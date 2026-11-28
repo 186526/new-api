@@ -39,9 +39,11 @@ func isServerTool(name string) bool {
 	return name == websearch.ServerSearchTool || name == websearch.ServerFetchTool
 }
 
+// Keep search types in sync with isOpenAIResponsesWebSearchType (line 846) and isKnownClaudeWebSearchType (line 859) in relaykit/relayconvert/internal/toolconv/decode.go.
 func isHostedSearch(kind string) bool {
 	switch kind {
-	case "web_search", "web_search_preview", "web_search_preview_2025_03_11", "web_fetch", "web_search_20250305", "web_fetch_20250910":
+	case "web_search", "web_search_2025_08_26", "web_search_preview", "web_search_preview_2025_03_11",
+		"web_search_20250305", "web_search_20260209", "web_search_20260318", "web_fetch", "web_fetch_20250910":
 		return true
 	}
 	return false
@@ -53,11 +55,11 @@ func shouldUseServerSearch(info *relaycommon.RelayInfo, req *dto.GeneralOpenAIRe
 	}
 	// Run only one candidate at a time, and leave client tool execution to the
 	// original single-request path when the client owns part of the tool loop.
-	if (req.N != nil && *req.N > 1) || len(req.Functions) > 0 {
+	if (req.N != nil && *req.N > 1) || len(gjson.ParseBytes(req.Functions).Array()) > 0 {
 		return false
 	}
 	for _, message := range req.Messages {
-		if len(message.Tools) > 0 {
+		if len(gjson.ParseBytes(message.Tools).Array()) > 0 {
 			return false
 		}
 	}
@@ -360,7 +362,7 @@ func searchResponseCalls(raw []byte) ([]dto.ToolCallRequest, json.RawMessage, er
 		if serverCalls == 0 {
 			continue
 		}
-		if serverCalls != len(calls) || len(completion.Choices) != 1 || len(calls) > maxServerToolCalls {
+		if serverCalls != len(calls) || len(completion.Choices) != 1 {
 			return nil, nil, errors.New("upstream returned an unsupported batch of server tool calls")
 		}
 		ids := make(map[string]bool, len(calls))

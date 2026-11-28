@@ -92,13 +92,94 @@ func TestMistralServerSearchPreservesClientTools(t *testing.T) {
 	}
 }
 
+func TestMistralServerSearchLegacyToolArrays(t *testing.T) {
+	for _, test := range []struct {
+		name, fields string
+		inject       bool
+	}{
+		{"empty functions", `,"functions":[],"messages":[{"role":"user","content":"Forecast?"}]`, true},
+		{"null functions", `,"functions":null,"messages":[{"role":"user","content":"Forecast?"}]`, true},
+		{"null message tools", `,"messages":[{"role":"system","tools":null},{"role":"user","content":"Forecast?"}]`, true},
+		{"empty message tools", `,"messages":[{"role":"system","tools":[]},{"role":"user","content":"Forecast?"}]`, true},
+		{"client functions", `,"functions":[{"name":"x"}],"messages":[{"role":"user","content":"Forecast?"}]`, false},
+		{"function with empty definition", `,"functions":[{}],"messages":[{"role":"user","content":"Forecast?"}]`, false},
+		{"client message tools", `,"messages":[{"role":"system","tools":[{"type":"function","function":{"name":"x"}}]},{"role":"user","content":"Forecast?"}]`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newServerSearchFixture(t, serverSearchFinalReply)
+			fixture.searchMode = dto.ServerSearchAlways
+			_, _, apiErr := fixture.run(t, `{"model":"mistral-test"`+test.fields+`}`)
+			require.Nil(t, apiErr)
+			require.Len(t, fixture.chatRequests, 1)
+			outbound := <-fixture.chatRequests
+			if test.inject {
+				checkInjectedSearchTools(t, outbound)
+				return
+			}
+			require.False(t, gjson.Get(outbound, "tools").Exists())
+		})
+	}
+}
+
+func TestMistralServerSearchHostedToolVersions(t *testing.T) {
+	for _, kind := range []string{"web_search_2025_08_26", "web_search_20260209", "web_search_20260318"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, mode := range []string{dto.ServerSearchFallback, ""} {
+				fixture := newServerSearchFixture(t, serverSearchFinalReply)
+				fixture.searchMode = mode
+				body := fmt.Sprintf(`{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"tools":[{"type":%q}]}`, kind)
+				_, _, apiErr := fixture.run(t, body)
+				require.Nil(t, apiErr)
+				require.Len(t, fixture.chatRequests, 1)
+				checkInjectedSearchTools(t, <-fixture.chatRequests)
+			}
+		})
+	}
+}
+
+func TestMistralServerSearchOverridesStream(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, true)
+		}
+		return serverSearchFinalReply(round)
+	})
+	fixture.paramOverride = map[string]any{"stream": true}
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"stream":false}`)
+	require.Len(t, fixture.chatRequests, 2, "relay error: %v", apiErr)
+	for range 2 {
+		require.Equal(t, "false", gjson.Get(<-fixture.chatRequests, "stream").Raw)
+	}
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.toolRequests, 1)
+	require.Equal(t, http.StatusOK, client.Code)
+	require.Contains(t, client.Header().Get("Content-Type"), "application/json")
+	require.Equal(t, "Final forecast", gjson.Get(client.Body.String(), "choices.0.message.content").String())
+}
+
+func serverSearchFinalReply(int) string {
+	return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":7,"total_tokens":37}}`
+}
+
+func checkInjectedSearchTools(t *testing.T, outbound string) {
+	t.Helper()
+	require.Equal(t, `["function","function"]`, gjson.Get(outbound, "tools.#.type").Raw)
+	require.Equal(t, `["web_search","web_fetch"]`, gjson.Get(outbound, "tools.#.function.name").Raw)
+}
+
 func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
 	oldCount := constant.CountToken
 	constant.CountToken = true
 	t.Cleanup(func() { constant.CountToken = oldCount })
 	fixture := newServerSearchFixture(t, func(round int) string {
-		if round < 2 {
-			return serverSearchToolReply(t, round, 5, false)
+		switch round {
+		case 0:
+			return serverSearchToolReply(t, round, 8, false)
+		case 1:
+			return serverSearchToolReply(t, round, 3, false)
 		}
 		return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}]}`
 	})
@@ -116,12 +197,19 @@ func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
 		}
 		require.Contains(t, <-fixture.toolRequests, fmt.Sprintf(`weather round %d query %d`, round, query))
 	}
+	require.Equal(t, http.StatusOK, client.Code)
 	var previousLength int
-	for round, denied := range []int{0, 1, 4} {
+	for round, denied := range [][]string{nil, {"r0000t004", "r0000t005", "r0000t006", "r0000t007"}, {"r0000t004", "r0000t005", "r0000t006", "r0000t007", "r0001t002"}} {
 		outbound := <-fixture.chatRequests
 		require.Greater(t, len(outbound), previousLength)
 		previousLength = len(outbound)
-		require.Equal(t, denied, strings.Count(outbound, "server tool call limit reached"))
+		var deniedIDs []string
+		for _, message := range gjson.Get(outbound, "messages").Array() {
+			if message.Get("role").String() == "tool" && message.Get("content").String() == `{"error":"server tool call limit reached"}` {
+				deniedIDs = append(deniedIDs, message.Get("tool_call_id").String())
+			}
+		}
+		require.Equal(t, denied, deniedIDs)
 		require.Equal(t, round < 2, gjson.Get(outbound, "tools").Exists())
 		for _, field := range []string{"web_search_options", "enable_search", "search_options"} {
 			require.False(t, gjson.Get(outbound, field).Exists(), "round %d: %s", round+1, field)
@@ -133,7 +221,7 @@ func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
 	require.Len(t, charges, 3)
 	require.Greater(t, charges[0].Int(), int64(30))
 	require.Greater(t, charges[1].Int(), charges[0].Int()+50)
-	require.Greater(t, charges[2].Int(), charges[1].Int()+20)
+	require.Greater(t, charges[2].Int(), charges[1].Int())
 	require.Greater(t, log.PromptTokens, 250)
 }
 
@@ -243,13 +331,14 @@ func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
 }
 
 type serverSearchFixture struct {
-	db           *gorm.DB
-	channelType  int
-	searchMode   string
-	chatURL      string
-	chatRequests chan string
-	toolRequests chan string
-	configure    func(*relaycommon.RelayInfo)
+	db            *gorm.DB
+	channelType   int
+	searchMode    string
+	chatURL       string
+	chatRequests  chan string
+	toolRequests  chan string
+	paramOverride map[string]any
+	configure     func(*relaycommon.RelayInfo)
 }
 
 func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFixture {
@@ -309,6 +398,7 @@ func (fixture serverSearchFixture) run(t *testing.T, body string) (*httptest.Res
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.chatURL)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, "chat-test-key")
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ServerSearch: fixture.searchMode})
+	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, fixture.paramOverride)
 	chatRequest, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAI)
 	require.NoError(t, err)
 	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, chatRequest, nil)

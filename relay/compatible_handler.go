@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
+	"github.com/tidwall/sjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -184,6 +185,10 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 	}
 	if c.GetBool(ginKeyServerSearchRound) {
+		jsonData, err = sjson.SetBytes(jsonData, "stream", false)
+		if err != nil {
+			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
 		format, ok := relaycommon.GuessRelayFormatFromRequest(convertedRequest)
 		if !ok {
 			format = info.GetFinalRequestRelayFormat()
