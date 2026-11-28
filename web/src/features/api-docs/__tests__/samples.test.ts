@@ -183,6 +183,76 @@ describe('buildEndpointSample', () => {
     }
   )
 
+  it('builds three MCP request stages without a model', () => {
+    const sample = buildEndpointSample('mcp', 'curl', {
+      ...sampleContext,
+      path: '/mcp',
+    })
+    const stages = sample?.split('\n\n') ?? []
+    const requests = stages.map((stage) => stage.split(/\n(?=curl )/))
+    const messages = requests.map((commands) =>
+      commands.map((command) =>
+        JSON.parse(command.match(/-d '([^']+)'/)?.[1] ?? '')
+      )
+    )
+    const [initialize, ...subsequentRequests] = requests.flat()
+
+    expect(initialize).not.toContain('MCP-Protocol-Version')
+    for (const request of subsequentRequests) {
+      expect(request).toContain('MCP-Protocol-Version: 2025-06-18')
+    }
+
+    expect(messages).toEqual([
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'curl', version: '1.0' },
+          },
+        },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ],
+      [{ jsonrpc: '2.0', id: 2, method: 'tools/list' }],
+      [
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'web_search',
+            arguments: { query: expect.any(String), count: 5 },
+          },
+        },
+      ],
+    ])
+    expect(sample).not.toContain('model')
+    for (const stage of stages) {
+      expect(stage).toContain('https://gateway.example.com/mcp')
+      expect(stage).toContain('Authorization: Bearer $NEW_API_KEY')
+      expect(stage).toContain('Accept: application/json, text/event-stream')
+    }
+  })
+
+  it('builds a Python MCP client that initializes, lists tools and calls search', () => {
+    const sample = buildEndpointSample('mcp', 'python', {
+      ...sampleContext,
+      path: '/mcp',
+    })
+
+    expect(sample).toContain('https://gateway.example.com/mcp')
+    expect(sample).toContain('streamablehttp_client(')
+    expect(sample).toMatch(
+      /session\.initialize\(\)[\s\S]+session\.list_tools\(\)[\s\S]+session\.call_tool\(/
+    )
+    expect(sample).toContain("os.environ['NEW_API_KEY']")
+    expect(sample).toContain('"web_search"')
+    expect(sample).not.toContain('test-model')
+  })
+
   it('returns null for an endpoint without a written sample', () => {
     expect(
       buildEndpointSample('unknown-endpoint', 'curl', sampleContext)

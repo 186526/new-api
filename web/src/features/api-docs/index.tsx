@@ -33,7 +33,7 @@ import { SystemOneBodyExample } from './components/systemone-body-example'
 import { ALPHA_SEARCH_ENDPOINT_TYPE, API_PROTOCOLS } from './constants'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
-export function ApiDocs({ initialGroup }: { initialGroup?: string } = {}) {
+export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { auth } = useAuthStore()
@@ -79,7 +79,11 @@ export function ApiDocs({ initialGroup }: { initialGroup?: string } = {}) {
               <ProtocolSection
                 key={protocol.id}
                 baseUrl={baseUrl}
-                model={modelsByProtocol[protocol.id] ?? protocol.fallbackModel}
+                model={
+                  protocol.id === 'mcp'
+                    ? ''
+                    : (modelsByProtocol[protocol.id] ?? protocol.fallbackModel)
+                }
                 protocol={protocol}
                 alphaSearchModel={alphaSearchModel}
                 supportedEndpoint={
@@ -88,7 +92,10 @@ export function ApiDocs({ initialGroup }: { initialGroup?: string } = {}) {
               >
                 {protocol.id === 'systemone' && <SystemOneBodyExample />}
                 {protocol.id === 'moonshot-service' && (
-                  <KimiCodeConfig baseUrl={baseUrl} initialGroup={initialGroup} />
+                  <KimiCodeConfig
+                    baseUrl={baseUrl}
+                    initialGroup={props.initialGroup}
+                  />
                 )}
               </ProtocolSection>
             ))}

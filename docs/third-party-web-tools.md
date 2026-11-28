@@ -4,6 +4,10 @@
 
 **判定标准。** 托管搜索由供应商执行查询，可输出结构化结果，也可仅输出带来源的模型回答。网页抓取要求按调用者指定的 URL 取得可交付的网页正文；模型读到网页、生成摘要、返回链接或记录打开页面的动作，都不等同于调用方收到了正文。引用是回答与来源的对应关系；纯链接列表也不能冒充有原文摘录、站点名称或发布日期的搜索结果。已登记的渠道能力见 [`pkg/toolcatalog`](../pkg/toolcatalog/catalog.go)；AdvancedCustom 还须通过下文的逐渠道、逐操作验证。按[仓库规则](../.agents/rules/websearch.md#routing-and-provider-isolation)，供应商文档可以作为接入依据，实际宣告能力前还需要重放响应样本。
 
+## 通过 MCP 使用搜索与抓取
+
+MCP 客户端可以连接网关的 `/mcp`，调用 `web_search` 和 `web_fetch`。请参阅 [MCP 服务端接入指南](mcp-server.md)，查看认证、请求示例以及 Kimi Code、Claude Code 和 Codex 的配置方法。
+
 ## Gemini Developer API 与 Vertex AI 将抓取内容用于模型上下文
 
 - **搜索与引用。** Gemini Developer API 的 `:generateContent` 接受 `tools:[{"google_search":{}}]`，返回候选项中的 `groundingMetadata`，包括 `webSearchQueries`、`groundingChunks[].web`（URI、标题）及通过索引关联的 `groundingSupports`。Vertex AI 的 Gemini 推理接口同样提供 Google Search grounding。两者均由模型决定是否调用搜索，返回的引用也不等于完整排名列表。[Gemini GenerateContent 搜索](https://ai.google.dev/gemini-api/docs/generate-content/google-search) · [Google Cloud 搜索](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/grounding/grounding-with-google-search)

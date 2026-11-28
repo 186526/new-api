@@ -93,12 +93,16 @@ export function ProtocolSection(props: ProtocolSectionProps) {
           {t('apiDocs.field.auth', { defaultValue: 'Authentication' })}
         </dt>
         <dd>{protocolAuth(t, props.protocol.id)}</dd>
-        <dt className='text-muted-foreground'>
-          {t('apiDocs.field.model', { defaultValue: 'Example model' })}
-        </dt>
-        <dd>
-          <code className='font-mono text-[13px]'>{props.model}</code>
-        </dd>
+        {props.model ? (
+          <>
+            <dt className='text-muted-foreground'>
+              {t('apiDocs.field.model', { defaultValue: 'Example model' })}
+            </dt>
+            <dd>
+              <code className='font-mono text-[13px]'>{props.model}</code>
+            </dd>
+          </>
+        ) : null}
       </dl>
 
       {note && (

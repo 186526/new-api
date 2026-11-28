@@ -410,6 +410,86 @@ function alphaSearchSamples(lang: ApiSampleLanguage, ctx: SampleContext) {
   })
 }
 
+function mcpCurlSamples(url: string, ctx: SampleContext): string {
+  const headers = [
+    ...bearerHeaders(ctx),
+    'Accept: application/json, text/event-stream',
+  ]
+  const protocolVersion = '2025-06-18'
+  const initialize = curlRequest(url, headers, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion,
+      capabilities: {},
+      clientInfo: { name: 'curl', version: '1.0' },
+    },
+  })
+  const initializedHeaders = [
+    ...headers,
+    `MCP-Protocol-Version: ${protocolVersion}`,
+  ]
+  const initialized = curlRequest(url, initializedHeaders, {
+    jsonrpc: '2.0',
+    method: 'notifications/initialized',
+  })
+  const list = curlRequest(url, initializedHeaders, {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/list',
+  })
+  const call = curlRequest(url, initializedHeaders, {
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: {
+      name: 'web_search',
+      arguments: { query: SEARCH_QUERY, count: 5 },
+    },
+  })
+
+  return [
+    [
+      initialize,
+      '# The notification returns HTTP 202 with no body.',
+      initialized,
+    ].join('\n'),
+    list,
+    call,
+  ].join('\n\n')
+}
+
+function mcpSamples(lang: ApiSampleLanguage, ctx: SampleContext): string {
+  const url = `${ctx.baseUrl}${ctx.path}`
+  if (lang === 'curl') return mcpCurlSamples(url, ctx)
+
+  return [
+    '# python -m pip install "mcp>=1.26,<2"',
+    'import asyncio',
+    'import os',
+    'from mcp import ClientSession',
+    'from mcp.client.streamable_http import streamablehttp_client',
+    '',
+    'async def main():',
+    '    async with streamablehttp_client(',
+    `        ${JSON.stringify(url)},`,
+    `        headers={"Authorization": f"Bearer {os.environ['${ctx.apiKeyEnv}']}"},`,
+    '        timeout=60,',
+    '        sse_read_timeout=60,',
+    '    ) as (reader, writer, _):',
+    '        async with ClientSession(reader, writer) as session:',
+    '            await session.initialize()',
+    '            print([tool.name for tool in (await session.list_tools()).tools])',
+    '            result = await session.call_tool(',
+    `                "web_search", {"query": ${JSON.stringify(SEARCH_QUERY)}, "count": 5}`,
+    '            )',
+    '            print(result.content)',
+    '',
+    'asyncio.run(main())',
+  ].join('\n')
+}
+
 const SAMPLE_BUILDERS: Record<
   string,
   (lang: ApiSampleLanguage, ctx: SampleContext) => string
@@ -427,6 +507,7 @@ const SAMPLE_BUILDERS: Record<
   'tools-search': deepSeekSearchSamples,
   'tools-fetch': deepSeekFetchSamples,
   'alpha-search': alphaSearchSamples,
+  mcp: mcpSamples,
 }
 
 /** The runnable example for one endpoint, or null when none is written yet. */

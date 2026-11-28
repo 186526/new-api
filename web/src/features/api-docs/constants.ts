@@ -26,6 +26,7 @@ export type ApiProtocolId =
   | 'systemone'
   | 'moonshot-service'
   | 'deepseek-tools'
+  | 'mcp'
 
 /** Languages a section renders one runnable example in. */
 export type ApiSampleLanguage = 'curl' | 'python'
@@ -183,6 +184,12 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         endpointType: ALPHA_SEARCH_ENDPOINT_TYPE,
       },
     ],
+  },
+  {
+    id: 'mcp',
+    fallbackModel: 'tools-search',
+    modelEndpointType: 'deepseek-tools-search',
+    endpoints: [{ id: 'mcp', method: 'POST', path: '/mcp' }],
   },
 ]
 

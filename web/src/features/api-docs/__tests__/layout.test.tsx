@@ -75,6 +75,7 @@ it('keeps the protocol directory in document order and targets the existing sect
     '#systemone',
     '#moonshot-service',
     '#deepseek-tools',
+    '#mcp',
   ])
   const gemini = within(directory).getByRole('link', { name: /gemini/i })
   const target = within(main).getByRole('region', { name: /gemini/i })
@@ -87,6 +88,14 @@ it('keeps the protocol directory in document order and targets the existing sect
   await user.click(gemini)
   expect(target).toHaveFocus()
   expect(screen.getByRole('contentinfo')).toBeInTheDocument()
+
+  const mcpLink = within(directory).getByRole('link', { name: 'MCP Server' })
+  const mcpSection = within(main).getByRole('region', { name: 'MCP Server' })
+  await user.click(mcpLink)
+  expect(mcpSection).toHaveFocus()
+  expect(
+    within(mcpSection).queryByText('Example model')
+  ).not.toBeInTheDocument()
 })
 
 it('copies the full request even when a long gateway address needs horizontal scrolling', async () => {
