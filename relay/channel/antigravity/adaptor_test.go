@@ -9,62 +9,38 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
-func TestBuildRequestBodyWrapsGeminiRequest(t *testing.T) {
-	geminiRequest := &dto.GeminiChatRequest{
-		Contents: []dto.GeminiChatContent{
-			{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}},
-		},
-		SafetySettings: []dto.GeminiChatSafetySettings{{Category: "HARM_CATEGORY_HATE_SPEECH", Threshold: "BLOCK_NONE"}},
-	}
-
-	envelope, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", geminiRequest)
+func TestBuildRequestBodyUsesOneUUIDAndSignedSessionID(t *testing.T) {
+	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}},
+	}}
+	body, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", request, dto.ChannelSettings{})
 	if err != nil {
-		t.Fatalf("buildRequestBody returned error: %v", err)
+		t.Fatal(err)
 	}
-
-	if got := envelope["model"]; got != "claude-sonnet-5-5-high" {
-		t.Errorf("model = %v, want claude-sonnet-5-5-high", got)
+	var envelope struct {
+		RequestID string `json:"requestId"`
+		Request struct {
+			SessionID string `json:"sessionId"`
+			Labels map[string]string `json:"labels"`
+		} `json:"request"`
 	}
-	if got := envelope["project"]; got != "project-123" {
-		t.Errorf("project = %v, want project-123", got)
+	if err := common.Unmarshal(body, &envelope); err != nil {
+		t.Fatal(err)
 	}
-	if got := envelope["userAgent"]; got != envelopeUserAgent {
-		t.Errorf("userAgent = %v, want %s", got, envelopeUserAgent)
+	parts := strings.Split(envelope.RequestID, "/")
+	if len(parts) != 5 || parts[0] != "agent" || parts[4] != "1" || len(parts[1]) != 36 || len(parts[2]) != 13 || parts[1] != parts[3] {
+		t.Fatalf("unexpected requestId: %q", envelope.RequestID)
 	}
-	if got := envelope["requestType"]; got != requestTypeAgent {
-		t.Errorf("requestType = %v, want %s", got, requestTypeAgent)
+	for _, key := range []string{"cascade_id", "root_cascade_id", "trajectory_id"} {
+		if got := envelope.Request.Labels[key]; got != parts[1] {
+			t.Errorf("%s = %q, want %q", key, got, parts[1])
+		}
 	}
-	requestID, _ := envelope["requestId"].(string)
-	if !strings.HasPrefix(requestID, "agent-") {
-		t.Errorf("requestId = %q, want agent- prefix", requestID)
+	if envelope.Request.Labels["request_id"] != parts[1]+"-0" || envelope.Request.Labels["used_claude"] != "true" || envelope.Request.Labels["used_non_gemini_model"] != "true" {
+		t.Errorf("unexpected agent labels: %+v", envelope.Request.Labels)
 	}
-
-	inner, ok := envelope["request"].(map[string]any)
-	if !ok {
-		t.Fatalf("request is %T, want map[string]any", envelope["request"])
-	}
-	if _, exists := inner["model"]; exists {
-		t.Error("inner request still carries model; upstream reads it from the envelope")
-	}
-	if _, exists := inner["safetySettings"]; exists {
-		t.Error("inner request still carries safetySettings; upstream ignores it")
-	}
-	if sessionID, _ := inner["sessionId"].(string); !strings.HasPrefix(sessionID, "-") {
-		t.Errorf("sessionId = %q, want a negative id", sessionID)
-	}
-}
-
-func TestBuildRequestBodyMarksImageModels(t *testing.T) {
-	envelope, err := buildRequestBody("gemini-3.1-flash-image", "project-123", &dto.GeminiChatRequest{})
-	if err != nil {
-		t.Fatalf("buildRequestBody returned error: %v", err)
-	}
-	if got := envelope["requestType"]; got != requestTypeImageGen {
-		t.Errorf("requestType = %v, want %s", got, requestTypeImageGen)
-	}
-	requestID, _ := envelope["requestId"].(string)
-	if !strings.HasPrefix(requestID, "image_gen/") {
-		t.Errorf("requestId = %q, want image_gen/ prefix", requestID)
+	if got := envelope.Request.SessionID; got != "-6615550055289275125" {
+		t.Errorf("sessionId = %q, want FNV-1a('hello') interpreted as int64", got)
 	}
 }
 

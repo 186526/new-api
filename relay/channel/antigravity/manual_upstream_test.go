@@ -80,15 +80,10 @@ func runPrompt(ctx context.Context, t *testing.T, cred *service.AntigravityCrede
 			Parts: []dto.GeminiPart{{Text: "Reply with the single word: pong"}},
 		}},
 	}
-	envelope, err := buildRequestBody(modelName, cred.ProjectID, request)
+	body, err := buildRequestBody(modelName, cred.ProjectID, request, dto.ChannelSettings{})
 	if err != nil {
 		t.Fatalf("%s: build envelope: %v", modelName, err)
 	}
-	body, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%s: envelope keys=%v requestType=%v session_id_set=%v", modelName, mapKeys(envelope), envelope["requestType"], strings.Contains(string(body), "sessionId"))
 
 	url := strings.TrimRight(cred.BaseURL, "/") + streamPath + "?alt=sse"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
