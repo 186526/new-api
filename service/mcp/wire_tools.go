@@ -42,11 +42,15 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) (ToolResult, *ty
 	if info.OriginModelName == constant.ToolsSearchModel {
 		contract = abstract.ContractToolsSearch
 	}
-	info.ToolExecution = &relaycommon.ToolExecutionMeta{Contract: string(contract), Outcome: "unavailable"}
 	if apiErr := relay.PrepareRequestBilling(ctx, info); apiErr != nil {
-		service.RefundRequestBilling(ctx, info)
+		// A refused pre-consume leaves nothing to refund, and recording a tool
+		// execution here would file a failed search for a call that never ran.
+		if info.Billing != nil {
+			service.RefundRequestBilling(ctx, info)
+		}
 		return ToolResult{}, apiErr
 	}
+	info.ToolExecution = &relaycommon.ToolExecutionMeta{Contract: string(contract), Outcome: "unavailable"}
 	var adaptor channel.WebSearchAdaptor
 	if info.ChannelId > 0 {
 		adaptor, _ = relay.GetAdaptor(info.ApiType).(channel.WebSearchAdaptor)

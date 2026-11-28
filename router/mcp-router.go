@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
@@ -36,10 +37,16 @@ func requireMCPOrigin(c *gin.Context) {
 	c.AbortWithStatus(http.StatusForbidden)
 }
 
+// mcpRequestOrigin reconstructs the origin the browser addressed. A TLS
+// terminator in front of this process leaves Request.TLS nil, so the proxy's
+// X-Forwarded-Proto is the only witness of the scheme the page used.
 func mcpRequestOrigin(c *gin.Context) string {
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
+	scheme := strings.ToLower(strings.TrimSpace(strings.Split(c.Request.Header.Get("X-Forwarded-Proto"), ",")[0]))
+	if scheme == "" {
+		scheme = "http"
+		if c.Request.TLS != nil {
+			scheme = "https"
+		}
 	}
 	origin, err := common.NormalizeOrigin(scheme + "://" + c.Request.Host)
 	if err != nil {

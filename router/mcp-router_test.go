@@ -228,6 +228,13 @@ func TestMCPRefusedPreconsumeReportsError(t *testing.T) {
 	var consumeCount int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&consumeCount).Error)
 	assert.Zero(t, consumeCount, "a refused call must not settle")
+
+	// /v1/tools/search writes nothing for the same refusal, because its refund
+	// defer registers only after the pre-consume succeeds. The MCP path must
+	// agree, or an empty wallet would be filed as a failed search.
+	var errorRows int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeError).Count(&errorRows).Error)
+	assert.Zero(t, errorRows, "a call that never ran must not record a tool execution")
 }
 
 // TestMCPToolCallWithoutChannelReportsError covers a deployment with no channel
@@ -264,19 +271,35 @@ func TestMCPOriginAcceptsOwnHost(t *testing.T) {
 	SetMCPRouter(engine)
 
 	for _, test := range []struct {
-		name, target, origin string
-		status               int
+		name, target, origin, forwardedProto string
+		origins                              []string
+		status                               int
 	}{
-		{"plain request to the same host", "http://gateway.example.com/mcp", "http://gateway.example.com", http.StatusOK},
-		{"TLS request to the same host", "https://gateway.example.com/mcp", "https://gateway.example.com", http.StatusOK},
-		{"foreign origin", "https://gateway.example.com/mcp", "https://attacker.example.com", http.StatusForbidden},
-		{"foreign origin on another port", "https://gateway.example.com/mcp", "https://gateway.example.com:8443", http.StatusForbidden},
+		{"plain request to the same host", "http://gateway.example.com/mcp", "http://gateway.example.com", "", nil, http.StatusOK},
+		{"TLS request to the same host", "https://gateway.example.com/mcp", "https://gateway.example.com", "", nil, http.StatusOK},
+		// Traefik terminates TLS in front of this deployment, so the process sees
+		// plain HTTP while the page's origin is https.
+		{"TLS terminated by the proxy", "http://llm.real186526.cn/mcp", "https://llm.real186526.cn", "https", nil, http.StatusOK},
+		{"foreign origin", "https://gateway.example.com/mcp", "https://attacker.example.com", "", nil, http.StatusForbidden},
+		{"foreign origin on another port", "https://gateway.example.com/mcp", "https://gateway.example.com:8443", "", nil, http.StatusForbidden},
+		{"null origin", "https://gateway.example.com/mcp", "null", "", nil, http.StatusForbidden},
+		{"comma-joined origin", "https://gateway.example.com/mcp", "https://gateway.example.com,https://attacker.example.com", "", nil, http.StatusForbidden},
+		{"two Origin headers", "https://gateway.example.com/mcp", "", "", []string{"https://gateway.example.com", "https://attacker.example.com"}, http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, test.target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Bearer "+token.Key)
-			request.Header.Set("Origin", test.origin)
+			if len(test.origins) > 0 {
+				for _, origin := range test.origins {
+					request.Header.Add("Origin", origin)
+				}
+			} else {
+				request.Header.Set("Origin", test.origin)
+			}
+			if test.forwardedProto != "" {
+				request.Header.Set("X-Forwarded-Proto", test.forwardedProto)
+			}
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, request)
 			assert.Equal(t, test.status, response.Code, response.Body.String())
