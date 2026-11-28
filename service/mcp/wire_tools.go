@@ -1,5 +1,3 @@
-//go:build mcp_server_tools
-
 package mcp
 
 import (
@@ -19,8 +17,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const ServerToolsAvailable = true
-
 func Tools() []Tool {
 	definitions := websearch.ServerToolDefinitions()
 	tools := make([]Tool, 0, len(definitions))
@@ -33,8 +29,6 @@ func Tools() []Tool {
 
 func ExecuteTool(c *gin.Context, call ToolCall) (ToolResult, *types.NewAPIError) {
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-	tenant := common.GetContextKeyInt(c, constant.ContextKeyUserId)
-	c.Request = c.Request.WithContext(abstract.WithCacheTenant(c.Request.Context(), tenant))
 	tool, apiErr := websearch.AuthorizeServerTool(c, call.Name, call.Arguments)
 	if apiErr != nil {
 		return ToolResult{}, apiErr

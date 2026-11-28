@@ -192,9 +192,6 @@ func TestMCPToolCallAuthorization(t *testing.T) {
 
 func setupMCPToolGateway(t *testing.T) (*gin.Engine, model.User, model.Token) {
 	t.Helper()
-	if !mcp.ServerToolsAvailable {
-		t.Skip("MCP tool execution requires M3")
-	}
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaRefundReceipt{}))
 	oldBatch, oldLogging, oldCache := common.BatchUpdateEnabled, common.LogConsumeEnabled, common.MemoryCacheEnabled
