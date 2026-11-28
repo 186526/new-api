@@ -397,17 +397,25 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+type textCharge struct {
+	summary       textQuotaSummary
+	billingUsage  *dto.Usage
+	originUsage   *dto.Usage
+	tieredResult  *billingexpr.TieredResult
+	tieredApplied bool
+}
+
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	postTextCharge(ctx, relayInfo, priceTextCharge(ctx, relayInfo, usage), extraContent, nil)
+}
+
+func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textCharge {
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
-	if usage == nil {
-		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage"))
-	}
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 	}
 
-	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
 	var tieredResult *billingexpr.TieredResult
@@ -438,6 +446,19 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
+	return textCharge{summary: summary, originUsage: originUsage, billingUsage: billingUsage, tieredResult: tieredResult, tieredApplied: tieredBillingApplied}
+}
+
+func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {
+	summary := charge.summary
+	originUsage, billingUsage := charge.originUsage, charge.billingUsage
+	if search != nil {
+		billingUsage = nil // The final round's input count is not the request total.
+	}
+	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
+	if charge.originUsage == nil {
+		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage"))
+	}
 	for _, item := range summary.ToolSurchargeItems {
 		q := decimal.NewFromFloat(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
@@ -460,7 +481,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	} else {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		if relayInfo.ChannelId > 0 {
+		if search != nil {
+			search.updateChannelQuotas(relayInfo.ChannelId)
+		} else if relayInfo.ChannelId > 0 {
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 		}
 	}
@@ -537,9 +560,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	if tieredBillingApplied {
-		InjectTieredBillingInfo(other, relayInfo, tieredResult)
-
+	if charge.tieredApplied {
+		InjectTieredBillingInfo(other, relayInfo, charge.tieredResult)
+	}
+	if search != nil {
+		search.appendLog(other)
 	}
 
 	attachQuotaSaturation(ctx, relayInfo, other)

@@ -24,6 +24,17 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestDecideRelayRetryStopsAfterServerSearch(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	channelErr := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)
+	require.True(t, ShouldRetryRelayError(ctx, channelErr, 1))
+	MarkServerSearchExecuted(ctx)
+	decision := DecideRelayRetry(ctx, channelErr, 1)
+	require.Equal(t, "stop", decision.Action)
+	require.Equal(t, "server_search_executed", decision.Reason)
+	require.Equal(t, "request_completed", DecideRelayRetry(ctx, nil, 1).Reason)
+}
+
 func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 	err := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)
 	for _, test := range []struct {

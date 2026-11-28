@@ -47,23 +47,34 @@ type webSearchGroupPolicy struct {
 	settings websearch_setting.WebSearchSetting
 }
 
+type WebSearchGroupPolicy = webSearchGroupPolicy
+
 func requestWebSearchGroupPolicy(c *gin.Context, path string) webSearchGroupPolicy {
-	const contextKey = "websearch_group_policy_snapshot"
 	if path == "" && c.Request != nil {
 		path = c.Request.URL.Path
 	}
-	contract := webSearchGroupPolicyContract(path)
+	return WebSearchPolicyForContract(c, abstract.Contract(webSearchGroupPolicyContract(path)))
+}
+
+func WebSearchPolicyForContract(c *gin.Context, contract abstract.Contract) WebSearchGroupPolicy {
+	const contextKey constant.ContextKey = "websearch_group_policy_snapshot"
 	if contract == "" {
 		return webSearchGroupPolicy{}
 	}
-	if value, ok := c.Get(contextKey); ok {
-		if policy, ok := value.(webSearchGroupPolicy); ok && policy.contract == contract {
-			return policy
-		}
+	settings, exists := common.GetContextKeyType[websearch_setting.WebSearchSetting](c, contextKey)
+	if !exists {
+		settings = websearch_setting.Get()
+		common.SetContextKey(c, contextKey, settings)
 	}
-	policy := webSearchGroupPolicy{contract: contract, settings: websearch_setting.Get()}
-	c.Set(contextKey, policy)
-	return policy
+	return webSearchGroupPolicy{contract: string(contract), settings: settings}
+}
+
+func (policy webSearchGroupPolicy) Disabled(group string) bool {
+	return policy.disabled(group)
+}
+
+func (policy webSearchGroupPolicy) Routing(group string) abstract.RoutingPolicy {
+	return policy.routing(group)
 }
 
 func (policy webSearchGroupPolicy) mode(group string) websearch_setting.GroupPolicyMode {

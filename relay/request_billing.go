@@ -67,6 +67,21 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
 }
 
+func prepareServerToolBilling(c *gin.Context, tool, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota) *types.NewAPIError {
+	price, err := helper.ModelPriceHelper(c, tool, 0, &types.TokenCountMeta{})
+	if err != nil {
+		return searchPricingError(err)
+	}
+	if price.FreeModel || price.QuotaToPreConsume == 0 {
+		return nil
+	}
+	target, err := quota.ReservationTarget(chat.PriceData.QuotaToPreConsume, price.QuotaToPreConsume)
+	if err != nil {
+		return searchPricingError(err)
+	}
+	return service.PreConsumeBilling(c, target, chat)
+}
+
 // RefundFailedRequestBilling applies the common final-failure policy after all
 // eligible attempts have ended. A settled BillingSession never refunds again.
 func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) *types.NewAPIError {

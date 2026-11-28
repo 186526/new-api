@@ -74,6 +74,7 @@ type ChannelSettings struct {
 	// first: the channel's own upstream and any provider the global settings
 	// hold a key for stay in the candidate list behind it.
 	WebSearchProvider string `json:"websearch_provider,omitempty"`
+	ServerSearch      string `json:"server_search,omitempty"`
 	// AntigravityWebSearchModel is the model an Antigravity search is sent to.
 	// Google encodes the capability in the model id, so this cannot be read
 	// from the credential; an empty value keeps the built-in default.
@@ -94,6 +95,11 @@ const (
 	WebSearchProviderDeepSeek    = "deepseek"
 	WebSearchProviderExa         = "exa"
 	WebSearchProviderLocal       = "local"
+)
+
+const (
+	ServerSearchFallback = "fallback"
+	ServerSearchAlways   = "always"
 )
 
 // ImageLimitForModel returns the image limit for a request to any of the given
@@ -200,6 +206,11 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	case "", WebSearchProviderAntigravity, WebSearchProviderDeepSeek, WebSearchProviderExa, WebSearchProviderLocal:
 	default:
 		return fmt.Errorf("invalid websearch_provider: %s", s.WebSearchProvider)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ServerSearch)) {
+	case "", ServerSearchFallback, ServerSearchAlways:
+	default:
+		return fmt.Errorf("invalid server_search: %s", s.ServerSearch)
 	}
 	if s.WebSearchCacheTTLSeconds < -1 {
 		return fmt.Errorf("invalid websearch_cache_ttl_seconds: %d", s.WebSearchCacheTTLSeconds)
