@@ -243,6 +243,88 @@ func TestAntigravityResponsesMixedFunctionSchemaWire(t *testing.T) {
 	require.Equal(t, `{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`, string(declarations[1].Parameters))
 }
 
+// A schema-less function declaration carries parameters: null, which protojson
+// reads as an unset field. Reserving that member would write the null back as a
+// member no client sent, and agy omits it too.
+func TestAntigravitySchemalessFunctionDeclarationWire(t *testing.T) {
+	const real = `{"type":"object","properties":{"n":{"type":"integer","minimum":0}}}`
+	type declaration struct {
+		Name                 string          `json:"name"`
+		Parameters           json.RawMessage `json:"parameters"`
+		ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
+	}
+	for _, tc := range []struct{ name, declarations, responsesParameters, geminiParameters string }{
+		{
+			"absent parameters",
+			`[{"name":"ping"},{"name":"q","parameters":` + real + `}]`,
+			// The shared converter rewrites a typed schema to the protobuf enum
+			// spelling before the wire walk; the walk then keeps those bytes.
+			`{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`,
+			real,
+		},
+		{
+			"null parameters",
+			`[{"name":"ping","parameters":null},{"name":"q","parameters":` + real + `}]`,
+			`{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`,
+			real,
+		},
+	} {
+		t.Run("responses/"+tc.name, func(t *testing.T) {
+			body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
+				Input: json.RawMessage(`"hello"`),
+				Tools: json.RawMessage(`[
+					{"type":"function","name":"ping"},
+					{"type":"function","name":"q","parameters":` + real + `}
+				]`),
+			})
+			require.NotContains(t, string(body), `"parameters":null`)
+			var envelope struct {
+				Request struct {
+					Tools []struct {
+						FunctionDeclarations []declaration `json:"functionDeclarations"`
+					} `json:"tools"`
+				} `json:"request"`
+			}
+			require.NoError(t, json.Unmarshal(body, &envelope))
+			require.Len(t, envelope.Request.Tools, 1)
+			declarations := envelope.Request.Tools[0].FunctionDeclarations
+			require.Len(t, declarations, 2)
+			require.Equal(t, "ping", declarations[0].Name)
+			require.Empty(t, declarations[0].Parameters)
+			require.Empty(t, declarations[0].ParametersJSONSchema)
+			require.Equal(t, "q", declarations[1].Name)
+			require.Equal(t, tc.responsesParameters, string(declarations[1].Parameters))
+		})
+		t.Run("gemini/"+tc.name, func(t *testing.T) {
+			const modelName = "gemini-4-neon-medium"
+			wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
+				var request dto.GeminiChatRequest
+				require.NoError(t, json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"tools":{"function_declarations":`+
+					tc.declarations+`}}`), &request))
+				apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
+				require.NotNil(t, apiErr)
+				require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+			})
+			require.NotContains(t, string(wire.body), `"parameters":null`)
+			var envelope struct {
+				Request struct {
+					Tools []struct {
+						FunctionDeclarations []declaration `json:"functionDeclarations"`
+					} `json:"tools"`
+				} `json:"request"`
+			}
+			require.NoError(t, json.Unmarshal(wire.body, &envelope))
+			require.Len(t, envelope.Request.Tools, 1)
+			declarations := envelope.Request.Tools[0].FunctionDeclarations
+			require.Len(t, declarations, 2)
+			require.Equal(t, "ping", declarations[0].Name)
+			require.Empty(t, declarations[0].Parameters)
+			require.Equal(t, "q", declarations[1].Name)
+			require.Equal(t, tc.geminiParameters, string(declarations[1].Parameters))
+		})
+	}
+}
+
 func TestAntigravityResponsesThoughtSignatureWire(t *testing.T) {
 	body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{Input: json.RawMessage(`[
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]},

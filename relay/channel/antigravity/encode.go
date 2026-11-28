@@ -151,7 +151,10 @@ func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSch
 				// Enumerate the declaration's members and compare them exactly.
 				declaration.ForEach(func(member, value gjson.Result) bool {
 					spec, ok := reservedSchemaMembers[member.String()]
-					if !ok {
+					if !ok || value.Type == gjson.Null {
+						// A schema-less function carries parameters: null, which
+						// protojson treats as an unset field. Reserving it would
+						// write the null back as a member the client never sent.
 						return true
 					}
 					inputPath := fmt.Sprintf("%d.%s.%d.%s", toolIndex, declarationsKey, declarationIndex, member.String())
