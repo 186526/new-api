@@ -32,7 +32,7 @@ func setResponseSchema(inner protoreflect.Message, config dto.GeminiChatGenerati
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: decode responseSchema: %w", err)
 	}
-	if len(relayconvert.AntigravitySchemaMisfits(typedSchema)) != 0 || !fitsSchemaNumbers(typedSchema) {
+	if len(relayconvert.AntigravitySchemaMisfits(typedSchema)) != 0 || !fitsSchemaNumbers(typedSchema) || !keepsSchemaZeros(typedSchema) {
 		return raw, nil
 	}
 	if len(typedJSON) == 0 {
@@ -88,6 +88,31 @@ func fitsSchemaNumbers(schema any) bool {
 	case []any:
 		for _, item := range value {
 			if !fitsSchemaNumbers(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// keepsSchemaZeros reports whether no number in the schema is written as zero.
+// Schema.minimum, Schema.maximum and the integer bounds have no proto3 presence,
+// so protojson cannot tell a written 0 from an unset field and omits it.
+// A schema that constrains a value to 0 must therefore keep its original bytes.
+func keepsSchemaZeros(schema any) bool {
+	switch value := schema.(type) {
+	case json.Number:
+		converted, err := value.Float64()
+		return err != nil || converted != 0
+	case map[string]any:
+		for _, item := range value {
+			if !keepsSchemaZeros(item) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if !keepsSchemaZeros(item) {
 				return false
 			}
 		}

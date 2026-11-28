@@ -135,6 +135,12 @@ func TestAntigravityResponsesSchemaWire(t *testing.T) {
 		},
 		{"raw schema keyword", "", `{"type":"object", "properties":{"answer":{"type":"integer","const":9007199254740993}}, "required":["answer"]}`, ""},
 		{"raw schema precision", "", `{"type":"object", "properties":{"answer":{"maximum":9007199254740993,"type":"integer"}}, "required":["answer"]}`, ""},
+		// minimum, maximum and the item/length/property bounds have no proto3
+		// presence, so protojson cannot tell a written 0 from an unset field.
+		{"zero minimum keeps the raw member", "", `{"type":"integer","minimum":0}`, ""},
+		{"zero maxItems keeps the raw member", "", `{"type":"array","items":{"type":"string"},"maxItems":0}`, ""},
+		{"zero minLength keeps the raw member", "", `{"type":"string","minLength":0}`, ""},
+		{"zero minProperties keeps the raw member", "", `{"type":"object","properties":{"qty":{"type":"integer"}},"minProperties":0}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
@@ -201,6 +207,42 @@ func TestAntigravityResponsesFunctionSchemaWire(t *testing.T) {
 	require.Equal(t, schema, string(declarations[1].ParametersJSONSchema))
 }
 
+// A typed parameters member also loses a zero bound, and the raw path returns
+// early only for the declarations it indexes. Both kinds in one request must
+// keep their bytes: the second declaration's minimum survives even though the
+// first one took the parametersJsonSchema route.
+func TestAntigravityResponsesMixedFunctionSchemaWire(t *testing.T) {
+	const schema = `{"type":"object","properties":{"answer":{"const":9007199254740993,"type":"integer"}}}`
+	body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
+		Input: json.RawMessage(`"hello"`),
+		Tools: json.RawMessage(`[
+			{"type":"function","name":"lookup","parameters":` + schema + `},
+			{"type":"function","name":"qty","parameters":{"type":"object","properties":{"n":{"type":"integer","minimum":0}}}}
+		]`),
+	})
+	var envelope struct {
+		Request struct {
+			Tools []struct {
+				FunctionDeclarations []struct {
+					Name                 string          `json:"name"`
+					Parameters           json.RawMessage `json:"parameters"`
+					ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
+				} `json:"functionDeclarations"`
+			} `json:"tools"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(body, &envelope))
+	require.Len(t, envelope.Request.Tools, 1)
+	declarations := envelope.Request.Tools[0].FunctionDeclarations
+	require.Len(t, declarations, 2)
+	require.Equal(t, "lookup", declarations[0].Name)
+	require.Equal(t, schema, string(declarations[0].ParametersJSONSchema))
+	require.Empty(t, declarations[0].Parameters)
+	require.Equal(t, "qty", declarations[1].Name)
+	require.Empty(t, declarations[1].ParametersJSONSchema)
+	require.Equal(t, `{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`, string(declarations[1].Parameters))
+}
+
 func TestAntigravityResponsesThoughtSignatureWire(t *testing.T) {
 	body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{Input: json.RawMessage(`[
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]},
@@ -255,21 +297,60 @@ func TestAntigravityRuntimeAcceptWire(t *testing.T) {
 func TestAntigravityGeminiSchemaWire(t *testing.T) {
 	const modelName = "gemini-4-neon-medium"
 	const schema = `{"type":"object", "properties":{"value":{"const":9007199254740993,"type":"integer"}}}`
-	for _, config := range []string{
-		`{"responseSchema":` + schema + `,"response_schema":null}`,
-		`{"responseSchema":{"type":"string"},"response_schema":` + schema + `}`,
+	for _, tc := range []struct{ name, config, raw string }{
+		{"camelCase responseSchema", `{"responseSchema":` + schema + `,"response_schema":null}`, schema},
+		{"snake_case responseSchema", `{"responseSchema":{"type":"string"},"response_schema":` + schema + `}`, schema},
+		// minimum has no proto3 presence, so the typed path would drop it.
+		{"zero minimum keeps the raw member", `{"responseSchema":{"type":"integer","minimum":0}}`, `{"type":"integer","minimum":0}`},
 	} {
-		wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
-			var request dto.GeminiChatRequest
-			require.NoError(t, json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":`+config+
-				`,"tools":{"function_declarations":[{"name":"lookup","parameters_json_schema":`+schema+`}]}}`), &request))
-			apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
-			require.NotNil(t, apiErr)
-			require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+		t.Run(tc.name, func(t *testing.T) {
+			wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
+				var request dto.GeminiChatRequest
+				require.NoError(t, json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":`+tc.config+
+					`,"tools":{"function_declarations":[{"name":"lookup","parameters_json_schema":`+schema+`}]}}`), &request))
+				apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
+				require.NotNil(t, apiErr)
+				require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+			})
+			require.Contains(t, string(wire.body), `"responseJsonSchema":`+tc.raw)
+			require.Contains(t, string(wire.body), `"parametersJsonSchema":`+schema)
 		})
-		require.Contains(t, string(wire.body), `"responseJsonSchema":`+schema)
-		require.Contains(t, string(wire.body), `"parametersJsonSchema":`+schema)
 	}
+}
+
+// A Gemini-dialect request writes parameters as an OpenAPI-style schema with
+// lowercase type values the protobuf Schema enum cannot express. The
+// reservation must carry those bytes through unchanged.
+func TestAntigravityGeminiTypedParametersWire(t *testing.T) {
+	const modelName = "gemini-4-neon-medium"
+	const typed = `{"type":"object","properties":{"q":{"type":"string"},"n":{"type":"integer","minimum":0}}}`
+	wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
+		var request dto.GeminiChatRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"tools":{"function_declarations":[
+			{"name":"lookup","parameters":`+typed+`},
+			{"name":"plain","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}
+		]}}`), &request))
+		apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
+		require.NotNil(t, apiErr)
+		require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+	})
+	var envelope struct {
+		Request struct {
+			Tools []struct {
+				FunctionDeclarations []struct {
+					Name       string          `json:"name"`
+					Parameters json.RawMessage `json:"parameters"`
+				} `json:"functionDeclarations"`
+			} `json:"tools"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(wire.body, &envelope))
+	require.Len(t, envelope.Request.Tools, 1)
+	declarations := envelope.Request.Tools[0].FunctionDeclarations
+	require.Len(t, declarations, 2)
+	require.Equal(t, "lookup", declarations[0].Name)
+	require.Equal(t, typed, string(declarations[0].Parameters))
+	require.Equal(t, `{"type":"object","properties":{"q":{"type":"string"}}}`, string(declarations[1].Parameters))
 }
 
 func captureAntigravityResponses(t *testing.T, request *dto.OpenAIResponsesRequest) []byte {

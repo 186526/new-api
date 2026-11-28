@@ -108,11 +108,12 @@ func restoreRawWireFields(encoded []byte, fields []rawWireField) ([]byte, error)
 }
 
 // reserveToolSchemas keeps every function declaration schema out of the
-// protobuf round trip. A schema the converter already selected for
-// parametersJsonSchema carries its own tool and declaration indexes, because
-// the converter drops or reorders other tool kinds by itself. Otherwise the
-// tools JSON is walked here, which covers a request that arrived in the Gemini
-// dialect.
+// protobuf round trip: the typed Schema loses zero-valued numeric bounds and
+// cannot carry an OpenAPI-style lowercase type. A schema the converter already
+// selected for parametersJsonSchema carries its own tool and declaration
+// indexes, because the converter drops or reorders other tool kinds by itself;
+// every other declaration is found by walking the tools JSON, which also covers
+// a request that arrived in the Gemini dialect.
 func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSchema) (json.RawMessage, []rawWireField, error) {
 	// Gemini accepts a bare Tool object as well as an array. Protobuf requires an array.
 	if trimmed := bytes.TrimSpace(tools); len(trimmed) > 0 && trimmed[0] == '{' {
@@ -121,42 +122,65 @@ func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSch
 	if len(tools) == 0 || !json.Valid(tools) {
 		return tools, nil, nil
 	}
-	if len(rawSchemas) != 0 {
-		fields := make([]rawWireField, 0, len(rawSchemas))
-		for _, schema := range rawSchemas {
-			inputPath := fmt.Sprintf("%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
-			reserved, err := sjson.SetRawBytes(tools, inputPath, []byte("true"))
-			if err != nil {
-				return nil, nil, fmt.Errorf("antigravity: reserve tool schema: %w", err)
-			}
-			tools = reserved
-			wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
-			fields = append(fields, rawWireField{wirePath, string(schema.Parameters)})
-		}
-		return tools, fields, nil
-	}
+	reserved := make(map[string]struct{}, len(rawSchemas))
 	var fields []rawWireField
+	var reserveErr error
+	reserve := func(inputPath, wirePath, raw, placeholder string) {
+		next, err := sjson.SetRawBytes(tools, inputPath, []byte(placeholder))
+		if err != nil {
+			reserveErr = fmt.Errorf("antigravity: reserve tool schema: %w", err)
+			return
+		}
+		tools = next
+		fields = append(fields, rawWireField{wirePath, raw})
+	}
+	for _, schema := range rawSchemas {
+		inputPath := fmt.Sprintf("%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
+		wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
+		reserved[wirePath] = struct{}{}
+		reserve(inputPath, wirePath, string(schema.Parameters), "true")
+		if reserveErr != nil {
+			return nil, nil, reserveErr
+		}
+	}
 	for toolIndex, tool := range gjson.ParseBytes(tools).Array() {
 		for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
 			for declarationIndex, declaration := range tool.Get(declarationsKey).Array() {
-				for _, schemaKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
-					schema := declaration.Get(schemaKey)
-					if !schema.Exists() {
-						continue
+				// gjson.Get matches a member name inexactly, so looking up
+				// "parameters" would also select "parametersJsonSchema".
+				// Enumerate the declaration's members and compare them exactly.
+				declaration.ForEach(func(member, value gjson.Result) bool {
+					spec, ok := reservedSchemaMembers[member.String()]
+					if !ok {
+						return true
 					}
-					inputPath := fmt.Sprintf("%d.%s.%d.%s", toolIndex, declarationsKey, declarationIndex, schemaKey)
-					reserved, err := sjson.SetRawBytes(tools, inputPath, []byte("true"))
-					if err != nil {
-						return nil, nil, fmt.Errorf("antigravity: reserve tool schema: %w", err)
+					inputPath := fmt.Sprintf("%d.%s.%d.%s", toolIndex, declarationsKey, declarationIndex, member.String())
+					wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.%s", toolIndex, declarationIndex, spec.wireMember)
+					if _, done := reserved[wirePath]; done {
+						return true
 					}
-					tools = reserved
-					wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", toolIndex, declarationIndex)
-					fields = append(fields, rawWireField{wirePath, schema.Raw})
+					reserve(inputPath, wirePath, value.Raw, spec.placeholder)
+					return reserveErr == nil
+				})
+				if reserveErr != nil {
+					return nil, nil, reserveErr
 				}
 			}
 		}
 	}
 	return tools, fields, nil
+}
+
+// reservedSchemaMembers names the declaration members that carry a client
+// schema. parameters is a Schema message, so a JSON literal placeholder would
+// fail to parse; parametersJsonSchema is a Value and accepts any JSON value.
+var reservedSchemaMembers = map[string]struct {
+	wireMember  string
+	placeholder string
+}{
+	"parameters":             {"parameters", "{}"},
+	"parametersJsonSchema":   {"parametersJsonSchema", "true"},
+	"parameters_json_schema": {"parametersJsonSchema", "true"},
 }
 
 func mapGeminiRequest(inner protoreflect.Message, modelName string, wireRequest *dto.GeminiChatRequest, settings dto.ChannelSettings) (protoreflect.EnumNumber, error) {
