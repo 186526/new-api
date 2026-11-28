@@ -1,101 +1,79 @@
 package antigravity
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"errors"
 	"fmt"
+	"hash/fnv"
+	"strconv"
 	"strings"
+	"time"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-
 	"github.com/google/uuid"
 )
 
 const (
-	envelopeUserAgent   = "antigravity"
-	requestTypeAgent    = "agent"
-	requestTypeImageGen = "image_gen"
+	envelopeUserAgent = "antigravity"
+	requestTypeAgent  = "agent"
 )
 
-// buildRequestBody 把 Gemini generateContent 请求套进 Antigravity 的信封：
-// {"model":..,"project":..,"userAgent":"antigravity","requestType":..,"requestId":..,"request":{..}}
-func buildRequestBody(modelName, projectID string, geminiRequest any) (map[string]any, error) {
-	inner, err := common.Marshal(geminiRequest)
-	if err != nil {
-		return nil, err
-	}
-	var request map[string]any
-	if err := common.Unmarshal(inner, &request); err != nil {
-		return nil, err
-	}
-	if request == nil {
-		return nil, errors.New("antigravity channel: empty gemini request")
-	}
-	delete(request, "model")
-	delete(request, "safetySettings")
-	delete(request, "stream")
-	request["sessionId"] = sessionID(modelName, request)
-
-	requestType := requestTypeAgent
-	if strings.Contains(strings.ToLower(modelName), "image") {
-		requestType = requestTypeImageGen
-	}
-
-	envelope := map[string]any{
-		"model":       modelName,
-		"userAgent":   envelopeUserAgent,
-		"requestType": requestType,
-		"requestId":   "agent-" + uuid.NewString(),
-		"request":     request,
-	}
-	if projectID != "" {
-		envelope["project"] = projectID
-	}
-	if requestType == requestTypeImageGen {
-		envelope["requestId"] = fmt.Sprintf("image_gen/%d/%s/12", common.GetTimestamp(), uuid.NewString())
-	}
-	return envelope, nil
+type requestIdentity struct {
+	id        string
+	unixMilli int64
 }
 
-// sessionID 由模型名与首条用户文本派生，同一段对话在多次请求间保持稳定。
-func sessionID(modelName string, request map[string]any) string {
-	seed := modelName
-	if contents, ok := request["contents"].([]any); ok {
-		for _, content := range contents {
-			entry, ok := content.(map[string]any)
-			if !ok || entry["role"] != "user" {
-				continue
+type requestOptions struct {
+	settings                   dto.ChannelSettings
+	configuredThoughtSignature bool
+}
+
+func buildRequestBody(modelName, projectID string, request *dto.GeminiChatRequest, options requestOptions) ([]byte, error) {
+	return encodeRequest(modelName, projectID, request, requestMetadata{
+		requestOptions: options,
+		identity:       requestIdentity{id: uuid.NewString(), unixMilli: time.Now().UnixMilli()},
+	})
+}
+
+func (identity requestIdentity) requestID() string {
+	return fmt.Sprintf("%s/%s/%d/%s/1", requestTypeAgent, identity.id, identity.unixMilli, identity.id)
+}
+
+func (identity requestIdentity) labels(modelName string) map[string]string {
+	base, _ := modelname.SplitLevel(modelName)
+	claude := strings.HasPrefix(base, "claude-")
+	return map[string]string{
+		"cascade_id":               identity.id,
+		"last_step_index":          "0",
+		"model_enum":               modelname.ModelEnum(modelName),
+		"request_id":               identity.id + "-0",
+		"root_cascade_id":          identity.id,
+		"trajectory_id":            identity.id,
+		"trajectory_source":        "CORTEX_TRAJECTORY_SOURCE_CLI",
+		"used_claude":              strconv.FormatBool(claude),
+		"used_claude_conservative": "false",
+		"used_non_gemini_model":    strconv.FormatBool(!strings.HasPrefix(base, "gemini-")),
+	}
+}
+
+func sessionID(request *dto.GeminiChatRequest) string {
+	hash := fnv.New64a()
+	for _, content := range request.Contents {
+		if content.Role != "user" && content.Role != "" {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part.Text != "" {
+				_, _ = hash.Write([]byte(part.Text))
+				return strconv.FormatInt(int64(hash.Sum64()), 10)
 			}
-			parts, ok := entry["parts"].([]any)
-			if !ok {
-				continue
-			}
-			for _, part := range parts {
-				partMap, ok := part.(map[string]any)
-				if !ok {
-					continue
-				}
-				if text, ok := partMap["text"].(string); ok && text != "" {
-					seed += "|" + text
-					break
-				}
-			}
-			break
 		}
 	}
-	sum := sha256.Sum256([]byte(seed))
-	value := int64(binary.BigEndian.Uint64(sum[:8]))
-	if value < 0 {
-		value = -value
-	}
-	return fmt.Sprintf("-%d", value)
+	return strconv.FormatInt(int64(hash.Sum64()), 10)
 }
 
 func geminiRequestFromValue(value any) (*dto.GeminiChatRequest, error) {
 	request, ok := value.(*dto.GeminiChatRequest)
-	if !ok {
+	if !ok || request == nil {
 		return nil, fmt.Errorf("antigravity channel: expected Gemini generateContent request, got %T", value)
 	}
 	return request, nil

@@ -289,6 +289,7 @@ func ApplyResponseSchema(ctx context.Context, config *dto.GeminiChatGenerationCo
 		}
 	}
 	config.ResponseSchema = RemoveAdditionalProperties(format.Schema, 0)
+	config.RawResponseSchema = kitutil.ObjectMember(rawFormat, "schema")
 	if len(misfits) > 0 {
 		convdiag.Add(ctx, types.ConversionDiagnostic{
 			Code:     "gemini_schema_keyword_dropped",
@@ -297,6 +298,10 @@ func ApplyResponseSchema(ctx context.Context, config *dto.GeminiChatGenerationCo
 			Severity: types.ConversionDiagnosticWarning,
 		})
 	}
+}
+
+func AntigravitySchemaMisfits(schema any) []string {
+	return schemaMisfits(schema)
 }
 
 // schemaMisfits lists what Gemini's typed Schema cannot hold of a JSON Schema

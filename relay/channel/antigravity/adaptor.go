@@ -27,6 +27,14 @@ type Adaptor struct {
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
+	if info == nil || info.ChannelMeta == nil {
+		return
+	}
+	info.ChannelSetting.HTTPProtocol = dto.HTTPProtocolHTTP1
+	info.ChannelSetting.HTTP2ConnectionShards = 1
+	if info.ChannelSetting.ResponseHeaderTimeoutSeconds == 0 {
+		info.ChannelSetting.ResponseHeaderTimeoutSeconds = dto.MaxResponseHeaderTimeoutSeconds
+	}
 }
 
 // GetRequestURL 始终走上游的流式接口：非流式下游由 DoResponse 聚合流式帧得到，
@@ -93,8 +101,19 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
+	originalThinking := request.GenerationConfig.ThinkingConfig
 	if err := relayconvert.ApplyGeminiThinkingConfigChecked(request, info); err != nil {
 		return nil, err
+	}
+	if originalThinking != nil && originalThinking != request.GenerationConfig.ThinkingConfig {
+		config := request.GenerationConfig.ThinkingConfig
+		if config == nil {
+			config = &dto.GeminiThinkingConfig{}
+			request.GenerationConfig.ThinkingConfig = config
+		}
+		config.IncludeRawThoughts = originalThinking.IncludeRawThoughts
+		config.EnableThinking = originalThinking.EnableThinking
+		config.PrefixMismatchBehavior = originalThinking.PrefixMismatchBehavior
 	}
 	if len(request.Contents) > 0 && request.Contents[0].Role == "" {
 		request.Contents[0].Role = "user"
@@ -128,11 +147,12 @@ func (a *Adaptor) wrapGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, err
 	}
 	upstreamModel := modelname.Resolve(info.UpstreamModelName, requestEffort(info, geminiRequest))
-	body, err := buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest)
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	info.FinalRequestRelayFormat = types.RelayFormatGemini
+	return buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest, requestOptions{
+		settings: info.ChannelSetting,
+		configuredThoughtSignature: info.RelayFormat != types.RelayFormatGemini &&
+			relayconvert.AntigravityConfiguredThoughtSignature(info.ConvOptions()),
+	})
 }
 
 // requestEffort 取客户端的 reasoning 档位：优先用 RelayInfo 里规整过的值，

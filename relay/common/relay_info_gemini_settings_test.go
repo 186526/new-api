@@ -25,16 +25,14 @@ func TestRelayInfoConvOptionsUsesNormalizedGeminiSafetySettings(t *testing.T) {
 	assert.Equal(t, "BLOCK_ONLY_HIGH", options.Gemini.SafetySetting("HARM_CATEGORY_DANGEROUS_CONTENT"))
 }
 
-// TestRelayInfoConvOptionsGeminiJSONSchemaSupport covers which upstreams get
-// parametersJsonSchema and responseJsonSchema: every channel except one whose
-// Gemini API version for the model is v1, and Vertex AI regardless of it.
 func TestRelayInfoConvOptionsGeminiJSONSchemaSupport(t *testing.T) {
 	settings := model_setting.GetGeminiSettings()
 	original := settings.VersionSettings
 	t.Cleanup(func() {
 		settings.VersionSettings = original
 	})
-	settings.VersionSettings = map[string]string{"default": "v1beta", "gemini-v1-model": "v1"}
+	const v1Model = "gemini-2.5-pro"
+	settings.VersionSettings = map[string]string{"default": "v1beta", v1Model: "v1"}
 
 	tests := []struct {
 		name        string
@@ -43,9 +41,10 @@ func TestRelayInfoConvOptionsGeminiJSONSchemaSupport(t *testing.T) {
 		want        bool
 	}{
 		{name: "Gemini on the default version", channelType: constant.ChannelTypeGemini, model: "gemini-3.7-flash", want: true},
-		{name: "Gemini on v1", channelType: constant.ChannelTypeGemini, model: "gemini-v1-model", want: false},
-		{name: "Vertex AI", channelType: constant.ChannelTypeVertexAi, model: "gemini-v1-model", want: true},
-		{name: "other channel on v1", channelType: constant.ChannelTypeAdvancedCustom, model: "gemini-v1-model", want: false},
+		{name: "Gemini on v1", channelType: constant.ChannelTypeGemini, model: v1Model, want: false},
+		{name: "Antigravity with a public v1 model setting", channelType: constant.ChannelTypeAntigravity, model: v1Model, want: true},
+		{name: "Vertex AI", channelType: constant.ChannelTypeVertexAi, model: v1Model, want: true},
+		{name: "other channel on v1", channelType: constant.ChannelTypeAdvancedCustom, model: v1Model, want: false},
 		{name: "other channel on the default version", channelType: constant.ChannelTypeAdvancedCustom, model: "gemini-3.7-flash", want: true},
 	}
 	for _, tt := range tests {

@@ -173,12 +173,13 @@ type RelayInfo struct {
 	// DeepSeekReasoningKey and DeepSeekReasoningHistory carry the conversation
 	// state the DeepSeek adapter read for this attempt, so the reply's reasoning
 	// can be stored for the next request of the same conversation.
-	DeepSeekReasoningKey      string
-	DeepSeekReasoningHistory  *DeepSeekReasoningState
-	upstreamReasoningContent  string
-	RuntimeHeadersOverride    map[string]any
-	UseRuntimeHeadersOverride bool
-	ParamOverrideAudit        []string
+	DeepSeekReasoningKey       string
+	DeepSeekReasoningHistory   *DeepSeekReasoningState
+	upstreamReasoningContent   string
+	RuntimeHeadersOverride     map[string]any
+	RuntimeHeaderClientSources map[string]string
+	UseRuntimeHeadersOverride  bool
+	ParamOverrideAudit         []string
 
 	PriceData hosttypes.PriceData
 
@@ -1025,10 +1026,11 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 			FunctionCallThoughtSignatureEnabled:   geminiSettings.FunctionCallThoughtSignatureEnabled,
 			SupportsImagine:                       model_setting.IsGeminiModelSupportImagine,
 			SafetySetting:                         model_setting.GetGeminiSafetySetting,
-			// Gemini API v1 has no parametersJsonSchema; v1beta and Vertex AI
-			// accept it.
+			// Public Gemini v1 lacks JSON Schema fields; v1beta and Vertex AI accept them.
+			// Antigravity's encoder supports them independently of public Gemini versions.
 			SupportsJSONSchema: func(modelName string) bool {
-				return channelType == constant.ChannelTypeVertexAi || model_setting.GetGeminiVersionSetting(modelName) != "v1"
+				return channelType == constant.ChannelTypeVertexAi || channelType == constant.ChannelTypeAntigravity ||
+					model_setting.GetGeminiVersionSetting(modelName) != "v1"
 			},
 		},
 		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,

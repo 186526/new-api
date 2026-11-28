@@ -22,11 +22,20 @@ const (
 	antigravityOAuthClientSecret = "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"
 	antigravityOAuthTokenURL     = "https://oauth2.googleapis.com/token"
 	antigravityDefaultBaseURL    = "https://daily-cloudcode-pa.googleapis.com"
-	antigravityUserAgent         = "antigravity/hub/2.24.0 (aidev_client; os_type=linux; arch=amd64)"
+	antigravityUserAgent         = "antigravity/cli/1.5.19 (aidev_client; os_type=linux; arch=amd64; cl=%d; auth_method=consumer)"
+	antigravityDefaultChangelist = 1031513713 // Changelist observed in the agy 1.5.19 User-Agent.
 	antigravityTokenSafetyWindow = 5 * time.Minute
 	antigravityRefreshTimeout    = 30 * time.Second
 	antigravityDefaultTierID     = "free-tier"
 )
+
+func currentAntigravityUserAgent() string {
+	changelist := common.GetEnvOrDefault("ANTIGRAVITY_CLI_CHANGE_LIST", antigravityDefaultChangelist)
+	if changelist <= 0 {
+		changelist = antigravityDefaultChangelist
+	}
+	return fmt.Sprintf(antigravityUserAgent, changelist)
+}
 
 // AntigravityOAuthKey 是 Antigravity 渠道 key 列里保存的 JSON。
 type AntigravityOAuthKey struct {
@@ -127,7 +136,7 @@ func EnsureAntigravityCredential(
 			AccessToken: entry.accessToken,
 			ProjectID:   entry.projectID,
 			BaseURL:     baseURL,
-			UserAgent:   antigravityUserAgent,
+			UserAgent:   currentAntigravityUserAgent(),
 		}
 		antigravityCredentialMu.Unlock()
 		return cached, nil
@@ -196,7 +205,7 @@ func EnsureAntigravityCredential(
 		AccessToken: key.AccessToken,
 		ProjectID:   key.ProjectID,
 		BaseURL:     baseURL,
-		UserAgent:   antigravityUserAgent,
+		UserAgent:   currentAntigravityUserAgent(),
 	}, nil
 }
 
@@ -313,7 +322,7 @@ func antigravityPost(ctx context.Context, client *http.Client, baseURL, method s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("User-Agent", antigravityUserAgent)
+	req.Header.Set("User-Agent", currentAntigravityUserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err

@@ -26,16 +26,16 @@ func TestResolve(t *testing.T) {
 		{name: "no effort uses neon default", model: "gemini-4-neon", effort: "", want: "gemini-4-neon-medium"},
 		{name: "hydrogen keeps xhigh", model: "gemini-4-hydrogen", effort: "xhigh", want: "gemini-4-hydrogen-xhigh"},
 		{name: "hydrogen low", model: "gemini-4-hydrogen", effort: "low", want: "gemini-4-hydrogen-low"},
-		{name: "no effort uses tiered default", model: "gemini-4-hydrogen-tiered", effort: "", want: "gemini-4-hydrogen-tiered-high"},
-		{name: "tiered low downgrades to high", model: "gemini-4-hydrogen-tiered", effort: "low", want: "gemini-4-hydrogen-tiered-high"},
-		{name: "tiered keeps max as xhigh", model: "gemini-4-hydrogen-tiered", effort: "max", want: "gemini-4-hydrogen-tiered-xhigh"},
+		{name: "carbon defaults to medium", model: "gemini-4-carbon", effort: "", want: "gemini-4-carbon-medium"},
+		{name: "carbon low", model: "gemini-4-carbon", effort: "low", want: "gemini-4-carbon-low"},
 		{name: "sonar is sent as listed", model: "gemini-4-hydrogen-sonar", effort: "high", want: "gemini-4-hydrogen-sonar"},
 		{name: "unknown effort uses default", model: "gemini-4-argon", effort: "turbo", want: "gemini-4-argon-medium"},
 		{name: "single level model keeps medium", model: "gpt-oss-120b", effort: "high", want: "gpt-oss-120b-medium"},
 		{name: "legacy suffix passes through", model: "claude-sonnet-5-5-high", effort: "low", want: "claude-sonnet-5-5-high"},
 		{name: "model without effort variants", model: "gemini-3-flash", effort: "high", want: "gemini-3-flash"},
 		{name: "tiered variant passes through", model: "gemini-3.8-flash-tiered", effort: "low", want: "gemini-3.8-flash-tiered"},
-		{name: "disabled model is not resolved", model: "gemini-4-carbon", effort: "high", want: "gemini-4-carbon"},
+		{name: "carbon high", model: "gemini-4-carbon", effort: "high", want: "gemini-4-carbon-high"},
+		{name: "retired tiered model is not resolved", model: "gemini-4-hydrogen-tiered", effort: "max", want: "gemini-4-hydrogen-tiered"},
 	}
 
 	for _, tc := range cases {
@@ -70,8 +70,8 @@ func TestCollapse(t *testing.T) {
 		"gemini-4-neon-xhigh":            "gemini-4-neon",
 		"gemini-4-neon-low":              "gemini-4-neon",
 		"gemini-4-hydrogen-xhigh":        "gemini-4-hydrogen",
-		"gemini-4-hydrogen-tiered-high":  "gemini-4-hydrogen-tiered",
-		"gemini-4-hydrogen-tiered-xhigh": "gemini-4-hydrogen-tiered",
+		"gemini-4-hydrogen-tiered-high":  "gemini-4-hydrogen-tiered-high",
+		"gemini-4-hydrogen-tiered-xhigh": "gemini-4-hydrogen-tiered-xhigh",
 		"gemini-4-hydrogen-sonar-xhigh":  "gemini-4-hydrogen-sonar-xhigh",
 		"gemini-4-hydrogen-sonar":        "gemini-4-hydrogen-sonar",
 		"gemini-3.8-flash-tiered":        "gemini-3.8-flash-tiered",
@@ -132,7 +132,7 @@ func TestModelsDeclareDefaultsAndUniqueLevels(t *testing.T) {
 }
 
 func TestOnlyUpstreamXHighModelsDeclareXHigh(t *testing.T) {
-	want := map[string]bool{"gemini-4-neon": true, "gemini-4-hydrogen": true, "gemini-4-hydrogen-tiered": true}
+	want := map[string]bool{"gemini-4-neon": true, "gemini-4-hydrogen": true}
 	for _, model := range models {
 		if got := contains(model.Levels, LevelXHigh); got != want[model.Name] {
 			t.Errorf("%s declares xhigh = %v, want %v", model.Name, got, want[model.Name])
