@@ -1,0 +1,519 @@
+package relay
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+	"github.com/QuantumNous/new-api/relay/channel"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/websearch"
+	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+const (
+	ginKeyServerSearchRound = "server_search_round"
+	maxSearchRounds         = 3
+	maxToolCallsPerRound    = 4
+	maxServerToolCalls      = 6
+	maxToolResultBytes      = 64 << 10
+	maxSearchReplyBytes     = 16 << 20
+)
+
+func isServerTool(name string) bool {
+	return name == websearch.ServerSearchTool || name == websearch.ServerFetchTool
+}
+
+// Keep search types in sync with isOpenAIResponsesWebSearchType (line 846) and isKnownClaudeWebSearchType (line 859) in relaykit/relayconvert/internal/toolconv/decode.go.
+func isHostedSearch(kind string) bool {
+	switch kind {
+	case "web_search", "web_search_2025_08_26", "web_search_preview", "web_search_preview_2025_03_11",
+		"web_search_20250305", "web_search_20260209", "web_search_20260318", "web_fetch", "web_fetch_20250910":
+		return true
+	}
+	return false
+}
+
+func shouldUseServerSearch(info *relaycommon.RelayInfo, req *dto.GeneralOpenAIRequest) bool {
+	if info.RelayMode != relayconstant.RelayModeChatCompletions || info.RelayFormat != types.RelayFormatOpenAI || len(req.Messages) == 0 {
+		return false
+	}
+	// Run only one candidate at a time, and leave client tool execution to the
+	// original single-request path when the client owns part of the tool loop.
+	if (req.N != nil && *req.N > 1) || len(gjson.ParseBytes(req.Functions).Array()) > 0 {
+		return false
+	}
+	for _, message := range req.Messages {
+		if len(gjson.ParseBytes(message.Tools).Array()) > 0 {
+			return false
+		}
+	}
+	hosted := req.WebSearchOptions != nil
+	for _, tool := range req.Tools {
+		if tool.Type == "function" || tool.Type == "custom" {
+			return false
+		}
+		hosted = hosted || isHostedSearch(tool.Type)
+	}
+	supportsHosted := toolcatalog.ForChannel(info.ChannelType).Supports(toolcatalog.ToolsSearch)
+	mode := strings.ToLower(strings.TrimSpace(info.ChannelSetting.ServerSearch))
+	return mode == dto.ServerSearchAlways || !supportsHosted && (hosted || mode == dto.ServerSearchFallback)
+}
+
+func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest, round textRound) *types.NewAPIError {
+	body, err := newSearchBody(c, request)
+	if err != nil {
+		return newConvertRequestFailedError(c, info, err)
+	}
+	var quota service.ServerSearchQuota
+	c.Set(ginKeyServerSearchRound, true)
+	defer c.Set(ginKeyServerSearchRound, false)
+	clientStream := info.IsStream
+	var toolCalls int
+	originalUsage := info.ResponsesUsageInfo
+	originalEstimate := info.GetEstimatePromptTokens()
+	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
+	defer func() {
+		info.IsStream = clientStream
+		info.SetEstimatePromptTokens(originalEstimate)
+		info.ResponsesUsageInfo = originalUsage
+		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
+	}()
+	for index := 0; index < maxSearchRounds; index++ {
+		final := index == maxSearchRounds-1 || toolCalls >= maxServerToolCalls
+		usage, output, apiErr := runSearchRound(c, info, request, round, body, final)
+		if apiErr != nil {
+			return apiErr
+		}
+		if err := quota.AddRound(c, info, usage); err != nil {
+			return searchPricingError(err)
+		}
+		calls, message, err := searchResponseCalls(output.Bytes())
+		if err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		if len(calls) == 0 {
+			info.IsStream = clientStream
+			if apiErr := writeSearchReply(c, info, output); apiErr != nil {
+				return apiErr
+			}
+			quota.Post(c, info)
+			return nil
+		}
+		if final {
+			return types.NewOpenAIError(errors.New("upstream returned a server tool call after tools were removed"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		body.messages = append(body.messages, message)
+		for callIndex, call := range calls {
+			result := `{"error":"server tool call limit reached"}`
+			if callIndex < maxToolCallsPerRound && toolCalls < maxServerToolCalls {
+				var apiErr *types.NewAPIError
+				result, apiErr = executeSearchCall(c, info, &quota, call)
+				if apiErr != nil {
+					return apiErr
+				}
+				toolCalls++
+			}
+			entry, _ := json.Marshal(dto.Message{Role: "tool", Content: result, ToolCallId: call.ID})
+			body.messages = append(body.messages, entry)
+		}
+	}
+	return nil
+}
+
+func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call dto.ToolCallRequest) (string, *types.NewAPIError) {
+	tool, apiErr := websearch.AuthorizeServerTool(c, call.Function.Name, json.RawMessage(call.Function.Arguments))
+	if apiErr != nil {
+		if apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized {
+			types.ErrOptionWithSkipRetry()(apiErr)
+			return "", apiErr
+		}
+		return `{"error":"server tool is unavailable or its arguments are invalid"}`, nil
+	}
+	if err := prepareServerToolBilling(tool.Context, tool.Info, chat, quota); err != nil {
+		return "", err
+	}
+	var adaptor channel.WebSearchAdaptor
+	if tool.Info.ChannelId > 0 {
+		adaptor, _ = GetAdaptor(tool.Info.ApiType).(channel.WebSearchAdaptor)
+	}
+	service.MarkServerSearchExecuted(c)
+	answer, apiErr := tool.Execute(adaptor)
+	if apiErr != nil {
+		return `{"error":"server tool failed"}`, nil
+	}
+	if tool.Billable(answer) {
+		price, err := service.PriceServerTool(tool.Context, tool.Info)
+		if err != nil {
+			return "", searchPricingError(err)
+		}
+		channelID := tool.Info.ChannelId
+		if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
+			channelID = 0
+		}
+		quota.AddTool(tool.Info, price, channelID)
+	}
+	if len(answer.Body) > maxToolResultBytes {
+		return `{"error":"server tool result is too large"}`, nil
+	}
+	return string(answer.Body), nil
+}
+
+type searchBody struct {
+	fields   map[string]json.RawMessage
+	messages []json.RawMessage
+	tools    []json.RawMessage
+}
+
+func newSearchBody(c *gin.Context, request *dto.GeneralOpenAIRequest) (*searchBody, error) {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := storage.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		raw, err = json.Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+	}
+	body := &searchBody{}
+	if err := json.Unmarshal(raw, &body.fields); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(body.fields["messages"], &body.messages); err != nil {
+		return nil, err
+	}
+	var tools []json.RawMessage
+	if rawTools, ok := body.fields["tools"]; ok {
+		if err := json.Unmarshal(rawTools, &tools); err != nil {
+			return nil, err
+		}
+	}
+	for _, tool := range tools {
+		if !isHostedSearch(gjson.GetBytes(tool, "type").String()) {
+			body.tools = append(body.tools, tool)
+		}
+	}
+	delete(body.fields, "web_search_options")
+	delete(body.fields, "enable_search")
+	delete(body.fields, "search_options")
+	if isHostedSearch(gjson.GetBytes(body.fields["tool_choice"], "type").String()) {
+		delete(body.fields, "tool_choice")
+	}
+	return body, nil
+}
+
+func (body *searchBody) encode(final bool) ([]byte, error) {
+	fields := make(map[string]json.RawMessage, len(body.fields)+2)
+	for key, value := range body.fields {
+		fields[key] = value
+	}
+	fields["stream"] = json.RawMessage(`false`)
+	delete(fields, "stream_options")
+	tools := append([]json.RawMessage(nil), body.tools...)
+	if !final {
+		for _, tool := range websearch.ServerToolDefinitions() {
+			raw, err := json.Marshal(tool)
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, raw)
+		}
+	}
+	if len(tools) == 0 {
+		delete(fields, "tools")
+		delete(fields, "tool_choice")
+	} else {
+		fields["tools"], _ = json.Marshal(tools)
+	}
+	fields["messages"], _ = json.Marshal(body.messages)
+	return json.Marshal(fields)
+}
+
+func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.GeneralOpenAIRequest, round textRound, body *searchBody, final bool) (*dto.Usage, *searchReply, *types.NewAPIError) {
+	raw, err := body.encode(final)
+	if err != nil {
+		return nil, nil, newConvertRequestFailedError(c, info, err)
+	}
+	var request dto.GeneralOpenAIRequest
+	if err := common.Unmarshal(raw, &request); err != nil {
+		return nil, nil, newConvertRequestFailedError(c, info, err)
+	}
+	request.Model, request.ReasoningEffort = original.Model, original.ReasoningEffort
+	restore, err := installSearchBody(c, raw)
+	if err != nil {
+		return nil, nil, newConvertRequestFailedError(c, info, err)
+	}
+	defer restore()
+	info.IsStream = false
+	info.ResponsesUsageInfo = nil
+	info.StreamStatus = nil
+	info.SendResponseCount = 0
+	info.VendorToolUsage = nil
+	round.adaptor.Init(info)
+	reply := &searchReply{ResponseWriter: c.Writer, header: make(http.Header), status: http.StatusOK}
+	c.Writer = reply
+	defer func() { c.Writer = reply.ResponseWriter }()
+	usage, apiErr := round.run(c, info, &request)
+	return usage, reply, apiErr
+}
+
+func estimateServerSearchRound(c *gin.Context, info *relaycommon.RelayInfo, raw []byte, format types.RelayFormat) *types.NewAPIError {
+	if !constant.CountToken || !c.GetBool(ginKeyServerSearchRound) {
+		return nil
+	}
+	var request dto.Request
+	switch format {
+	case types.RelayFormatOpenAI:
+		request = &dto.GeneralOpenAIRequest{}
+	case types.RelayFormatOpenAIResponses:
+		request = &dto.OpenAIResponsesRequest{}
+	case types.RelayFormatClaude:
+		request = &dto.ClaudeRequest{}
+	case types.RelayFormatGemini:
+		request = &dto.GeminiChatRequest{}
+	}
+	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
+	if request != nil {
+		if err := common.Unmarshal(raw, request); err != nil {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed)
+		}
+		meta = request.GetTokenCountMeta()
+	} else {
+		meta.CombineText = string(raw)
+	}
+	countInfo := *info
+	countInfo.RelayFormat = format
+	tokens, err := service.EstimateRequestToken(c, meta, &countInfo)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeCountTokenFailed)
+	}
+	info.SetEstimatePromptTokens(tokens)
+	return nil
+}
+
+// Only the newly allocated storage belongs to this round. Restoring the original
+// body also lets retry select a different channel before any tool executes.
+func installSearchBody(c *gin.Context, raw []byte) (func(), error) {
+	storage, err := common.CreateBodyStorage(raw)
+	if err != nil {
+		return nil, err
+	}
+	original := c.Request
+	originalStorage, _ := c.Get(common.KeyBodyStorage)
+	legacy, _ := c.Get(common.KeyRequestBody)
+	patched := original.Clone(original.Context())
+	patched.Body, patched.ContentLength, patched.GetBody = io.NopCloser(storage), storage.Size(), storage.NewReader
+	patched.Header.Set("Content-Length", strconv.FormatInt(storage.Size(), 10))
+	patched.Header.Set("Accept", "application/json")
+	c.Set(common.KeyBodyStorage, storage)
+	c.Set(common.KeyRequestBody, nil)
+	c.Request = patched
+	return func() {
+		c.Request = original
+		c.Set(common.KeyBodyStorage, originalStorage)
+		c.Set(common.KeyRequestBody, legacy)
+		_ = storage.Close()
+	}, nil
+}
+
+func searchResponseCalls(raw []byte) ([]dto.ToolCallRequest, json.RawMessage, error) {
+	var completion struct {
+		Choices []struct {
+			Message json.RawMessage `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &completion); err != nil || len(completion.Choices) == 0 {
+		return nil, nil, errors.New("upstream did not return a chat completion")
+	}
+	var selected []dto.ToolCallRequest
+	var assistant json.RawMessage
+	for _, choice := range completion.Choices {
+		var message dto.Message
+		if err := json.Unmarshal(choice.Message, &message); err != nil {
+			return nil, nil, errors.New("invalid upstream assistant message")
+		}
+		calls := message.ParseToolCalls()
+		serverCalls := 0
+		for _, call := range calls {
+			if call.Type == "function" && isServerTool(call.Function.Name) {
+				serverCalls++
+			}
+		}
+		if serverCalls == 0 {
+			continue
+		}
+		if serverCalls != len(calls) || len(completion.Choices) != 1 {
+			return nil, nil, errors.New("upstream returned an unsupported batch of server tool calls")
+		}
+		ids := make(map[string]bool, len(calls))
+		for _, call := range calls {
+			if call.ID == "" || ids[call.ID] {
+				return nil, nil, errors.New("upstream returned missing or duplicate tool call IDs")
+			}
+			ids[call.ID] = true
+		}
+		selected, assistant = calls, choice.Message
+	}
+	return selected, assistant, nil
+}
+
+type searchReply struct {
+	gin.ResponseWriter
+	buffer bytes.Buffer
+	header http.Header
+	status int
+	size   int
+}
+
+func (reply *searchReply) Header() http.Header                   { return reply.header }
+func (reply *searchReply) Status() int                           { return reply.status }
+func (reply *searchReply) Size() int                             { return reply.size }
+func (reply *searchReply) Written() bool                         { return reply.size > 0 }
+func (reply *searchReply) WriteHeaderNow()                       {}
+func (reply *searchReply) Flush()                                {}
+func (reply *searchReply) WriteHeader(status int)                { reply.status = status }
+func (reply *searchReply) Bytes() []byte                         { return reply.buffer.Bytes() }
+func (reply *searchReply) WriteString(value string) (int, error) { return reply.Write([]byte(value)) }
+func (reply *searchReply) Write(value []byte) (int, error) {
+	if len(value) > maxSearchReplyBytes-reply.size {
+		return 0, errors.New("buffered server search reply exceeds the size limit")
+	}
+	written, err := reply.buffer.Write(value)
+	reply.size += written
+	return written, err
+}
+
+func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply) *types.NewAPIError {
+	if !info.IsStream {
+		service.IOCopyBytesGracefully(c, &http.Response{Header: reply.header, StatusCode: reply.status}, reply.Bytes())
+		return nil
+	}
+	stream, err := searchReplySSE(reply.Bytes(), info.ShouldIncludeUsage)
+	if err != nil {
+		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	reply.header.Set("Content-Type", "text/event-stream")
+	reply.header.Del("Content-Encoding")
+	header := c.Writer.Header()
+	for key, value := range reply.header {
+		if service.ShouldCopyUpstreamHeader(c, key, value) {
+			header[key] = value
+		}
+	}
+	c.Writer.WriteHeader(reply.status)
+	info.SetFirstResponseTime()
+	_, _ = c.Writer.Write(stream)
+	c.Writer.Flush()
+	return nil
+}
+
+func searchReplySSE(raw []byte, includeUsage bool) ([]byte, error) {
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	var choices []map[string]json.RawMessage
+	if err := json.Unmarshal(result["choices"], &choices); err != nil {
+		return nil, err
+	}
+	var role, content, finish []searchChunkChoice
+	for _, choice := range choices {
+		frames, err := searchChoiceFrames(choice)
+		if err != nil {
+			return nil, err
+		}
+		role, content, finish = append(role, frames[0]), append(content, frames[1]), append(finish, frames[2])
+	}
+	usage := result["usage"]
+	delete(result, "usage")
+	result["object"] = json.RawMessage(`"chat.completion.chunk"`)
+	var stream bytes.Buffer
+	writeFrame := func() error {
+		chunk, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		stream.WriteString("data: ")
+		stream.Write(chunk)
+		stream.WriteString("\n\n")
+		return nil
+	}
+	for _, frame := range [][]searchChunkChoice{role, content, finish} {
+		var err error
+		result["choices"], err = json.Marshal(frame)
+		if err != nil {
+			return nil, err
+		}
+		if err := writeFrame(); err != nil {
+			return nil, err
+		}
+	}
+	if includeUsage && len(usage) != 0 {
+		result["usage"], result["choices"] = usage, json.RawMessage(`[]`)
+		if err := writeFrame(); err != nil {
+			return nil, err
+		}
+	}
+	stream.WriteString("data: [DONE]\n\n")
+	return stream.Bytes(), nil
+}
+
+type searchChunkChoice struct {
+	Index        json.RawMessage `json:"index"`
+	Delta        json.RawMessage `json:"delta"`
+	FinishReason json.RawMessage `json:"finish_reason"`
+	Logprobs     json.RawMessage `json:"logprobs,omitempty"`
+}
+
+func searchChoiceFrames(choice map[string]json.RawMessage) ([3]searchChunkChoice, error) {
+	var frames [3]searchChunkChoice
+	message := choice["message"]
+	roleName := gjson.GetBytes(message, "role").String()
+	if roleName == "" {
+		roleName = "assistant"
+	}
+	role, err := sjson.SetBytes([]byte(`{}`), "role", roleName)
+	if err != nil {
+		return frames, err
+	}
+	content, err := sjson.DeleteBytes(message, "role")
+	if err != nil {
+		return frames, err
+	}
+	for index := range gjson.GetBytes(content, "tool_calls").Array() {
+		content, err = sjson.SetBytes(content, "tool_calls."+strconv.Itoa(index)+".index", index)
+		if err != nil {
+			return frames, err
+		}
+	}
+	index := choice["index"]
+	return [3]searchChunkChoice{
+		{Index: index, Delta: role},
+		{Index: index, Delta: content, Logprobs: choice["logprobs"]},
+		{Index: index, Delta: json.RawMessage(`{}`), FinishReason: choice["finish_reason"]},
+	}, nil
+}
+
+func searchPricingError(err error) *types.NewAPIError {
+	return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+}

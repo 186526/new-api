@@ -1,0 +1,480 @@
+package relay
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
+)
+
+func TestMistralServerSearchSettlesOnce(t *testing.T) {
+	t.Run("JSON", func(t *testing.T) { testMistralServerSearch(t, false, false) })
+	t.Run("early SSE", func(t *testing.T) { testMistralServerSearch(t, true, false) })
+	t.Run("early SSE with usage", func(t *testing.T) { testMistralServerSearch(t, true, true) })
+}
+
+func TestMistralServerSearchTerminalToolCall(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		return serverSearchToolReply(t, round, 1, true)
+	})
+	client, info, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"stream":true}`)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	require.Empty(t, client.Body.String())
+	require.Len(t, fixture.chatRequests, 3)
+	require.Len(t, fixture.toolRequests, 2)
+	require.Len(t, info.Billing.(*recordedSettlement).settled, 0)
+	for round := 0; round < 3; round++ {
+		body := <-fixture.chatRequests
+		require.False(t, gjson.Get(body, "stream").Bool())
+		require.Equal(t, round < 2, gjson.Get(body, "tools").Exists())
+	}
+}
+
+func TestMistralServerSearchTerminalPricingFailure(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round < 2 {
+			return serverSearchToolReply(t, round, 1, true)
+		}
+		return `{"choices":[{"index":0,"message":{"role":"assistant","content":"do not send"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":7,"total_tokens":37}}`
+	})
+	fixture.configure = func(info *relaycommon.RelayInfo) {
+		expression := `p > 20 ? 1 % int(p - 30) : p`
+		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1}
+	}
+	client, info, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"stream":true}`)
+	require.NotNil(t, apiErr)
+	require.Equal(t, types.ErrorCodeModelPriceError, apiErr.GetErrorCode())
+	require.Empty(t, client.Body.String())
+	require.Len(t, fixture.chatRequests, 3)
+	require.Len(t, fixture.toolRequests, 2)
+	require.Empty(t, info.Billing.(*recordedSettlement).settled)
+}
+
+func TestMistralServerSearchPreservesClientTools(t *testing.T) {
+	for _, test := range []struct{ name, fields string }{
+		{"client function", `,"tools":[{"type":"function","function":{"name":"lookup_account"}}]`},
+		{"same name", `,"tools":[{"type":"function","function":{"name":"web_search"}}]`},
+		{"multiple choices", `,"n":2`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newServerSearchFixture(t, func(int) string {
+				return `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"client000","type":"function","function":{"name":"lookup_account","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`
+			})
+			body := `{"model":"mistral-test","messages":[{"role":"user","content":"Lookup?"}],"enable_search":true,"search_options":{"mode":"lite"}` + test.fields + `}`
+			client, _, apiErr := fixture.run(t, body)
+			require.Nil(t, apiErr)
+			require.Len(t, fixture.chatRequests, 1)
+			require.Empty(t, fixture.toolRequests)
+			outbound := <-fixture.chatRequests
+			for _, field := range []string{"tools", "n", "enable_search", "search_options"} {
+				require.Equal(t, gjson.Get(body, field).Raw, gjson.Get(outbound, field).Raw)
+			}
+			require.Equal(t, "lookup_account", gjson.Get(client.Body.String(), "choices.0.message.tool_calls.0.function.name").String())
+		})
+	}
+}
+
+func TestMistralServerSearchLegacyToolArrays(t *testing.T) {
+	for _, test := range []struct {
+		name, fields string
+		inject       bool
+	}{
+		{"empty functions", `,"functions":[],"messages":[{"role":"user","content":"Forecast?"}]`, true},
+		{"null functions", `,"functions":null,"messages":[{"role":"user","content":"Forecast?"}]`, true},
+		{"null message tools", `,"messages":[{"role":"system","tools":null},{"role":"user","content":"Forecast?"}]`, true},
+		{"empty message tools", `,"messages":[{"role":"system","tools":[]},{"role":"user","content":"Forecast?"}]`, true},
+		{"client functions", `,"functions":[{"name":"x"}],"messages":[{"role":"user","content":"Forecast?"}]`, false},
+		{"function with empty definition", `,"functions":[{}],"messages":[{"role":"user","content":"Forecast?"}]`, false},
+		{"client message tools", `,"messages":[{"role":"system","tools":[{"type":"function","function":{"name":"x"}}]},{"role":"user","content":"Forecast?"}]`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newServerSearchFixture(t, serverSearchFinalReply)
+			fixture.searchMode = dto.ServerSearchAlways
+			_, _, apiErr := fixture.run(t, `{"model":"mistral-test"`+test.fields+`}`)
+			require.Nil(t, apiErr)
+			require.Len(t, fixture.chatRequests, 1)
+			outbound := <-fixture.chatRequests
+			if test.inject {
+				checkInjectedSearchTools(t, outbound)
+				return
+			}
+			require.False(t, gjson.Get(outbound, "tools").Exists())
+		})
+	}
+}
+
+func TestMistralServerSearchHostedToolVersions(t *testing.T) {
+	for _, kind := range []string{"web_search_2025_08_26", "web_search_20260209", "web_search_20260318"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, mode := range []string{dto.ServerSearchFallback, ""} {
+				fixture := newServerSearchFixture(t, serverSearchFinalReply)
+				fixture.searchMode = mode
+				body := fmt.Sprintf(`{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"tools":[{"type":%q}]}`, kind)
+				_, _, apiErr := fixture.run(t, body)
+				require.Nil(t, apiErr)
+				require.Len(t, fixture.chatRequests, 1)
+				checkInjectedSearchTools(t, <-fixture.chatRequests)
+			}
+		})
+	}
+}
+
+func TestMistralServerSearchOverridesStream(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, true)
+		}
+		return serverSearchFinalReply(round)
+	})
+	fixture.paramOverride = map[string]any{"stream": true}
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"stream":false}`)
+	require.Len(t, fixture.chatRequests, 2, "relay error: %v", apiErr)
+	for range 2 {
+		require.Equal(t, "false", gjson.Get(<-fixture.chatRequests, "stream").Raw)
+	}
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.toolRequests, 1)
+	require.Equal(t, http.StatusOK, client.Code)
+	require.Contains(t, client.Header().Get("Content-Type"), "application/json")
+	require.Equal(t, "Final forecast", gjson.Get(client.Body.String(), "choices.0.message.content").String())
+}
+
+func TestServerSearchGeminiNativeRequest(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(int) string {
+		return `{"candidates":[{"content":{"role":"model","parts":[{"text":"Final forecast"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":7,"totalTokenCount":37}}`
+	})
+	fixture.channelType = constant.ChannelTypeGemini
+	fixture.searchMode = dto.ServerSearchAlways
+	client, _, apiErr := fixture.run(t, `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"Forecast?"}],"stream":true,"stream_options":{"include_usage":false}}`)
+	require.Len(t, fixture.chatRequests, 1, "relay error: %v", apiErr)
+	require.Equal(t, "/v1beta/models/gemini-2.5-flash:generateContent", <-fixture.chatPaths)
+	outbound := gjson.Parse(<-fixture.chatRequests)
+	require.Equal(t, "Forecast?", outbound.Get("contents.0.parts.0.text").String())
+	require.Equal(t, `["web_search","web_fetch"]`, outbound.Get("tools.0.functionDeclarations.#.name").Raw)
+	require.False(t, outbound.Get("stream").Exists(), "unexpected stream field in Gemini native request: %s", outbound.Get("stream").Raw)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+	checkSearchSSE(t, client, false)
+}
+
+func serverSearchFinalReply(int) string {
+	return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":7,"total_tokens":37}}`
+}
+
+func checkInjectedSearchTools(t *testing.T, outbound string) {
+	t.Helper()
+	require.Equal(t, `["function","function"]`, gjson.Get(outbound, "tools.#.type").Raw)
+	require.Equal(t, `["web_search","web_fetch"]`, gjson.Get(outbound, "tools.#.function.name").Raw)
+}
+
+func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
+	oldCount := constant.CountToken
+	constant.CountToken = true
+	t.Cleanup(func() { constant.CountToken = oldCount })
+	fixture := newServerSearchFixture(t, func(round int) string {
+		switch round {
+		case 0:
+			return serverSearchToolReply(t, round, 8, false)
+		case 1:
+			return serverSearchToolReply(t, round, 3, false)
+		}
+		return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}]}`
+	})
+	fixture.configure = func(info *relaycommon.RelayInfo) { info.SetEstimatePromptTokens(1) }
+	client, info, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"stream":true,"stream_options":{"include_usage":false},"web_search_options":{},"enable_search":true,"search_options":{"mode":"lite"}}`)
+	require.Nil(t, apiErr)
+	checkSearchSSE(t, client, false)
+	require.Equal(t, 1, info.GetEstimatePromptTokens())
+	require.Len(t, fixture.chatRequests, 3)
+	require.Len(t, fixture.toolRequests, 6)
+	for index := 0; index < 6; index++ {
+		round, query := 0, index
+		if index >= 4 {
+			round, query = 1, index-4
+		}
+		require.Contains(t, <-fixture.toolRequests, fmt.Sprintf(`weather round %d query %d`, round, query))
+	}
+	require.Equal(t, http.StatusOK, client.Code)
+	var previousLength int
+	for round, denied := range [][]string{nil, {"r0000t004", "r0000t005", "r0000t006", "r0000t007"}, {"r0000t004", "r0000t005", "r0000t006", "r0000t007", "r0001t002"}} {
+		outbound := <-fixture.chatRequests
+		require.Greater(t, len(outbound), previousLength)
+		previousLength = len(outbound)
+		var deniedIDs []string
+		for _, message := range gjson.Get(outbound, "messages").Array() {
+			if message.Get("role").String() == "tool" && message.Get("content").String() == `{"error":"server tool call limit reached"}` {
+				deniedIDs = append(deniedIDs, message.Get("tool_call_id").String())
+			}
+		}
+		require.Equal(t, denied, deniedIDs)
+		require.Equal(t, round < 2, gjson.Get(outbound, "tools").Exists())
+		for _, field := range []string{"web_search_options", "enable_search", "search_options"} {
+			require.False(t, gjson.Get(outbound, field).Exists(), "round %d: %s", round+1, field)
+		}
+	}
+	var log model.Log
+	require.NoError(t, fixture.db.First(&log).Error)
+	charges := gjson.Get(log.Other, "server_search_rounds.#.quota").Array()
+	require.Len(t, charges, 3)
+	require.Greater(t, charges[0].Int(), int64(30))
+	require.Greater(t, charges[1].Int(), charges[0].Int()+50)
+	require.Greater(t, charges[2].Int(), charges[1].Int())
+	require.Greater(t, log.PromptTokens, 250)
+}
+
+func TestServerSearchEstimatesConvertedResponses(t *testing.T) {
+	oldCount := constant.CountToken
+	constant.CountToken = true
+	settings := model_setting.GetGlobalSettings()
+	oldPolicy := settings.ChatCompletionsToResponsesPolicy
+	settings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+		Enabled: true, AllChannels: true, ModelPatterns: []string{"^mistral-test$"},
+	}
+	t.Cleanup(func() {
+		constant.CountToken = oldCount
+		settings.ChatCompletionsToResponsesPolicy = oldPolicy
+	})
+	fixture := newServerSearchFixture(t, func(int) string {
+		return `{"id":"resp_1","object":"response","status":"completed","model":"mistral-test","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Final forecast"}]}]}`
+	})
+	fixture.channelType = constant.ChannelTypeOpenAI
+	fixture.searchMode = dto.ServerSearchAlways
+	fixture.configure = func(info *relaycommon.RelayInfo) { info.SetEstimatePromptTokens(1) }
+	client, info, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.chatRequests, 1)
+	outbound := <-fixture.chatRequests
+	require.False(t, gjson.Get(outbound, "messages").Exists())
+	require.Equal(t, "Forecast?", gjson.Get(outbound, "input.0.content").String())
+	require.Equal(t, "web_search", gjson.Get(outbound, "tools.0.name").String())
+	require.Greater(t, gjson.Get(client.Body.String(), "usage.prompt_tokens").Int(), int64(30))
+	require.Equal(t, 1, info.GetEstimatePromptTokens())
+}
+
+func TestMistralServerSearchToolOnlyUsage(t *testing.T) {
+	oldCount := constant.CountToken
+	constant.CountToken = false
+	t.Cleanup(func() { constant.CountToken = oldCount })
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, false)
+		}
+		return `{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}`
+	})
+	common.BatchUpdateEnabled = false
+	_, info, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+	require.Nil(t, apiErr)
+	user, err := model.GetUserById(1, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, user.RequestCount)
+	require.Equal(t, 5000, user.UsedQuota)
+	var toolChannel model.Channel
+	require.NoError(t, fixture.db.First(&toolChannel, 52).Error)
+	require.EqualValues(t, 5000, toolChannel.UsedQuota)
+	var logs []model.Log
+	require.NoError(t, fixture.db.Find(&logs).Error)
+	require.Len(t, logs, 1)
+	require.Zero(t, logs[0].PromptTokens)
+	require.Zero(t, logs[0].CompletionTokens)
+	require.Equal(t, 5000, logs[0].Quota)
+	require.Equal(t, []int{5000}, info.Billing.(*recordedSettlement).settled)
+}
+
+func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return `{"id":"hidden-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"abc123def","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"weather tomorrow at the test site\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`
+		}
+		return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":7,"total_tokens":37}}`
+	})
+	db, chatRequests, toolRequests := fixture.db, fixture.chatRequests, fixture.toolRequests
+	body := `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"tools":[{"type":"web_search"}],"web_search_options":{},"stream":false}`
+	if stream {
+		options := `"stream":true,"stream_options":{"include_usage":false}`
+		if includeUsage {
+			options = `"stream":true,"stream_options":{"include_usage":true}`
+		}
+		body = strings.Replace(body, `"stream":false`, options, 1)
+	}
+	client, info, apiErr := fixture.run(t, body)
+	require.Nil(t, apiErr)
+	settlement := info.Billing.(*recordedSettlement)
+	require.Len(t, chatRequests, 2)
+	first := <-chatRequests
+	require.Equal(t, "false", gjson.Get(first, "stream").Raw)
+	require.False(t, gjson.Get(first, "web_search_options").Exists())
+	require.Equal(t, `["function","function"]`, gjson.Get(first, "tools.#.type").Raw)
+	require.Equal(t, `["web_search","web_fetch"]`, gjson.Get(first, "tools.#.function.name").Raw)
+	second := <-chatRequests
+	require.Equal(t, "abc123def", gjson.Get(second, "messages.1.tool_calls.0.id").String())
+	require.Equal(t, "tool", gjson.Get(second, "messages.2.role").String())
+	require.Equal(t, "abc123def", gjson.Get(second, "messages.2.tool_call_id").String())
+	require.Contains(t, gjson.Get(second, "messages.2.content").String(), "Forecast")
+	require.Len(t, toolRequests, 1)
+	require.Contains(t, <-toolRequests, `/v1/tools/search:Bearer search-test-key:{"query":"weather tomorrow at the test site"`)
+	require.Contains(t, client.Body.String(), "Final forecast")
+	require.NotContains(t, client.Body.String(), "hidden-id")
+	require.NotContains(t, client.Body.String(), "tool_calls")
+	if stream {
+		checkSearchSSE(t, client, includeUsage)
+	}
+	var logs []model.Log
+	require.NoError(t, db.Find(&logs).Error)
+	require.Len(t, logs, 1)
+	require.Equal(t, 40, logs[0].PromptTokens)
+	require.Equal(t, 10, logs[0].CompletionTokens)
+	require.Equal(t, []int{5050}, settlement.settled)
+	require.Equal(t, 5050, logs[0].Quota)
+}
+
+type serverSearchFixture struct {
+	db            *gorm.DB
+	channelType   int
+	searchMode    string
+	chatURL       string
+	chatPaths     chan string
+	chatRequests  chan string
+	toolRequests  chan string
+	paramOverride map[string]any
+	configure     func(*relaycommon.RelayInfo)
+}
+
+func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFixture {
+	t.Helper()
+	initLegacyWebsearchTest(t)
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Log{}, &model.User{}))
+	oldLogDB, oldRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = db, false
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = oldLogDB, oldRedis })
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "search-test"}).Error)
+	toolRequests := make(chan string, 10)
+	toolUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		toolRequests <- r.URL.Path + ":" + r.Header.Get("Authorization") + ":" + string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`)
+	}))
+	t.Cleanup(toolUpstream.Close)
+	toolChannel := &model.Channel{Id: 52, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled,
+		Name: "search test", BaseURL: &toolUpstream.URL, Key: "search-test-key", Group: "default", Models: constant.ToolsSearchModel}
+	require.NoError(t, db.Create(toolChannel).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: constant.ToolsSearchModel, ChannelId: toolChannel.Id, Enabled: true}).Error)
+
+	chatRequests := make(chan string, 4)
+	chatPaths := make(chan string, cap(chatRequests))
+	chatUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		round := len(chatRequests)
+		chatPaths <- r.URL.RequestURI()
+		chatRequests <- string(body)
+		w.Header().Set("Content-Type", "application/json")
+		if gjson.GetBytes(body, "stream").Bool() {
+			w.Header().Set("Content-Type", "text/event-stream")
+			data := reply(round)
+			message := gjson.Get(data, "choices.0.message")
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"third-round\",\"model\":\"mistral-test\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"stop\"}],\"usage\":%s}\n\ndata: [DONE]\n\n", message.Raw, gjson.Get(data, "usage").Raw)
+			return
+		}
+		_, _ = io.WriteString(w, reply(round))
+	}))
+	t.Cleanup(chatUpstream.Close)
+	return serverSearchFixture{db: db, channelType: constant.ChannelTypeMistral, searchMode: dto.ServerSearchFallback, chatURL: chatUpstream.URL, chatPaths: chatPaths, chatRequests: chatRequests, toolRequests: toolRequests}
+}
+
+func (fixture serverSearchFixture) run(t *testing.T, body string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	client := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(client)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, gjson.Get(body, "model").String())
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelType, fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.chatURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "chat-test-key")
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ServerSearch: fixture.searchMode})
+	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, fixture.paramOverride)
+	chatRequest, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAI)
+	require.NoError(t, err)
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, chatRequest, nil)
+	require.NoError(t, err)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &recordedSettlement{}
+	if fixture.configure != nil {
+		fixture.configure(info)
+	}
+	return client, info, TextHelper(c, info)
+}
+
+func checkSearchSSE(t *testing.T, client *httptest.ResponseRecorder, includeUsage bool) {
+	t.Helper()
+	require.Equal(t, "text/event-stream", client.Header().Get("Content-Type"))
+	frames := strings.Split(strings.TrimSpace(client.Body.String()), "\n\n")
+	count := 4
+	if includeUsage {
+		count++
+	}
+	require.Len(t, frames, count)
+	for _, frame := range frames {
+		require.True(t, strings.HasPrefix(frame, "data: "))
+	}
+	role := gjson.Get(strings.TrimPrefix(frames[0], "data: "), "choices.0")
+	require.JSONEq(t, `{"role":"assistant"}`, role.Get("delta").Raw)
+	require.Equal(t, "null", role.Get("finish_reason").Raw)
+	content := gjson.Get(strings.TrimPrefix(frames[1], "data: "), "choices.0")
+	require.JSONEq(t, `{"content":"Final forecast"}`, content.Get("delta").Raw)
+	require.Equal(t, "null", content.Get("finish_reason").Raw)
+	finish := gjson.Get(strings.TrimPrefix(frames[2], "data: "), "choices.0")
+	require.JSONEq(t, `{}`, finish.Get("delta").Raw)
+	require.Equal(t, "stop", finish.Get("finish_reason").String())
+	if includeUsage {
+		usage := gjson.Parse(strings.TrimPrefix(frames[3], "data: "))
+		require.Equal(t, "[]", usage.Get("choices").Raw)
+		require.Equal(t, int64(37), usage.Get("usage.total_tokens").Int())
+	}
+	require.Equal(t, "data: [DONE]", frames[count-1])
+}
+
+func serverSearchToolReply(t *testing.T, round, count int, usage bool) string {
+	t.Helper()
+	calls := make([]dto.ToolCallRequest, count)
+	for index := range calls {
+		calls[index] = dto.ToolCallRequest{ID: fmt.Sprintf("r%04dt%03d", round, index), Type: "function",
+			Function: dto.FunctionRequest{Name: "web_search", Arguments: fmt.Sprintf(`{"query":"weather round %d query %d"}`, round, index)}}
+	}
+	encoded, err := json.Marshal(calls)
+	require.NoError(t, err)
+	usageJSON := ""
+	if usage {
+		usageJSON = `,"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}`
+	}
+	return fmt.Sprintf(`{"id":"hidden-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":%s},"finish_reason":"tool_calls"}]%s}`, encoded, usageJSON)
+}

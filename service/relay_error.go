@@ -17,11 +17,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const serverSearchExecutedKey = "server_search_executed"
+
+func MarkServerSearchExecuted(c *gin.Context) {
+	c.Set(serverSearchExecutedKey, true)
+}
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
+	}
+	if c.GetBool(serverSearchExecutedKey) {
+		return PolicyDecision{Action: "stop", Reason: "server_search_executed", Source: "system"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
