@@ -2,12 +2,14 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -95,6 +97,34 @@ func TestMCPRequestErrors(t *testing.T) {
 			require.NotNil(t, payload.Error)
 			assert.Equal(t, test.code, payload.Error.Code)
 			assert.Nil(t, payload.Result)
+		})
+	}
+}
+
+func TestMCPToolExecutionResponses(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		executorError *types.NewAPIError
+		status        int
+		response      string
+	}{
+		{"execution failed", nil, http.StatusOK, `{"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":true}}`},
+		{"authorization refused", types.NewErrorWithStatusCode(errors.New("denied"), types.ErrorCodeInvalidRequest, http.StatusForbidden), http.StatusForbidden, `{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"denied"}}`},
+		{"invalid arguments", types.NewErrorWithStatusCode(errors.New("invalid"), types.ErrorCodeInvalidRequest, http.StatusBadRequest), http.StatusOK, `{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid tool name or arguments"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			called := 0
+			executor := func(_ *gin.Context, call mcp.ToolCall) (mcp.ToolResult, *types.NewAPIError) {
+				called++
+				assert.Equal(t, "web_fetch", call.Name)
+				assert.JSONEq(t, `{"url":"https://example.com/"}`, string(call.Arguments))
+				return mcp.FailedToolResult(), test.executorError
+			}
+			response := mcpPostWithExecutor(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_fetch","arguments":{"url":"https://example.com/"}}}`, "2025-11-25", executor)
+			assert.Equal(t, 1, called)
+			assert.Equal(t, test.status, response.Code)
+			assert.Equal(t, "2025-11-25", response.Header().Get(mcp.ProtocolVersionHeader))
+			assert.JSONEq(t, test.response, response.Body.String())
 		})
 	}
 }
