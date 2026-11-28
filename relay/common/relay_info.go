@@ -1025,10 +1025,11 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 			FunctionCallThoughtSignatureEnabled:   geminiSettings.FunctionCallThoughtSignatureEnabled,
 			SupportsImagine:                       model_setting.IsGeminiModelSupportImagine,
 			SafetySetting:                         model_setting.GetGeminiSafetySetting,
-			// Gemini API v1 has no parametersJsonSchema; v1beta and Vertex AI
-			// accept it.
+			// Public Gemini v1 lacks JSON Schema fields; v1beta and Vertex AI accept them.
+			// Antigravity's encoder supports them independently of public Gemini versions.
 			SupportsJSONSchema: func(modelName string) bool {
-				return channelType == constant.ChannelTypeVertexAi || model_setting.GetGeminiVersionSetting(modelName) != "v1"
+				return channelType == constant.ChannelTypeVertexAi || channelType == constant.ChannelTypeAntigravity ||
+					model_setting.GetGeminiVersionSetting(modelName) != "v1"
 			},
 		},
 		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,

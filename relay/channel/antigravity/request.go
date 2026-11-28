@@ -22,10 +22,15 @@ type requestIdentity struct {
 	unixMilli int64
 }
 
-func buildRequestBody(modelName, projectID string, request *dto.GeminiChatRequest, settings dto.ChannelSettings) ([]byte, error) {
+type requestOptions struct {
+	settings                   dto.ChannelSettings
+	configuredThoughtSignature bool
+}
+
+func buildRequestBody(modelName, projectID string, request *dto.GeminiChatRequest, options requestOptions) ([]byte, error) {
 	return encodeRequest(modelName, projectID, request, requestMetadata{
-		settings: settings,
-		identity: requestIdentity{id: uuid.NewString(), unixMilli: time.Now().UnixMilli()},
+		requestOptions: options,
+		identity:       requestIdentity{id: uuid.NewString(), unixMilli: time.Now().UnixMilli()},
 	})
 }
 
@@ -43,7 +48,7 @@ func (identity requestIdentity) labels(modelName string) map[string]string {
 		"request_id":               identity.id + "-0",
 		"root_cascade_id":          identity.id,
 		"trajectory_id":            identity.id,
-		"trajectory_source":       "CORTEX_TRAJECTORY_SOURCE_CLI",
+		"trajectory_source":        "CORTEX_TRAJECTORY_SOURCE_CLI",
 		"used_claude":              strconv.FormatBool(claude),
 		"used_claude_conservative": "false",
 		"used_non_gemini_model":    strconv.FormatBool(!strings.HasPrefix(base, "gemini-")),

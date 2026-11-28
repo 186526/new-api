@@ -9,13 +9,15 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type requestMetadata struct {
-	settings dto.ChannelSettings
+	requestOptions
 	identity requestIdentity
 }
 
@@ -31,6 +33,21 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	useEnumNumbers, err := mapGeminiRequest(inner, modelName, request, metadata.settings)
 	if err != nil {
 		return nil, err
+	}
+	rawSchema := request.GenerationConfig.ResponseJsonSchema
+	if len(rawSchema) == 0 && request.GenerationConfig.ResponseSchema != nil {
+		rawSchema, err = setResponseSchema(inner, request.GenerationConfig.ResponseSchema)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(rawSchema) > 0 {
+		if !json.Valid(rawSchema) {
+			return nil, errors.New("antigravity: invalid responseJsonSchema")
+		}
+		generation := inner.Mutable(field(inner, "generation_config")).Message()
+		// Reserve the descriptor's field position without round-tripping raw JSON through structpb.Value.
+		generation.Set(field(generation, "response_json_schema"), protoreflect.ValueOfMessage(structpb.NewBoolValue(true).ProtoReflect()))
 	}
 	setString(envelope, "project", projectID)
 	setString(envelope, "request_id", metadata.identity.requestID())
@@ -51,7 +68,21 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: encode generateContent: %w", err)
 	}
-	return spaceAfterCommas(encoded), nil
+	if metadata.configuredThoughtSignature {
+		encoded, err = restoreConfiguredThoughtSignatures(encoded, request.Contents)
+		if err != nil {
+			return nil, err
+		}
+	}
+	encoded = spaceAfterCommas(encoded)
+	if len(rawSchema) == 0 {
+		return encoded, nil
+	}
+	encoded, err = sjson.SetRawBytes(encoded, "request.generationConfig.responseJsonSchema", rawSchema)
+	if err != nil {
+		return nil, fmt.Errorf("antigravity: preserve responseJsonSchema: %w", err)
+	}
+	return encoded, nil
 }
 
 func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto.GeminiChatRequest, settings dto.ChannelSettings) (bool, error) {
@@ -65,6 +96,8 @@ func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto
 		wireRequest.Tools = append(append([]byte{'['}, tools...), ']')
 	}
 	config := &wireRequest.GenerationConfig
+	config.ResponseSchema = nil
+	config.ResponseJsonSchema = nil
 	if config.ThinkingConfig != nil {
 		thinking := *config.ThinkingConfig
 		thinking.ThinkingLevel = strings.ToUpper(strings.TrimSpace(thinking.ThinkingLevel))

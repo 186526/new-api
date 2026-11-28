@@ -29,6 +29,18 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	return convertCompatRequest[dto.GeminiChatRequest](c, info, types.RelayFormatGemini, &textRequest)
 }
 
+// AntigravityThoughtSignatureMarker mirrors the internal Gemini marker;
+// changes to the internal value are picked up here through the alias.
+const AntigravityThoughtSignatureMarker = sharedgemini.ThoughtSignatureBypassValue
+
+func AntigravityConfiguredThoughtSignature(opts *convmeta.Options) bool {
+	return sharedgemini.ShouldAttachThoughtSignature(opts)
+}
+
+func AntigravitySchemaMisfits(schema any) []string {
+	return sharedgemini.AntigravitySchemaMisfits(schema)
+}
+
 func ApplyGeminiThinkingConfigChecked(geminiRequest *dto.GeminiChatRequest, info convmeta.Meta, oaiRequest ...dto.GeneralOpenAIRequest) error {
 	ctx, collector := convdiag.WithCollector(context.Background())
 	err := reasoning.AsClientError(sharedgemini.ApplyThinkingConfig(ctx, geminiRequest, info, oaiRequest...))

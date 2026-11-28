@@ -31,7 +31,7 @@ func TestAGYMediumCaptureBytes(t *testing.T) {
 	if err := json.Unmarshal(want, &input); err != nil {
 		t.Fatal(err)
 	}
-	got, err := buildRequestBody(input.Model, input.Project, &input.Request, dto.ChannelSettings{})
+	got, err := buildRequestBody(input.Model, input.Project, &input.Request, requestOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +68,8 @@ func TestWireOptionsAndNumericTypes(t *testing.T) {
 	if err := json.Unmarshal([]byte(input), &request); err != nil {
 		t.Fatal(err)
 	}
-	settings := dto.ChannelSettings{AntigravityForwardSafetySettings: true, AntigravityEnableCreditTypes: true}
-	body, err := buildRequestBody("gemini-4-neon-xhigh", "project", &request, settings)
+	options := requestOptions{settings: dto.ChannelSettings{AntigravityForwardSafetySettings: true, AntigravityEnableCreditTypes: true}}
+	body, err := buildRequestBody("gemini-4-neon-xhigh", "project", &request, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestWireOptionsAndNumericTypes(t *testing.T) {
 			t.Errorf("want %s in %s", want, body)
 		}
 	}
-	body, err = buildRequestBody("gemini-4-neon-low", "project", &request, dto.ChannelSettings{})
+	body, err = buildRequestBody("gemini-4-neon-low", "project", &request, requestOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,21 @@ func TestWireOptionsAndNumericTypes(t *testing.T) {
 	}
 	tooMany := uint(math.MaxInt32 + 1)
 	request.GenerationConfig.MaxOutputTokens = &tooMany
-	if _, err := buildRequestBody("gemini-4-neon-medium", "project", &request, settings); err == nil || !strings.Contains(err.Error(), "maxOutputTokens") {
+	if _, err := buildRequestBody("gemini-4-neon-medium", "project", &request, options); err == nil || !strings.Contains(err.Error(), "maxOutputTokens") {
 		t.Fatalf("want maxOutputTokens overflow error, got %v", err)
+	}
+}
+
+func TestWireLeavesOrdinaryThoughtSignaturesToProtoJSON(t *testing.T) {
+	var request dto.GeminiChatRequest
+	if err := json.Unmarshal([]byte(`{"contents":[{"role":"model","parts":[{"text":"hello","thoughtSignature":"-_8"}]}]}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	body, err := buildRequestBody("gemini-4-neon-medium", "project", &request, requestOptions{configuredThoughtSignature: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(`"thoughtSignature":"+/8="`)) {
+		t.Fatalf("ordinary signature was not encoded as protobuf bytes: %s", body)
 	}
 }

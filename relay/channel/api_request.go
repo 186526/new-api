@@ -177,7 +177,7 @@ func shouldSkipPassthroughHeader(name string) bool {
 	return false
 }
 
-func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey string) (string, bool, error) {
+func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey string, skipClientAccept bool) (string, bool, error) {
 	trimmed := strings.TrimSpace(template)
 	if strings.HasPrefix(trimmed, clientHeaderPlaceholderPrefix) {
 		afterPrefix := trimmed[len(clientHeaderPlaceholderPrefix):]
@@ -189,6 +189,9 @@ func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey str
 		name := strings.TrimSpace(afterPrefix[:end])
 		if name == "" {
 			return "", false, fmt.Errorf("client_header placeholder name is empty: %q", template)
+		}
+		if skipClientAccept && strings.EqualFold(name, "Accept") {
+			return "", false, nil
 		}
 		if c == nil || c.Request == nil {
 			return "", false, fmt.Errorf("missing request context for client_header placeholder")
@@ -228,6 +231,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 
 	headerOverrideSource := common.GetEffectiveHeaderOverride(info)
 	hasClientRequest := !info.IsChannelTest && c != nil && c.Request != nil && !redaction.IsProtectedRequest(c.Request.Context())
+	skipClientAccept := info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeAntigravity
 
 	passAll := false
 	var passthroughRegex []*regexp.Regexp
@@ -265,7 +269,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 
 	if passAll || len(passthroughRegex) > 0 {
 		for name := range c.Request.Header {
-			if shouldSkipPassthroughHeader(name) {
+			if shouldSkipPassthroughHeader(name) || (skipClientAccept && strings.EqualFold(name, "Accept")) {
 				continue
 			}
 			if !passAll {
@@ -301,11 +305,11 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 		if !ok {
 			return nil, types.NewError(nil, types.ErrorCodeChannelHeaderOverrideInvalid)
 		}
-		if !hasClientRequest && strings.HasPrefix(strings.TrimSpace(str), clientHeaderPlaceholderPrefix) {
+		if (!hasClientRequest || (skipClientAccept && key == "accept")) && strings.HasPrefix(strings.TrimSpace(str), clientHeaderPlaceholderPrefix) {
 			continue
 		}
 
-		value, include, err := applyHeaderOverridePlaceholders(str, c, info.ApiKey)
+		value, include, err := applyHeaderOverridePlaceholders(str, c, info.ApiKey, skipClientAccept)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeChannelHeaderOverrideInvalid)
 		}

@@ -80,7 +80,7 @@ func runPrompt(ctx context.Context, t *testing.T, cred *service.AntigravityCrede
 			Parts: []dto.GeminiPart{{Text: "Reply with the single word: pong"}},
 		}},
 	}
-	body, err := buildRequestBody(modelName, cred.ProjectID, request, dto.ChannelSettings{})
+	body, err := buildRequestBody(modelName, cred.ProjectID, request, requestOptions{})
 	if err != nil {
 		t.Fatalf("%s: build envelope: %v", modelName, err)
 	}

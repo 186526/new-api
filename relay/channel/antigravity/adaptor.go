@@ -148,7 +148,11 @@ func (a *Adaptor) wrapGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	upstreamModel := modelname.Resolve(info.UpstreamModelName, requestEffort(info, geminiRequest))
 	info.FinalRequestRelayFormat = types.RelayFormatGemini
-	return buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest, info.ChannelSetting)
+	return buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest, requestOptions{
+		settings: info.ChannelSetting,
+		configuredThoughtSignature: info.RelayFormat != types.RelayFormatGemini &&
+			relayconvert.AntigravityConfiguredThoughtSignature(info.ConvOptions()),
+	})
 }
 
 // requestEffort 取客户端的 reasoning 档位：优先用 RelayInfo 里规整过的值，

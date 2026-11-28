@@ -13,15 +13,15 @@ func TestBuildRequestBodyUsesOneUUIDAndSignedSessionID(t *testing.T) {
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}},
 	}}
-	body, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", request, dto.ChannelSettings{})
+	body, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", request, requestOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var envelope struct {
 		RequestID string `json:"requestId"`
-		Request struct {
-			SessionID string `json:"sessionId"`
-			Labels map[string]string `json:"labels"`
+		Request   struct {
+			SessionID string            `json:"sessionId"`
+			Labels    map[string]string `json:"labels"`
 		} `json:"request"`
 	}
 	if err := common.Unmarshal(body, &envelope); err != nil {

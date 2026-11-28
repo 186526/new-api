@@ -299,6 +299,10 @@ func ApplyResponseSchema(ctx context.Context, config *dto.GeminiChatGenerationCo
 	}
 }
 
+func AntigravitySchemaMisfits(schema any) []string {
+	return schemaMisfits(schema)
+}
+
 // schemaMisfits lists what Gemini's typed Schema cannot hold of a JSON Schema
 // as written: keywords outside its fields, type arrays, non-string enum
 // values, tuple items, boolean schemas, and nesting deeper than
