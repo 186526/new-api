@@ -101,8 +101,19 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
+	originalThinking := request.GenerationConfig.ThinkingConfig
 	if err := relayconvert.ApplyGeminiThinkingConfigChecked(request, info); err != nil {
 		return nil, err
+	}
+	if originalThinking != nil && originalThinking != request.GenerationConfig.ThinkingConfig {
+		config := request.GenerationConfig.ThinkingConfig
+		if config == nil {
+			config = &dto.GeminiThinkingConfig{}
+			request.GenerationConfig.ThinkingConfig = config
+		}
+		config.IncludeRawThoughts = originalThinking.IncludeRawThoughts
+		config.EnableThinking = originalThinking.EnableThinking
+		config.PrefixMismatchBehavior = originalThinking.PrefixMismatchBehavior
 	}
 	if len(request.Contents) > 0 && request.Contents[0].Role == "" {
 		request.Contents[0].Role = "user"

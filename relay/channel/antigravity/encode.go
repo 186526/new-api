@@ -103,8 +103,29 @@ func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto
 		}
 		return false, nil
 	}
-	thinking := generation.Get(thinkingField).Message()
+	thinking := generation.Mutable(thinkingField).Message()
+	if err := setThinkingExtensions(thinking, config.ThinkingConfig); err != nil {
+		return false, err
+	}
 	return thinking.Get(field(thinking, "thinking_level")).Enum() > 4, nil
+}
+
+func setThinkingExtensions(thinking protoreflect.Message, config *dto.GeminiThinkingConfig) error {
+	if config.IncludeRawThoughts != nil {
+		thinking.Set(field(thinking, "include_raw_thoughts"), protoreflect.ValueOfBool(*config.IncludeRawThoughts))
+	}
+	if config.EnableThinking != nil {
+		thinking.Set(field(thinking, "enable_thinking"), protoreflect.ValueOfBool(*config.EnableThinking))
+	}
+	if name := strings.ToUpper(strings.TrimSpace(config.PrefixMismatchBehavior)); name != "" {
+		descriptor := field(thinking, "prefix_mismatch_behavior")
+		value := descriptor.Enum().Values().ByName(protoreflect.Name(name))
+		if value == nil {
+			return fmt.Errorf("antigravity: invalid prefixMismatchBehavior %q", config.PrefixMismatchBehavior)
+		}
+		thinking.Set(descriptor, protoreflect.ValueOfEnum(value.Number()))
+	}
+	return nil
 }
 
 func field(message protoreflect.Message, name protoreflect.Name) protoreflect.FieldDescriptor {

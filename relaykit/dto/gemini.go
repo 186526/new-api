@@ -219,7 +219,10 @@ type GeminiThinkingConfig struct {
 	IncludeThoughts *bool `json:"includeThoughts,omitempty"`
 	ThinkingBudget  *int  `json:"thinkingBudget,omitempty"`
 	// TODO Conflict with thinkingbudget.
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ThinkingLevel          string `json:"thinkingLevel,omitempty"`
+	IncludeRawThoughts     *bool  `json:"-"`
+	EnableThinking         *bool  `json:"-"`
+	PrefixMismatchBehavior string `json:"-"`
 }
 
 // UnmarshalJSON allows GeminiThinkingConfig to accept both snake_case and camelCase fields.
@@ -227,9 +230,15 @@ func (c *GeminiThinkingConfig) UnmarshalJSON(data []byte) error {
 	type Alias GeminiThinkingConfig
 	var aux struct {
 		Alias
-		IncludeThoughtsSnake *bool  `json:"include_thoughts,omitempty"`
-		ThinkingBudgetSnake  *int   `json:"thinking_budget,omitempty"`
-		ThinkingLevelSnake   string `json:"thinking_level,omitempty"`
+		IncludeThoughtsSnake        *bool   `json:"include_thoughts"`
+		ThinkingBudgetSnake         *int    `json:"thinking_budget"`
+		ThinkingLevelSnake          string  `json:"thinking_level"`
+		IncludeRawThoughts          *bool   `json:"includeRawThoughts"`
+		IncludeRawThoughtsSnake     *bool   `json:"include_raw_thoughts"`
+		EnableThinking              *bool   `json:"enableThinking"`
+		EnableThinkingSnake         *bool   `json:"enable_thinking"`
+		PrefixMismatchBehavior      string  `json:"prefixMismatchBehavior"`
+		PrefixMismatchBehaviorSnake *string `json:"prefix_mismatch_behavior"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -248,6 +257,19 @@ func (c *GeminiThinkingConfig) UnmarshalJSON(data []byte) error {
 
 	if aux.ThinkingLevelSnake != "" {
 		c.ThinkingLevel = aux.ThinkingLevelSnake
+	}
+
+	c.IncludeRawThoughts = aux.IncludeRawThoughts
+	if aux.IncludeRawThoughtsSnake != nil {
+		c.IncludeRawThoughts = aux.IncludeRawThoughtsSnake
+	}
+	c.EnableThinking = aux.EnableThinking
+	if aux.EnableThinkingSnake != nil {
+		c.EnableThinking = aux.EnableThinkingSnake
+	}
+	c.PrefixMismatchBehavior = aux.PrefixMismatchBehavior
+	if aux.PrefixMismatchBehaviorSnake != nil {
+		c.PrefixMismatchBehavior = *aux.PrefixMismatchBehaviorSnake
 	}
 
 	return nil
