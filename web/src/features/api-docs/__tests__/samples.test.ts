@@ -237,20 +237,46 @@ describe('buildEndpointSample', () => {
     }
   })
 
-  it('builds a Python MCP client that initializes, lists tools and calls search', () => {
+  it('builds Python requests for the MCP 2025-06-18 handshake and tool call', () => {
     const sample = buildEndpointSample('mcp', 'python', {
       ...sampleContext,
       path: '/mcp',
     })
-
-    expect(sample).toContain('https://gateway.example.com/mcp')
-    expect(sample).toContain('streamablehttp_client(')
-    expect(sample).toMatch(
-      /session\.initialize\(\)[\s\S]+session\.list_tools\(\)[\s\S]+session\.call_tool\(/
+    const messages = Array.from(
+      sample?.matchAll(/^ {4}json=(.*),$/gm) ?? [],
+      (body) => JSON.parse(body[1])
     )
+
+    expect(messages).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'python', version: '1.0' },
+        },
+      },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'web_search',
+          arguments: { query: expect.any(String), count: 5 },
+        },
+      },
+    ])
+    expect(sample).toContain('https://gateway.example.com/mcp')
+    expect(sample).toContain(
+      'headers["MCP-Protocol-Version"] = result["protocolVersion"]'
+    )
+    expect(sample).toContain('HTTP 202 with no body')
     expect(sample).toContain("os.environ['NEW_API_KEY']")
-    expect(sample).toContain('"web_search"')
-    expect(sample).not.toContain('test-model')
+    expect(sample).not.toContain('model')
   })
 
   it('returns null for an endpoint without a written sample', () => {

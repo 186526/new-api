@@ -82,11 +82,11 @@ curl --max-time 60 https://gateway.example.com/mcp \
 
 ### Claude Code
 
-运行 `claude mcp add` 添加服务器。参见 [Claude Code 配置文档](https://code.claude.com/docs/en/mcp#option-1-add-a-remote-http-server)。
+将 `NEW_API_KEY` 导出到环境变量后，运行 `claude mcp add` 添加服务器。单引号让配置只保存 `${NEW_API_KEY}` 引用，Claude Code 在连接时读取密钥。参见 [Claude Code 的环境变量说明](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcpjson)。
 
 ```bash
 claude mcp add --transport http new-api-web https://gateway.example.com/mcp \
-  --header "Authorization: Bearer $NEW_API_KEY"
+  --header 'Authorization: Bearer ${NEW_API_KEY}'
 ```
 
 ### Codex

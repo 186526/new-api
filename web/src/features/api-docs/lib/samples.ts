@@ -410,53 +410,53 @@ function alphaSearchSamples(lang: ApiSampleLanguage, ctx: SampleContext) {
   })
 }
 
-function mcpCurlSamples(url: string, ctx: SampleContext): string {
-  const headers = [
-    ...bearerHeaders(ctx),
-    'Accept: application/json, text/event-stream',
-  ]
-  const protocolVersion = '2025-06-18'
-  const initialize = curlRequest(url, headers, {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: {
-      protocolVersion,
-      capabilities: {},
-      clientInfo: { name: 'curl', version: '1.0' },
+const MCP_PROTOCOL_VERSION = '2025-06-18'
+const MCP_ACCEPT = 'application/json, text/event-stream'
+const MCP_NOTIFICATION_NOTE =
+  '# The notification returns HTTP 202 with no body.'
+
+function mcpMessages(clientName: ApiSampleLanguage) {
+  return {
+    initialize: {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: clientName, version: '1.0' },
+      },
     },
-  })
+    initialized: { jsonrpc: '2.0', method: 'notifications/initialized' },
+    list: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    call: {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'web_search',
+        arguments: { query: SEARCH_QUERY, count: 5 },
+      },
+    },
+  }
+}
+
+function mcpCurlSamples(url: string, ctx: SampleContext): string {
+  const messages = mcpMessages('curl')
+  const headers = [...bearerHeaders(ctx), `Accept: ${MCP_ACCEPT}`]
   const initializedHeaders = [
     ...headers,
-    `MCP-Protocol-Version: ${protocolVersion}`,
+    `MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}`,
   ]
-  const initialized = curlRequest(url, initializedHeaders, {
-    jsonrpc: '2.0',
-    method: 'notifications/initialized',
-  })
-  const list = curlRequest(url, initializedHeaders, {
-    jsonrpc: '2.0',
-    id: 2,
-    method: 'tools/list',
-  })
-  const call = curlRequest(url, initializedHeaders, {
-    jsonrpc: '2.0',
-    id: 3,
-    method: 'tools/call',
-    params: {
-      name: 'web_search',
-      arguments: { query: SEARCH_QUERY, count: 5 },
-    },
-  })
 
   return [
     [
-      initialize,
-      '# The notification returns HTTP 202 with no body.',
-      initialized,
+      curlRequest(url, headers, messages.initialize),
+      MCP_NOTIFICATION_NOTE,
+      curlRequest(url, initializedHeaders, messages.initialized),
     ].join('\n'),
-    list,
-    call,
+    curlRequest(url, initializedHeaders, messages.list),
+    curlRequest(url, initializedHeaders, messages.call),
   ].join('\n\n')
 }
 
@@ -464,29 +464,47 @@ function mcpSamples(lang: ApiSampleLanguage, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.path}`
   if (lang === 'curl') return mcpCurlSamples(url, ctx)
 
+  const messages = mcpMessages('python')
   return [
-    '# python -m pip install "mcp>=1.26,<2"',
-    'import asyncio',
+    '# python -m pip install requests',
     'import os',
-    'from mcp import ClientSession',
-    'from mcp.client.streamable_http import streamablehttp_client',
+    'import requests',
     '',
-    'async def main():',
-    '    async with streamablehttp_client(',
-    `        ${JSON.stringify(url)},`,
-    `        headers={"Authorization": f"Bearer {os.environ['${ctx.apiKeyEnv}']}"},`,
-    '        timeout=60,',
-    '        sse_read_timeout=60,',
-    '    ) as (reader, writer, _):',
-    '        async with ClientSession(reader, writer) as session:',
-    '            await session.initialize()',
-    '            print([tool.name for tool in (await session.list_tools()).tools])',
-    '            result = await session.call_tool(',
-    `                "web_search", {"query": ${JSON.stringify(SEARCH_QUERY)}, "count": 5}`,
-    '            )',
-    '            print(result.content)',
+    `url = ${JSON.stringify(url)}`,
+    'headers = {',
+    `    "Authorization": f"Bearer {os.environ['${ctx.apiKeyEnv}']}",`,
+    `    "Accept": "${MCP_ACCEPT}",`,
+    '}',
     '',
-    'asyncio.run(main())',
+    'def rpc_result(response):',
+    '    response.raise_for_status()',
+    '    message = response.json()',
+    '    if "error" in message:',
+    '        raise RuntimeError(message["error"]["message"])',
+    '    return message["result"]',
+    '',
+    'result = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.initialize)},`,
+    '))',
+    'headers["MCP-Protocol-Version"] = result["protocolVersion"]',
+    MCP_NOTIFICATION_NOTE,
+    'requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.initialized)},`,
+    ').raise_for_status()',
+    '',
+    'tools = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.list)},`,
+    '))',
+    'print([tool["name"] for tool in tools["tools"]])',
+    '',
+    'result = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.call)},`,
+    '))',
+    'print(result["content"])',
   ].join('\n')
 }
 
