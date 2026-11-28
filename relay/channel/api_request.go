@@ -64,6 +64,10 @@ func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 }
 
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
+	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeAntigravity {
+		req.Set("Content-Type", c.GetHeader("Content-Type"))
+		return
+	}
 	if info.RelayMode == constant.RelayModeAudioTranscription || info.RelayMode == constant.RelayModeAudioTranslation {
 		// multipart/form-data
 	} else if info.RelayMode == constant.RelayModeRealtime {

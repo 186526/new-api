@@ -27,6 +27,14 @@ type Adaptor struct {
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
+	if info == nil || info.ChannelMeta == nil {
+		return
+	}
+	info.ChannelSetting.HTTPProtocol = dto.HTTPProtocolHTTP1
+	info.ChannelSetting.HTTP2ConnectionShards = 1
+	if info.ChannelSetting.ResponseHeaderTimeoutSeconds == 0 {
+		info.ChannelSetting.ResponseHeaderTimeoutSeconds = dto.MaxResponseHeaderTimeoutSeconds
+	}
 }
 
 // GetRequestURL 始终走上游的流式接口：非流式下游由 DoResponse 聚合流式帧得到，
@@ -128,11 +136,8 @@ func (a *Adaptor) wrapGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, err
 	}
 	upstreamModel := modelname.Resolve(info.UpstreamModelName, requestEffort(info, geminiRequest))
-	body, err := buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest)
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	info.FinalRequestRelayFormat = types.RelayFormatGemini
+	return buildRequestBody(upstreamModel, credential.ProjectID, geminiRequest, info.ChannelSetting)
 }
 
 // requestEffort 取客户端的 reasoning 档位：优先用 RelayInfo 里规整过的值，
