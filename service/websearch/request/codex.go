@@ -77,7 +77,7 @@ func (r *codexRequester) Search(ctx context.Context, channel abstract.ChannelCon
 func codexSearchPayload(channelType int, query Query) ([]byte, string, error) {
 	if query.Contract == abstract.ContractAlphaSearch {
 		id := gjson.GetBytes(query.Raw, "id")
-		if !id.Exists() || (id.Type == gjson.String && id.Str == "") {
+		if id.Type != gjson.String || id.Str == "" {
 			return nil, "", types.NewErrorWithStatusCode(ErrMissingAlphaSearchID,
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}

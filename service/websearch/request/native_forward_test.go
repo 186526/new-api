@@ -187,13 +187,14 @@ func TestCodexNativeSearchForwardsBodyVerbatim(t *testing.T) {
 	}
 }
 
-func TestCodexNativeSearchRejectsMissingOrEmptyID(t *testing.T) {
+func TestCodexNativeSearchRejectsInvalidID(t *testing.T) {
 	for _, testCase := range []struct {
 		name string
 		body string
 	}{
 		{"missing", `{"model":"gpt-5"}`},
 		{"empty", `{"model":"gpt-5","id":""}`},
+		{"null", `{"model":"gpt-5","id":null}`},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var calls atomic.Int32
