@@ -1,0 +1,93 @@
+package controller
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service/mcp"
+	"github.com/gin-gonic/gin"
+)
+
+func MCP(c *gin.Context) {
+	version := c.GetHeader(mcp.ProtocolVersionHeader)
+	c.Header(mcp.ProtocolVersionHeader, mcp.DefaultProtocolVersion)
+	if mcp.SupportsProtocolVersion(version) {
+		c.Header(mcp.ProtocolVersionHeader, version)
+	}
+	request, rpcErr, status := readMCPRequest(c)
+	if rpcErr != nil {
+		c.JSON(status, request.Failure(rpcErr))
+		return
+	}
+	if version != "" && !mcp.SupportsProtocolVersion(version) {
+		c.JSON(http.StatusBadRequest, request.Failure(&mcp.Error{Code: mcp.InvalidRequest, Message: "Unsupported MCP protocol version"}))
+		return
+	}
+	if len(request.ID) == 0 {
+		c.Status(http.StatusAccepted)
+		return
+	}
+	status, response := dispatchMCPRequest(c, request)
+	c.JSON(status, response)
+}
+
+func readMCPRequest(c *gin.Context) (mcp.Request, *mcp.Error, int) {
+	body, err := common.GetBodyStorage(c)
+	if err == nil {
+		var data []byte
+		data, err = body.Bytes()
+		if err == nil {
+			request, rpcErr := mcp.ParseRequest(data)
+			return request, rpcErr, http.StatusBadRequest
+		}
+	}
+	if common.IsRequestBodyTooLargeError(err) {
+		return mcp.Request{}, &mcp.Error{Code: mcp.InvalidRequest, Message: "Request body too large"}, http.StatusRequestEntityTooLarge
+	}
+	return mcp.Request{}, &mcp.Error{Code: mcp.ParseError, Message: "Cannot read request body"}, http.StatusBadRequest
+}
+
+func dispatchMCPRequest(c *gin.Context, request mcp.Request) (int, mcp.Response) {
+	if len(request.Params) > 0 && request.Params[0] != '{' {
+		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Params must be a JSON object"})
+	}
+	switch request.Method {
+	case "initialize":
+		return http.StatusOK, initializeMCP(c, request)
+	case "notifications/initialized":
+		return http.StatusBadRequest, request.Failure(&mcp.Error{Code: mcp.InvalidRequest, Message: "Initialized notification must not have an ID"})
+	case "ping":
+		return http.StatusOK, request.Success(struct{}{})
+	case "tools/list":
+		return http.StatusOK, request.Success(gin.H{"tools": mcp.Tools()})
+	case "tools/call":
+		return callMCPTool(c, request)
+	default:
+		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.MethodNotFound, Message: "Method not found"})
+	}
+}
+
+func initializeMCP(c *gin.Context, request mcp.Request) mcp.Response {
+	var params struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if len(request.Params) != 0 && json.Unmarshal(request.Params, &params) != nil {
+		return request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid initialization parameters"})
+	}
+	version := mcp.ProtocolVersion(params.ProtocolVersion)
+	c.Header(mcp.ProtocolVersionHeader, version)
+	return request.Success(gin.H{
+		"protocolVersion": version,
+		"capabilities":    gin.H{"tools": struct{}{}},
+		"serverInfo":      gin.H{"name": "New API Tools", "version": common.Version},
+	})
+}
+
+func callMCPTool(_ *gin.Context, request mcp.Request) (int, mcp.Response) {
+	var call mcp.ToolCall
+	if json.Unmarshal(request.Params, &call) != nil || call.Name == "" {
+		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool call parameters"})
+	}
+	return http.StatusOK, request.Success(mcp.ToolResult{Content: []mcp.TextContent{}, IsError: true})
+}

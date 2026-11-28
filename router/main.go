@@ -20,6 +20,7 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 		SetRelayRouter(router)
 		SetSystemOneRouter(router)
 		SetMoonshotServiceRouter(router)
+		SetMCPRouter(router)
 		// The playground relays model requests too, so it lives with the relay
 		// routes instead of on the admin.
 		SetPlaygroundRouter(router)

@@ -62,11 +62,15 @@ func (request Request) Failure(rpcError *Error) Response {
 	return Response{Version: jsonRPCVersion, ID: request.ID, Error: rpcError}
 }
 
-const LatestProtocolVersion = "2025-11-25"
+const (
+	ProtocolVersionHeader  = "MCP-Protocol-Version"
+	LatestProtocolVersion  = "2025-11-25"
+	DefaultProtocolVersion = "2025-03-26"
+)
 
 func SupportsProtocolVersion(version string) bool {
 	switch version {
-	case LatestProtocolVersion, "2025-06-18", "2025-03-26":
+	case LatestProtocolVersion, "2025-06-18", DefaultProtocolVersion:
 		return true
 	default:
 		return false
