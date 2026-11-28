@@ -90,6 +90,12 @@ func populateResponsesCloneFixture(t *testing.T, value reflect.Value, raw json.R
 	switch value.Kind() {
 	case reflect.Struct:
 		for i := 0; i < value.NumField(); i++ {
+			// Unexported fields cannot be written through reflection. Skip them
+			// instead of panicking; a field that keeps internal state across
+			// copies needs its own test in the package that declares it.
+			if !value.Field(i).CanSet() {
+				continue
+			}
 			populateResponsesCloneFixture(t, value.Field(i), raw)
 		}
 	case reflect.Pointer:
