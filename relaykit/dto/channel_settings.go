@@ -86,6 +86,8 @@ type ChannelSettings struct {
 	// cached. Zero keeps the built-in default, a negative value disables the
 	// cache.
 	WebSearchFetchCacheTTLSeconds int `json:"websearch_fetch_cache_ttl_seconds,omitempty"`
+	AntigravityForwardSafetySettings bool `json:"antigravity_forward_safety_settings,omitempty"`
+	AntigravityEnableCreditTypes bool `json:"antigravity_enable_credit_types,omitempty"`
 }
 
 // WebSearchProvider names the search and fetch providers a channel can be

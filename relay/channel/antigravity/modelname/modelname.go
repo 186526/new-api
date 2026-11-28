@@ -30,18 +30,10 @@ type Model struct {
 var models = []Model{
 	{Name: "claude-opus-5-5", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh}},
 	{Name: "claude-sonnet-5-5", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh}},
-	{Name: "gemini-2.5-flash"},
-	{Name: "gemini-2.5-flash-lite"},
-	{Name: "gemini-3-flash"},
-	{Name: "gemini-3.1-flash-image"},
-	{Name: "gemini-3.1-flash-lite"},
-	{Name: "gemini-3.5-flash-lite"},
 	{Name: "gemini-3.8-flash", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh}},
-	{Name: "gemini-3.8-flash-tiered"},
 	{Name: "gemini-4-argon", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh}},
+	{Name: "gemini-4-carbon", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh}},
 	{Name: "gemini-4-hydrogen", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh, LevelXHigh}},
-	{Name: "gemini-4-hydrogen-sonar"},
-	{Name: "gemini-4-hydrogen-tiered", DefaultLevel: LevelHigh, Levels: []string{LevelHigh, LevelXHigh}},
 	{Name: "gemini-4-neon", DefaultLevel: LevelMedium, Levels: []string{LevelLow, LevelMedium, LevelHigh, LevelXHigh}},
 	{Name: "gpt-oss-120b", DefaultLevel: LevelMedium, Levels: []string{LevelMedium}},
 }
@@ -109,17 +101,23 @@ func Resolve(name, effort string) string {
 	return name + "-" + model.levelFor(effort)
 }
 
-// Collapse 把上游带档位后缀的模型名折回基础名，只折叠上表该模型声明过的档位；
-// 其他名字原样返回。
-func Collapse(name string) string {
-	for _, model := range models {
-		for _, level := range model.Levels {
-			if name == model.Name+"-"+level {
-				return model.Name
-			}
-		}
+// SplitLevel returns the base model and its declared effort suffix.
+func SplitLevel(name string) (base, level string) {
+	separator := strings.LastIndexByte(name, '-')
+	if separator < 0 {
+		return name, ""
 	}
-	return name
+	base, level = name[:separator], name[separator+1:]
+	if model, ok := lookup(base); ok && slices.Contains(model.Levels, level) {
+		return base, level
+	}
+	return name, ""
+}
+
+// Collapse returns the base name of a listed model or the input unchanged.
+func Collapse(name string) string {
+	base, _ := SplitLevel(name)
+	return base
 }
 
 func lookup(name string) (Model, bool) {
