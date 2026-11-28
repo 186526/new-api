@@ -289,6 +289,7 @@ func ApplyResponseSchema(ctx context.Context, config *dto.GeminiChatGenerationCo
 		}
 	}
 	config.ResponseSchema = RemoveAdditionalProperties(format.Schema, 0)
+	config.RawResponseSchema = kitutil.ObjectMember(rawFormat, "schema")
 	if len(misfits) > 0 {
 		convdiag.Add(ctx, types.ConversionDiagnostic{
 			Code:     "gemini_schema_keyword_dropped",

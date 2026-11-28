@@ -697,8 +697,9 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 		return target, unsupportedHostedHistoryDiagnostics(types.RelayFormatGemini, set.History), nil
 	}
 	var (
-		functions []map[string]any
-		tools     []any
+		functions  []map[string]any
+		tools      []any
+		rawSchemas []dto.GeminiRawToolSchema
 	)
 	jsonSchema := options != nil && options.Gemini.SupportsJSONSchemaModel(set.Model)
 	customTools, diagnostics := responsesCustomTools(set)
@@ -719,6 +720,10 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 				if parametersField == "parametersJsonSchema" {
 					// The schema goes unchanged; send the client's bytes and property order.
 					parameters = definition.Function.Parameters
+					rawSchemas = append(rawSchemas, dto.GeminiRawToolSchema{
+						DeclarationIndex: len(functions),
+						Parameters:       definition.Function.Parameters,
+					})
 				}
 				if len(misfits) > 0 {
 					diagnostics = append(diagnostics, presentationLoss(fmt.Sprintf("tools[%d].parameters", index), "gemini_schema_keyword_dropped",
@@ -806,6 +811,10 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 		}
 	}
 	if len(functions) > 0 {
+		for index := range rawSchemas {
+			rawSchemas[index].ToolIndex = len(tools)
+		}
+		target.RawToolSchemas = rawSchemas
 		tools = append(tools, map[string]any{"functionDeclarations": functions})
 	}
 	if len(tools) > 0 {

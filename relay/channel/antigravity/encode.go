@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -30,16 +31,19 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	}
 	envelope := dynamicpb.NewMessage(envelopeDescriptor)
 	inner := envelope.Mutable(field(envelope, "request")).Message()
-	useEnumNumbers, err := mapGeminiRequest(inner, modelName, request, metadata.settings)
+	wireRequest := *request
+	tools, toolSchemas, err := reserveToolSchemas(request.Tools, request.RawToolSchemas)
 	if err != nil {
 		return nil, err
 	}
-	rawSchema := request.GenerationConfig.ResponseJsonSchema
-	if len(rawSchema) == 0 && request.GenerationConfig.ResponseSchema != nil {
-		rawSchema, err = setResponseSchema(inner, request.GenerationConfig.ResponseSchema)
-		if err != nil {
-			return nil, err
-		}
+	wireRequest.Tools = tools
+	thinkingLevel, err := mapGeminiRequest(inner, modelName, &wireRequest, metadata.settings)
+	if err != nil {
+		return nil, err
+	}
+	rawSchema, err := setResponseSchema(inner, request.GenerationConfig)
+	if err != nil {
+		return nil, err
 	}
 	if len(rawSchema) > 0 {
 		if !json.Valid(rawSchema) {
@@ -64,9 +68,16 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 		labels.Set(protoreflect.ValueOfString(key).MapKey(), protoreflect.ValueOfString(value))
 	}
 	setString(inner, "session_id", sessionID(request))
-	encoded, err := (protojson.MarshalOptions{UseEnumNumbers: useEnumNumbers}).Marshal(envelope)
+	encoded, err := (protojson.MarshalOptions{}).Marshal(envelope)
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: encode generateContent: %w", err)
+	}
+	// UseEnumNumbers would also turn Schema.type and other unrelated enums into numbers.
+	if thinkingLevel > 4 {
+		encoded, err = sjson.SetBytes(encoded, "request.generationConfig.thinkingConfig.thinkingLevel", int32(thinkingLevel))
+		if err != nil {
+			return nil, fmt.Errorf("antigravity: encode numeric thinkingLevel: %w", err)
+		}
 	}
 	if metadata.configuredThoughtSignature {
 		encoded, err = restoreConfiguredThoughtSignatures(encoded, request.Contents)
@@ -74,26 +85,83 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 			return nil, err
 		}
 	}
-	encoded = spaceAfterCommas(encoded)
-	if len(rawSchema) == 0 {
-		return encoded, nil
+	if len(rawSchema) > 0 {
+		toolSchemas = append(toolSchemas, rawWireField{"request.generationConfig.responseJsonSchema", string(rawSchema)})
 	}
-	encoded, err = sjson.SetRawBytes(encoded, "request.generationConfig.responseJsonSchema", rawSchema)
-	if err != nil {
-		return nil, fmt.Errorf("antigravity: preserve responseJsonSchema: %w", err)
+	return restoreRawWireFields(spaceAfterCommas(encoded), toolSchemas)
+}
+
+type rawWireField struct {
+	path string
+	raw  string
+}
+
+func restoreRawWireFields(encoded []byte, fields []rawWireField) ([]byte, error) {
+	for _, field := range fields {
+		var err error
+		encoded, err = sjson.SetRawBytes(encoded, field.path, []byte(field.raw))
+		if err != nil {
+			return nil, fmt.Errorf("antigravity: preserve %s: %w", field.path, err)
+		}
 	}
 	return encoded, nil
 }
 
-func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto.GeminiChatRequest, settings dto.ChannelSettings) (bool, error) {
-	wireRequest := *request
+// reserveToolSchemas keeps every function declaration schema out of the
+// protobuf round trip. A schema the converter already selected for
+// parametersJsonSchema carries its own tool and declaration indexes, because
+// the converter drops or reorders other tool kinds by itself. Otherwise the
+// tools JSON is walked here, which covers a request that arrived in the Gemini
+// dialect.
+func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSchema) (json.RawMessage, []rawWireField, error) {
+	// Gemini accepts a bare Tool object as well as an array. Protobuf requires an array.
+	if trimmed := bytes.TrimSpace(tools); len(trimmed) > 0 && trimmed[0] == '{' {
+		tools = append(append([]byte{'['}, trimmed...), ']')
+	}
+	if len(tools) == 0 || !json.Valid(tools) {
+		return tools, nil, nil
+	}
+	if len(rawSchemas) != 0 {
+		fields := make([]rawWireField, 0, len(rawSchemas))
+		for _, schema := range rawSchemas {
+			inputPath := fmt.Sprintf("%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
+			reserved, err := sjson.SetRawBytes(tools, inputPath, []byte("true"))
+			if err != nil {
+				return nil, nil, fmt.Errorf("antigravity: reserve tool schema: %w", err)
+			}
+			tools = reserved
+			wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
+			fields = append(fields, rawWireField{wirePath, string(schema.Parameters)})
+		}
+		return tools, fields, nil
+	}
+	var fields []rawWireField
+	for toolIndex, tool := range gjson.ParseBytes(tools).Array() {
+		for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
+			for declarationIndex, declaration := range tool.Get(declarationsKey).Array() {
+				for _, schemaKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
+					schema := declaration.Get(schemaKey)
+					if !schema.Exists() {
+						continue
+					}
+					inputPath := fmt.Sprintf("%d.%s.%d.%s", toolIndex, declarationsKey, declarationIndex, schemaKey)
+					reserved, err := sjson.SetRawBytes(tools, inputPath, []byte("true"))
+					if err != nil {
+						return nil, nil, fmt.Errorf("antigravity: reserve tool schema: %w", err)
+					}
+					tools = reserved
+					wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", toolIndex, declarationIndex)
+					fields = append(fields, rawWireField{wirePath, schema.Raw})
+				}
+			}
+		}
+	}
+	return tools, fields, nil
+}
+
+func mapGeminiRequest(inner protoreflect.Message, modelName string, wireRequest *dto.GeminiChatRequest, settings dto.ChannelSettings) (protoreflect.EnumNumber, error) {
 	if !settings.AntigravityForwardSafetySettings {
 		wireRequest.SafetySettings = nil
-	}
-	// Gemini accepts a bare Tool object as well as an array. The protobuf
-	// representation is always a repeated field.
-	if tools := bytes.TrimSpace(wireRequest.Tools); len(tools) > 0 && tools[0] == '{' {
-		wireRequest.Tools = append(append([]byte{'['}, tools...), ']')
 	}
 	config := &wireRequest.GenerationConfig
 	config.ResponseSchema = nil
@@ -115,15 +183,15 @@ func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto
 			thinking.IncludeThoughts = &include
 		}
 	}
-	input, err := json.Marshal(&wireRequest)
+	input, err := json.Marshal(wireRequest)
 	if err != nil {
-		return false, fmt.Errorf("antigravity: map Gemini request: %w", err)
+		return 0, fmt.Errorf("antigravity: map Gemini request: %w", err)
 	}
 	// Public Gemini and Antigravity share JSON field names, but a few public
 	// fields have no counterpart. The protobuf parser applies the wire types
 	// (float32 rounding, int32 range validation, int64 strings and enums).
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(input, inner.Interface()); err != nil {
-		return false, fmt.Errorf("antigravity: map Gemini request to wire types: %w", err)
+		return 0, fmt.Errorf("antigravity: map Gemini request to wire types: %w", err)
 	}
 	generationField := field(inner, "generation_config")
 	generation := inner.Get(generationField).Message()
@@ -134,13 +202,13 @@ func mapGeminiRequest(inner protoreflect.Message, modelName string, request *dto
 		if empty {
 			inner.Clear(generationField)
 		}
-		return false, nil
+		return 0, nil
 	}
 	thinking := generation.Mutable(thinkingField).Message()
 	if err := setThinkingExtensions(thinking, config.ThinkingConfig); err != nil {
-		return false, err
+		return 0, err
 	}
-	return thinking.Get(field(thinking, "thinking_level")).Enum() > 4, nil
+	return thinking.Get(field(thinking, "thinking_level")).Enum(), nil
 }
 
 func setThinkingExtensions(thinking protoreflect.Message, config *dto.GeminiThinkingConfig) error {

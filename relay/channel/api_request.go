@@ -305,6 +305,9 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 		if !ok {
 			return nil, types.NewError(nil, types.ErrorCodeChannelHeaderOverrideInvalid)
 		}
+		if source := info.RuntimeHeaderClientSources[key]; info.UseRuntimeHeadersOverride && source != "" && skipClientAccept && (key == "accept" || source == "accept") {
+			continue
+		}
 		if (!hasClientRequest || (skipClientAccept && key == "accept")) && strings.HasPrefix(strings.TrimSpace(str), clientHeaderPlaceholderPrefix) {
 			continue
 		}

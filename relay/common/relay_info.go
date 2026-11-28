@@ -173,12 +173,13 @@ type RelayInfo struct {
 	// DeepSeekReasoningKey and DeepSeekReasoningHistory carry the conversation
 	// state the DeepSeek adapter read for this attempt, so the reply's reasoning
 	// can be stored for the next request of the same conversation.
-	DeepSeekReasoningKey      string
-	DeepSeekReasoningHistory  *DeepSeekReasoningState
-	upstreamReasoningContent  string
-	RuntimeHeadersOverride    map[string]any
-	UseRuntimeHeadersOverride bool
-	ParamOverrideAudit        []string
+	DeepSeekReasoningKey       string
+	DeepSeekReasoningHistory   *DeepSeekReasoningState
+	upstreamReasoningContent   string
+	RuntimeHeadersOverride     map[string]any
+	RuntimeHeaderClientSources map[string]string
+	UseRuntimeHeadersOverride  bool
+	ParamOverrideAudit         []string
 
 	PriceData hosttypes.PriceData
 

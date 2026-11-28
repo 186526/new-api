@@ -41,6 +41,7 @@ func getParamOverrideRegex(pattern string) (*regexp.Regexp, error) {
 const (
 	paramOverrideContextRequestHeaders = "request_headers"
 	paramOverrideContextHeaderOverride = "header_override"
+	paramOverrideContextHeaderSources  = "__param_override_header_client_sources"
 	paramOverrideContextAuditRecorder  = "__param_override_audit_recorder"
 )
 
@@ -1244,11 +1245,20 @@ func marshalContextJSON(context map[string]any) (string, error) {
 	if context == nil || len(context) == 0 {
 		return "", nil
 	}
+	if _, ok := context[paramOverrideContextHeaderSources]; ok {
+		context = maps.Clone(context)
+		delete(context, paramOverrideContextHeaderSources)
+	}
 	ctxBytes, err := common.Marshal(context)
 	if err != nil {
 		return "", err
 	}
 	return string(ctxBytes), nil
+}
+
+type headerOverrideValue struct {
+	text         string
+	clientSource string
 }
 
 func setHeaderOverrideInContext(context map[string]any, headerName string, value any, keepOrigin bool) error {
@@ -1259,66 +1269,54 @@ func setHeaderOverrideInContext(context map[string]any, headerName string, value
 
 	rawHeaders := ensureMapKeyInContext(context, paramOverrideContextHeaderOverride)
 	if keepOrigin {
-		if existing, ok := rawHeaders[headerName]; ok {
-			existingValue := strings.TrimSpace(fmt.Sprintf("%v", existing))
-			if existingValue != "" {
-				return nil
-			}
+		if existing, ok := rawHeaders[headerName]; ok && strings.TrimSpace(fmt.Sprintf("%v", existing)) != "" {
+			return nil
 		}
 	}
 
-	headerValue, hasValue, err := resolveHeaderOverrideValue(context, headerName, value)
+	headerValue, err := resolveHeaderOverrideValue(context, headerName, value)
 	if err != nil {
 		return err
 	}
-	if !hasValue {
-		delete(rawHeaders, headerName)
-		return nil
+	if headerValue.text == "" {
+		return deleteHeaderOverrideInContext(context, headerName)
 	}
-
-	rawHeaders[headerName] = headerValue
+	rawHeaders[headerName] = headerValue.text
+	setHeaderClientSource(context, headerName, headerValue.clientSource)
 	return nil
 }
 
-func resolveHeaderOverrideValue(context map[string]any, headerName string, value any) (string, bool, error) {
-	if value == nil {
-		return "", false, fmt.Errorf("header value is required")
-	}
-
-	if mapping, ok := value.(map[string]any); ok {
-		return resolveHeaderOverrideValueByMapping(context, headerName, mapping)
-	}
-	if mapping, ok := value.(map[string]string); ok {
-		converted := make(map[string]any, len(mapping))
-		for key, item := range mapping {
+func resolveHeaderOverrideValue(context map[string]any, headerName string, value any) (headerOverrideValue, error) {
+	switch typed := value.(type) {
+	case nil:
+		return headerOverrideValue{}, fmt.Errorf("header value is required")
+	case headerOverrideValue:
+		return typed, nil
+	case map[string]any:
+		return resolveHeaderOverrideValueByMapping(context, headerName, typed)
+	case map[string]string:
+		converted := make(map[string]any, len(typed))
+		for key, item := range typed {
 			converted[key] = item
 		}
 		return resolveHeaderOverrideValueByMapping(context, headerName, converted)
+	default:
+		return headerOverrideValue{text: strings.TrimSpace(fmt.Sprintf("%v", value))}, nil
 	}
-
-	headerValue := strings.TrimSpace(fmt.Sprintf("%v", value))
-	if headerValue == "" {
-		return "", false, nil
-	}
-	return headerValue, true, nil
 }
 
-func resolveHeaderOverrideValueByMapping(context map[string]any, headerName string, mapping map[string]any) (string, bool, error) {
+func resolveHeaderOverrideValueByMapping(context map[string]any, headerName string, mapping map[string]any) (headerOverrideValue, error) {
 	if len(mapping) == 0 {
-		return "", false, fmt.Errorf("header value mapping cannot be empty")
+		return headerOverrideValue{}, fmt.Errorf("header value mapping cannot be empty")
 	}
 
 	appendTokens, err := parseHeaderAppendTokens(mapping)
 	if err != nil {
-		return "", false, err
+		return headerOverrideValue{}, err
 	}
 	keepOnlyDeclared := parseHeaderKeepOnlyDeclared(mapping)
-
-	sourceValue, exists := getHeaderValueFromContext(context, headerName)
-	sourceTokens := make([]string, 0)
-	if exists {
-		sourceTokens = splitHeaderListValue(sourceValue)
-	}
+	source := getHeaderValueFromContext(context, headerName)
+	sourceTokens := splitHeaderListValue(source.text)
 
 	wildcardValue, hasWildcard := mapping["*"]
 	resultTokens := make([]string, 0, len(sourceTokens)+len(appendTokens))
@@ -1329,25 +1327,25 @@ func resolveHeaderOverrideValueByMapping(context map[string]any, headerName stri
 			hasReplacement = true
 		}
 		if !hasReplacement {
-			if keepOnlyDeclared {
-				continue
+			if !keepOnlyDeclared {
+				resultTokens = append(resultTokens, token)
 			}
-			resultTokens = append(resultTokens, token)
 			continue
 		}
 		replacementTokens, err := parseHeaderReplacementTokens(replacementRaw)
 		if err != nil {
-			return "", false, err
+			return headerOverrideValue{}, err
 		}
 		resultTokens = append(resultTokens, replacementTokens...)
 	}
 
-	resultTokens = append(resultTokens, appendTokens...)
-	resultTokens = lo.Uniq(resultTokens)
-	if len(resultTokens) == 0 {
-		return "", false, nil
+	result := headerOverrideValue{}
+	if len(resultTokens) > 0 {
+		result.clientSource = source.clientSource
 	}
-	return strings.Join(resultTokens, ","), true, nil
+	resultTokens = append(resultTokens, appendTokens...)
+	result.text = strings.Join(lo.Uniq(resultTokens), ",")
+	return result, nil
 }
 
 func parseHeaderAppendTokens(mapping map[string]any) ([]string, error) {
@@ -1420,8 +1418,8 @@ func copyHeaderInContext(context map[string]any, fromHeader, toHeader string, ke
 	if fromHeader == "" || toHeader == "" {
 		return fmt.Errorf("copy_header from/to is required")
 	}
-	value, exists := getHeaderValueFromContext(context, fromHeader)
-	if !exists {
+	value := getHeaderValueFromContext(context, fromHeader)
+	if value.text == "" {
 		return fmt.Errorf("%w: %s", errSourceHeaderNotFound, fromHeader)
 	}
 	return setHeaderOverrideInContext(context, toHeader, value, keepOrigin)
@@ -1449,6 +1447,7 @@ func deleteHeaderOverrideInContext(context map[string]any, headerName string) er
 	}
 	rawHeaders := ensureMapKeyInContext(context, paramOverrideContextHeaderOverride)
 	delete(rawHeaders, headerName)
+	setHeaderClientSource(context, headerName, "")
 	return nil
 }
 
@@ -1594,8 +1593,8 @@ func readSyncTargetValue(data []byte, context map[string]any, target syncTarget)
 		}
 		return value.Value(), true, nil
 	case "header":
-		value, ok := getHeaderValueFromContext(context, target.key)
-		if !ok || strings.TrimSpace(value) == "" {
+		value := getHeaderValueFromContext(context, target.key)
+		if value.text == "" {
 			return nil, false, nil
 		}
 		return value, true, nil
@@ -1607,6 +1606,9 @@ func readSyncTargetValue(data []byte, context map[string]any, target syncTarget)
 func writeSyncTargetValue(data []byte, context map[string]any, target syncTarget, value any) ([]byte, error) {
 	switch target.kind {
 	case "json":
+		if header, ok := value.(headerOverrideValue); ok {
+			value = header.text
+		}
 		path := processNegativeIndex(data, target.key)
 		nextJSON, err := sjson.SetBytes(data, path, value)
 		if err != nil {
@@ -1666,23 +1668,45 @@ func ensureMapKeyInContext(context map[string]any, key string) map[string]any {
 	return result
 }
 
-func getHeaderValueFromContext(context map[string]any, headerName string) (string, bool) {
+func getHeaderValueFromContext(context map[string]any, headerName string) headerOverrideValue {
 	headerName = normalizeHeaderContextKey(headerName)
 	if headerName == "" {
-		return "", false
+		return headerOverrideValue{}
 	}
 	for _, key := range []string{paramOverrideContextHeaderOverride, paramOverrideContextRequestHeaders} {
-		source := ensureMapKeyInContext(context, key)
-		raw, ok := source[headerName]
+		headers := ensureMapKeyInContext(context, key)
+		raw, ok := headers[headerName]
 		if !ok {
 			continue
 		}
 		value := strings.TrimSpace(fmt.Sprintf("%v", raw))
-		if value != "" {
-			return value, true
+		if value == "" {
+			continue
 		}
+		if key == paramOverrideContextRequestHeaders {
+			return headerOverrideValue{text: value, clientSource: headerName}
+		}
+		return headerOverrideValue{text: value, clientSource: headerClientSources(context)[headerName]}
 	}
-	return "", false
+	return headerOverrideValue{}
+}
+
+func headerClientSources(context map[string]any) map[string]string {
+	sources, _ := context[paramOverrideContextHeaderSources].(map[string]string)
+	return sources
+}
+
+func setHeaderClientSource(context map[string]any, headerName, clientSource string) {
+	sources := headerClientSources(context)
+	if clientSource == "" {
+		delete(sources, headerName)
+		return
+	}
+	if sources == nil {
+		sources = make(map[string]string)
+		context[paramOverrideContextHeaderSources] = sources
+	}
+	sources[headerName] = clientSource
 }
 
 func normalizeHeaderContextKey(key string) string {
@@ -1720,6 +1744,7 @@ func syncRuntimeHeaderOverrideFromContext(info *RelayInfo, context map[string]an
 		return
 	}
 	info.RuntimeHeadersOverride = sanitizeHeaderOverrideMap(rawMap)
+	info.RuntimeHeaderClientSources = headerClientSources(context)
 	info.UseRuntimeHeadersOverride = true
 }
 
@@ -2262,6 +2287,9 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]any {
 
 	headerOverrideSource := GetEffectiveHeaderOverride(info)
 	ctx[paramOverrideContextHeaderOverride] = sanitizeHeaderOverrideMap(headerOverrideSource)
+	if info.UseRuntimeHeadersOverride && len(info.RuntimeHeaderClientSources) > 0 {
+		ctx[paramOverrideContextHeaderSources] = maps.Clone(info.RuntimeHeaderClientSources)
+	}
 
 	ctx["retry_index"] = info.RetryIndex
 	ctx["is_retry"] = info.RetryIndex > 0

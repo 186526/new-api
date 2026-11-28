@@ -17,10 +17,17 @@ type GeminiChatRequest struct {
 	SafetySettings     []GeminiChatSafetySettings `json:"safetySettings,omitempty"`
 	GenerationConfig   GeminiChatGenerationConfig `json:"generationConfig"`
 	Tools              json.RawMessage            `json:"tools,omitempty"`
+	RawToolSchemas     []GeminiRawToolSchema      `json:"-"`
 	ToolConfig         *ToolConfig                `json:"toolConfig,omitempty"`
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
 	CachedContent      string                     `json:"cachedContent,omitempty"`
 	ContinuationToken  json.RawMessage            `json:"continuationToken,omitempty"`
+}
+
+type GeminiRawToolSchema struct {
+	ToolIndex        int
+	DeclarationIndex int
+	Parameters       json.RawMessage
 }
 
 // UnmarshalJSON allows GeminiChatRequest to accept both snake_case and camelCase fields.
@@ -436,6 +443,7 @@ type GeminiChatGenerationConfig struct {
 	StopSequences              []string              `json:"stopSequences,omitempty"`
 	ResponseMimeType           string                `json:"responseMimeType,omitempty"`
 	ResponseSchema             any                   `json:"responseSchema,omitempty"`
+	RawResponseSchema          json.RawMessage       `json:"-"`
 	ResponseJsonSchema         json.RawMessage       `json:"responseJsonSchema,omitempty"`
 	PresencePenalty            *float32              `json:"presencePenalty,omitempty"`
 	FrequencyPenalty           *float32              `json:"frequencyPenalty,omitempty"`
@@ -503,6 +511,19 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	}
 	if aux.ResponseSchemaSnake != nil {
 		c.ResponseSchema = aux.ResponseSchemaSnake
+	}
+	if c.ResponseSchema != nil {
+		var raw struct {
+			Camel json.RawMessage `json:"responseSchema"`
+			Snake json.RawMessage `json:"response_schema"`
+		}
+		if err := kitutil.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		c.RawResponseSchema = raw.Camel
+		if aux.ResponseSchemaSnake != nil {
+			c.RawResponseSchema = raw.Snake
+		}
 	}
 	if len(aux.ResponseJsonSchemaSnake) > 0 {
 		c.ResponseJsonSchema = aux.ResponseJsonSchemaSnake

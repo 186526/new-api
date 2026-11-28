@@ -126,36 +126,79 @@ func TestAntigravityRelayWire(t *testing.T) {
 
 func TestAntigravityResponsesSchemaWire(t *testing.T) {
 	for _, tc := range []struct {
-		name, schema string
-		typed        bool
+		name, model, schema, typed string
 	}{
-		{"typed schema", `{"type":"object","properties":{"answer":{"type":"string"},"list":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"null"}]}}}}`, true},
-		{"raw schema", `{"type":"object", "properties":{"answer":{"type":"integer","const":9007199254740993}}, "required":["answer"]}`, false},
+		{
+			"xhigh preserves typed enum names", "gemini-4-neon-xhigh",
+			`{"type":"object","properties":{"answer":{"type":"number","minimum":0.1},"list":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"null"}]}}}}`,
+			`{"type":"OBJECT","properties":{"answer":{"type":"NUMBER","minimum":0.1},"list":{"type":"ARRAY","items":{"anyOf":[{"type":"INTEGER"},{"type":"NULL"}]}}}}`,
+		},
+		{"raw schema keyword", "", `{"type":"object", "properties":{"answer":{"type":"integer","const":9007199254740993}}, "required":["answer"]}`, ""},
+		{"raw schema precision", "", `{"type":"object", "properties":{"answer":{"maximum":9007199254740993,"type":"integer"}}, "required":["answer"]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
+				Model: tc.model,
 				Input: json.RawMessage(`"hello"`),
 				Text:  json.RawMessage(`{"format":{"type":"json_schema","name":"result","schema":` + tc.schema + `}}`),
 			})
 			var envelope struct {
 				Request struct {
 					GenerationConfig struct {
-						Typed json.RawMessage `json:"responseSchema"`
-						Raw   json.RawMessage `json:"responseJsonSchema"`
+						Typed    json.RawMessage `json:"responseSchema"`
+						Raw      json.RawMessage `json:"responseJsonSchema"`
+						Thinking struct {
+							Level json.RawMessage `json:"thinkingLevel"`
+						} `json:"thinkingConfig"`
 					} `json:"generationConfig"`
 				} `json:"request"`
 			}
 			require.NoError(t, json.Unmarshal(body, &envelope))
 			config := envelope.Request.GenerationConfig
-			if !tc.typed {
+			if tc.typed == "" {
 				require.Empty(t, config.Typed)
 				require.Equal(t, tc.schema, string(config.Raw))
 				return
 			}
+			require.Equal(t, "7", string(config.Thinking.Level))
 			require.Empty(t, config.Raw)
-			require.JSONEq(t, `{"type":"OBJECT","properties":{"answer":{"type":"STRING"},"list":{"type":"ARRAY","items":{"anyOf":[{"type":"INTEGER"},{"type":"NULL"}]}}}}`, string(config.Typed))
+			require.JSONEq(t, tc.typed, string(config.Typed))
 		})
 	}
+}
+
+func TestAntigravityResponsesFunctionSchemaWire(t *testing.T) {
+	const schema = `{"type":"object", "properties":{"answer":{"const":9007199254740993,"type":"integer"}}, "required":["answer"]}`
+	body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
+		Input: json.RawMessage(`"hello"`),
+		Tools: json.RawMessage(`[
+			{"type":"web_search"},
+			{"type":"function","name":"check","parameters":{"type":"object","properties":{"value":{"type":"string"}}}},
+			{"type":"function","name":"lookup","parameters":` + schema + `}
+		]`),
+	})
+	var envelope struct {
+		Request struct {
+			Tools []struct {
+				GoogleSearch         json.RawMessage `json:"googleSearch"`
+				FunctionDeclarations []struct {
+					Name                 string          `json:"name"`
+					Parameters           json.RawMessage `json:"parameters"`
+					ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
+				} `json:"functionDeclarations"`
+			} `json:"tools"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(body, &envelope))
+	require.Len(t, envelope.Request.Tools, 2)
+	require.NotEmpty(t, envelope.Request.Tools[0].GoogleSearch)
+	declarations := envelope.Request.Tools[1].FunctionDeclarations
+	require.Len(t, declarations, 2)
+	require.Equal(t, "check", declarations[0].Name)
+	require.Empty(t, declarations[0].ParametersJSONSchema)
+	require.Equal(t, "lookup", declarations[1].Name)
+	require.Empty(t, declarations[1].Parameters)
+	require.Equal(t, schema, string(declarations[1].ParametersJSONSchema))
 }
 
 func TestAntigravityResponsesThoughtSignatureWire(t *testing.T) {
@@ -169,28 +212,78 @@ func TestAntigravityResponsesThoughtSignatureWire(t *testing.T) {
 	require.NotContains(t, string(body), `"thoughtSignature":"context/engineering/is/the/way/to/go"`)
 }
 
+func TestAntigravityRuntimeAcceptWire(t *testing.T) {
+	const modelName = "gemini-4-neon-medium"
+	const staticAccept = "application/vnd.example+json"
+	for _, tc := range []struct {
+		name, operations, accept, renamed string
+	}{
+		{"passthrough and rename", `[
+			{"mode":"pass_headers","value":["Accept","X-Client-Accept"]},
+			{"mode":"copy_header","from":"Accept","to":"X-Renamed"},
+			{"mode":"copy_header","from":"X-Client-Accept","to":"Accept"}
+		]`, "", ""},
+		{"sync move and mapping", `[
+			{"mode":"sync_fields","from":"header:Accept","to":"header:X-Intermediate"},
+			{"mode":"set_header","path":"X-Intermediate","value":{"$append":"example"}},
+			{"mode":"move_header","from":"X-Intermediate","to":"X-Renamed"}
+		]`, "", ""},
+		{"static replacement and copy", `[
+			{"mode":"copy_header","from":"X-Client-Accept","to":"Accept"},
+			{"mode":"set_header","path":"Accept","value":"application/vnd.example+json"},
+			{"mode":"copy_header","from":"Accept","to":"X-Renamed"}
+		]`, staticAccept, staticAccept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := captureAntigravityUpstream(t, "/v1/responses", modelName, func(ctx *gin.Context) {
+				ctx.Request.Header.Set("Accept", "application/json")
+				ctx.Request.Header.Set("X-Client-Accept", "text/plain")
+				var overrides map[string]any
+				require.NoError(t, json.Unmarshal([]byte(`{"operations":`+tc.operations+`}`), &overrides))
+				common.SetContextKey(ctx, constant.ContextKeyChannelParamOverride, overrides)
+				sendAntigravityResponses(t, ctx, &dto.OpenAIResponsesRequest{Model: modelName, Input: json.RawMessage(`"hello"`)})
+			})
+			require.Equal(t, tc.accept, wire.headers.Get("Accept"))
+			require.Equal(t, tc.renamed, wire.headers.Get("X-Renamed"))
+			if tc.name == "passthrough and rename" {
+				require.Equal(t, "text/plain", wire.headers.Get("X-Client-Accept"))
+			}
+		})
+	}
+}
+
+func TestAntigravityGeminiSchemaWire(t *testing.T) {
+	const modelName = "gemini-4-neon-medium"
+	const schema = `{"type":"object", "properties":{"value":{"const":9007199254740993,"type":"integer"}}}`
+	for _, config := range []string{
+		`{"responseSchema":` + schema + `,"response_schema":null}`,
+		`{"responseSchema":{"type":"string"},"response_schema":` + schema + `}`,
+	} {
+		wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
+			var request dto.GeminiChatRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":`+config+
+				`,"tools":{"function_declarations":[{"name":"lookup","parameters_json_schema":`+schema+`}]}}`), &request))
+			apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
+			require.NotNil(t, apiErr)
+			require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+		})
+		require.Contains(t, string(wire.body), `"responseJsonSchema":`+schema)
+		require.Contains(t, string(wire.body), `"parametersJsonSchema":`+schema)
+	}
+}
+
 func captureAntigravityResponses(t *testing.T, request *dto.OpenAIResponsesRequest) []byte {
 	t.Helper()
-	const modelName = "gemini-4-neon-medium"
-	captured := make(chan []byte, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "could not read request", http.StatusBadRequest)
-			return
-		}
-		captured <- body
-		w.WriteHeader(http.StatusTeapot)
-	}))
-	defer server.Close()
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	ctx.Request.Header.Set("Content-Type", "application/json")
-	common.SetContextKey(ctx, constant.ContextKeyChannelType, constant.ChannelTypeAntigravity)
-	common.SetContextKey(ctx, constant.ContextKeyChannelBaseUrl, server.URL)
-	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, modelName)
-	common.SetContextKey(ctx, constant.ContextKeyChannelKey, `{"access_token":"test-access","refresh_token":"test-refresh","project_id":"test-project","expired":"2099-01-01T00:00:00Z"}`)
-	request.Model = modelName
+	if request.Model == "" {
+		request.Model = "gemini-4-neon-medium"
+	}
+	return captureAntigravityUpstream(t, "/v1/responses", request.Model, func(ctx *gin.Context) {
+		sendAntigravityResponses(t, ctx, request)
+	}).body
+}
+
+func sendAntigravityResponses(t *testing.T, ctx *gin.Context, request *dto.OpenAIResponsesRequest) {
+	t.Helper()
 	info := relaycommon.GenRelayInfoResponses(ctx, request)
 	adaptor, body, closer, apiErr := PrepareResponsesRequest(ctx, info, request)
 	require.Nil(t, apiErr)
@@ -200,11 +293,39 @@ func captureAntigravityResponses(t *testing.T, request *dto.OpenAIResponsesReque
 	httpResponse := response.(*http.Response)
 	defer httpResponse.Body.Close()
 	require.Equal(t, http.StatusTeapot, httpResponse.StatusCode)
+}
+
+type antigravityUpstreamRequest struct {
+	body    []byte
+	headers http.Header
+}
+
+func captureAntigravityUpstream(t *testing.T, path, modelName string, send func(*gin.Context)) antigravityUpstreamRequest {
+	t.Helper()
+	captured := make(chan antigravityUpstreamRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "could not read request", http.StatusBadRequest)
+			return
+		}
+		captured <- antigravityUpstreamRequest{body, r.Header.Clone()}
+		http.Error(w, `{"error":{"message":"stop after capture"}}`, http.StatusTeapot)
+	}))
+	defer server.Close()
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, path, nil)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(ctx, constant.ContextKeyChannelType, constant.ChannelTypeAntigravity)
+	common.SetContextKey(ctx, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, modelName)
+	common.SetContextKey(ctx, constant.ContextKeyChannelKey, `{"access_token":"test-access","refresh_token":"test-refresh","project_id":"test-project","expired":"2099-01-01T00:00:00Z"}`)
+	send(ctx)
 	select {
 	case wire := <-captured:
 		return wire
 	default:
 		t.Fatal("no request reached the local upstream")
-		return nil
+		return antigravityUpstreamRequest{}
 	}
 }
