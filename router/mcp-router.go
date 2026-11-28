@@ -18,6 +18,10 @@ func SetMCPRouter(router *gin.Engine) {
 	group.GET("", mcpNotAllowed)
 }
 
+// requireMCPOrigin keeps a browser page on another host from driving the
+// endpoint (DNS rebinding). An Origin that names this server, or the address an
+// admin configured for it, passes; anything else is refused. Clients that send
+// no Origin — command-line Harnesses — pass, because they cannot be rebound.
 func requireMCPOrigin(c *gin.Context) {
 	origins := c.Request.Header.Values("Origin")
 	if len(origins) == 0 {
@@ -25,12 +29,31 @@ func requireMCPOrigin(c *gin.Context) {
 	}
 	if len(origins) == 1 {
 		origin, originErr := common.NormalizeOrigin(origins[0])
-		serverOrigin, serverErr := common.NormalizeOrigin(system_setting.ServerAddress)
-		if originErr == nil && serverErr == nil && origin == serverOrigin {
+		if originErr == nil && (origin == mcpRequestOrigin(c) || origin == mcpServerOrigin()) {
 			return
 		}
 	}
 	c.AbortWithStatus(http.StatusForbidden)
+}
+
+func mcpRequestOrigin(c *gin.Context) string {
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	origin, err := common.NormalizeOrigin(scheme + "://" + c.Request.Host)
+	if err != nil {
+		return ""
+	}
+	return origin
+}
+
+func mcpServerOrigin() string {
+	origin, err := common.NormalizeOrigin(system_setting.ServerAddress)
+	if err != nil {
+		return ""
+	}
+	return origin
 }
 
 func mcpNotAllowed(c *gin.Context) {

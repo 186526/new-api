@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service/mcp"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -71,8 +72,9 @@ type mcpUpstreamRequest struct {
 	body string
 }
 
-func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
-	engine, user, token := setupMCPToolGateway(t)
+// newMCPToolUpstream serves one tool contract and reports every call it sees.
+func newMCPToolUpstream(t *testing.T) (*httptest.Server, chan mcpUpstreamRequest) {
+	t.Helper()
 	upstreamCalls := make(chan mcpUpstreamRequest, 10)
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
@@ -96,11 +98,22 @@ func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
 		}
 	}))
 	t.Cleanup(upstream.Close)
+	return upstream, upstreamCalls
+}
+
+func insertMCPToolChannel(t *testing.T, upstream *httptest.Server) {
+	t.Helper()
 	channel := model.Channel{
 		Name: "mcp-upstream", Type: constant.ChannelTypeDeepSeek, Key: "fixturekey", BaseURL: &upstream.URL,
 		Group: "default", Models: constant.ToolsSearchModel + "," + constant.ToolsFetchModel, Status: common.ChannelStatusEnabled,
 	}
 	require.NoError(t, channel.Insert())
+}
+
+func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
+	engine, user, token := setupMCPToolGateway(t)
+	upstream, upstreamCalls := newMCPToolUpstream(t)
+	insertMCPToolChannel(t, upstream)
 
 	for _, test := range []struct {
 		name, tool, arguments, path, response string
@@ -192,6 +205,83 @@ func TestMCPToolCallAuthorization(t *testing.T) {
 	response := postMCPTool(engine, token.Key, "web_fetch", `{"url":"https://example.com/"}`)
 	assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "token cannot use this tool model")
+}
+
+// TestMCPRefusedPreconsumeReportsError covers a wallet that cannot cover the
+// tool price. The call never runs, so the client must see a JSON-RPC error
+// rather than an empty result that reads as "the search found nothing".
+func TestMCPRefusedPreconsumeReportsError(t *testing.T) {
+	engine, user, token := setupMCPToolGateway(t)
+	upstream, _ := newMCPToolUpstream(t)
+	insertMCPToolChannel(t, upstream)
+	require.NoError(t, model.DB.Model(&user).Update("quota", 1).Error)
+
+	response := postMCPTool(engine, token.Key, "web_search", `{"query":"no funds"}`)
+	assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	var payload mcp.Response
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	require.NotNil(t, payload.Error, "a refused pre-consume must be an error, not an empty tool result")
+	assert.Equal(t, mcp.InvalidRequest, payload.Error.Code)
+	assert.Contains(t, payload.Error.Message, "quota")
+	assert.Nil(t, payload.Result)
+
+	var consumeCount int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&consumeCount).Error)
+	assert.Zero(t, consumeCount, "a refused call must not settle")
+}
+
+// TestMCPToolCallWithoutChannelReportsError covers a deployment with no channel
+// serving the tool models. The select error carries the reason, so it must
+// reach the client instead of collapsing into an empty result.
+func TestMCPToolCallWithoutChannelReportsError(t *testing.T) {
+	engine, _, token := setupMCPToolGateway(t)
+
+	response := postMCPTool(engine, token.Key, "web_search", `{"query":"no channel"}`)
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	var payload mcp.Response
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	require.NotNil(t, payload.Error, "a missing channel must be an error, not an empty tool result")
+	assert.Equal(t, mcp.InternalError, payload.Error.Code)
+	assert.NotEmpty(t, payload.Error.Message)
+	assert.NotEqual(t, "No available channel", payload.Error.Message, "the message must name the reason, not repeat a fixed phrase")
+	assert.Nil(t, payload.Result)
+}
+
+// TestMCPOriginAcceptsOwnHost covers a browser client on the deployment's own
+// host. ServerAddress is pinned to its default, which never names the test
+// hosts, so the pass can only come from comparing against the request host.
+func TestMCPOriginAcceptsOwnHost(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	previousAddress := system_setting.ServerAddress
+	system_setting.ServerAddress = "http://localhost:3000"
+	t.Cleanup(func() { system_setting.ServerAddress = previousAddress })
+	user := model.User{Username: "mcp-origin-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "mcporigintestkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&token).Error)
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetMCPRouter(engine)
+
+	for _, test := range []struct {
+		name, target, origin string
+		status               int
+	}{
+		{"plain request to the same host", "http://gateway.example.com/mcp", "http://gateway.example.com", http.StatusOK},
+		{"TLS request to the same host", "https://gateway.example.com/mcp", "https://gateway.example.com", http.StatusOK},
+		{"foreign origin", "https://gateway.example.com/mcp", "https://attacker.example.com", http.StatusForbidden},
+		{"foreign origin on another port", "https://gateway.example.com/mcp", "https://gateway.example.com:8443", http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, test.target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+token.Key)
+			request.Header.Set("Origin", test.origin)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			assert.Equal(t, test.status, response.Code, response.Body.String())
+		})
+	}
 }
 
 func setupMCPToolGateway(t *testing.T) (*gin.Engine, model.User, model.Token) {

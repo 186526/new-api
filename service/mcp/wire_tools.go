@@ -33,10 +33,10 @@ func ExecuteTool(c *gin.Context, call ToolCall) (ToolResult, *types.NewAPIError)
 	if apiErr != nil {
 		return ToolResult{}, apiErr
 	}
-	return executeAuthorizedTool(tool), nil
+	return executeAuthorizedTool(tool)
 }
 
-func executeAuthorizedTool(tool *websearch.ServerToolExecution) ToolResult {
+func executeAuthorizedTool(tool *websearch.ServerToolExecution) (ToolResult, *types.NewAPIError) {
 	ctx, info := tool.Context, tool.Info
 	contract := abstract.ContractToolsFetch
 	if info.OriginModelName == constant.ToolsSearchModel {
@@ -45,7 +45,7 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) ToolResult {
 	info.ToolExecution = &relaycommon.ToolExecutionMeta{Contract: string(contract), Outcome: "unavailable"}
 	if apiErr := relay.PrepareRequestBilling(ctx, info); apiErr != nil {
 		service.RefundRequestBilling(ctx, info)
-		return FailedToolResult()
+		return ToolResult{}, apiErr
 	}
 	var adaptor channel.WebSearchAdaptor
 	if info.ChannelId > 0 {
@@ -57,7 +57,7 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) ToolResult {
 	if apiErr != nil {
 		info.ToolExecution.Outcome = "upstream_error"
 		relay.RefundFailedRequestBilling(ctx, info, apiErr)
-		return FailedToolResult()
+		return FailedToolResult(), nil
 	}
 	if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
 		info.ChannelId = 0
@@ -67,9 +67,9 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) ToolResult {
 	if !tool.Billable(answer) {
 		info.ToolExecution.Outcome = "empty"
 		service.RefundRequestBilling(ctx, info)
-		return FailedToolResult()
+		return FailedToolResult(), nil
 	}
 	info.ToolExecution.Outcome = "success"
 	service.PostTextConsumeQuota(ctx, info, &dto.Usage{}, nil)
-	return ToolResult{Content: []TextContent{{Type: "text", Text: string(answer.Body)}}}
+	return ToolResult{Content: []TextContent{{Type: "text", Text: string(answer.Body)}}}, nil
 }

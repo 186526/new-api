@@ -96,12 +96,15 @@ func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request) (int, mc
 	}
 	result, apiErr := handler.Execute(c, call)
 	if apiErr != nil {
-		return mcpToolAuthorizationError(request, apiErr)
+		return mcpToolError(request, apiErr)
 	}
 	return http.StatusOK, request.Success(result)
 }
 
-func mcpToolAuthorizationError(request mcp.Request, apiErr *types.NewAPIError) (int, mcp.Response) {
+// mcpToolError reports a failed tool call as a JSON-RPC error. A tool that
+// found nothing is a successful call with an empty result, so only a call that
+// never ran — refused authorization, no channel, missing price — lands here.
+func mcpToolError(request mcp.Request, apiErr *types.NewAPIError) (int, mcp.Response) {
 	switch apiErr.StatusCode {
 	case http.StatusForbidden, http.StatusUnauthorized:
 		return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InvalidRequest, Message: apiErr.Error()})
@@ -110,5 +113,5 @@ func mcpToolAuthorizationError(request mcp.Request, apiErr *types.NewAPIError) (
 			return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool name or arguments"})
 		}
 	}
-	return http.StatusOK, request.Success(mcp.FailedToolResult())
+	return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InternalError, Message: apiErr.Error()})
 }
