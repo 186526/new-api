@@ -52,9 +52,10 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	}
 
 	query := request.Query{
-		Contract: abstract.ContractAlphaSearch,
-		Text:     gjson.GetBytes(jsonData, "commands.search_query.0.q").String(),
-		Raw:      jsonData,
+		Contract:  abstract.ContractAlphaSearch,
+		RequestID: request_.Id,
+		Text:      gjson.GetBytes(jsonData, "commands.search_query.0.q").String(),
+		Raw:       jsonData,
 	}
 	if apiErr := prepareWebsearchAttempt(c, info, &query); apiErr != nil {
 		return apiErr
@@ -75,7 +76,7 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 			)
 		}
 		if errors.Is(err, websearch.ErrEmptyResults) {
-			return writeEmptyWebsearchAnswer(c, info, query.Contract)
+			return writeEmptyWebsearchAnswer(c, info, query)
 		}
 		return websearchExecutionError(err)
 	}

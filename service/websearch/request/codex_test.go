@@ -1,6 +1,7 @@
 package request
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -36,7 +37,12 @@ func TestCodexRebuildsMoonshotSearch(t *testing.T) {
 	require.Equal(t, codexAlphaSearchPath, seen.Path)
 	require.Equal(t, "application/json", seen.Headers.Get("Content-Type"))
 	require.Equal(t, "Bearer adapter-key", seen.Headers.Get("Authorization"))
-	require.JSONEq(t, `{"model":"gpt-5.1","commands":{"search_query":[{"q":"birds \"song\""}]}}`, string(seen.Body))
+	var sent struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(seen.Body, &sent))
+	require.NotEmpty(t, sent.ID, "the final Codex request must include id")
+	require.JSONEq(t, `{"id":"036c4be2-de86-8eb2-b82d-6cbe07670f06","model":"gpt-5.1","commands":{"search_query":[{"q":"birds \"song\""}]}}`, string(seen.Body))
 	require.Equal(t, "codex", upstream.Family)
 	require.Equal(t, http.StatusOK, upstream.StatusCode)
 	require.Equal(t, answer, string(upstream.Body))
@@ -85,14 +91,14 @@ func TestCodexRebuiltSearchIsNotSentWithoutChannelRouting(t *testing.T) {
 }
 
 func TestCodexRebuiltSearchCacheUsesModelAndQuery(t *testing.T) {
-	server, seen := newStubUpstream(t, http.StatusOK, `{"results":[]}`)
+	server, seen := newStubUpstream(t, http.StatusOK, `{"output":"","results":[]}`)
 	channel := testChannel("")
 	channel.ChannelType = constant.ChannelTypeCodex
 	channel.Settings.WebSearchCacheTTLSeconds = 60
 	requester, err := For("codex")
 	require.NoError(t, err)
 
-	const originalPayload = `{"model":"gpt-5.1","commands":{"search_query":[{"q":"birds"}]}}`
+	const nativePayload = `{"id":"client-id", "model":"gpt-5.1", "commands":{"search_query":[{"q":"birds"}]}}`
 	for _, tt := range []struct {
 		name         string
 		contract     abstract.Contract
@@ -100,18 +106,19 @@ func TestCodexRebuiltSearchCacheUsesModelAndQuery(t *testing.T) {
 		expectedBody string
 		cached       bool
 	}{
-		{"original", abstract.ContractMoonshotSearch, "gpt-5.1", "birds", originalPayload, false},
-		{"repeated", abstract.ContractMoonshotSearch, "gpt-5.1", "birds", originalPayload, true},
-		{"different model", abstract.ContractMoonshotSearch, "gpt-5.2", "birds", `{"model":"gpt-5.2","commands":{"search_query":[{"q":"birds"}]}}`, false},
-		{"different text", abstract.ContractToolsSearch, "gpt-5.1", "foxes", `{"model":"gpt-5.1","commands":{"search_query":[{"q":"foxes"}]}}`, false},
-		{"native body", abstract.ContractAlphaSearch, "gpt-5.2", "foxes", originalPayload, false},
+		{"original", abstract.ContractMoonshotSearch, "gpt-5.1", "birds", `{"id":"40a032d6-28b1-88c0-9c69-76f4282e44bc","model":"gpt-5.1","commands":{"search_query":[{"q":"birds"}]}}`, false},
+		{"repeated", abstract.ContractMoonshotSearch, "gpt-5.1", "birds", "", true},
+		{"different model", abstract.ContractMoonshotSearch, "gpt-5.2", "birds", `{"id":"255738e7-01c8-893b-914c-8fe05a23cd95","model":"gpt-5.2","commands":{"search_query":[{"q":"birds"}]}}`, false},
+		{"different text", abstract.ContractToolsSearch, "gpt-5.1", "foxes", `{"id":"4bd50545-2736-8060-bae0-52931e45fdb0","model":"gpt-5.1","commands":{"search_query":[{"q":"foxes"}]}}`, false},
+		{"native body", abstract.ContractAlphaSearch, "gpt-5.2", "foxes", nativePayload, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			*seen = recordedRequest{}
 			upstream, err := requester.Search(t.Context(), channel, Query{
 				Contract: tt.contract,
 				Model:    tt.model,
 				Text:     tt.text,
-				Raw:      []byte(originalPayload),
+				Raw:      []byte(nativePayload),
 				Endpoint: server.URL + codexAlphaSearchPath,
 				Prepare:  func(*http.Request) error { return nil },
 			})
@@ -119,5 +126,30 @@ func TestCodexRebuiltSearchCacheUsesModelAndQuery(t *testing.T) {
 			require.Equal(t, tt.cached, upstream.Cached)
 			require.Equal(t, tt.expectedBody, string(seen.Body))
 		})
+	}
+}
+
+func TestCodexRebuiltSearchIDIsStableWithoutCache(t *testing.T) {
+	server, seen := newStubUpstream(t, http.StatusOK, `{"output":"","results":[]}`)
+	channel := testChannel("")
+	channel.ChannelType = constant.ChannelTypeCodex
+	channel.Settings.WebSearchCacheTTLSeconds = -1
+	requester, err := For("codex")
+	require.NoError(t, err)
+	query := Query{
+		Contract: abstract.ContractMoonshotSearch,
+		Model:    "gpt-5.1",
+		Text:     "birds",
+		Endpoint: server.URL + codexAlphaSearchPath,
+		Prepare:  func(*http.Request) error { return nil },
+	}
+	const expected = `{"id":"40a032d6-28b1-88c0-9c69-76f4282e44bc","model":"gpt-5.1","commands":{"search_query":[{"q":"birds"}]}}`
+	for _, requestID := range []string{"first-client-id", "second-client-id"} {
+		*seen = recordedRequest{}
+		query.RequestID = requestID
+		upstream, err := requester.Search(t.Context(), channel, query)
+		require.NoError(t, err)
+		require.False(t, upstream.Cached)
+		require.Equal(t, expected, string(seen.Body))
 	}
 }

@@ -16,6 +16,19 @@ type Parser interface {
 	ParseFetch(body []byte) (Page, error)
 }
 
+type searchAnswerParser interface {
+	parseSearchAnswer(body []byte) (Search, error)
+}
+
+// ParseSearchAnswer preserves answer-level fields when the provider publishes them.
+func ParseSearchAnswer(parser Parser, body []byte) (Search, error) {
+	if parser, ok := parser.(searchAnswerParser); ok {
+		return parser.parseSearchAnswer(body)
+	}
+	results, err := parser.ParseSearch(body)
+	return Search{Results: results}, err
+}
+
 var (
 	parserMu       sync.RWMutex
 	parserRegistry = make(map[string]Parser)

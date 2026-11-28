@@ -2,9 +2,12 @@ package response
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
+
+var alphaSearchLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
 func init() {
 	RegisterRenderer(alphaSearchRenderer{})
@@ -36,22 +39,30 @@ func (renderer alphaSearchRenderer) RenderSearch(answer abstract.Search) ([]byte
 	}
 
 	results := make([]alphaSearchResult, 0, len(answer.Results))
+	lines := make([]string, 0, len(answer.Results))
 	for _, result := range answer.Results {
 		results = append(results, alphaSearchResult{
-			// This contract has a single result kind, so the tag is a constant.
 			Type:    "text_result",
 			Title:   result.Title,
 			URL:     result.URL,
 			Snippet: result.Snippet,
 		})
+		lines = append(lines, alphaSearchOutputLine(result))
 	}
 
-	// The client sends no id and the upstream's id is not part of the abstract
-	// answer, so the rendered document always carries an empty one.
 	return json.Marshal(struct {
 		ID      string              `json:"id"`
+		Output  string              `json:"output"`
 		Results []alphaSearchResult `json:"results"`
-	}{ID: "", Results: results})
+	}{ID: answer.RequestID, Output: strings.Join(lines, "\n"), Results: results})
+}
+
+func alphaSearchOutputLine(result abstract.Result) string {
+	snippet := result.Snippet
+	if snippet == "" {
+		snippet = result.Summary
+	}
+	return alphaSearchLineBreaks.Replace(result.Title) + " — " + alphaSearchLineBreaks.Replace(snippet) + "（" + result.URL + "）"
 }
 
 func (renderer alphaSearchRenderer) RenderFetch(abstract.Fetch) ([]byte, error) {

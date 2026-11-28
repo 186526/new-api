@@ -107,7 +107,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 			)
 		}
 		if (fetch && errors.Is(err, websearch.ErrEmptyContent)) || (!fetch && errors.Is(err, websearch.ErrEmptyResults)) {
-			return writeEmptyWebsearchAnswer(c, info, contract)
+			return writeEmptyWebsearchAnswer(c, info, query)
 		}
 		return websearchExecutionError(err)
 	}
@@ -154,15 +154,15 @@ func websearchStatusError(c *gin.Context, answer websearch.Answer) *types.NewAPI
 	return apiErr
 }
 
-func writeEmptyWebsearchAnswer(c *gin.Context, info *relaycommon.RelayInfo, contract abstract.Contract) *types.NewAPIError {
-	renderer := response.For(contract)
+func writeEmptyWebsearchAnswer(c *gin.Context, info *relaycommon.RelayInfo, query request.Query) *types.NewAPIError {
+	renderer := response.For(query.Contract)
 	if renderer == nil {
 		return websearchExecutionError(websearch.ErrUnsupportedChannel)
 	}
 	var body []byte
 	var err error
-	if contract.IsSearch() {
-		body, err = renderer.RenderSearch(abstract.Search{})
+	if query.Contract.IsSearch() {
+		body, err = renderer.RenderSearch(abstract.Search{RequestID: query.RequestID})
 	} else {
 		body, err = renderer.RenderFetch(abstract.Fetch{})
 	}

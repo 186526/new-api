@@ -10,7 +10,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/stretchr/testify/require"
 )
 
 // recordedRequest is what a stub upstream saw, so a test can assert on the
@@ -154,7 +156,7 @@ func TestCodexNativeSearchForwardsBodyVerbatim(t *testing.T) {
 	answer := "{\"id\":\"s1\",\"results\":[{\"type\":\"text_result\",\"title\":\"A\",\"url\":\"https://a.example\"}]}"
 	server, seen := newStubUpstream(t, http.StatusOK, answer)
 
-	raw := []byte(`{ "model":"gpt-5",  "commands":{"search_query":[{"q":"birds"}]}, "future_field":true }`)
+	raw := []byte(`{ "model":"gpt-5",  "commands":{"search_query":[{"q":"birds"}]}, "id":"client-session", "future_field":true }`)
 
 	requester, err := For("codex")
 	if err != nil {
@@ -182,6 +184,41 @@ func TestCodexNativeSearchForwardsBodyVerbatim(t *testing.T) {
 	}
 	if upstream.Family != "codex" {
 		t.Errorf("Family = %q, want codex", upstream.Family)
+	}
+}
+
+func TestCodexNativeSearchRejectsInvalidID(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		body string
+	}{
+		{"missing", `{"model":"gpt-5"}`},
+		{"empty", `{"model":"gpt-5","id":""}`},
+		{"null", `{"model":"gpt-5","id":null}`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			t.Cleanup(server.Close)
+
+			requester, err := For("codex")
+			require.NoError(t, err)
+			_, err = requester.Search(t.Context(), testChannel(""), Query{
+				Contract:  abstract.ContractAlphaSearch,
+				RequestID: "id-before-parameter-override",
+				Raw:       []byte(testCase.body),
+				Endpoint:  server.URL + codexAlphaSearchPath,
+			})
+			require.Zero(t, calls.Load(), "the upstream must not receive an invalid request")
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			require.ErrorContains(t, err, "alpha search request is missing id")
+			require.False(t, WasSent(err))
+		})
 	}
 }
 

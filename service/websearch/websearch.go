@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -220,6 +221,9 @@ func answer(ctx context.Context, query request.Query, items []requesterItem) (An
 	for _, item := range items {
 		upstream, err := item.send(ctx, item.channel, item.query)
 		if err != nil {
+			if errors.Is(err, request.ErrMissingAlphaSearchID) {
+				return Answer{}, err
+			}
 			// A candidate is skipped only when its request provably never
 			// reached the upstream. Once a request may have been billed, its
 			// answer is what the client gets: trying another provider would pay
@@ -275,15 +279,13 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 	}
 
 	if search {
-		results, err := parser.ParseSearch(upstream.Body)
+		parsed, err := abstract.ParseSearchAnswer(parser, upstream.Body)
 		if err != nil {
 			return answer, err
 		}
-		parsed := abstract.Search{
-			Results:    results,
-			StatusCode: upstream.StatusCode,
-			Header:     upstream.Header,
-		}
+		parsed.RequestID = query.RequestID
+		parsed.StatusCode = upstream.StatusCode
+		parsed.Header = upstream.Header
 		if resolvesCitations(answer.Provider) {
 			request.ResolveSearchRedirects(ctx, channel, &parsed)
 			if len(parsed.Results) == 0 {

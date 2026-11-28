@@ -152,7 +152,7 @@ func testToolSearchUsesCodexAlpha(t *testing.T, path string) {
 		assert.Equal(t, "channel-value", r.Header.Get("X-Channel-Override"))
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
-		assert.JSONEq(t, `{"model":"gpt-5.1","commands":{"search_query":[{"q":"query"}]}}`, string(body))
+		assert.JSONEq(t, `{"id":"a3b29a8a-ebe7-86f2-8892-be60ecf03ac0","model":"gpt-5.1","commands":{"search_query":[{"q":"query"}]}}`, string(body))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"s_1","results":[
 			{"type":"text_result","title":"A","url":"https://a.example/","snippet":"sa"},
