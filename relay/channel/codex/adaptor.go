@@ -103,8 +103,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 			}
 		}
 	}
-	// Codex backend requires the `instructions` field to be present.
-	// Keep it consistent with Codex CLI behavior by defaulting to an empty string.
+	// Preserve the relay's existing top-level instructions default. The official
+	// Codex client omits that field and puts non-empty base instructions in a
+	// developer message at the start of input.
 	if len(request.Instructions) == 0 {
 		request.Instructions = json.RawMessage(`""`)
 	}
