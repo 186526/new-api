@@ -160,6 +160,24 @@ func TestMistralServerSearchOverridesStream(t *testing.T) {
 	require.Equal(t, "Final forecast", gjson.Get(client.Body.String(), "choices.0.message.content").String())
 }
 
+func TestServerSearchGeminiNativeRequest(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(int) string {
+		return `{"candidates":[{"content":{"role":"model","parts":[{"text":"Final forecast"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":7,"totalTokenCount":37}}`
+	})
+	fixture.channelType = constant.ChannelTypeGemini
+	fixture.searchMode = dto.ServerSearchAlways
+	client, _, apiErr := fixture.run(t, `{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"Forecast?"}],"stream":true,"stream_options":{"include_usage":false}}`)
+	require.Len(t, fixture.chatRequests, 1, "relay error: %v", apiErr)
+	require.Equal(t, "/v1beta/models/gemini-2.5-flash:generateContent", <-fixture.chatPaths)
+	outbound := gjson.Parse(<-fixture.chatRequests)
+	require.Equal(t, "Forecast?", outbound.Get("contents.0.parts.0.text").String())
+	require.Equal(t, `["web_search","web_fetch"]`, outbound.Get("tools.0.functionDeclarations.#.name").Raw)
+	require.False(t, outbound.Get("stream").Exists(), "unexpected stream field in Gemini native request: %s", outbound.Get("stream").Raw)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+	checkSearchSSE(t, client, false)
+}
+
 func serverSearchFinalReply(int) string {
 	return `{"id":"final-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":7,"total_tokens":37}}`
 }
@@ -335,6 +353,7 @@ type serverSearchFixture struct {
 	channelType   int
 	searchMode    string
 	chatURL       string
+	chatPaths     chan string
 	chatRequests  chan string
 	toolRequests  chan string
 	paramOverride map[string]any
@@ -365,9 +384,11 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: constant.ToolsSearchModel, ChannelId: toolChannel.Id, Enabled: true}).Error)
 
 	chatRequests := make(chan string, 4)
+	chatPaths := make(chan string, cap(chatRequests))
 	chatUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		round := len(chatRequests)
+		chatPaths <- r.URL.RequestURI()
 		chatRequests <- string(body)
 		w.Header().Set("Content-Type", "application/json")
 		if gjson.GetBytes(body, "stream").Bool() {
@@ -380,7 +401,7 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 		_, _ = io.WriteString(w, reply(round))
 	}))
 	t.Cleanup(chatUpstream.Close)
-	return serverSearchFixture{db: db, channelType: constant.ChannelTypeMistral, searchMode: dto.ServerSearchFallback, chatURL: chatUpstream.URL, chatRequests: chatRequests, toolRequests: toolRequests}
+	return serverSearchFixture{db: db, channelType: constant.ChannelTypeMistral, searchMode: dto.ServerSearchFallback, chatURL: chatUpstream.URL, chatPaths: chatPaths, chatRequests: chatRequests, toolRequests: toolRequests}
 }
 
 func (fixture serverSearchFixture) run(t *testing.T, body string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
@@ -390,7 +411,7 @@ func (fixture serverSearchFixture) run(t *testing.T, body string) (*httptest.Res
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
-	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mistral-test")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, gjson.Get(body, "model").String())
 	common.SetContextKey(c, constant.ContextKeyUserId, 1)
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")

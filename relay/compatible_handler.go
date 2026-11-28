@@ -185,13 +185,17 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 	}
 	if c.GetBool(ginKeyServerSearchRound) {
-		jsonData, err = sjson.SetBytes(jsonData, "stream", false)
-		if err != nil {
-			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-		}
 		format, ok := relaycommon.GuessRelayFormatFromRequest(convertedRequest)
 		if !ok {
 			format = info.GetFinalRequestRelayFormat()
+		}
+		// Gemini picks streaming from the request URL and its native body has no
+		// stream field, so the override only applies to the protocols that read it.
+		if format != types.RelayFormatGemini {
+			jsonData, err = sjson.SetBytes(jsonData, "stream", false)
+			if err != nil {
+				return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			}
 		}
 		if apiErr := estimateServerSearchRound(c, info, jsonData, format); apiErr != nil {
 			return nil, nil, apiErr
