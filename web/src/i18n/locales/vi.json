@@ -7928,7 +7928,7 @@
     "apiDocs.protocol.systemone.note": "Decision models are named jev-*. Only this contract serves them; a chat endpoint refuses them.",
     "apiDocs.protocol.moonshotService.note": "Máy khách coi mọi phản hồi khác 200 là thất bại. /search trả JSON; /fetch trả text/markdown, không phải JSON.",
     "apiDocs.protocol.deepseekTools.note": "Các đường dẫn này không mang mô hình trong phần thân; tên mô hình định tuyến là tools-search hoặc tools-fetch.",
-    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).",
+    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405.",
     "apiDocs.auth.anthropic": "x-api-key: <API key> plus anthropic-version: 2023-06-01",
     "apiDocs.auth.geminiKey": "Khóa API nằm trong tham số truy vấn key hoặc tiêu đề x-goog-api-key.",
     "apiDocs.auth.bearer": "Authorization: Bearer <API key>",

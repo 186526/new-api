@@ -7936,7 +7936,7 @@
     "apiDocs.protocol.systemone.note": "Решающие модели называются jev-*. Их обслуживает только этот контракт; чат-эндпоинт их отклоняет.",
     "apiDocs.protocol.moonshotService.note": "Клиент считает любой ответ кроме 200 неудачей. /search возвращает JSON; /fetch возвращает text/markdown, а не JSON.",
     "apiDocs.protocol.deepseekTools.note": "В теле этих запросов нет модели; модель маршрутизации — tools-search или tools-fetch.",
-    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).",
+    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405.",
     "apiDocs.auth.anthropic": "x-api-key: <API key> вместе с anthropic-version: 2023-06-01",
     "apiDocs.auth.geminiKey": "Ключ API передаётся в параметре запроса key или в заголовке x-goog-api-key.",
     "apiDocs.auth.bearer": "Authorization: Bearer <API key>",

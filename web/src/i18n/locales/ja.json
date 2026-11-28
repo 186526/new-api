@@ -7928,7 +7928,7 @@
     "apiDocs.protocol.systemone.note": "判断モデルの名前は jev-* です。この仕様だけがそれらを提供し、チャットエンドポイントは拒否します。",
     "apiDocs.protocol.moonshotService.note": "クライアントは 200 以外の回答をすべて失敗として扱います。/search は JSON、/fetch は JSON ではなく text/markdown を返します。",
     "apiDocs.protocol.deepseekTools.note": "これらのパスはリクエスト本文にモデル名を含みません。ルーティングされるモデル名は tools-search または tools-fetch です。",
-    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).",
+    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405.",
     "apiDocs.auth.anthropic": "x-api-key: <API key> に加えて anthropic-version: 2023-06-01",
     "apiDocs.auth.geminiKey": "API キーは key クエリパラメータまたは x-goog-api-key ヘッダーに入れます。",
     "apiDocs.auth.bearer": "Authorization: Bearer <API key>",

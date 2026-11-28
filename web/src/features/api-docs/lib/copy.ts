@@ -129,7 +129,7 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
     case 'mcp':
       return t('apiDocs.protocol.mcp.note', {
         defaultValue:
-          'Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).',
+          'Send all MCP messages to POST /mcp. GET /mcp returns 405.',
       })
     default:
       return ''

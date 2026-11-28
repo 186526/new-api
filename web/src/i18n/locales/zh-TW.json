@@ -7928,7 +7928,7 @@
     "apiDocs.protocol.systemone.note": "決策模型的名稱形如 jev-*，只有這份契約能服務它們；對話端點會拒絕它們。",
     "apiDocs.protocol.moonshotService.note": "用戶端把任何非 200 的回應都當作失敗。/search 回傳 JSON；/fetch 回傳 text/markdown，不是 JSON。",
     "apiDocs.protocol.deepseekTools.note": "這些路徑的請求內文不帶模型名稱；路由使用的模型名稱是 tools-search 或 tools-fetch。",
-    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).",
+    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405.",
     "apiDocs.auth.anthropic": "x-api-key: <API key>，另加 anthropic-version: 2023-06-01",
     "apiDocs.auth.geminiKey": "API key 放在 key 查詢參數或 x-goog-api-key 標頭裡。",
     "apiDocs.auth.bearer": "Authorization: Bearer <API key>",

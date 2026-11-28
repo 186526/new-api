@@ -7932,7 +7932,7 @@
     "apiDocs.protocol.systemone.note": "Decision models are named jev-*. Only this contract serves them; a chat endpoint refuses them.",
     "apiDocs.protocol.moonshotService.note": "The client treats any non-200 answer as a failed call. /search answers JSON; /fetch answers text/markdown, not JSON.",
     "apiDocs.protocol.deepseekTools.note": "These paths take no model in the body; the routed model name is tools-search or tools-fetch.",
-    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405 (Method Not Allowed).",
+    "apiDocs.protocol.mcp.note": "Send all MCP messages to POST /mcp. GET /mcp returns 405.",
     "apiDocs.auth.anthropic": "x-api-key: <API key> plus anthropic-version: 2023-06-01",
     "apiDocs.auth.geminiKey": "The API key goes in the key query parameter or the x-goog-api-key header.",
     "apiDocs.auth.bearer": "Authorization: Bearer <API key>",
