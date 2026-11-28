@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"unicode/utf8"
 )
 
 const (
@@ -36,22 +37,25 @@ type Response struct {
 }
 
 func ParseRequest(body []byte) (Request, *Error) {
-	if !json.Valid(body) {
+	if !utf8.Valid(body) || !json.Valid(body) {
 		return Request{}, &Error{ParseError, "Parse error"}
 	}
 	var request Request
-	if err := json.Unmarshal(body, &request); err != nil || request.Version != jsonRPCVersion || request.Method == "" || !validID(request.ID) {
+	if err := json.Unmarshal(body, &request); err != nil || !validID(request.ID) {
 		return Request{}, &Error{InvalidRequest, "Invalid Request"}
+	}
+	if request.Version != jsonRPCVersion || request.Method == "" {
+		return request, &Error{InvalidRequest, "Invalid Request"}
 	}
 	return request, nil
 }
 
 func validID(id json.RawMessage) bool {
-	if len(id) == 0 || bytes.Equal(id, []byte("null")) {
+	if len(id) == 0 || id[0] == '"' {
 		return true
 	}
 	first := id[0]
-	return first == '"' || first == '-' || first >= '0' && first <= '9'
+	return (first == '-' || first >= '0' && first <= '9') && !bytes.ContainsAny(id, ".eE")
 }
 
 func (request Request) Success(result any) Response {

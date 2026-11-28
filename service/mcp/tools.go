@@ -1,6 +1,13 @@
 package mcp
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+)
+
+type ToolExecutor func(*gin.Context, ToolCall) (ToolResult, *types.NewAPIError)
 
 type Tool struct {
 	Name        string          `json:"name"`
@@ -23,15 +30,6 @@ type TextContent struct {
 	Text string `json:"text"`
 }
 
-func Tools() []Tool {
-	return []Tool{
-		{
-			Name: "web_search", Description: "Search the web for relevant pages.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}`),
-		},
-		{
-			Name: "web_fetch", Description: "Read the text of a public web page.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`),
-		},
-	}
+func FailedToolResult() ToolResult {
+	return ToolResult{Content: []TextContent{}, IsError: true}
 }

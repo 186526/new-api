@@ -80,6 +80,8 @@ func TestMCPRequestErrors(t *testing.T) {
 	}{
 		{"parse error", `{"jsonrpc":`, "", http.StatusBadRequest, mcp.ParseError},
 		{"batch not supported", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, "", http.StatusBadRequest, mcp.InvalidRequest},
+		{"null request ID", `{"jsonrpc":"2.0","id":null,"method":"ping"}`, "", http.StatusBadRequest, mcp.InvalidRequest},
+		{"fractional request ID", `{"jsonrpc":"2.0","id":1.5,"method":"ping"}`, "", http.StatusBadRequest, mcp.InvalidRequest},
 		{"unknown method", `{"jsonrpc":"2.0","id":1,"method":"unknown"}`, "", http.StatusOK, mcp.MethodNotFound},
 		{"unsupported protocol header", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "unsupported", http.StatusBadRequest, mcp.InvalidRequest},
 		{"invalid params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`, "", http.StatusOK, mcp.InvalidParams},
@@ -98,8 +100,13 @@ func TestMCPRequestErrors(t *testing.T) {
 }
 
 func mcpPost(body, version string) *httptest.ResponseRecorder {
+	return mcpPostWithExecutor(body, version, mcp.ExecuteTool)
+}
+
+func mcpPostWithExecutor(body, version string, executor mcp.ToolExecutor) *httptest.ResponseRecorder {
 	engine := gin.New()
-	engine.POST("/mcp", middleware.BodyStorageCleanup(), MCP)
+	handler := MCPHandler{Execute: executor}
+	engine.POST("/mcp", middleware.BodyStorageCleanup(), handler.Handle)
 	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")

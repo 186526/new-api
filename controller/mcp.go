@@ -5,11 +5,16 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 )
 
-func MCP(c *gin.Context) {
+type MCPHandler struct {
+	Execute mcp.ToolExecutor
+}
+
+func (handler MCPHandler) Handle(c *gin.Context) {
 	version := c.GetHeader(mcp.ProtocolVersionHeader)
 	c.Header(mcp.ProtocolVersionHeader, mcp.DefaultProtocolVersion)
 	if mcp.SupportsProtocolVersion(version) {
@@ -28,7 +33,7 @@ func MCP(c *gin.Context) {
 		c.Status(http.StatusAccepted)
 		return
 	}
-	status, response := dispatchMCPRequest(c, request)
+	status, response := handler.dispatch(c, request)
 	c.JSON(status, response)
 }
 
@@ -48,7 +53,7 @@ func readMCPRequest(c *gin.Context) (mcp.Request, *mcp.Error, int) {
 	return mcp.Request{}, &mcp.Error{Code: mcp.ParseError, Message: "Cannot read request body"}, http.StatusBadRequest
 }
 
-func dispatchMCPRequest(c *gin.Context, request mcp.Request) (int, mcp.Response) {
+func (handler MCPHandler) dispatch(c *gin.Context, request mcp.Request) (int, mcp.Response) {
 	if len(request.Params) > 0 && request.Params[0] != '{' {
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Params must be a JSON object"})
 	}
@@ -62,7 +67,7 @@ func dispatchMCPRequest(c *gin.Context, request mcp.Request) (int, mcp.Response)
 	case "tools/list":
 		return http.StatusOK, request.Success(gin.H{"tools": mcp.Tools()})
 	case "tools/call":
-		return callMCPTool(c, request)
+		return handler.callTool(c, request)
 	default:
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.MethodNotFound, Message: "Method not found"})
 	}
@@ -84,10 +89,26 @@ func initializeMCP(c *gin.Context, request mcp.Request) mcp.Response {
 	})
 }
 
-func callMCPTool(_ *gin.Context, request mcp.Request) (int, mcp.Response) {
+func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request) (int, mcp.Response) {
 	var call mcp.ToolCall
 	if json.Unmarshal(request.Params, &call) != nil || call.Name == "" {
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool call parameters"})
 	}
-	return http.StatusOK, request.Success(mcp.ToolResult{Content: []mcp.TextContent{}, IsError: true})
+	result, apiErr := handler.Execute(c, call)
+	if apiErr != nil {
+		return mcpToolAuthorizationError(request, apiErr)
+	}
+	return http.StatusOK, request.Success(result)
+}
+
+func mcpToolAuthorizationError(request mcp.Request, apiErr *types.NewAPIError) (int, mcp.Response) {
+	switch apiErr.StatusCode {
+	case http.StatusForbidden, http.StatusUnauthorized:
+		return apiErr.StatusCode, request.Failure(&mcp.Error{Code: mcp.InvalidRequest, Message: apiErr.Error()})
+	case http.StatusBadRequest:
+		if apiErr.GetErrorCode() == types.ErrorCodeInvalidRequest {
+			return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool name or arguments"})
+		}
+	}
+	return http.StatusOK, request.Success(mcp.FailedToolResult())
 }

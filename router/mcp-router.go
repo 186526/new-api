@@ -6,13 +6,15 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service/mcp"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 )
 
 func SetMCPRouter(router *gin.Engine) {
 	group := router.Group("/mcp", middleware.RouteTag("relay"), requireMCPOrigin, middleware.SystemPerformanceCheck(), middleware.TokenAuth())
-	group.POST("", controller.MCP)
+	handler := controller.MCPHandler{Execute: mcp.ExecuteTool}
+	group.POST("", middleware.ModelRequestRateLimit(), handler.Handle)
 	group.GET("", mcpNotAllowed)
 }
 
