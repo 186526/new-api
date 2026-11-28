@@ -1,6 +1,7 @@
 package request
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -36,6 +37,11 @@ func TestCodexRebuildsMoonshotSearch(t *testing.T) {
 	require.Equal(t, codexAlphaSearchPath, seen.Path)
 	require.Equal(t, "application/json", seen.Headers.Get("Content-Type"))
 	require.Equal(t, "Bearer adapter-key", seen.Headers.Get("Authorization"))
+	var sent struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(seen.Body, &sent))
+	require.NotEmpty(t, sent.ID, "the final Codex request must include id")
 	require.JSONEq(t, `{"id":"036c4be2-de86-8eb2-b82d-6cbe07670f06","model":"gpt-5.1","commands":{"search_query":[{"q":"birds \"song\""}]}}`, string(seen.Body))
 	require.Equal(t, "codex", upstream.Family)
 	require.Equal(t, http.StatusOK, upstream.StatusCode)
