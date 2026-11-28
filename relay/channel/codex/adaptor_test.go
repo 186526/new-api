@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -73,10 +74,93 @@ func TestConvertOpenAIResponsesRequestDropsPenalties(t *testing.T) {
 	assert.Nil(t, request.User)
 }
 
+func TestResponsesReasoningEffortRoundTrip(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		input  string
+		effort string
+		output string
+	}{
+		{name: "named effort", input: `"high"`, effort: "high", output: `"high"`},
+		{name: "numeric string", input: `"512"`, effort: "512", output: `"512"`},
+		{name: "number", input: `18446744073709551615`, effort: "18446744073709551615", output: `18446744073709551615`},
+		{name: "zero", input: `0`, effort: "0", output: `0`},
+		{name: "null", input: `null`},
+		{name: "empty string", input: `""`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var reasoning dto.Reasoning
+			require.NoError(t, common.Unmarshal([]byte(`{"effort":`+test.input+`,"summary":"auto"}`), &reasoning))
+			assert.Equal(t, test.effort, reasoning.Effort)
+
+			encoded, err := common.Marshal(reasoning)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, common.Unmarshal(encoded, &fields))
+			assert.Equal(t, test.output, string(fields["effort"]))
+			assert.Equal(t, `"auto"`, string(fields["summary"]))
+		})
+	}
+}
+
+func TestResponsesReasoningJSONMemberOrder(t *testing.T) {
+	for _, input := range []string{
+		`{"effort":512,"summary":"auto"}`,
+		`{"effort":"high","summary":"auto"}`,
+		`{}`,
+	} {
+		var reasoning dto.Reasoning
+		require.NoError(t, common.Unmarshal([]byte(input), &reasoning))
+		encoded, err := common.Marshal(reasoning)
+		require.NoError(t, err)
+		assert.Equal(t, input, string(encoded))
+	}
+}
+
+func TestResponsesReasoningEffortOverride(t *testing.T) {
+	var reasoning dto.Reasoning
+	require.NoError(t, common.Unmarshal([]byte(`{"effort":512}`), &reasoning))
+	reasoning.Effort = "high"
+	encoded, err := common.Marshal(reasoning)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"effort":"high"}`, string(encoded))
+
+	reasoning.Effort = ""
+	encoded, err = common.Marshal(reasoning)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, string(encoded))
+}
+
+func TestResponsesReasoningSummaryDeliveryRoundTrip(t *testing.T) {
+	for _, input := range []string{
+		`{"model":"gpt-5-codex"}`,
+		`{"model":"gpt-5-codex","stream_options":{"reasoning_summary_delivery":"sequential_cutoff"}}`,
+		`{"model":"gpt-5-codex","stream_options":{"include_obfuscation":true}}`,
+	} {
+		var request dto.OpenAIResponsesRequest
+		require.NoError(t, common.Unmarshal([]byte(input), &request))
+		encoded, err := common.Marshal(request)
+		require.NoError(t, err)
+		assert.JSONEq(t, input, string(encoded))
+	}
+}
+
 func TestNonStreamingResponsesReadsCodexEventsWithoutContentType(t *testing.T) {
+	const numericEffort = `18446744073709551615`
+	const summaryDelivery = `"sequential_cutoff"`
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		var payload dto.OpenAIResponsesRequest
-		if json.NewDecoder(request.Body).Decode(&payload) != nil || !lo.FromPtr(payload.Stream) || payload.TopP != nil || request.Header.Get("Accept") != "text/event-stream" {
+		var payload struct {
+			Stream    *bool    `json:"stream"`
+			TopP      *float64 `json:"top_p"`
+			Reasoning struct {
+				Effort json.RawMessage `json:"effort"`
+			} `json:"reasoning"`
+			StreamOptions struct {
+				ReasoningSummaryDelivery json.RawMessage `json:"reasoning_summary_delivery"`
+			} `json:"stream_options"`
+		}
+		if json.NewDecoder(request.Body).Decode(&payload) != nil || !lo.FromPtr(payload.Stream) || payload.TopP != nil || request.Header.Get("Accept") != "text/event-stream" ||
+			string(payload.Reasoning.Effort) != numericEffort || string(payload.StreamOptions.ReasoningSummaryDelivery) != summaryDelivery {
 			http.Error(writer, "invalid upstream request", http.StatusBadRequest)
 			return
 		}
@@ -84,6 +168,12 @@ func TestNonStreamingResponsesReadsCodexEventsWithoutContentType(t *testing.T) {
 		_, _ = writer.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"PONG\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n"))
 	}))
 	defer server.Close()
+
+	raw := `{"input":"hello","stream":false,"top_p":0.9,"reasoning":{"effort":` + numericEffort + `},"stream_options":{"reasoning_summary_delivery":` + summaryDelivery + `}}`
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.Unmarshal([]byte(raw), &request))
+	copied, err := common.DeepCopy(&request)
+	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -96,9 +186,7 @@ func TestNonStreamingResponsesReadsCodexEventsWithoutContentType(t *testing.T) {
 		},
 	}
 	adaptor := &Adaptor{}
-	converted, err := adaptor.ConvertOpenAIResponsesRequest(ctx, info, dto.OpenAIResponsesRequest{
-		Input: json.RawMessage(`"hello"`), Stream: lo.ToPtr(false), TopP: lo.ToPtr(0.9),
-	})
+	converted, err := adaptor.ConvertOpenAIResponsesRequest(ctx, info, *copied)
 	require.NoError(t, err)
 	body, err := json.Marshal(converted)
 	require.NoError(t, err)

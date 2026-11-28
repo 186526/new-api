@@ -461,7 +461,8 @@ type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 	// IncludeObfuscation is only for /v1/responses stream payload.
 	// This field is filtered by default and can be enabled via channel setting allow_include_obfuscation.
-	IncludeObfuscation bool `json:"include_obfuscation,omitempty"`
+	IncludeObfuscation       bool            `json:"include_obfuscation,omitempty"`
+	ReasoningSummaryDelivery json.RawMessage `json:"reasoning_summary_delivery,omitempty"`
 	// ContinuousUsageStats is a vLLM stream_options extension that emits
 	// usage on intermediate chunks. Optional so an explicit false is kept.
 	// ContinuousUsageStats *bool `json:"continuous_usage_stats,omitempty"`
@@ -1220,6 +1221,44 @@ type Reasoning struct {
 	Summary string          `json:"summary,omitempty"`
 	Mode    json.RawMessage `json:"mode,omitempty"`
 	Context json.RawMessage `json:"context,omitempty"`
+
+	// Keep the original number for round trips without changing the string
+	// API used by reasoning converters. An overridden effort is a string again.
+	numericEffort string
+}
+
+func (r *Reasoning) UnmarshalJSON(data []byte) error {
+	type Alias Reasoning
+	fields := struct {
+		Alias
+		Effort *json.RawMessage `json:"effort"`
+	}{Alias: Alias(*r)}
+	if err := kitutil.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields.Effort != nil {
+		fields.Alias.numericEffort = ""
+		if kitutil.GetJsonType(*fields.Effort) == "number" {
+			fields.Alias.Effort = string(*fields.Effort)
+			fields.Alias.numericEffort = fields.Alias.Effort
+		} else if err := kitutil.Unmarshal(*fields.Effort, &fields.Alias.Effort); err != nil {
+			return err
+		}
+	}
+	*r = Reasoning(fields.Alias)
+	return nil
+}
+
+func (r Reasoning) MarshalJSON() ([]byte, error) {
+	type Alias Reasoning
+	if r.numericEffort == "" || r.Effort != r.numericEffort {
+		return kitutil.Marshal(Alias(r))
+	}
+	return kitutil.Marshal(struct {
+		// Shadow Alias.Effort and keep it first, as in Reasoning.
+		Effort json.RawMessage `json:"effort"`
+		Alias
+	}{Effort: json.RawMessage(r.numericEffort), Alias: Alias(r)})
 }
 
 type Input struct {
