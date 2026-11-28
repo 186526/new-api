@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -26,11 +27,12 @@ import (
 )
 
 const (
-	maxSearchRounds      = 3
-	maxToolCallsPerRound = 4
-	maxServerToolCalls   = 6
-	maxToolResultBytes   = 64 << 10
-	maxSearchReplyBytes  = 16 << 20
+	ginKeyServerSearchRound = "server_search_round"
+	maxSearchRounds         = 3
+	maxToolCallsPerRound    = 4
+	maxServerToolCalls      = 6
+	maxToolResultBytes      = 64 << 10
+	maxSearchReplyBytes     = 16 << 20
 )
 
 func isServerTool(name string) bool {
@@ -49,9 +51,19 @@ func shouldUseServerSearch(info *relaycommon.RelayInfo, req *dto.GeneralOpenAIRe
 	if info.RelayMode != relayconstant.RelayModeChatCompletions || info.RelayFormat != types.RelayFormatOpenAI || len(req.Messages) == 0 {
 		return false
 	}
+	// Run only one candidate at a time, and leave client tool execution to the
+	// original single-request path when the client owns part of the tool loop.
+	if (req.N != nil && *req.N > 1) || len(req.Functions) > 0 {
+		return false
+	}
+	for _, message := range req.Messages {
+		if len(message.Tools) > 0 {
+			return false
+		}
+	}
 	hosted := req.WebSearchOptions != nil
 	for _, tool := range req.Tools {
-		if tool.Type == "function" && isServerTool(tool.Function.Name) {
+		if tool.Type == "function" || tool.Type == "custom" {
 			return false
 		}
 		hosted = hosted || isHostedSearch(tool.Type)
@@ -67,27 +79,27 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 		return newConvertRequestFailedError(c, info, err)
 	}
 	var quota service.ServerSearchQuota
+	c.Set(ginKeyServerSearchRound, true)
+	defer c.Set(ginKeyServerSearchRound, false)
 	clientStream := info.IsStream
 	var toolCalls int
 	originalUsage := info.ResponsesUsageInfo
 	originalEstimate := info.GetEstimatePromptTokens()
+	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
 	defer func() {
 		info.IsStream = clientStream
 		info.SetEstimatePromptTokens(originalEstimate)
 		info.ResponsesUsageInfo = originalUsage
+		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
 	}()
 	for index := 0; index < maxSearchRounds; index++ {
 		final := index == maxSearchRounds-1 || toolCalls >= maxServerToolCalls
-		usage, output, apiErr := runSearchRound(c, info, request, round, body, final, clientStream)
+		usage, output, apiErr := runSearchRound(c, info, request, round, body, final)
 		if apiErr != nil {
 			return apiErr
 		}
 		if err := quota.AddRound(c, info, usage); err != nil {
 			return searchPricingError(err)
-		}
-		if final && clientStream {
-			quota.Post(c, info)
-			return nil
 		}
 		calls, message, err := searchResponseCalls(output.Bytes())
 		if err != nil {
@@ -200,21 +212,21 @@ func newSearchBody(c *gin.Context, request *dto.GeneralOpenAIRequest) (*searchBo
 		}
 	}
 	delete(body.fields, "web_search_options")
+	delete(body.fields, "enable_search")
+	delete(body.fields, "search_options")
 	if isHostedSearch(gjson.GetBytes(body.fields["tool_choice"], "type").String()) {
 		delete(body.fields, "tool_choice")
 	}
 	return body, nil
 }
 
-func (body *searchBody) encode(final, stream bool) ([]byte, error) {
+func (body *searchBody) encode(final bool) ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(body.fields)+2)
 	for key, value := range body.fields {
 		fields[key] = value
 	}
-	fields["stream"] = json.RawMessage(strconv.FormatBool(stream))
-	if !stream {
-		delete(fields, "stream_options")
-	}
+	fields["stream"] = json.RawMessage(`false`)
+	delete(fields, "stream_options")
 	tools := append([]json.RawMessage(nil), body.tools...)
 	if !final {
 		for _, tool := range websearch.ServerToolDefinitions() {
@@ -235,9 +247,8 @@ func (body *searchBody) encode(final, stream bool) ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.GeneralOpenAIRequest, round textRound, body *searchBody, final, clientStream bool) (*dto.Usage, *searchReply, *types.NewAPIError) {
-	stream := final && clientStream
-	raw, err := body.encode(final, stream)
+func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.GeneralOpenAIRequest, round textRound, body *searchBody, final bool) (*dto.Usage, *searchReply, *types.NewAPIError) {
+	raw, err := body.encode(final)
 	if err != nil {
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}
@@ -246,24 +257,17 @@ func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.G
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}
 	request.Model, request.ReasoningEffort = original.Model, original.ReasoningEffort
-	if stream {
-		request.StreamOptions = original.StreamOptions
-	}
-	restore, err := installSearchBody(c, raw, stream)
+	restore, err := installSearchBody(c, raw)
 	if err != nil {
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}
 	defer restore()
-	info.IsStream = stream
+	info.IsStream = false
 	info.ResponsesUsageInfo = nil
 	info.StreamStatus = nil
 	info.SendResponseCount = 0
 	info.VendorToolUsage = nil
 	round.adaptor.Init(info)
-	if final && stream {
-		usage, apiErr := round.run(c, info, &request)
-		return usage, nil, apiErr
-	}
 	reply := &searchReply{ResponseWriter: c.Writer, header: make(http.Header), status: http.StatusOK}
 	c.Writer = reply
 	defer func() { c.Writer = reply.ResponseWriter }()
@@ -271,9 +275,43 @@ func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.G
 	return usage, reply, apiErr
 }
 
+func estimateServerSearchRound(c *gin.Context, info *relaycommon.RelayInfo, raw []byte, format types.RelayFormat) *types.NewAPIError {
+	if !constant.CountToken || !c.GetBool(ginKeyServerSearchRound) {
+		return nil
+	}
+	var request dto.Request
+	switch format {
+	case types.RelayFormatOpenAI:
+		request = &dto.GeneralOpenAIRequest{}
+	case types.RelayFormatOpenAIResponses:
+		request = &dto.OpenAIResponsesRequest{}
+	case types.RelayFormatClaude:
+		request = &dto.ClaudeRequest{}
+	case types.RelayFormatGemini:
+		request = &dto.GeminiChatRequest{}
+	}
+	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
+	if request != nil {
+		if err := common.Unmarshal(raw, request); err != nil {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed)
+		}
+		meta = request.GetTokenCountMeta()
+	} else {
+		meta.CombineText = string(raw)
+	}
+	countInfo := *info
+	countInfo.RelayFormat = format
+	tokens, err := service.EstimateRequestToken(c, meta, &countInfo)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeCountTokenFailed)
+	}
+	info.SetEstimatePromptTokens(tokens)
+	return nil
+}
+
 // Only the newly allocated storage belongs to this round. Restoring the original
 // body also lets retry select a different channel before any tool executes.
-func installSearchBody(c *gin.Context, raw []byte, stream bool) (func(), error) {
+func installSearchBody(c *gin.Context, raw []byte) (func(), error) {
 	storage, err := common.CreateBodyStorage(raw)
 	if err != nil {
 		return nil, err
@@ -284,9 +322,7 @@ func installSearchBody(c *gin.Context, raw []byte, stream bool) (func(), error) 
 	patched := original.Clone(original.Context())
 	patched.Body, patched.ContentLength, patched.GetBody = io.NopCloser(storage), storage.Size(), storage.NewReader
 	patched.Header.Set("Content-Length", strconv.FormatInt(storage.Size(), 10))
-	if !stream {
-		patched.Header.Set("Accept", "application/json")
-	}
+	patched.Header.Set("Accept", "application/json")
 	c.Set(common.KeyBodyStorage, storage)
 	c.Set(common.KeyRequestBody, nil)
 	c.Request = patched

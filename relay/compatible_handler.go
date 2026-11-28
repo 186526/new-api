@@ -147,6 +147,15 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 				logger.LogDebug(c, "requestBody: %s", debugBytes)
 			}
 		}
+		if constant.CountToken && c.GetBool(ginKeyServerSearchRound) {
+			raw, err := storage.Bytes()
+			if err != nil {
+				return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+			}
+			if apiErr := estimateServerSearchRound(c, info, raw, types.RelayFormatOpenAI); apiErr != nil {
+				return nil, nil, apiErr
+			}
+		}
 		return common.NewReplayableBodyReader(storage), nil, nil
 	}
 	convertedRequest, err := round.adaptor.ConvertOpenAIRequest(c, info, request)
@@ -172,6 +181,15 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 		if err != nil {
 			return nil, nil, newAPIErrorFromParamOverride(err)
+		}
+	}
+	if c.GetBool(ginKeyServerSearchRound) {
+		format, ok := relaycommon.GuessRelayFormatFromRequest(convertedRequest)
+		if !ok {
+			format = info.GetFinalRequestRelayFormat()
+		}
+		if apiErr := estimateServerSearchRound(c, info, jsonData, format); apiErr != nil {
+			return nil, nil, apiErr
 		}
 	}
 	logger.LogDebug(c, "text request body: %s", jsonData)

@@ -144,6 +144,9 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		}
 	}
 
+	if apiErr := estimateServerSearchRound(c, info, jsonData, types.RelayFormatOpenAIResponses); apiErr != nil {
+		return nil, apiErr
+	}
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
