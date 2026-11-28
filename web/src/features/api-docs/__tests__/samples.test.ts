@@ -183,6 +183,102 @@ describe('buildEndpointSample', () => {
     }
   )
 
+  it('builds three MCP request stages without a model', () => {
+    const sample = buildEndpointSample('mcp', 'curl', {
+      ...sampleContext,
+      path: '/mcp',
+    })
+    const stages = sample?.split('\n\n') ?? []
+    const requests = stages.map((stage) => stage.split(/\n(?=curl )/))
+    const messages = requests.map((commands) =>
+      commands.map((command) =>
+        JSON.parse(command.match(/-d '([^']+)'/)?.[1] ?? '')
+      )
+    )
+    const [initialize, ...subsequentRequests] = requests.flat()
+
+    expect(initialize).not.toContain('MCP-Protocol-Version')
+    for (const request of subsequentRequests) {
+      expect(request).toContain('MCP-Protocol-Version: 2025-06-18')
+    }
+
+    expect(messages).toEqual([
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'curl', version: '1.0' },
+          },
+        },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ],
+      [{ jsonrpc: '2.0', id: 2, method: 'tools/list' }],
+      [
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'web_search',
+            arguments: { query: expect.any(String), count: 5 },
+          },
+        },
+      ],
+    ])
+    expect(sample).not.toContain('model')
+    for (const stage of stages) {
+      expect(stage).toContain('https://gateway.example.com/mcp')
+      expect(stage).toContain('Authorization: Bearer $NEW_API_KEY')
+      expect(stage).toContain('Accept: application/json, text/event-stream')
+    }
+  })
+
+  it('builds Python requests for the MCP 2025-06-18 handshake and tool call', () => {
+    const sample = buildEndpointSample('mcp', 'python', {
+      ...sampleContext,
+      path: '/mcp',
+    })
+    const messages = Array.from(
+      sample?.matchAll(/^ {4}json=(.*),$/gm) ?? [],
+      (body) => JSON.parse(body[1])
+    )
+
+    expect(messages).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'python', version: '1.0' },
+        },
+      },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'web_search',
+          arguments: { query: expect.any(String), count: 5 },
+        },
+      },
+    ])
+    expect(sample).toContain('https://gateway.example.com/mcp')
+    expect(sample).toContain(
+      'headers["MCP-Protocol-Version"] = result["protocolVersion"]'
+    )
+    expect(sample).toContain('HTTP 202 with no body')
+    expect(sample).toContain("os.environ['NEW_API_KEY']")
+    expect(sample).not.toContain('model')
+  })
+
   it('returns null for an endpoint without a written sample', () => {
     expect(
       buildEndpointSample('unknown-endpoint', 'curl', sampleContext)

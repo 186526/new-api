@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
@@ -30,6 +30,28 @@ function protocol(id: string) {
 }
 
 describe('ProtocolSection', () => {
+  it('shows the MCP endpoint without an example model when the model is empty', () => {
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model=''
+        protocol={protocol('mcp')}
+        supportedEndpoint={{
+          'deepseek-tools-search': { path: '/v1/tools/search' },
+        }}
+      />
+    )
+
+    const table = screen.getByRole('table', { name: 'MCP Server' })
+    expect(
+      within(table).getByRole('rowheader', { name: '/mcp' })
+    ).toBeInTheDocument()
+    expect(
+      within(table).getByRole('cell', { name: 'POST' })
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Example model')).not.toBeInTheDocument()
+  })
+
   it('lists every endpoint of the Moonshot Service group with its method and path', () => {
     render(
       <ProtocolSection

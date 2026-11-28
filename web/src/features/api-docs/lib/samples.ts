@@ -410,6 +410,104 @@ function alphaSearchSamples(lang: ApiSampleLanguage, ctx: SampleContext) {
   })
 }
 
+const MCP_PROTOCOL_VERSION = '2025-06-18'
+const MCP_ACCEPT = 'application/json, text/event-stream'
+const MCP_NOTIFICATION_NOTE =
+  '# The notification returns HTTP 202 with no body.'
+
+function mcpMessages(clientName: ApiSampleLanguage) {
+  return {
+    initialize: {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: clientName, version: '1.0' },
+      },
+    },
+    initialized: { jsonrpc: '2.0', method: 'notifications/initialized' },
+    list: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    call: {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'web_search',
+        arguments: { query: SEARCH_QUERY, count: 5 },
+      },
+    },
+  }
+}
+
+function mcpCurlSamples(url: string, ctx: SampleContext): string {
+  const messages = mcpMessages('curl')
+  const headers = [...bearerHeaders(ctx), `Accept: ${MCP_ACCEPT}`]
+  const initializedHeaders = [
+    ...headers,
+    `MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}`,
+  ]
+
+  return [
+    [
+      curlRequest(url, headers, messages.initialize),
+      MCP_NOTIFICATION_NOTE,
+      curlRequest(url, initializedHeaders, messages.initialized),
+    ].join('\n'),
+    curlRequest(url, initializedHeaders, messages.list),
+    curlRequest(url, initializedHeaders, messages.call),
+  ].join('\n\n')
+}
+
+function mcpSamples(lang: ApiSampleLanguage, ctx: SampleContext): string {
+  const url = `${ctx.baseUrl}${ctx.path}`
+  if (lang === 'curl') return mcpCurlSamples(url, ctx)
+
+  const messages = mcpMessages('python')
+  return [
+    '# python -m pip install requests',
+    'import os',
+    'import requests',
+    '',
+    `url = ${JSON.stringify(url)}`,
+    'headers = {',
+    `    "Authorization": f"Bearer {os.environ['${ctx.apiKeyEnv}']}",`,
+    `    "Accept": "${MCP_ACCEPT}",`,
+    '}',
+    '',
+    'def rpc_result(response):',
+    '    response.raise_for_status()',
+    '    message = response.json()',
+    '    if "error" in message:',
+    '        raise RuntimeError(message["error"]["message"])',
+    '    return message["result"]',
+    '',
+    'result = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.initialize)},`,
+    '))',
+    'headers["MCP-Protocol-Version"] = result["protocolVersion"]',
+    MCP_NOTIFICATION_NOTE,
+    'requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.initialized)},`,
+    ').raise_for_status()',
+    '',
+    'tools = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.list)},`,
+    '))',
+    'print([tool["name"] for tool in tools["tools"]])',
+    '',
+    'result = rpc_result(requests.post(',
+    '    url, headers=headers, timeout=60,',
+    `    json=${JSON.stringify(messages.call)},`,
+    '))',
+    'print(result["content"])',
+  ].join('\n')
+}
+
 const SAMPLE_BUILDERS: Record<
   string,
   (lang: ApiSampleLanguage, ctx: SampleContext) => string
@@ -427,6 +525,7 @@ const SAMPLE_BUILDERS: Record<
   'tools-search': deepSeekSearchSamples,
   'tools-fetch': deepSeekFetchSamples,
   'alpha-search': alphaSearchSamples,
+  mcp: mcpSamples,
 }
 
 /** The runnable example for one endpoint, or null when none is written yet. */

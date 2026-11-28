@@ -58,6 +58,8 @@ export function protocolTitle(t: TFunction, id: ApiProtocolId): string {
       return t('apiDocs.protocol.deepseekTools.title', {
         defaultValue: 'DeepSeek Search and Fetch',
       })
+    case 'mcp':
+      return t('apiDocs.protocol.mcp.title', { defaultValue: 'MCP Server' })
   }
 }
 
@@ -98,6 +100,11 @@ export function protocolSummary(t: TFunction, id: ApiProtocolId): string {
         defaultValue:
           'The upstream tools contract, plus the Codex standalone search endpoint.',
       })
+    case 'mcp':
+      return t('apiDocs.protocol.mcp.summary', {
+        defaultValue:
+          'One JSON-RPC 2.0 endpoint for two tools: web_search and web_fetch.',
+      })
   }
 }
 
@@ -118,6 +125,11 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
       return t('apiDocs.protocol.deepseekTools.modelNote', {
         defaultValue:
           '/v1/tools/* selects tools-search or tools-fetch automatically. /v1/alpha/search requires a model your key can call for Alpha Search.',
+      })
+    case 'mcp':
+      return t('apiDocs.protocol.mcp.note', {
+        defaultValue:
+          'Send all MCP messages to POST /mcp. GET /mcp returns 405.',
       })
     default:
       return ''
@@ -197,6 +209,10 @@ export function endpointDescription(t: TFunction, id: string): string {
     case 'alpha-search':
       return t('apiDocs.endpoint.alphaSearch', {
         defaultValue: 'Standalone search for Codex-style clients.',
+      })
+    case 'mcp':
+      return t('apiDocs.endpoint.mcp', {
+        defaultValue: 'Initialize the client, list tools, or call a tool.',
       })
     default:
       return ''
