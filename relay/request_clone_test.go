@@ -258,6 +258,31 @@ func TestRequestDeepCopyOtherProtocols(t *testing.T) {
 			*clone.ReturnDocuments = true
 		})
 	})
+
+	// Reasoning holds the original numeric effort text in an unexported field so
+	// it can be emitted byte-exactly. The clone fixture cannot reach that field
+	// through reflection, so decode a real payload and compare the outbound JSON.
+	t.Run("numeric reasoning effort survives a copy", func(t *testing.T) {
+		const body = `{"model":"gpt-5.1","input":"hello","reasoning":{"effort":512,"summary":"auto"}}`
+		var src dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(body, &src))
+		clone, err := common.DeepCopy(&src)
+		require.NoError(t, err)
+
+		// Assert the literal bytes: the number must stay a number, not become the
+		// string "512" that the converter-facing Effort field carries.
+		assert.Equal(t, `{"model":"gpt-5.1","input":"hello","reasoning":{"effort":512,"summary":"auto"}}`, marshalRequest(t, clone))
+
+		clone.Reasoning.Summary = "changed"
+		assert.Equal(t, body, marshalRequest(t, &src), "a channel attempt must not mutate the original request")
+	})
+}
+
+func marshalRequest[T any](t *testing.T, value *T) string {
+	t.Helper()
+	encoded, err := common.Marshal(value)
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 // A channel attempt may mutate its clone without changing the request used by
