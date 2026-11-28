@@ -1255,9 +1255,10 @@ func (r Reasoning) MarshalJSON() ([]byte, error) {
 		return kitutil.Marshal(Alias(r))
 	}
 	return kitutil.Marshal(struct {
-		Alias
+		// Shadow Alias.Effort and keep it first, as in Reasoning.
 		Effort json.RawMessage `json:"effort"`
-	}{Alias: Alias(r), Effort: json.RawMessage(r.numericEffort)})
+		Alias
+	}{Effort: json.RawMessage(r.numericEffort), Alias: Alias(r)})
 }
 
 type Input struct {

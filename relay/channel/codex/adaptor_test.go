@@ -103,6 +103,20 @@ func TestResponsesReasoningEffortRoundTrip(t *testing.T) {
 	}
 }
 
+func TestResponsesReasoningJSONMemberOrder(t *testing.T) {
+	for _, input := range []string{
+		`{"effort":512,"summary":"auto"}`,
+		`{"effort":"high","summary":"auto"}`,
+		`{}`,
+	} {
+		var reasoning dto.Reasoning
+		require.NoError(t, common.Unmarshal([]byte(input), &reasoning))
+		encoded, err := common.Marshal(reasoning)
+		require.NoError(t, err)
+		assert.Equal(t, input, string(encoded))
+	}
+}
+
 func TestResponsesReasoningEffortOverride(t *testing.T) {
 	var reasoning dto.Reasoning
 	require.NoError(t, common.Unmarshal([]byte(`{"effort":512}`), &reasoning))
