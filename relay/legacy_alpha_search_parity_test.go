@@ -53,6 +53,10 @@ func TestAlphaSearchHandlerRendersResultsWithTheClientID(t *testing.T) {
 	})
 }
 
+func TestAlphaSearchHandlerRejectsIDRemovedByParamOverride(t *testing.T) {
+	assertAlphaSearchAnswer(t, alphaSearchReplay{native: true, removeID: true})
+}
+
 func assertAlphaSearchNativeAnswer(t *testing.T, upstreamBody string, billable bool) {
 	t.Helper()
 	assertAlphaSearchAnswer(t, alphaSearchReplay{upstream: upstreamBody, response: upstreamBody, billable: billable, native: true})
@@ -63,6 +67,7 @@ type alphaSearchReplay struct {
 	response string
 	billable bool
 	native   bool
+	removeID bool
 }
 
 func assertAlphaSearchAnswer(t *testing.T, replay alphaSearchReplay) {
@@ -103,6 +108,11 @@ func assertAlphaSearchAnswer(t *testing.T, replay alphaSearchReplay) {
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeCodex)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, `{"access_token":"at","account_id":"acct"}`)
+	if replay.removeID {
+		common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{
+			"operations": []any{map[string]any{"path": "id", "mode": "delete"}},
+		})
+	}
 
 	request, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAIAlphaSearch)
 	require.NoError(t, err)
@@ -114,6 +124,15 @@ func assertAlphaSearchAnswer(t *testing.T, replay alphaSearchReplay) {
 	info.Billing = settlement
 
 	apiErr := AlphaSearchHelper(c, info)
+	if replay.removeID {
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+		assert.ErrorContains(t, apiErr, "alpha search request is missing id")
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.Empty(t, gotPath, "the upstream must not receive an invalid request")
+		assert.Empty(t, settlement.settled)
+		return
+	}
 	require.Nil(t, apiErr)
 	if replay.native {
 		assert.Equal(t, "/backend-api/codex/alpha/search", gotPath)

@@ -10,10 +10,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 )
+
+var ErrMissingAlphaSearchID = errors.New("alpha search request is missing id")
 
 func init() {
 	Register(&codexRequester{})
@@ -72,8 +76,10 @@ func (r *codexRequester) Search(ctx context.Context, channel abstract.ChannelCon
 
 func codexSearchPayload(channelType int, query Query) ([]byte, string, error) {
 	if query.Contract == abstract.ContractAlphaSearch {
-		if len(query.Raw) == 0 {
-			return nil, "", errors.New("websearch: codex alpha search body is empty")
+		id := gjson.GetBytes(query.Raw, "id")
+		if !id.Exists() || (id.Type == gjson.String && id.Str == "") {
+			return nil, "", types.NewErrorWithStatusCode(ErrMissingAlphaSearchID,
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		return query.Raw, rawBodyCacheHash(query.Raw), nil
 	}
