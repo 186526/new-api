@@ -127,23 +127,24 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 		applySystemPromptIfNeeded(c, info, request)
 		return textRequestViaResponses(c, info, round.adaptor, request)
 	}
-	requestBody, closer, apiErr := round.body(c, info, request)
+	buildBody := func() (io.Reader, io.Closer, *types.NewAPIError) {
+		return round.body(c, info, request)
+	}
+	httpResp, apiErr := round.send(c, info, buildBody)
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	if closer != nil {
-		defer closer.Close()
-	}
-	resp, err := round.adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
 	mapping := c.GetString("status_code_mapping")
-	var httpResp *http.Response
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
-			info.IsStream = true
+	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		// A Mistral channel whose ledger reports its allowance exhausted is
+		// asked again on the other ledger before the refusal is final, and the
+		// second answer goes through the same handling as any answer.
+		replacement, switched, retryErr := retryLedgerAnswer(c, info, round.adaptor, buildBody, httpResp)
+		if retryErr != nil {
+			return nil, retryErr
+		}
+		if switched {
+			httpResp = replacement
 		}
 		if httpResp.StatusCode != http.StatusOK {
 			apiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
@@ -157,6 +158,31 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 		return nil, apiErr
 	}
 	return usage.(*dto.Usage), nil
+}
+
+// send converts the request, sends it, and reads the stream flag the upstream's
+// media type decides. A channel that answers with an event stream to a request
+// that asked for JSON is read as a stream.
+func (round textRound) send(c *gin.Context, info *relaycommon.RelayInfo, buildBody func() (io.Reader, io.Closer, *types.NewAPIError)) (*http.Response, *types.NewAPIError) {
+	requestBody, closer, apiErr := buildBody()
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if closer != nil {
+		defer closer.Close()
+	}
+	resp, err := round.adaptor.DoRequest(c, info, requestBody)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	if resp == nil {
+		return nil, nil
+	}
+	httpResp := resp.(*http.Response)
+	if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
+		info.IsStream = true
+	}
+	return httpResp, nil
 }
 
 func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (io.Reader, io.Closer, *types.NewAPIError) {

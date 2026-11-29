@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -160,55 +161,35 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return nil
 	}
 
-	var requestBody io.Reader
+	var buildBody func() (io.Reader, io.Closer, *types.NewAPIError)
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
-		storage, err := common.GetBodyStorage(c)
-		if err != nil {
-			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		// A pass-through body is the client's own, so the retry replays the
+		// stored bytes; the ledger switch then does nothing, because the global
+		// or per-channel switch is what put the request on this path.
+		buildBody = func() (io.Reader, io.Closer, *types.NewAPIError) {
+			storage, err := common.GetBodyStorage(c)
+			if err != nil {
+				return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			return common.NewReplayableBodyReader(storage), nil, nil
 		}
-		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		if !common.EndpointSupportFor(info.GetChannelType()).Claude {
 			return rejectUnsupportedInbound(info, "/v1/messages")
 		}
-		convertedRequest, err := adaptor.ConvertClaudeRequest(c, info, request)
-		if err != nil {
-			return newConvertRequestFailedError(c, info, err)
+		buildBody = func() (io.Reader, io.Closer, *types.NewAPIError) {
+			return claudeLedgerBody(c, info, adaptor, request)
 		}
-		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
-		jsonData, isRaw := convertedRequest.([]byte)
-		if !isRaw {
-			jsonData, err = common.Marshal(convertedRequest)
-			if err != nil {
-				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-			}
-		}
-
-		// remove disabled fields for Claude API
-		jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
-		if err != nil {
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-		}
-
-		// apply param override
-		if len(info.ParamOverride) > 0 {
-			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-			if err != nil {
-				return newAPIErrorFromParamOverride(err)
-			}
-		}
-
-		logger.LogDebug(c, "requestBody: %s", jsonData)
-		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-		if err != nil {
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-		}
-		defer closer.Close()
-		jsonData = nil
-		requestBody = body
 	}
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
+	requestBody, closer, apiErr := buildBody()
+	if apiErr != nil {
+		return apiErr
+	}
+	if closer != nil {
+		defer closer.Close()
+	}
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -219,6 +200,15 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		httpResp = resp.(*http.Response)
 		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
 			info.IsStream = true
+		}
+		if httpResp.StatusCode != http.StatusOK {
+			replacement, switched, retryErr := retryLedgerAnswer(c, info, adaptor, buildBody, httpResp)
+			if retryErr != nil {
+				return retryErr
+			}
+			if switched {
+				httpResp = replacement
+			}
 		}
 		if httpResp.StatusCode != http.StatusOK {
 			// A refusal written as the image-ceiling envelope of the Messages
@@ -245,4 +235,42 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
+}
+
+// claudeLedgerBody converts the Claude request into the chat body Mistral
+// accepts, applies the channel's rewrites, and returns it as the outbound body.
+// The retry of a ledger switch builds it again so the conversion reads the
+// renewed ledger and writes that ledger's metadata. The conversion chain is
+// recorded once, so a retry does not append the same format twice.
+func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request *dto.ClaudeRequest) (io.Reader, io.Closer, *types.NewAPIError) {
+	convertedRequest, err := adaptor.ConvertClaudeRequest(c, info, request)
+	if err != nil {
+		return nil, nil, newConvertRequestFailedError(c, info, err)
+	}
+	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
+	jsonData, isRaw := convertedRequest.([]byte)
+	if !isRaw {
+		jsonData, err = common.Marshal(convertedRequest)
+		if err != nil {
+			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+	}
+	// remove disabled fields for Claude API
+	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	// apply param override
+	if len(info.ParamOverride) > 0 {
+		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+		if err != nil {
+			return nil, nil, newAPIErrorFromParamOverride(err)
+		}
+	}
+	logger.LogDebug(c, "requestBody: %s", jsonData)
+	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	return body, closer, nil
 }
