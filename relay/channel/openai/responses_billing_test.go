@@ -293,6 +293,53 @@ func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 	assert.Equal(t, want, upgradedBuffered, "Chat-to-Responses buffered stream")
 }
 
+// The live stream of the upgrade path is the fourth handler that settles
+// billing, and it is the one that never holds the whole answer: it forwards each
+// event as it arrives. The same stream as above proves it merges kinds the same
+// way, which is the shape a buffered test cannot tell apart from a count of
+// zero.
+func TestResponsesBillingAgreesOnTheUpgradeStreamPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withPricedFunction(t, "priced_fn")
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	streamBody := strings.Join([]string{
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`,
+		`data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"priced_fn","arguments":"{}"}}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set(common.RequestIdKey, "responses-billing-stream")
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAI,
+		IsStream:           true,
+		ShouldIncludeUsage: true,
+		DisablePing:        true,
+		OriginModelName:    pricedToolModel,
+		ChannelMeta:        &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: pricedToolModel},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(streamBody)),
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+	}
+
+	_, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+
+	assert.Equal(t, map[string]int{
+		dto.BuildInToolWebSearchPreview: 1,
+		"priced_fn":                     1,
+	}, billedTools(info), "Chat-to-Responses stream path")
+}
+
 // The repository's own Azure fixture carries web search calls with no id and no
 // call_id, repeated both on their own events and in the terminal answer. Merging
 // them by identity alone billed each copy separately (6 instead of 3 against
