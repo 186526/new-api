@@ -1060,8 +1060,11 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   if (formData.type === CHANNEL_TYPE_MISTRAL) {
     settingsObj.mistral_vibe_attribution =
       (formData.mistral_billing_ledger ?? 'auto') !== 'api'
-  } else if ('mistral_vibe_attribution' in settingsObj) {
+  } else {
     delete settingsObj.mistral_vibe_attribution
+    // The ledger belongs to setting only; a settings column that still
+    // carries it came from a hand-edited row or an older build.
+    delete settingsObj.mistral_billing_ledger
   }
 
   // Upstream model update settings (for model-fetchable channel types)

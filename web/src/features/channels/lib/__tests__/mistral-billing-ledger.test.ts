@@ -108,6 +108,22 @@ test('a channel of another type stores neither ledger key', () => {
   expect(setting).not.toHaveProperty('mistral_vibe_attribution')
 })
 
+test('saving another channel type drops both ledger keys from the settings column', () => {
+  const values = formValues({
+    type: 14,
+    mistral_billing_ledger: 'vibe',
+    settings: JSON.stringify({
+      mistral_billing_ledger: 'vibe',
+      mistral_vibe_attribution: false,
+    }),
+  })
+
+  const payload = transformFormDataToUpdatePayload(values, 1)
+  const settings = JSON.parse(String(payload.settings))
+  expect(settings).not.toHaveProperty('mistral_billing_ledger')
+  expect(settings).not.toHaveProperty('mistral_vibe_attribution')
+})
+
 test('saving an older API-only channel keeps it on the API allowance', () => {
   const channel = createMistralChannel({ mistral_vibe_attribution: false })
   const values = transformChannelToFormDefaults(channel)
