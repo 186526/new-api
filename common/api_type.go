@@ -108,8 +108,9 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 	}
 }
 
-// EndpointSupport describes which inbound protocols a channel type forwards
-// upstream itself, without the relay converting the body first.
+// EndpointSupport describes which inbound protocols a channel type accepts. A
+// true cell means the channel's adaptor has a working request conversion for
+// that entry, whether it forwards the body natively or converts it first.
 type EndpointSupport struct {
 	Chat      bool // /v1/chat/completions
 	Responses bool // /v1/responses
@@ -117,9 +118,10 @@ type EndpointSupport struct {
 	Gemini    bool // /v1beta/models/*:generateContent
 }
 
-// EndpointSupportFor reports the protocols a channel type serves natively. The
-// table is keyed by channel type because ChannelType2APIType folds every
-// unregistered channel into APITypeOpenAI, which would claim a Responses
+// EndpointSupportFor reports the inbound protocols a channel type accepts, so a
+// handler can reject an entry the adaptor cannot convert before any quota is
+// held. The table is keyed by channel type because ChannelType2APIType folds
+// every unregistered channel into APITypeOpenAI, which would claim a Responses
 // endpoint those channels do not have.
 func EndpointSupportFor(channelType int) EndpointSupport {
 	switch channelType {
@@ -130,18 +132,37 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 		// The Codex adaptor rejects /v1/chat/completions, so only Responses is
 		// served natively.
 		return EndpointSupport{Responses: true}
-	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API, constant.ChannelTypeMoonshot:
+	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API:
 		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
-	case constant.ChannelTypeAnthropic:
-		return EndpointSupport{Chat: true, Claude: true}
-	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi, constant.ChannelTypeAntigravity:
+	case constant.ChannelTypeMoonshot:
+		// The Moonshot adaptor forwards Responses and delegates Claude to the
+		// Claude adaptor, but its Gemini entry is unimplemented.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
+	case constant.ChannelTypeXai:
+		return EndpointSupport{Chat: true, Responses: true}
+	case constant.ChannelTypeDeepSeek, constant.ChannelTypeVolcEngine:
+		// Responses forwards natively; Claude is converted first.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
+	case constant.ChannelTypeAnthropic, constant.ChannelTypeGemini:
+		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeVertexAi:
 		return EndpointSupport{Chat: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeAntigravity:
+		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 	case constant.ChannelTypeAws:
-		return EndpointSupport{Claude: true}
+		// Bedrock serves Anthropic natively; a chat request is converted to an
+		// Anthropic body, or to a Nova one, before it is sent.
+		return EndpointSupport{Chat: true, Claude: true}
 	case constant.ChannelCloudflare:
 		return EndpointSupport{Chat: true, Responses: true}
 	case constant.ChannelTypeMistral:
-		return EndpointSupport{Chat: true}
+		// Claude is converted to chat. Responses is refused here even though the
+		// adaptor still forwards it: that passthrough is scheduled for deletion.
+		return EndpointSupport{Chat: true, Claude: true}
+	case constant.ChannelTypeJina:
+		// Serves rerank and embeddings only; GetRequestURL refuses every other
+		// relay mode.
+		return EndpointSupport{}
 	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
 		// The channel's configured route converter decides the rest at runtime.
 		return EndpointSupport{Chat: true}
