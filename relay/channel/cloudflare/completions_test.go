@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -162,4 +163,127 @@ func TestCompletionsStreamForwardsEveryFrame(t *testing.T) {
 	if parsed.CompletionTokens == 0 {
 		t.Error("completion tokens = 0, want the streamed answer counted")
 	}
+}
+
+// streamedCompletions splits the client body into the completions frames the
+// handler wrote, skipping [DONE] and any keepalive line.
+func streamedCompletions(t *testing.T, body string) []CfTextCompletionResponse {
+	t.Helper()
+	var frames []CfTextCompletionResponse
+	for _, line := range strings.Split(body, "\n") {
+		payload, found := strings.CutPrefix(line, "data: ")
+		if !found || payload == "[DONE]" {
+			continue
+		}
+		var frame CfTextCompletionResponse
+		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
+			t.Fatalf("frame %q is not a completions object: %v", payload, err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+// assertNoTerminalFrame checks that an interrupted stream is not reported as a
+// complete answer: no finish_reason and no data: [DONE].
+func assertNoTerminalFrame(t *testing.T, body string) {
+	t.Helper()
+	if strings.Contains(body, "data: [DONE]") {
+		t.Error("interrupted stream still ends with data: [DONE]")
+	}
+	for _, frame := range streamedCompletions(t, body) {
+		for _, choice := range frame.Choices {
+			if choice.FinishReason != nil {
+				t.Errorf("interrupted stream still carries finish_reason %q", *choice.FinishReason)
+			}
+		}
+	}
+}
+
+// silentStreamBody serves its prefix, then blocks until the handler closes it.
+type silentStreamBody struct {
+	prefix []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newSilentStreamBody(prefix string) *silentStreamBody {
+	return &silentStreamBody{prefix: []byte(prefix), closed: make(chan struct{})}
+}
+
+func (b *silentStreamBody) Read(p []byte) (int, error) {
+	if len(b.prefix) > 0 {
+		n := copy(p, b.prefix)
+		b.prefix = b.prefix[n:]
+		return n, nil
+	}
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b *silentStreamBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+// TestCompletionsStreamWithholdsDoneWhenTheUpstreamGoesSilent covers the
+// watchdog: the upstream sends one frame and never ends the stream, so the
+// relay times out. The half answer must not be closed with finish_reason stop
+// and [DONE], which would present it to the client as the whole answer.
+func TestCompletionsStreamWithholdsDoneWhenTheUpstreamGoesSilent(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 1
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	recorder, c := newCompletionsTestContext(t)
+	info := newCompletionsRelayInfo(true)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       newSilentStreamBody("data: {\"response\":\"half an ans\"}\n\n"),
+	}
+
+	usage, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+	if apiErr != nil {
+		t.Fatalf("DoResponse() error: %v", apiErr)
+	}
+	if info.StreamStatus == nil || info.StreamStatus.EndReason() != relaycommon.StreamEndReasonTimeout {
+		t.Fatalf("end reason = %v, want the watchdog timeout", info.StreamStatus)
+	}
+	if _, ok := usage.(*dto.Usage); !ok {
+		t.Fatalf("usage = %#v, want *dto.Usage", usage)
+	}
+	if info.FirstResponseTime.IsZero() {
+		t.Error("first response time was not recorded for the frame that was sent")
+	}
+	assertNoTerminalFrame(t, recorder.Body.String())
+	if got := streamedCompletions(t, recorder.Body.String()); len(got) != 1 {
+		t.Fatalf("frames = %d, want the single frame the upstream sent", len(got))
+	} else if got[0].Choices[0].Text != "half an ans" {
+		t.Errorf("frame text = %q, want the text the upstream sent", got[0].Choices[0].Text)
+	}
+}
+
+// TestCompletionsStreamWithholdsDoneWhenTheUpstreamEndsEarly covers the stream
+// the upstream closes without [DONE]: the EOF is not a completed answer.
+func TestCompletionsStreamWithholdsDoneWhenTheUpstreamEndsEarly(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	recorder, c := newCompletionsTestContext(t)
+	info := newCompletionsRelayInfo(true)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader("data: {\"response\":\"half an ans\"}\n\n")),
+	}
+
+	if _, apiErr := (&Adaptor{}).DoResponse(c, resp, info); apiErr != nil {
+		t.Fatalf("DoResponse() error: %v", apiErr)
+	}
+	if info.StreamStatus == nil || info.StreamStatus.EndReason() != relaycommon.StreamEndReasonEOF {
+		t.Fatalf("end reason = %v, want the upstream EOF", info.StreamStatus)
+	}
+	assertNoTerminalFrame(t, recorder.Body.String())
 }

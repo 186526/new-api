@@ -165,13 +165,13 @@ func cfCompletionsHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 
 // cfCompletionsStreamHandler forwards the run endpoint's event stream as the
 // legacy completions stream the client asked for: every upstream frame carries
-// the text added since the previous frame, and the relay re-emits the final
-// usage frame followed by [DONE].
+// the text added since the previous frame, and a stream the upstream finished
+// is closed with the final usage frame followed by [DONE].
 func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
 	id := helper.GetResponseID(c)
 	created := common.GetTimestamp()
 	var responseText string
-	var usage *dto.Usage
+	isFirst := true
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var chunk CfTextGenerationStreamChunk
@@ -192,24 +192,35 @@ func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, res
 		}); err != nil {
 			logger.LogError(c, common.LogText("error_rendering_stream_response: %s", err.Error()))
 			sr.Stop(err)
+			return
+		}
+		if isFirst {
+			isFirst = false
+			info.FirstResponseTime = time.Now()
 		}
 	})
 
-	finishReason := appconstant.FinishReasonStop
-	usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
-	if err := helper.ObjectData(c, CfTextCompletionResponse{
-		Id:      id,
-		Object:  "text_completion",
-		Created: created,
-		Model:   info.UpstreamModelName,
-		Choices: []CfTextCompletionChoice{
-			{Text: "", Index: 0, FinishReason: &finishReason},
-		},
-		Usage: usage,
-	}); err != nil {
-		logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
+	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	// Only a stream the upstream ended with [DONE] is a complete answer. A
+	// timeout or an EOF that cut the answer short must not be reported as
+	// finish_reason stop plus [DONE]: the client would take the partial text
+	// for the whole answer.
+	if info.StreamStatus != nil && info.StreamStatus.EndReason() == relaycommon.StreamEndReasonDone {
+		finishReason := appconstant.FinishReasonStop
+		if err := helper.ObjectData(c, CfTextCompletionResponse{
+			Id:      id,
+			Object:  "text_completion",
+			Created: created,
+			Model:   info.UpstreamModelName,
+			Choices: []CfTextCompletionChoice{
+				{Text: "", Index: 0, FinishReason: &finishReason},
+			},
+			Usage: usage,
+		}); err != nil {
+			logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
+		}
+		helper.Done(c)
 	}
-	helper.Done(c)
 	return nil, usage
 }
 
