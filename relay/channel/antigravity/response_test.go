@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -316,7 +317,7 @@ func TestStreamLookAheadLeavesAStreamThatAnsweredOpen(t *testing.T) {
 
 	rest, err := io.ReadAll(reader)
 	require.NoError(t, err, "the late deadline must not close a body the look-ahead already read")
-	assert.Equal(t, second, string(rest))
+	assert.Contains(t, string(rest), "data: [DONE]", "the bytes after the deciding line stay readable")
 }
 
 // TestWholeAnswerErrorReleasesTheUpstreamBody covers the return that skips the
@@ -356,6 +357,64 @@ data: [DONE]
 	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
 	assert.NotContains(t, recorder.Body.String(), "finish_reason",
 		"the client must not read a terminal chunk before the error")
+}
+
+// TestStreamLookAheadAcceptsSingleNewlineFrames covers a stream that frames each
+// event with one newline and never writes a blank line. The scanner behind the
+// look-ahead reads it line by line and needs no blank line, so refusing it here
+// would end a normal stream as a read failure the client cannot retry.
+func TestStreamLookAheadAcceptsSingleNewlineFrames(t *testing.T) {
+	setStreamingTimeoutSeconds(t, 1)
+	const frames = 20
+	parts := make([]any, 0, frames*2)
+	for i := range frames {
+		parts = append(parts, `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"chunk`+strconv.Itoa(i)+`"}]}}]}}`+"\n", 100*time.Millisecond)
+	}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, newGatedBody(t, parts...))
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "a stream that keeps writing must not be read as one that wrote nothing")
+	assert.NotZero(t, info.ReceivedResponseCount, "the frames reach the handler")
+	assert.Contains(t, recorder.Body.String(), "chunk0", "the client reads the answer")
+}
+
+// TestStreamLookAheadKeepsAnActiveStreamWithoutABlankLine covers a stream that
+// keeps writing but never closes an event. Silence is what the deadline measures,
+// so a stream that wrote within the limit must not be reported as one that wrote
+// nothing, however far it is from a blank line.
+func TestStreamLookAheadKeepsAnActiveStreamWithoutABlankLine(t *testing.T) {
+	setStreamingTimeoutSeconds(t, 1)
+	parts := []any{
+		"{\"candidates\": [", 300 * time.Millisecond,
+		"{\"content\": {\"parts\": [", 300 * time.Millisecond,
+		"{\"text\": \"piece\"}", 300 * time.Millisecond,
+		"}]}}", 300 * time.Millisecond,
+		"\n", 100 * time.Millisecond,
+	}
+
+	lookAhead, _, err := readFirstEvent(newGatedBody(t, parts...), time.Second)
+
+	require.NoError(t, err, "a stream that keeps writing must not be reported as silent")
+	assert.NotEmpty(t, lookAhead)
+}
+
+// TestStreamLookAheadDecidesOnADataLineWithoutABlankLine covers the other half
+// of the framing: an event that writes its data line and then goes quiet. Only
+// the blank line was read as an end before, so the look-ahead kept waiting past
+// the deadline and reported a stream that had already answered as silent.
+func TestStreamLookAheadDecidesOnADataLineWithoutABlankLine(t *testing.T) {
+	setStreamingTimeoutSeconds(t, 1)
+	const first = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}}\n"
+	const second = "data: [DONE]\n\n"
+	body := newGatedBody(t, first, 1500*time.Millisecond, second)
+
+	start := time.Now()
+	lookAhead, _, err := readFirstEvent(body, time.Second)
+	elapsed := time.Since(start)
+
+	require.NoError(t, err, "the data line alone is enough to decide")
+	assert.Contains(t, lookAhead, `"parts":[{"text":"hi"}]`)
+	assert.Less(t, elapsed, time.Second, "the look-ahead must not wait for a blank line that never comes")
 }
 
 // setStreamingTimeoutSeconds pins the idle limit a test needs, since the

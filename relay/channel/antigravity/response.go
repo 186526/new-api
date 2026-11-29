@@ -63,7 +63,7 @@ func unwrapResponseBody(raw []byte) ([]byte, error) {
 
 	frames := make([][]byte, 0, 16)
 	scanner := bufio.NewScanner(bytes.NewReader(trimmed))
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), sseMaxBytes)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -234,10 +234,11 @@ func isPlainText(part map[string]any) bool {
 	return true
 }
 
-// sseLookAheadLimit bounds the bytes the look-ahead accepts, matching the line
-// size the scanner behind it accepts, so a first event this refuses is one the
-// stream itself could not have read.
-const sseLookAheadLimit = 8 * 1024 * 1024
+// sseMaxBytes bounds the bytes one stream frame may occupy. The look-ahead uses
+// it as both its line size and its total, and the scanner that reads the stream
+// after a successful look-ahead uses it as its line size, so a frame one of them
+// accepts is one the other accepts too.
+const sseMaxBytes = 8 * 1024 * 1024
 
 // streamFirstError reads the first event of a stream ahead of the handler and
 // returns the error of an {"error":…} envelope there, or nil. The bytes read
@@ -248,16 +249,18 @@ const sseLookAheadLimit = 8 * 1024 * 1024
 // by unwrapReader and reported once the handler has delivered them.
 //
 // The wait for that first event is bounded by constant.StreamingTimeout, the
-// idle limit the scanner behind it enforces, because the scanner is what
-// normally ends a stream whose upstream accepted the request and then wrote
-// nothing. A stream still silent at the limit ends the same way it would there:
-// as a read failure.
+// idle limit the scanner behind it enforces, and every read that returns bytes
+// pushes it back, the way the scanner resets its own ticker per line. A stream
+// that keeps writing is never ended by it, however far it is from a line end;
+// only one that stops for the whole limit is, and that case ends as a read
+// failure.
 func streamFirstError(resp *http.Response) error {
-	lookAhead, reader, err := readFirstEvent(resp.Body, time.Duration(constant.StreamingTimeout)*time.Second)
+	body := &closeOnceBody{ReadCloser: resp.Body}
+	lookAhead, reader, err := readFirstEvent(body, time.Duration(constant.StreamingTimeout)*time.Second)
 	resp.Body = &restoredStreamBody{
 		read: strings.NewReader(lookAhead),
 		rest: reader,
-		body: resp.Body,
+		body: body,
 	}
 	if err != nil {
 		// The wait ended without a first event: the body was released by the
@@ -275,47 +278,70 @@ func streamFirstError(resp *http.Response) error {
 	return upstreamError(envelope.Error)
 }
 
-// readFirstEvent reads up to the end of the first event and returns those bytes
-// with a reader positioned after them. A line longer than the reader's buffer is
-// still part of that event, so it keeps accumulating until the limit instead of
-// stopping early and handing the handler a stream it never examined.
-func readFirstEvent(body io.Reader, idle time.Duration) (string, *bufio.Reader, error) {
-	reader := bufio.NewReader(body)
-
-	// The deadline only ends the wait for a stream that never wrote. Closing the
-	// body is what releases a blocked read, and the handshake below keeps that
-	// close from landing after the first event already arrived.
+// readFirstEvent reads up to the first line a decision can be made from and
+// returns those bytes with a reader positioned after them. A blank line or a
+// data line carrying a payload both close it, so a stream framed with a single
+// newline per event is read the same way one framed with the conventional blank
+// line is. The idle deadline is pushed back by every read that returns bytes, so
+// it only ever measures silence.
+func readFirstEvent(body io.ReadCloser, idle time.Duration) (string, *bufio.Reader, error) {
+	// The deadline ends the wait for a stream that went silent. Closing the body
+	// is what releases a blocked read, and the window is measured from the last
+	// byte rather than from when the timer was armed: a byte that arrived after
+	// that pushes the end out instead of closing the stream under an active
+	// read. Both sides take the same lock, which is what decides the winner, and
+	// the handshake at the end keeps a close from landing after the first event
+	// already arrived.
 	var (
 		guard    sync.Mutex
 		finished bool
 		expired  bool
+		lastRead = time.Now()
 	)
-	timer := time.AfterFunc(idle, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(idle, func() {
 		guard.Lock()
 		defer guard.Unlock()
 		if finished {
 			return
 		}
-		expired = true
-		if closer, ok := body.(io.Closer); ok {
-			_ = closer.Close()
+		if quiet := time.Since(lastRead); quiet < idle {
+			timer.Reset(idle - quiet)
+			return
 		}
+		expired = true
+		_ = body.Close()
 	})
+	reader := bufio.NewReader(&idleReader{reader: body, read: func() {
+		guard.Lock()
+		lastRead = time.Now()
+		guard.Unlock()
+	}})
 
 	var lookAhead strings.Builder
 	var readErr error
 	for {
 		line, err := reader.ReadSlice('\n')
 		lookAhead.Write(line)
+		if lookAhead.Len() >= sseMaxBytes {
+			// Whatever this stream is, it is not a whole-answer error worth
+			// holding in memory. Hand the bytes read so far to the handler.
+			break
+		}
 		if err == nil {
+			// A blank line closes the event, and a data line that states
+			// something is already enough to decide without it. An empty data
+			// line states nothing, so the event behind it still decides.
 			if strings.TrimSpace(string(line)) == "" {
-				// The blank line closes the first event.
+				break
+			}
+			if _, ok := eventDataPayload(string(line)); ok {
 				break
 			}
 			continue
 		}
-		// A line longer than the buffer is still part of this event.
-		if err == bufio.ErrBufferFull && lookAhead.Len() < sseLookAheadLimit {
+		// A line longer than the reader's buffer is still part of this event.
+		if err == bufio.ErrBufferFull {
 			continue
 		}
 		readErr = err
@@ -354,6 +380,46 @@ func firstEventData(event string) (string, bool) {
 	return "", false
 }
 
+// eventDataPayload returns what a data line carries, and whether it carries
+// anything. A blank line and a line that is not a data line both answer false.
+func eventDataPayload(line string) (string, bool) {
+	data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !ok {
+		return "", false
+	}
+	payload := strings.TrimSpace(data)
+	return payload, payload != ""
+}
+
+// idleReader reports every read that returned bytes, so a deadline over it
+// measures silence rather than the distance to the next line end.
+type idleReader struct {
+	reader io.Reader
+	read   func()
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.read()
+	}
+	return n, err
+}
+
+// closeOnceBody closes its body at most once, so a stream released by both the
+// look-ahead deadline and the handler that reports its failure is still closed
+// exactly once.
+type closeOnceBody struct {
+	io.ReadCloser
+	once sync.Once
+}
+
+func (b *closeOnceBody) Close() error {
+	var err error
+	b.once.Do(func() { err = b.ReadCloser.Close() })
+	return err
+}
+
 // restoredStreamBody serves the bytes a look-ahead took before the stream they
 // were taken from.
 type restoredStreamBody struct {
@@ -389,7 +455,7 @@ type unwrapReader struct {
 
 func newUnwrapReader(source io.ReadCloser) *unwrapReader {
 	scanner := bufio.NewScanner(source)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), sseMaxBytes)
 	return &unwrapReader{scanner: scanner, closer: source}
 }
 
