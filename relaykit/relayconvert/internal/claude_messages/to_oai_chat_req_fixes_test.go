@@ -73,27 +73,43 @@ func TestToolResultSkipsUnrepresentableImageAndKeepsText(t *testing.T) {
 // Only OpenRouter's Claude surface accepts cache_control on content parts;
 // reverting the single gate leaks the marker onto every Chat upstream.
 func TestCacheControlReachesOnlyOpenRouterClaude(t *testing.T) {
-	cacheControl := []byte(`{"type":"ephemeral"}`)
-	system := []any{map[string]any{"type": "text", "text": "be terse", "cache_control": map[string]any{"type": "ephemeral"}}}
+	// The gate lives on the message-content path: the system path already
+	// branches on OpenRouter before it copies the marker, so a system block
+	// would pass whether or not the gate exists.
+	textBlock := dto.ClaudeMediaMessage{
+		Type:         "text",
+		Text:         lo.ToPtr("be terse"),
+		CacheControl: []byte(`{"type":"ephemeral"}`),
+	}
+	request := func(t *testing.T, info *convmeta.Values) *dto.GeneralOpenAIRequest {
+		t.Helper()
+		converted, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+			Model:     "claude-test",
+			MaxTokens: lo.ToPtr(uint(64)),
+			Messages:  []dto.ClaudeMessage{{Role: "user", Content: []dto.ClaudeMediaMessage{textBlock}}},
+		}, info)
+		require.NoError(t, err)
+		require.NotEmpty(t, converted.Messages)
+		return converted
+	}
 
-	plain := claudeRequestWithSystem(t, system)
-	require.NotEmpty(t, plain.Messages)
+	plain := request(t, &convmeta.Values{})
 	assert.Empty(t, plain.Messages[0].ParseContent()[0].CacheControl)
 
-	openRouter := &convmeta.Values{
+	openRouter := request(t, &convmeta.Values{
 		ChannelMetaAttached: true,
 		UpstreamModelName:   "anthropic/claude-sonnet-4",
 		Options:             &convmeta.Options{OpenRouterDialect: true},
-	}
-	request, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
-		Model:     "claude-test",
-		MaxTokens: lo.ToPtr(uint(64)),
-		System:    system,
-		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
-	}, openRouter)
-	require.NoError(t, err)
-	require.NotEmpty(t, request.Messages)
-	assert.JSONEq(t, string(cacheControl), string(request.Messages[0].ParseContent()[0].CacheControl))
+	})
+	assert.JSONEq(t, `{"type":"ephemeral"}`, string(openRouter.Messages[0].ParseContent()[0].CacheControl))
+
+	// A non-Claude model on the OpenRouter dialect also rejects the marker.
+	otherModel := request(t, &convmeta.Values{
+		ChannelMetaAttached: true,
+		UpstreamModelName:   "openai/gpt-5",
+		Options:             &convmeta.Options{OpenRouterDialect: true},
+	})
+	assert.Empty(t, otherModel.Messages[0].ParseContent()[0].CacheControl)
 }
 
 // Reverting the mapping leaves response_format empty, so the upstream drops the
