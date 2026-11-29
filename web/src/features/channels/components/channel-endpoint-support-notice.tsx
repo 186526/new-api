@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 
 import { getChannelEndpointSupport } from '../api'
+import { channelsQueryKeys } from '../lib/channel-actions'
 import { PROTOCOL_LABELS } from '../lib/endpoint-support'
 
 // ChannelEndpointSupportNotice shows which inbound protocols the saved channel
@@ -34,7 +35,7 @@ export function ChannelEndpointSupportNotice(props: {
 }) {
   const { t } = useTranslation()
   const { data, isError } = useQuery({
-    queryKey: ['channels', 'endpoint-support', props.channelId],
+    queryKey: channelsQueryKeys.endpointSupport(props.channelId ?? 0),
     queryFn: ({ signal }) =>
       getChannelEndpointSupport(props.channelId ?? 0, signal),
     enabled: props.enabled && Boolean(props.channelId),

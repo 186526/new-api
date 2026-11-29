@@ -8033,8 +8033,8 @@
     "No native text endpoint.": "没有原生文本端点。",
     "Endpoint support is unavailable.": "无法读取端点支持。",
     "Channels that will upgrade": "会升级的渠道",
-    "Policy matches but the channel type does not serve Responses": "策略命中，但该渠道类型不支持 Responses",
-    "Channels the policy does not select": "策略未选中的渠道",
+    "Matched, but the channel type is outside the upgrade list": "策略命中，但渠道类型不在升级名单内",
+    "Channels the policy does not enable, or whose models match no pattern": "策略未启用，或其模型没有任何正则命中",
     "Upgrade coverage across {{count}} enabled channels": "{{count}} 个启用渠道的升级覆盖",
     "Counting...": "统计中…",
     "Failed to count channels.": "统计渠道失败。"

@@ -71,12 +71,20 @@ export function ChatResponsesCoveragePreview(props: { policyText: string }) {
     },
     {
       key: 'policy-only',
-      label: t('Policy matches but the channel type does not serve Responses'),
+      // The server counts a channel here when the policy selects it and a model
+      // matches, but IsChatResponsesUpgradeChannelType rejects its type. That
+      // includes advancedcustom, whose type does serve Responses but converts
+      // per route, so the label names the whitelist rather than the protocol.
+      label: t('Matched, but the channel type is outside the upgrade list'),
       value: data.policy_only_channels,
     },
     {
       key: 'skipped',
-      label: t('Channels the policy does not select'),
+      // The server counts a channel here when IsChannelEnabled is false or no
+      // model matches a pattern, so the label carries both halves of the OR.
+      label: t(
+        'Channels the policy does not enable, or whose models match no pattern'
+      ),
       value: data.skipped_channels,
     },
   ] as const

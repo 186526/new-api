@@ -8033,8 +8033,8 @@
     "No native text endpoint.": "Không có điểm cuối văn bản gốc.",
     "Endpoint support is unavailable.": "Không đọc được hỗ trợ điểm cuối.",
     "Channels that will upgrade": "Kênh sẽ được nâng cấp",
-    "Policy matches but the channel type does not serve Responses": "Chính sách khớp nhưng loại kênh không hỗ trợ Responses",
-    "Channels the policy does not select": "Kênh chính sách không chọn",
+    "Matched, but the channel type is outside the upgrade list": "Khớp, nhưng loại kênh không nằm trong danh sách nâng cấp",
+    "Channels the policy does not enable, or whose models match no pattern": "Kênh chính sách không bật, hoặc không model nào khớp mẫu",
     "Upgrade coverage across {{count}} enabled channels": "Phạm vi nâng cấp trên {{count}} kênh đang bật",
     "Counting...": "Đang đếm…",
     "Failed to count channels.": "Đếm kênh thất bại."

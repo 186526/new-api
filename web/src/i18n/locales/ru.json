@@ -8041,8 +8041,8 @@
     "No native text endpoint.": "Нет нативного текстового эндпоинта.",
     "Endpoint support is unavailable.": "Поддержка эндпоинтов недоступна.",
     "Channels that will upgrade": "Каналы, которые будут обновлены",
-    "Policy matches but the channel type does not serve Responses": "Политика совпадает, но тип канала не поддерживает Responses",
-    "Channels the policy does not select": "Каналы, не выбранные политикой",
+    "Matched, but the channel type is outside the upgrade list": "Совпадает, но тип канала отсутствует в списке обновления",
+    "Channels the policy does not enable, or whose models match no pattern": "Каналы, не включённые политикой, или чьи модели не совпали ни с одним шаблоном",
     "Upgrade coverage across {{count}} enabled channels": "Охват обновления по {{count}} включённым каналам",
     "Counting...": "Подсчёт…",
     "Failed to count channels.": "Не удалось подсчитать каналы."

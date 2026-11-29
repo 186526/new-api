@@ -8033,8 +8033,8 @@
     "No native text endpoint.": "ネイティブのテキストエンドポイントはありません。",
     "Endpoint support is unavailable.": "エンドポイント対応を取得できません。",
     "Channels that will upgrade": "アップグレードされるチャネル",
-    "Policy matches but the channel type does not serve Responses": "ポリシーに一致しますが、このチャネル種別は Responses に対応していません",
-    "Channels the policy does not select": "ポリシーで選択されないチャネル",
+    "Matched, but the channel type is outside the upgrade list": "一致しましたが、このチャネル種別はアップグレード対象外です",
+    "Channels the policy does not enable, or whose models match no pattern": "ポリシーで有効化されていないか、モデルがどのパターンにも一致しないチャネル",
     "Upgrade coverage across {{count}} enabled channels": "有効な {{count}} チャネルのアップグレード適用範囲",
     "Counting...": "集計中…",
     "Failed to count channels.": "チャネルの集計に失敗しました。"

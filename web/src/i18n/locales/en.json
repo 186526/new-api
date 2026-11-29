@@ -8037,8 +8037,8 @@
     "No native text endpoint.": "No native text endpoint.",
     "Endpoint support is unavailable.": "Endpoint support is unavailable.",
     "Channels that will upgrade": "Channels that will upgrade",
-    "Policy matches but the channel type does not serve Responses": "Policy matches but the channel type does not serve Responses",
-    "Channels the policy does not select": "Channels the policy does not select",
+    "Matched, but the channel type is outside the upgrade list": "Matched, but the channel type is outside the upgrade list",
+    "Channels the policy does not enable, or whose models match no pattern": "Channels the policy does not enable, or whose models match no pattern",
     "Upgrade coverage across {{count}} enabled channels": "Upgrade coverage across {{count}} enabled channels",
     "Counting...": "Counting...",
     "Failed to count channels.": "Failed to count channels."

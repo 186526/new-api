@@ -8039,8 +8039,8 @@
     "No native text endpoint.": "Aucun point de terminaison texte natif.",
     "Endpoint support is unavailable.": "La prise en charge des points de terminaison est indisponible.",
     "Channels that will upgrade": "Canaux qui seront mis à niveau",
-    "Policy matches but the channel type does not serve Responses": "La stratégie correspond, mais ce type de canal ne gère pas Responses",
-    "Channels the policy does not select": "Canaux non sélectionnés par la stratégie",
+    "Matched, but the channel type is outside the upgrade list": "Correspond, mais ce type de canal est hors de la liste de mise à niveau",
+    "Channels the policy does not enable, or whose models match no pattern": "Canaux non activés par la stratégie, ou dont aucun modèle ne correspond à un motif",
     "Upgrade coverage across {{count}} enabled channels": "Couverture de la mise à niveau sur {{count}} canaux activés",
     "Counting...": "Comptage…",
     "Failed to count channels.": "Échec du comptage des canaux."

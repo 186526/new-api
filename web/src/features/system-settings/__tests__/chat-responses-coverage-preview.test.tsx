@@ -76,17 +76,25 @@ describe('Chat to Responses coverage preview', () => {
     expect(await screen.findByText('Channels that will upgrade')).toBeVisible()
     expect(
       screen.getByText(
-        'Policy matches but the channel type does not serve Responses'
+        'Matched, but the channel type is outside the upgrade list'
       )
     ).toBeVisible()
     expect(
-      screen.getByText('Channels the policy does not select')
+      screen.getByText(
+        'Channels the policy does not enable, or whose models match no pattern'
+      )
     ).toBeVisible()
     expect(rowValue('Channels that will upgrade')).toBe('5')
     expect(
-      rowValue('Policy matches but the channel type does not serve Responses')
+      rowValue(
+        'Matched, but the channel type is outside the upgrade list'
+      )
     ).toBe('2')
-    expect(rowValue('Channels the policy does not select')).toBe('5')
+    expect(
+      rowValue(
+        'Channels the policy does not enable, or whose models match no pattern'
+      )
+    ).toBe('5')
   })
 
   test('does not ask the server while the draft is invalid JSON', async () => {

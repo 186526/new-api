@@ -186,6 +186,7 @@ import {
   extractMappingSourceModels,
   hasModelConfigChanged,
   findMissingModelsInMapping,
+  invalidateSavedChannel,
   validateModelMappingJson,
 } from '../../lib'
 import {
@@ -1562,11 +1563,10 @@ export function ChannelMutateDrawer({
 
   // Handle successful submission
   const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     if (channelId) {
-      queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.detail(channelId),
-      })
+      invalidateSavedChannel(queryClient, channelId)
+    } else {
+      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     }
     onOpenChange(false)
     setOpen(null)
