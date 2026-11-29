@@ -16,11 +16,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestConvertClaudeRequestTreatsZeroMaxTokensAsUnset(t *testing.T) {
+// max_tokens: 0 is a real request in the Messages API — it pre-warms the prompt
+// cache — so the adaptor must not read it as "unset" and overwrite it with the
+// configured default.
+func TestConvertClaudeRequestPreservesZeroMaxTokens(t *testing.T) {
 	zero := uint(0)
 	req := &dto.ClaudeRequest{
 		Model:     "claude-sonnet-4-5",
 		MaxTokens: &zero,
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "hello"},
+		},
+	}
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "claude-sonnet-4-5",
+		},
+	}
+
+	out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, req)
+	require.NoError(t, err)
+	converted, ok := out.(*dto.ClaudeRequest)
+	require.True(t, ok)
+	require.NotNil(t, converted.MaxTokens, "an explicit zero is not a missing value")
+	assert.Zero(t, *converted.MaxTokens)
+	assert.NotEqual(t, uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(req.Model)), *converted.MaxTokens)
+}
+
+// Only an absent max_tokens takes the configured default.
+func TestConvertClaudeRequestFillsAbsentMaxTokens(t *testing.T) {
+	req := &dto.ClaudeRequest{
+		Model: "claude-sonnet-4-5",
 		Messages: []dto.ClaudeMessage{
 			{Role: "user", Content: "hello"},
 		},
