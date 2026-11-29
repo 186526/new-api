@@ -188,36 +188,36 @@ func baiduEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	return nil, &fullTextResponse.Usage
 }
 
+// tokenRefreshLead is how long before Baidu's expiry a token is replaced, so a
+// request never starts with a credential about to lapse.
+const tokenRefreshLead = time.Hour
+
 func getBaiduAccessToken(apiKey string) (string, error) {
 	if val, ok := baiduTokenStore.Load(apiKey); ok {
-		var accessToken BaiduAccessToken
-		if accessToken, ok = val.(BaiduAccessToken); ok {
-			// soon this will expire
-			if time.Now().Add(time.Hour).After(accessToken.ExpiresAt) {
-				go func() {
-					_, _ = getBaiduAccessTokenHelper(apiKey)
-				}()
+		if accessToken, ok := val.(BaiduAccessToken); ok {
+			if time.Now().Add(tokenRefreshLead).Before(accessToken.ExpiresAt) {
+				return accessToken.AccessToken, nil
 			}
-			return accessToken.AccessToken, nil
 		}
 	}
-	accessToken, err := getBaiduAccessTokenHelper(apiKey)
+	accessToken, err := requestBaiduAccessToken(apiKey)
 	if err != nil {
 		return "", err
 	}
-	if accessToken == nil {
-		return "", errors.New("getBaiduAccessToken return a nil token")
-	}
-	return (*accessToken).AccessToken, nil
+	return accessToken.AccessToken, nil
 }
 
-func getBaiduAccessTokenHelper(apiKey string) (*BaiduAccessToken, error) {
+// baiduTokenEndpoint is the OAuth endpoint that mints an access token from the
+// channel key; tests replace it.
+var baiduTokenEndpoint = "https://aip.baidubce.com/oauth/2.0/token"
+
+func requestBaiduAccessToken(apiKey string) (*BaiduAccessToken, error) {
 	parts := strings.Split(apiKey, "|")
 	if len(parts) != 2 {
 		return nil, errors.New("invalid baidu apikey")
 	}
-	req, err := http.NewRequest("POST", fmt.Sprintf("https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=%s&client_secret=%s",
-		parts[0], parts[1]), nil)
+	req, err := http.NewRequest("POST", fmt.Sprintf("%s?grant_type=client_credentials&client_id=%s&client_secret=%s",
+		baiduTokenEndpoint, parts[0], parts[1]), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func getBaiduAccessTokenHelper(apiKey string) (*BaiduAccessToken, error) {
 		return nil, errors.New(accessToken.Error + ": " + accessToken.ErrorDescription)
 	}
 	if accessToken.AccessToken == "" {
-		return nil, errors.New("getBaiduAccessTokenHelper get empty access token")
+		return nil, errors.New("requestBaiduAccessToken got an empty access token")
 	}
 	accessToken.ExpiresAt = time.Now().Add(time.Duration(accessToken.ExpiresIn) * time.Second)
 	baiduTokenStore.Store(apiKey, accessToken)

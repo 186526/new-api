@@ -111,8 +111,11 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
+	// The access token minted from the channel key is the only credential the
+	// Wenxin endpoints read: GetRequestURL appends it as ?access_token=. The
+	// key itself is a client-id|client-secret pair and is not a bearer token,
+	// so sending it in Authorization leaked the secret for nothing.
 	channel.SetupApiRequestHeader(info, c, req)
-	req.Set("Authorization", "Bearer "+info.ApiKey)
 	return nil
 }
 
