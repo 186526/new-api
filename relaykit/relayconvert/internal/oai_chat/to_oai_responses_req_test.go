@@ -305,7 +305,6 @@ func TestChatCompletionsRequestToResponsesRequestOmitsEmptyAssistantTurn(t *test
 
 func TestChatCompletionsRequestToResponsesRequestCarriesForwardedFields(t *testing.T) {
 	topLogProbs := 3
-	includeUsage := true
 	req := &dto.GeneralOpenAIRequest{
 		Model:                "gpt-test",
 		Messages:             []dto.Message{{Role: "user", Content: "hi"}},
@@ -313,7 +312,8 @@ func TestChatCompletionsRequestToResponsesRequestCarriesForwardedFields(t *testi
 		SafetyIdentifier:     json.RawMessage(`"user-42"`),
 		PromptCacheOptions:   json.RawMessage(`{"mode":"explicit"}`),
 		PromptCacheRetention: json.RawMessage(`"24h"`),
-		StreamOptions:        &dto.StreamOptions{IncludeUsage: includeUsage},
+		// include_usage is Chat-only and must not reach the Responses body.
+		StreamOptions: &dto.StreamOptions{IncludeUsage: true, IncludeObfuscation: true},
 	}
 
 	got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), req)
@@ -324,8 +324,26 @@ func TestChatCompletionsRequestToResponsesRequestCarriesForwardedFields(t *testi
 	assert.JSONEq(t, `"user-42"`, string(got.SafetyIdentifier))
 	assert.JSONEq(t, `{"mode":"explicit"}`, string(got.PromptCacheOptions))
 	assert.JSONEq(t, `"24h"`, string(got.PromptCacheRetention))
-	require.NotNil(t, got.StreamOptions)
-	assert.True(t, got.StreamOptions.IncludeUsage)
+
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "include_usage")
+	assert.Contains(t, string(encoded), `"include_obfuscation":true`)
+}
+
+func TestChatCompletionsRequestToResponsesRequestDropsEmptyStreamOptions(t *testing.T) {
+	got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+		Model:    "gpt-test",
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+		// The relay synthesizes exactly this when ForceStreamOption is on.
+		StreamOptions: &dto.StreamOptions{IncludeUsage: true},
+	})
+	require.NoError(t, err)
+
+	assert.Nil(t, got.StreamOptions)
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "stream_options")
 }
 
 func assistantMessageWithTool(content string, id string, name string, args string) dto.Message {

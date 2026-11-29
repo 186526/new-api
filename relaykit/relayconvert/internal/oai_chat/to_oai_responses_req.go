@@ -438,17 +438,35 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		SafetyIdentifier:     req.SafetyIdentifier,
 		PromptCacheOptions:   req.PromptCacheOptions,
 		PromptCacheRetention: req.PromptCacheRetention,
-		StreamOptions:        req.StreamOptions,
 		EnableThinking:       req.EnableThinking,
 		ThinkingBudget:       req.ThinkingBudget,
+	}
+	// stream_options is a shared Chat/Responses type, but include_usage is a
+	// Chat-only member that the Responses schema does not accept. Copy just the
+	// two members Responses understands: include_obfuscation, and Codex's
+	// reasoning_summary_delivery extension (round-tripped by
+	// relay/channel/codex/adaptor_test.go's TestResponsesReasoningSummaryDeliveryRoundTrip).
+	if req.StreamOptions != nil {
+		out.StreamOptions = &dto.StreamOptions{
+			IncludeObfuscation:       req.StreamOptions.IncludeObfuscation,
+			ReasoningSummaryDelivery: req.StreamOptions.ReasoningSummaryDelivery,
+		}
+		if !out.StreamOptions.IncludeObfuscation && len(out.StreamOptions.ReasoningSummaryDelivery) == 0 {
+			out.StreamOptions = nil
+		}
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
 	}
-	// service_tier, safety_identifier and the prompt-cache fields are also
-	// filtered by relaycommon.RemoveDisabledFields after this conversion
-	// (relay/chat_completions_via_responses.go), so the converter forwards them
-	// unconditionally instead of re-implementing the channel policy here.
+	// relaycommon.RemoveDisabledFields (relay/common/relay_info.go, called from
+	// relay/chat_completions_via_responses.go) deletes service_tier and
+	// stream_options.include_obfuscation unless the channel enables
+	// allow_service_tier / allow_include_obfuscation, so the converter forwards
+	// them without re-implementing that policy.
+	//
+	// prompt_cache_options and prompt_cache_retention are not in that filter at
+	// all: RemoveDisabledFields never touches them, so they cross unconditionally
+	// and there is no channel setting that can suppress them.
 	if serviceTier := chatServiceTierString(req.ServiceTier); serviceTier != "" {
 		out.ServiceTier = serviceTier
 	}
