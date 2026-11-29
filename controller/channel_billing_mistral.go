@@ -57,12 +57,12 @@ func (i mistralChannelIndex) resolve(name string) (*model.Channel, bool) {
 	return channel, !ok
 }
 
-// updateChannelMistralBalance reports what is left of the account's merged
-// monthly allowance as the channel balance. Mistral bills Vibe and Studio from
-// one allowance, so every channel of the account draws on the same figure and
-// the key the channel carries no longer selects a side. The allowance is read
-// with the channel's own key, so a key left behind in the accounts file cannot
-// decide the balance of a channel that was rotated since.
+// updateChannelMistralBalance reports what is left of the account's allowance as
+// the channel balance. A plan may carry a Vibe and an API side with their own
+// plan amount and reset date, and the channel draws on both, so the balance is
+// the headroom of the side that still has any. The allowance is read with the
+// channel's own key, so a key left behind in the accounts file cannot decide the
+// balance of a channel that was rotated since.
 func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
 	account, err := findMistralQuotaAccount(channel.Name)
 	if err != nil {
@@ -104,19 +104,32 @@ func storeMistralChannelBalance(channel *model.Channel, quota *service.MistralQu
 	return err
 }
 
-// applyMistralChannelBalance stores what is left of the merged allowance as the
-// channel balance.
+// applyMistralChannelBalance stores what is left of the account's allowance as
+// the channel balance. A plan may carry a Vibe and an API side, each with its own
+// plan amount and reset date, and a channel draws on both: the API side running
+// out does not take the channel out of service, because the Vibe side still has
+// headroom. The balance is therefore zero only when every side is exhausted, and
+// otherwise the headroom of a side that still has any. Taking the smallest side
+// instead would zero the balance of every channel whose key carries an exhausted
+// API plan, and the sweep disables a channel at a balance of zero.
 func applyMistralChannelBalance(channel *model.Channel, quota *service.MistralQuota) (float64, error) {
-	budget := quota.Allowance
-	if budget == nil {
+	if len(quota.Budgets) == 0 {
 		return 0, common.NewMessage(fmt.Sprintf(
 			"Mistral quota account %q reported no monthly allowance", channel.Name))
 	}
-	if budget.LimitUSD <= 0 {
+	balance := 0.0
+	hasPlanAmount := false
+	for _, budget := range quota.Budgets {
+		if budget.LimitUSD <= 0 {
+			continue
+		}
+		hasPlanAmount = true
+		balance = max(balance, budget.LimitUSD*(1-budget.UsagePercentage/100))
+	}
+	if !hasPlanAmount {
 		return 0, common.NewMessage(fmt.Sprintf(
 			"Mistral quota account %q has no plan amount for its monthly allowance", channel.Name))
 	}
-	balance := budget.LimitUSD * (1 - budget.UsagePercentage/100)
 	channel.UpdateBalance(balance)
 	appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, balance)
 	return balance, nil
