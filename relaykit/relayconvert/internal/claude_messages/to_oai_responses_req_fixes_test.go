@@ -85,10 +85,11 @@ func TestClaudeDocumentSourceToResponsesInputFile(t *testing.T) {
 	}
 }
 
-// A tool_result holding one unusable block must not be sent as a bare parts
-// array with that block missing: the whole result falls back to JSON text,
-// which is the only shape Responses accepts in every case.
-func TestClaudeToolResultFallsBackToJSONTextWhenABlockCannotBeExpressed(t *testing.T) {
+// One block the part union cannot express must not drag the whole tool_result
+// down with it: the expressible blocks stay in the parts array the model can
+// read, and the dropped block is reported on its own. The JSON fallback is for
+// a result with nothing left, not for one bad element.
+func TestClaudeToolResultDropsOnlyTheUnrepresentableBlock(t *testing.T) {
 	request := dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
 		{Role: "user", Content: "read it"},
 		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
@@ -97,18 +98,42 @@ func TestClaudeToolResultFallsBackToJSONTextWhenABlockCannotBeExpressed(t *testi
 		{Role: "user", Content: []dto.ClaudeMediaMessage{
 			{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
 				{Type: "text", Text: lo.ToPtr("page one")},
+				{Type: "image", Source: &dto.ClaudeMessageSource{Type: "base64", MediaType: "image/png", Data: "AAAA"}},
 				{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
 			}},
 		}},
 	}}
 	converted, diagnostics := responsesRequestFor(t, nil, request)
 
-	var output string
 	require.NoError(t, json.Unmarshal(converted.Input, &[]any{}))
-	require.Contains(t, string(converted.Input), "function_call_output")
-	require.Contains(t, string(converted.Input), `\"type\":\"text\"`, "the JSON fallback must keep the readable text")
-	output = string(converted.Input)
-	assert.NotContains(t, output, `"type":"input_text"`, "the parts array must not be sent with the image silently missing")
+	output := string(converted.Input)
+	assert.Contains(t, output, `"type":"input_text"`, "the readable text must stay a part")
+	assert.Contains(t, output, `"type":"input_image"`, "the expressible image must stay a part")
+	assert.NotContains(t, output, "file_abc", "the unrepresentable image must not travel as a part")
+	assert.NotContains(t, output, `\"type\":\"text\"`, "a single bad block must not stringify the whole result")
+	require.True(t, hasDiagnostic(diagnostics, "unsupported_media_source"))
+}
+
+// When no block survives, there is no parts array to send, so the JSON text is
+// the only shape left that keeps the result visible to the model.
+func TestClaudeToolResultFallsBackToJSONTextWhenNothingIsExpressible(t *testing.T) {
+	request := dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+		{Role: "user", Content: "read it"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+			{Type: "tool_use", Id: "toolu_1", Name: "read", Input: map[string]any{}},
+		}},
+		{Role: "user", Content: []dto.ClaudeMediaMessage{
+			{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
+				{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
+			}},
+		}},
+	}}
+	converted, diagnostics := responsesRequestFor(t, nil, request)
+
+	require.NoError(t, json.Unmarshal(converted.Input, &[]any{}))
+	output := string(converted.Input)
+	assert.Contains(t, output, "function_call_output")
+	assert.Contains(t, output, "file_abc", "the JSON fallback keeps every block visible")
 	require.True(t, hasDiagnostic(diagnostics, "unsupported_media_source"))
 }
 

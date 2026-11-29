@@ -274,7 +274,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					if mediaMsg.IsStringContent() {
 						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
 					} else {
-						content, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
+						content, media := claudeToolResultToChat(ctx, mediaMsg.ParseMediaContent(), fmt.Sprintf("messages[%d].content[%d].content", messageIndex, blockIndex))
 						oaiToolMessage.SetStringContent(content)
 						// A Chat tool message only carries text. Images from the tool result
 						// join the user message this Claude message becomes, which lands right
@@ -335,9 +335,10 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 // blocks come back in Chat shape for the caller to place on the following user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer.
 // An image whose source has no Chat equivalent is dropped rather than aborting the whole
-// array, so the readable text of the result survives. Arrays holding any other block type
-// keep the historical stringified form so nothing is lost.
-func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.MediaContent) {
+// array, so the readable text of the result survives; the caller is told about the drop
+// through an unsupported_media_source diagnostic under path. Arrays holding any other block
+// type keep the historical stringified form so nothing is lost.
+func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage, path string) (string, []dto.MediaContent) {
 	texts := make([]string, 0, len(blocks))
 	media := make([]dto.MediaContent, 0, len(blocks))
 	for _, block := range blocks {
@@ -347,9 +348,17 @@ func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.Medi
 				texts = append(texts, text)
 			}
 		case block.Type == "image":
-			if url := claudeImageSourceURL(block.Source); url != "" {
-				media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
+			url := claudeImageSourceURL(block.Source)
+			if url == "" {
+				convdiag.Add(ctx, types.ConversionDiagnostic{
+					Code:     "unsupported_media_source",
+					Path:     path + ".source",
+					Message:  fmt.Sprintf("OpenAI Chat Completions cannot reference a Claude image with source type %q; the image was omitted", claudeSourceType(block.Source)),
+					Severity: types.ConversionDiagnosticError,
+				})
+				continue
 			}
+			media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
 		default:
 			return requestToJSONString(blocks), nil
 		}

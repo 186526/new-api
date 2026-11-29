@@ -341,7 +341,6 @@ func claudeToolResultToResponsesOutput(ctx context.Context, content any, path st
 		return stringifyToolResultContent(content), nil
 	}
 	parts := make([]map[string]any, 0, len(blocks))
-	var unrepresentable bool
 	var omitted []string
 	for _, block := range blocks {
 		switch block.Type {
@@ -351,7 +350,6 @@ func claudeToolResultToResponsesOutput(ctx context.Context, content any, path st
 			url := claudeSourceURL(block.Source)
 			if url == "" {
 				omitted = append(omitted, fmt.Sprintf("image with source type %q", claudeSourceType(block.Source)))
-				unrepresentable = true
 				continue
 			}
 			parts = append(parts, map[string]any{
@@ -363,20 +361,16 @@ func claudeToolResultToResponsesOutput(ctx context.Context, content any, path st
 			inputFile, reason := claudeSourceToResponsesInputFile(block.Source)
 			if inputFile == nil {
 				omitted = append(omitted, reason)
-				unrepresentable = true
 				continue
 			}
 			parts = append(parts, inputFile)
 		default:
 			omitted = append(omitted, fmt.Sprintf("content block of type %q", strings.TrimSpace(block.Type)))
-			unrepresentable = true
 		}
 	}
-	if len(parts) == 0 || unrepresentable {
-		// Either nothing usable survived or the array holds a block the part
-		// union cannot express. The JSON text keeps every block visible in a
-		// shape Responses accepts, so the loss is reported once here rather
-		// than per block as an omission that did not happen.
+	if len(parts) == 0 {
+		// Nothing usable survived, so there is no parts array to send. The JSON
+		// text keeps every block visible in a shape Responses accepts.
 		if len(omitted) > 0 {
 			convdiag.Add(ctx, unsupportedMediaDiagnostic(
 				path,
@@ -385,6 +379,16 @@ func claudeToolResultToResponsesOutput(ctx context.Context, content any, path st
 			))
 		}
 		return stringifyToolResultContent(content), nil
+	}
+	if len(omitted) > 0 {
+		// A block the part union cannot express is dropped on its own. Sending
+		// the rest as parts keeps every expressible block readable to the model,
+		// which a whole-result JSON fallback would bury in escaped text.
+		convdiag.Add(ctx, unsupportedMediaDiagnostic(
+			path,
+			"OpenAI Responses cannot express %s as a tool-result part; the block was omitted",
+			strings.Join(omitted, ", "),
+		))
 	}
 	return parts, nil
 }

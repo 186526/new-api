@@ -238,3 +238,35 @@ func TestRedactedThinkingLossIsReportedIdenticallyOnBothRoutes(t *testing.T) {
 		assert.Equal(t, "messages[0].content[0]", diagnostics[0].Path)
 	}
 }
+
+// A tool_result image Chat cannot reference used to disappear with no record,
+// so the consume log showed no conversion loss on the Chat route while the
+// Responses route reported one for the same input. The drop is now reported
+// under the code and severity the content-level image path uses.
+func TestToolResultReportsUnrepresentableImage(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	_, err := ClaudeMessagesRequestToOpenAIChat(ctx, dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "read it"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_use", Id: "toolu_1", Name: "read", Input: map[string]any{}},
+			}},
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
+					{Type: "text", Text: lo.ToPtr("page one")},
+					{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
+				}},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_media_source", diagnostics[0].Code)
+	assert.Equal(t, types.ConversionDiagnosticError, diagnostics[0].Severity)
+	assert.Equal(t, "messages[2].content[0].content.source", diagnostics[0].Path)
+	assert.Contains(t, diagnostics[0].Message, "file")
+}
