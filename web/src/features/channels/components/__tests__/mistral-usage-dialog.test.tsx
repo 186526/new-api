@@ -78,8 +78,8 @@ describe('MistralUsageDialog', () => {
 
     renderDialog()
 
-    expect(await screen.findByText('API usage')).toBeTruthy()
-    expect(screen.getByText('Vibe Code usage')).toBeTruthy()
+    expect(await screen.findByText('API allowance')).toBeTruthy()
+    expect(screen.getByText('Vibe allowance')).toBeTruthy()
     expect(screen.getByText('$6 / $15')).toBeTruthy()
     expect(screen.getByText('$149.81 / $150')).toBeTruthy()
     expect(

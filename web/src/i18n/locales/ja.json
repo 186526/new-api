@@ -7896,8 +7896,6 @@
     "Click to view Antigravity usage": "クリックして Antigravity の使用量を表示",
     "No usage data": "使用量データがありません",
     "Mistral usage": "Mistral 使用量",
-    "API usage": "API 使用量",
-    "Vibe Code usage": "Vibe Code 使用量",
     "Click to view Mistral usage": "クリックして Mistral の使用量を表示",
     "Command Code usage": "Command Code 使用量",
     "Click to view Command Code usage": "クリックして Command Code の使用量を表示",
@@ -8017,7 +8015,6 @@
     "Leave blank to use the built-in model": "空欄なら組み込みのモデルを使います",
     "Unknown provider": "不明なプロバイダー",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "「{{name}}」を削除しますか？この方法でログインしたユーザーは今後ログインできなくなります。",
-    "Bill to the Vibe allowance": "Vibe の利用枠に計上する",
     "Delete model \"{{name}}\"? This cannot be undone.": "モデル「{{name}}」を削除しますか？この操作は元に戻せません。",
     "Expand all": "すべて展開",
     "Length": "長さ",
@@ -8025,9 +8022,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "上流がレスポンスヘッダーを返すまで待つ秒数です。超えるとリクエストは失敗し、別のチャネルで再試行できます。空欄ならグローバルタイムアウトを使います。",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "再試行時に上流がレスポンスヘッダーを返すまで待つ秒数です。空欄なら最初の試行と同じタイムアウトを使います。",
     "Select preset": "プリセットを選ぶ",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "リクエストに印を付け、Mistral の課金を API の利用枠ではなく Vibe Code の利用枠から行います。",
     "Upstream Header Timeout": "上流のヘッダータイムアウト",
     "Use the first attempt timeout": "最初の試行のタイムアウトを使う",
-    "Use the global timeout": "グローバルタイムアウトを使う"
+    "Use the global timeout": "グローバルタイムアウトを使う",
+    "Billing allowance": "課金の利用枠",
+    "Vibe allowance": "Vibe の利用枠",
+    "API allowance": "API の利用枠",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自動ではまず Vibe の利用枠から消費し、使い切ると API の利用枠に切り替えます。固定した選択ではもう一方の利用枠を使いません。"
   }
 }

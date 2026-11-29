@@ -153,6 +153,27 @@ export function readOptionalInteger(value: unknown): number | undefined {
   return value
 }
 
+export type MistralBillingLedger = 'auto' | 'vibe' | 'api'
+
+/**
+ * Reads the stored ledger. A channel saved before the setting existed carries
+ * only the older switch, which the backend still honours: off means the API
+ * allowance, otherwise the Vibe one. Auto is the new default and starts on Vibe
+ * as well, so the older value maps onto it without changing behaviour.
+ */
+export function readMistralBillingLedger(
+  value: unknown,
+  vibeAttribution: unknown
+): MistralBillingLedger {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (normalized === 'auto' || normalized === 'vibe' || normalized === 'api') {
+    return normalized
+  }
+  return vibeAttribution === false ? 'api' : 'auto'
+}
+
 function isJsonObjectValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -346,7 +367,7 @@ const baseChannelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
-    mistral_vibe_attribution: z.boolean().optional(), // Mistral: tag requests for the Vibe allowance
+    mistral_billing_ledger: z.enum(['auto', 'vibe', 'api']).optional(), // Mistral: the allowance a request draws from
     // Search and fetch settings shared by /moonshot.service/v1, /v1/tools/* and
     // /v1/alpha/search. The backend accepts a TTL of -1 (cache disabled) or more.
     websearch_provider: z
@@ -618,7 +639,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_beta_query: false,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
-  mistral_vibe_attribution: true,
+  mistral_billing_ledger: 'auto' as 'auto' | 'vibe' | 'api',
   websearch_provider: undefined,
   antigravity_web_search_model: '',
   websearch_cache_ttl_seconds: undefined,
@@ -665,9 +686,14 @@ export function transformChannelToFormDefaults(
     websearch_fetch_cache_ttl_seconds: undefined as number | undefined,
   }
 
+  let mistralVibeAttribution: unknown
+  let mistralBillingLedgerValue: unknown
+
   if (channel.setting) {
     try {
       const parsed = JSON.parse(channel.setting)
+      mistralBillingLedgerValue = parsed.mistral_billing_ledger
+      mistralVibeAttribution = parsed.mistral_vibe_attribution
       const protocol = normalizeHttpProtocol(parsed.http_protocol)
       const shards = normalizeHttp2ConnectionShards(
         parsed.http2_connection_shards
@@ -721,7 +747,6 @@ export function transformChannelToFormDefaults(
   let claudeBetaQuery = false
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
-  let mistralVibeAttribution = true
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
@@ -745,7 +770,15 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
-      mistralVibeAttribution = parsed.mistral_vibe_attribution !== false
+      // The settings column carried these keys for a while, though the backend
+      // only reads them from the setting column; a channel saved by that build
+      // keeps its choice through this fallback.
+      if (mistralBillingLedgerValue === undefined) {
+        mistralBillingLedgerValue = parsed.mistral_billing_ledger
+      }
+      if (mistralVibeAttribution === undefined) {
+        mistralVibeAttribution = parsed.mistral_vibe_attribution
+      }
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
       upstreamModelUpdateAutoSyncEnabled =
@@ -807,7 +840,10 @@ export function transformChannelToFormDefaults(
     claude_beta_query: claudeBetaQuery,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
-    mistral_vibe_attribution: mistralVibeAttribution,
+    mistral_billing_ledger: readMistralBillingLedger(
+      mistralBillingLedgerValue,
+      mistralVibeAttribution
+    ),
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
@@ -863,6 +899,16 @@ export function buildSettingJSON(
   }
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  }
+
+  // Only a Mistral channel decides which allowance its plan key draws from.
+  // The older boolean is written alongside the ledger so a rollback to the
+  // previous build reads the same choice, and so an auto channel keeps
+  // starting on the Vibe allowance as it did before the selector existed.
+  if (formData.type === CHANNEL_TYPE_MISTRAL) {
+    const ledger = formData.mistral_billing_ledger ?? 'auto'
+    settingObj.mistral_billing_ledger = ledger
+    settingObj.mistral_vibe_attribution = ledger !== 'api'
   }
 
   // Web search and fetch settings are opt-in; omit them so the backend keeps
@@ -1009,11 +1055,16 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     formData.disable_task_polling_sleep === true
 
   // Only a Mistral channel decides which allowance its plan key draws from.
+  // The ledger lives in setting (see buildSettingJSON); the older boolean is
+  // kept here too so a build that still reads this column sees the same choice.
   if (formData.type === CHANNEL_TYPE_MISTRAL) {
     settingsObj.mistral_vibe_attribution =
-      formData.mistral_vibe_attribution !== false
-  } else if ('mistral_vibe_attribution' in settingsObj) {
+      (formData.mistral_billing_ledger ?? 'auto') !== 'api'
+  } else {
     delete settingsObj.mistral_vibe_attribution
+    // The ledger belongs to setting only; a settings column that still
+    // carries it came from a hand-edited row or an older build.
+    delete settingsObj.mistral_billing_ledger
   }
 
   // Upstream model update settings (for model-fetchable channel types)

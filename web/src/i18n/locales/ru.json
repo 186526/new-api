@@ -7904,8 +7904,6 @@
     "Click to view Antigravity usage": "Нажмите, чтобы посмотреть использование Antigravity",
     "No usage data": "Нет данных об использовании",
     "Mistral usage": "Использование Mistral",
-    "API usage": "Использование API",
-    "Vibe Code usage": "Использование Vibe Code",
     "Click to view Mistral usage": "Нажмите, чтобы посмотреть использование Mistral",
     "Command Code usage": "Использование Command Code",
     "Click to view Command Code usage": "Нажмите, чтобы посмотреть использование Command Code",
@@ -8025,7 +8023,6 @@
     "Leave blank to use the built-in model": "Оставьте пустым, чтобы использовать встроенную модель",
     "Unknown provider": "Неизвестный провайдер",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "Удалить «{{name}}»? Пользователи, вошедшие этим способом, больше не смогут войти.",
-    "Bill to the Vibe allowance": "Списывать с лимита Vibe",
     "Delete model \"{{name}}\"? This cannot be undone.": "Удалить модель «{{name}}»? Это действие нельзя отменить.",
     "Expand all": "Развернуть все",
     "Length": "Длина",
@@ -8033,9 +8030,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "Сколько секунд ждать заголовки ответа от источника, прежде чем считать запрос неудачным и повторить его на другом канале. Оставьте пустым, чтобы использовать общий таймаут.",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "Сколько секунд ждать заголовки ответа от источника при повторе. Оставьте пустым, чтобы использовать таймаут первой попытки.",
     "Select preset": "Выбрать шаблон",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "Помечать запросы, чтобы Mistral списывал их с лимита Vibe Code, а не с лимита API.",
     "Upstream Header Timeout": "Таймаут заголовков источника",
     "Use the first attempt timeout": "Использовать таймаут первой попытки",
-    "Use the global timeout": "Использовать общий таймаут"
+    "Use the global timeout": "Использовать общий таймаут",
+    "Billing allowance": "Лимит списания",
+    "Vibe allowance": "Лимит Vibe",
+    "API allowance": "Лимит API",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Автоматически списывает с лимита Vibe и переходит на лимит API, когда он исчерпан. Выбранный лимит не использует другой."
   }
 }
