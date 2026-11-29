@@ -270,3 +270,41 @@ func TestToolResultReportsUnrepresentableImage(t *testing.T) {
 	assert.Equal(t, "messages[2].content[0].content.source", diagnostics[0].Path)
 	assert.Contains(t, diagnostics[0].Message, "file")
 }
+
+// A tool_result with nothing but an image Chat cannot reference still reaches
+// the model: the original blocks are stringified into the tool message. The
+// diagnostic has to say so. Claiming the image "was omitted" would send an
+// operator looking upstream for a picture that is inside that JSON text.
+func TestToolResultKeepsImageInsideStringifiedResult(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	request, err := ClaudeMessagesRequestToOpenAIChat(ctx, dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "read it"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_use", Id: "toolu_1", Name: "read", Input: map[string]any{}},
+			}},
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
+					{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
+				}},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	// The image is still there, inside the stringified result.
+	tool := request.Messages[2]
+	require.Equal(t, "tool", tool.Role)
+	assert.Contains(t, tool.StringContent(), "file_abc", "the JSON form must keep the original block")
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_media_source", diagnostics[0].Code)
+	assert.Equal(t, types.ConversionDiagnosticError, diagnostics[0].Severity)
+	assert.Equal(t, "messages[2].content[0].content.source", diagnostics[0].Path)
+	assert.Contains(t, diagnostics[0].Message, `image with source type "file"`)
+	assert.NotContains(t, diagnostics[0].Message, "was omitted", "the image travelled in the JSON text, not nowhere")
+	assert.Contains(t, diagnostics[0].Message, "sent as JSON text")
+}

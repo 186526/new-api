@@ -334,13 +334,17 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 // where a tool message may only carry text. Text blocks stay on the tool message and image
 // blocks come back in Chat shape for the caller to place on the following user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer.
-// An image whose source has no Chat equivalent is dropped rather than aborting the whole
-// array, so the readable text of the result survives; the caller is told about the drop
-// through an unsupported_media_source diagnostic under path. Arrays holding any other block
-// type keep the historical stringified form so nothing is lost.
+// An image whose source has no Chat equivalent is dropped from those parts rather than
+// aborting the whole array, so the readable text of the result survives. What happens to
+// that image depends on the rest of the array, and the diagnostic says which: when some
+// text or image survives, the bad image is omitted and reported as such; when nothing
+// survives, the original blocks are stringified, so the image stays inside the JSON text
+// and the diagnostic says the whole result was sent that way. Arrays holding any other
+// block type keep the historical stringified form so nothing is lost.
 func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage, path string) (string, []dto.MediaContent) {
 	texts := make([]string, 0, len(blocks))
 	media := make([]dto.MediaContent, 0, len(blocks))
+	var omitted []string
 	for _, block := range blocks {
 		switch {
 		case block.Type == "text" || block.Type == "input_text":
@@ -350,12 +354,7 @@ func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage
 		case block.Type == "image":
 			url := claudeImageSourceURL(block.Source)
 			if url == "" {
-				convdiag.Add(ctx, types.ConversionDiagnostic{
-					Code:     "unsupported_media_source",
-					Path:     path + ".source",
-					Message:  fmt.Sprintf("OpenAI Chat Completions cannot reference a Claude image with source type %q; the image was omitted", claudeSourceType(block.Source)),
-					Severity: types.ConversionDiagnosticError,
-				})
+				omitted = append(omitted, fmt.Sprintf("image with source type %q", claudeSourceType(block.Source)))
 				continue
 			}
 			media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
@@ -365,14 +364,34 @@ func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage
 	}
 	switch {
 	case len(texts) == 0 && len(media) == 0:
-		// Nothing usable survived; the JSON form keeps the result visible to the model.
+		// Nothing usable survived, so the original blocks travel as JSON text. The
+		// images without a Chat part are still inside that text, not omitted.
+		reportChatToolResultImages(ctx, path, omitted, "no text survived; the whole result was sent as JSON text, which keeps the original blocks")
 		return requestToJSONString(blocks), nil
 	case len(texts) == 0:
 		// Upstreams reject empty tool content; the images ride on the following user message.
+		reportChatToolResultImages(ctx, path, omitted, "the image was omitted")
 		return "[image]", media
 	default:
+		reportChatToolResultImages(ctx, path, omitted, "the image was omitted")
 		return strings.Join(texts, "\n"), media
 	}
+}
+
+// reportChatToolResultImages records which tool_result images had no Chat image
+// part, and what became of them. The reason differs by outcome: an array with a
+// surviving text or image part drops them, while an array with nothing left
+// stringifies every block, so the images are still inside the JSON text.
+func reportChatToolResultImages(ctx context.Context, path string, omitted []string, reason string) {
+	if len(omitted) == 0 {
+		return
+	}
+	convdiag.Add(ctx, types.ConversionDiagnostic{
+		Code:     "unsupported_media_source",
+		Path:     path + ".source",
+		Message:  fmt.Sprintf("OpenAI Chat Completions cannot reference %s as an image part; %s", strings.Join(omitted, ", "), reason),
+		Severity: types.ConversionDiagnosticError,
+	})
 }
 
 // claudeImageSourceURL is the Chat image_url for a Claude image source: a data
