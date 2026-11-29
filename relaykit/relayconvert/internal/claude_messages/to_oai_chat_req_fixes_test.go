@@ -201,3 +201,41 @@ func TestUnsupportedContentBlocksAreReportedOnChatPath(t *testing.T) {
 		assert.Contains(t, diagnostics[index].Message, blockType)
 	}
 }
+
+// The same redacted_thinking block loses encrypted continuation state on
+// either target. The safe policy only rejects error-severity diagnostics, so
+// reporting it as a warning here let a request through that the Responses
+// route refuses; both routes now report the same code at the same severity.
+func TestRedactedThinkingLossMatchesBothRoutes(t *testing.T) {
+	request := dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+			{Type: "redacted_thinking", Data: "encrypted-state"},
+			{Type: "text", Text: lo.ToPtr("hi")},
+		}},
+	}}
+
+	chatCtx, chatCollector := convdiag.WithCollector(context.Background())
+	_, err := ClaudeMessagesRequestToOpenAIChat(chatCtx, dto.ClaudeRequest{
+		Model:     request.Model,
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages:  request.Messages,
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	chatDiagnostics := chatCollector.Diagnostics()
+
+	_, responsesDiagnostics := responsesRequestFor(t, nil, request)
+
+	require.Len(t, chatDiagnostics, 1)
+	require.Len(t, responsesDiagnostics, 1)
+	for _, diagnostics := range [][]types.ConversionDiagnostic{chatDiagnostics, responsesDiagnostics} {
+		assert.Equal(t, "continuation_state_lost", diagnostics[0].Code)
+		assert.Equal(t, types.ConversionDiagnosticError, diagnostics[0].Severity)
+		assert.Equal(t, "messages[0].content[0]", diagnostics[0].Path)
+	}
+
+	// The safe policy rejects error-severity losses only, so the two targets
+	// now agree on whether this request may proceed.
+	assert.Error(t, types.RejectConversionLoss(types.ConversionLossPolicySafe, chatDiagnostics))
+	assert.Error(t, types.RejectConversionLoss(types.ConversionLossPolicySafe, responsesDiagnostics))
+	assert.NoError(t, types.RejectConversionLoss(types.ConversionLossPolicyAllow, chatDiagnostics))
+}

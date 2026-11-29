@@ -282,12 +282,26 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						mediaMessages = append(mediaMessages, media...)
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
+				case "redacted_thinking":
+					// Encrypted thinking state is protocol-native continuation
+					// data with no Chat input form. Report it with the same code
+					// and severity the Responses conversion uses, so the safe
+					// policy rejects the loss on both targets instead of letting
+					// the Chat route through.
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "continuation_state_lost",
+						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+						Message:  "Claude encrypted thinking state has no OpenAI Chat Completions input representation; the block was omitted",
+						Severity: types.ConversionDiagnosticError,
+					})
 				default:
-					// Chat has no part that can carry this block. Thinking and
-					// encrypted reasoning have no request-side Chat form, and a
-					// provider-hosted tool block belongs to a Responses-only
-					// surface; dropping them silently would lose tool semantics
-					// without telling the caller.
+					// Chat has no part that can carry this block: a provider-hosted
+					// tool block belongs to a Responses-only surface. Dropping it
+					// silently would lose tool semantics without telling the caller.
+					// Plain "thinking" also lands here on purpose. Carrying it in
+					// message.reasoning_content is possible, but a thinking block
+					// is signed state, and replaying it as ordinary reasoning text
+					// loses the signature, so the loss is reported instead.
 					convdiag.Add(ctx, types.ConversionDiagnostic{
 						Code:     "unsupported_content_block",
 						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
