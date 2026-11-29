@@ -114,11 +114,9 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, responsesReq *dto.OpenAIResponsesRequest, paramOverrideApplied bool) (*dto.Usage, *types.NewAPIError) {
 	savedRelayMode := info.RelayMode
 	savedRequestURLPath := info.RequestURLPath
-	savedVendorToolUsage := info.VendorToolUsage
 	defer func() {
 		info.RelayMode = savedRelayMode
 		info.RequestURLPath = savedRequestURLPath
-		info.VendorToolUsage = savedVendorToolUsage
 	}()
 
 	info.RelayMode = relayconstant.RelayModeResponses
@@ -127,6 +125,12 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	// adaptors that bill a vendor-side tool count (Azure, Ali, xAI, DeepSeek)
 	// decide from the mode whether to install their reader. Init again so this
 	// attempt bills what the upstream reports, before anything is counted.
+	//
+	// Only RelayMode and RequestURLPath are restored by the defer above. The
+	// reader itself is not: InitChannelMeta (relay/common/relay_info.go) nils
+	// VendorToolUsage at the start of every attempt and is the only place that
+	// resets it, so the value captured here is always nil and restoring it would
+	// be a no-op that reads as a guarantee this function does not provide.
 	adaptor.Init(info)
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *responsesReq)

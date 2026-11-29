@@ -79,6 +79,14 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 // readBufferedResponsesStream folds an event stream into its final answer. It
 // also reports the collector's tool usage, which is settled by the caller once
 // the answer has been converted for the client.
+//
+// Every event is passed to the collector, but only the terminal frame is kept as
+// raw bytes, and the collector retains raw for that frame alone. That is enough
+// for a vendor reader that also looks under `response.` (the terminal frame
+// carries its usage there) and for a reader that reads output items, which are
+// merged from the per-item events instead. A future reader that reads neither
+// would bill nothing here; it has to either accept the terminal frame or be fed
+// from Observe.
 func readBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.OpenAIResponsesResponse, *ResponsesBillingCollector, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)

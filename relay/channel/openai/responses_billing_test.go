@@ -1,10 +1,10 @@
 package openai
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -164,28 +164,90 @@ func TestAccumulateResponsesBillingReadsAnswerToolsAndStreamedImages(t *testing.
 	assert.Equal(t, 2, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
 
+// A buffered stream's answer is rebuilt from the events that carried text and
+// tool arguments, so it can hold a function call but never the web_search_call
+// the stream delivered. The sources must therefore be merged per item: choosing
+// one source for the whole category would drop the search the client received.
+func TestAccumulateResponsesBillingMergesAnswerAndStreamedToolItems(t *testing.T) {
+	withPricedFunction(t, "priced_fn")
+	info := &relaycommon.RelayInfo{OriginModelName: pricedToolModel}
+
+	AccumulateResponsesBilling(info,
+		[]dto.ResponsesOutput{
+			{Type: "message", Role: "assistant"},
+			{Type: dto.BuildInCallFunctionCall, ID: "fc_1", CallId: "call_1", Name: "priced_fn"},
+		},
+		[]dto.ResponsesOutput{
+			{Type: dto.BuildInCallWebSearchCall, ID: "ws_1"},
+			{Type: dto.BuildInCallFileSearchCall, ID: "fs_1"},
+			// The same function call, reported again with both identities. It is
+			// the one the answer already carries and must not bill twice.
+			{Type: dto.BuildInCallFunctionCall, ID: "fc_1", CallId: "call_1", Name: "priced_fn"},
+		},
+		nil,
+	)
+
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount,
+		"the search only the stream proved is billed")
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolFileSearch].CallCount)
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["priced_fn"].CallCount,
+		"the function call the answer carries is counted once")
+}
+
+// A terminal frame that repeats an item the stream already delivered must not
+// bill it twice; the identity match is what prevents that.
+func TestAccumulateResponsesBillingCountsAnItemOnceAcrossSources(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: pricedToolModel}
+
+	AccumulateResponsesBilling(info,
+		[]dto.ResponsesOutput{
+			{Type: dto.BuildInCallWebSearchCall, ID: "ws_1"},
+			{Type: dto.ResponsesOutputTypeImageGenerationCall, ID: "img_1", Status: "completed", Result: "base64-a"},
+		},
+		[]dto.ResponsesOutput{
+			{Type: dto.BuildInCallWebSearchCall, ID: "ws_1"},
+			{Type: dto.ResponsesOutputTypeImageGenerationCall, ID: "img_1", Status: "completed", Result: "base64-a"},
+		},
+		nil,
+	)
+
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
+}
+
 // The native Responses path and the Chat-to-Responses upgrade must bill the
-// same answer identically; the upgrade used to count nothing at all.
+// same answer identically; the upgrade used to count nothing at all. The
+// buffered-stream pair is included because a rebuilt answer never carries the
+// search items the stream delivered, which the non-stream bodies cannot show.
 func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	withPricedFunction(t, "priced_fn")
 
-	body, err := common.Marshal(map[string]any{
+	jsonBody, err := common.Marshal(map[string]any{
 		"id":     "resp_1",
 		"object": "response",
 		"status": "completed",
 		"output": []map[string]any{
-			{"type": dto.BuildInCallWebSearchCall},
-			{"type": dto.BuildInCallFileSearchCall},
-			{"type": dto.BuildInCallFunctionCall, "name": "priced_fn"},
-			{"type": dto.ResponsesOutputTypeImageGenerationCall, "id": "img_1", "status": "completed", "result": "base64-a"},
+			{"type": dto.BuildInCallWebSearchCall, "id": "ws_1"},
+			{"type": dto.BuildInCallFunctionCall, "id": "fc_1", "call_id": "call_1", "name": "priced_fn"},
 			{"type": "message", "role": "assistant", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
 		},
 		"usage": map[string]any{"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
 	})
 	require.NoError(t, err)
 
-	run := func(t *testing.T, handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) *types.NewAPIError) map[string]int {
+	// The same answer as an event stream: the search arrives only on its own
+	// output_item.done event, and the terminal frame repeats no output, so the
+	// rebuilt answer holds the function call and nothing else.
+	streamBody := strings.Join([]string{
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`,
+		`data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"priced_fn","arguments":"{}"}}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	run := func(t *testing.T, body string, contentType string, handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) *types.NewAPIError) map[string]int {
 		t.Helper()
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -196,28 +258,36 @@ func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 		}
 		resp := &http.Response{
 			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(bytes.NewReader(body)),
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{contentType}},
 		}
 		require.Nil(t, handle(c, info, resp))
 		return billedTools(info)
 	}
 
-	native := run(t, func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+	native := run(t, string(jsonBody), "application/json", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
 		_, apiErr := OaiResponsesHandler(c, info, resp)
 		return apiErr
 	})
-	upgraded := run(t, func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+	upgraded := run(t, string(jsonBody), "application/json", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
 		_, apiErr := OaiResponsesToChatHandler(c, info, resp)
+		return apiErr
+	})
+	nativeBuffered := run(t, streamBody, "text/event-stream", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+		_, apiErr := OaiResponsesBufferedStreamHandler(c, info, resp)
+		return apiErr
+	})
+	upgradedBuffered := run(t, streamBody, "text/event-stream", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+		_, apiErr := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
 		return apiErr
 	})
 
 	want := map[string]int{
 		dto.BuildInToolWebSearchPreview: 1,
-		dto.BuildInToolFileSearch:       1,
 		"priced_fn":                     1,
-		dto.BuildInToolImageGeneration:  1,
 	}
 	assert.Equal(t, want, native, "native Responses path")
 	assert.Equal(t, want, upgraded, "Chat-to-Responses upgrade path")
+	assert.Equal(t, want, nativeBuffered, "native Responses buffered stream")
+	assert.Equal(t, want, upgradedBuffered, "Chat-to-Responses buffered stream")
 }
