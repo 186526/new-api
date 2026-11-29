@@ -6,10 +6,12 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/channel/deepseek"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -240,6 +242,160 @@ func TestTextHelperRoutesCodexChatThroughResponsesByDefault(t *testing.T) {
 	require.NotNil(t, apiErr)
 	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 	assert.Contains(t, apiErr.Error(), "Codex route reached")
+}
+
+// TestUpgradedResponsesRequestBillsTheVendorToolCount covers the four channel
+// adaptors whose Init installs a vendor tool-usage reader when it sees
+// RelayModeResponses. The chat handler runs Init before the upgrade changes the
+// mode, so the reader is absent until relayResponsesRequest runs Init again;
+// each case therefore also pins that the earlier Init installs nothing, which
+// is what makes the second call load-bearing rather than redundant.
+func TestUpgradedResponsesRequestBillsTheVendorToolCount(t *testing.T) {
+	const model = "upgraded-billing-model"
+	toolItem := map[string]any{"type": dto.BuildInCallWebSearchCall, "id": "ws_1", "status": "completed"}
+	pageItem := map[string]any{"type": dto.BuildInCallWebSearchCall, "id": "ws_2", "status": "completed", "action": map[string]any{"type": "open_page"}}
+
+	cases := []struct {
+		name        string
+		channelType int
+		wantPath    string
+		answer      map[string]any
+		want        map[string]int
+	}{
+		{
+			// Azure documents tool_usage.web_search.num_requests instead of the
+			// web_search_call items, so its reader silences the protocol keys.
+			name:        "azure",
+			channelType: constant.ChannelTypeAzure,
+			wantPath:    "/openai/v1/responses",
+			answer: map[string]any{
+				"tool_usage": map[string]any{"web_search": map[string]any{"num_requests": 5}},
+				"output":     []any{toolItem},
+			},
+			want: map[string]int{"bing_web_search": 5},
+		},
+		{
+			name:        "ali",
+			channelType: constant.ChannelTypeAli,
+			wantPath:    "/compatible-mode/v1/responses",
+			answer: map[string]any{
+				"usage": map[string]any{
+					"x_tools":      map[string]any{"web_search": map[string]any{"count": 3}},
+					"input_tokens": 3, "output_tokens": 2, "total_tokens": 5,
+				},
+				"output": []any{toolItem},
+			},
+			want: map[string]int{"search_strategy_agent": 3},
+		},
+		{
+			// xAI reports its billed calls under usage and prices them by the
+			// web_search override; the protocol item must not add to that count.
+			name:        "xai",
+			channelType: constant.ChannelTypeXai,
+			wantPath:    "/v1/responses",
+			answer: map[string]any{
+				"usage": map[string]any{
+					"server_side_tool_usage_details": map[string]any{"web_search_calls": 7},
+					"input_tokens":                   3, "output_tokens": 2, "total_tokens": 5,
+				},
+				"output": []any{toolItem},
+			},
+			want: map[string]int{dto.BuildInToolWebSearch: 7},
+		},
+		{
+			// DeepSeek bills Search and Fetch API calls by the action of each
+			// completed web_search_call item.
+			name:        "deepseek",
+			channelType: constant.ChannelTypeDeepSeek,
+			wantPath:    "/responses",
+			answer: map[string]any{
+				"output": []any{toolItem, pageItem},
+			},
+			want: map[string]int{deepseek.SearchToolPriceKey: 1, deepseek.FetchToolPriceKey: 1},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			paths := make([]string, 0, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				mu.Unlock()
+				answer := map[string]any{
+					"id": "resp_1", "object": "response", "status": "completed", "model": model,
+					"usage": map[string]any{"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+				}
+				for key, value := range tc.answer {
+					answer[key] = value
+				}
+				body, err := common.Marshal(answer)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+
+			// ChannelType2APIType reports false for a channel type without its own
+			// adaptor (Azure is served by the OpenAI adaptor); the type it returns
+			// is what the relay dispatches on either way.
+			apiType, _ := common.ChannelType2APIType(tc.channelType)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			c.Request.Header.Set("Content-Type", "application/json")
+			info := &relaycommon.RelayInfo{
+				RelayMode:       relayconstant.RelayModeChatCompletions,
+				RelayFormat:     relaytypes.RelayFormatOpenAI,
+				OriginModelName: model,
+				RequestURLPath:  "/v1/chat/completions",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType:       tc.channelType,
+					ApiType:           apiType,
+					ChannelBaseUrl:    server.URL,
+					ApiKey:            "test-key",
+					UpstreamModelName: model,
+				},
+			}
+			info.InitRequestConversionChain()
+
+			adaptor := GetAdaptor(apiType)
+			require.NotNil(t, adaptor)
+			// The chat handler initialises the adaptor before the upgrade decides
+			// the mode, so this call alone installs no vendor reader.
+			adaptor.Init(info)
+			require.Nil(t, info.VendorToolUsage, "Init in chat mode installs no vendor tool-usage reader")
+
+			usage, apiErr := relayResponsesRequest(c, info, adaptor, &dto.OpenAIResponsesRequest{Model: model}, false)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.TotalTokens)
+
+			require.Len(t, paths, 1, "the upgrade must send exactly one request")
+			assert.Equal(t, tc.wantPath, paths[0], "the request path proves the mode was RelayModeResponses")
+
+			require.NotNil(t, info.ResponsesUsageInfo)
+			assert.Equal(t, tc.want, billedToolCalls(info), "the vendor count replaces the protocol count")
+		})
+	}
+}
+
+// billedToolCalls reports the tool keys with a positive count, so a vendor
+// reader that silently stops billing one of them fails the comparison.
+func billedToolCalls(info *relaycommon.RelayInfo) map[string]int {
+	billed := map[string]int{}
+	if info == nil || info.ResponsesUsageInfo == nil {
+		return billed
+	}
+	for name, tool := range info.ResponsesUsageInfo.BuiltInTools {
+		if tool != nil && tool.CallCount > 0 {
+			billed[name] = tool.CallCount
+		}
+	}
+	return billed
 }
 
 func TestApplySystemPromptIfNeededSkipsToolLoadingMessages(t *testing.T) {

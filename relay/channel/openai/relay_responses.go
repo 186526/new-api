@@ -39,11 +39,13 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
-	return writeResponsesJSON(c, info, resp, &responsesResponse, responseBody), nil
+	usage := writeResponsesJSON(c, info, resp, &responsesResponse, responseBody)
+	AccumulateResponsesBilling(info, responsesResponse.Output, nil, responseBody)
+	return usage, nil
 }
 
 func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	response, apiErr := readBufferedResponsesStream(c, info, resp)
+	response, billing, apiErr := readBufferedResponsesStream(c, info, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -52,7 +54,9 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		return nil, types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 	}
 	resp.Header.Set("Content-Type", "application/json")
-	return writeResponsesJSON(c, info, resp, response, body), nil
+	usage := writeResponsesJSON(c, info, resp, response, body)
+	billing.Accumulate(info)
+	return usage, nil
 }
 
 func writeResponsesJSON(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, responsesResponse *dto.OpenAIResponsesResponse, responseBody []byte) *dto.Usage {
@@ -61,24 +65,6 @@ func writeResponsesJSON(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	// compute usage
 	usage := &dto.Usage{}
 	service.ApplyResponsesUsage(usage, responsesResponse.Usage)
-	// Count actual tool invocations from Output (not tool declarations).
-	for _, output := range responsesResponse.Output {
-		switch output.Type {
-		case dto.BuildInCallWebSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-		case dto.BuildInCallFileSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-		case dto.BuildInCallFunctionCall:
-			info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
-		}
-	}
-	info.ApplyVendorToolUsage(responseBody)
-
-	imageCounter := &relaycommon.ImageGenerationCallCounter{}
-	for i := range responsesResponse.Output {
-		imageCounter.Observe(&responsesResponse.Output[i], &i)
-	}
-	imageCounter.Commit(info)
 
 	return usage
 }

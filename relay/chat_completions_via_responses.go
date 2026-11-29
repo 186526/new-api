@@ -114,13 +114,20 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, responsesReq *dto.OpenAIResponsesRequest, paramOverrideApplied bool) (*dto.Usage, *types.NewAPIError) {
 	savedRelayMode := info.RelayMode
 	savedRequestURLPath := info.RequestURLPath
+	savedVendorToolUsage := info.VendorToolUsage
 	defer func() {
 		info.RelayMode = savedRelayMode
 		info.RequestURLPath = savedRequestURLPath
+		info.VendorToolUsage = savedVendorToolUsage
 	}()
 
 	info.RelayMode = relayconstant.RelayModeResponses
 	info.RequestURLPath = "/v1/responses"
+	// The upgrade changes the mode after the handler's own Init ran, and the
+	// adaptors that bill a vendor-side tool count (Azure, Ali, xAI, DeepSeek)
+	// decide from the mode whether to install their reader. Init again so this
+	// attempt bills what the upstream reports, before anything is counted.
+	adaptor.Init(info)
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *responsesReq)
 	if err != nil {
