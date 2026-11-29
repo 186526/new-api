@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -39,8 +38,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
-	//TODO implement me
-	return request, nil
+	return embeddingRequestOpenAI2Moka(request.Model, request.Input), nil
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
@@ -49,12 +47,15 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	// https://cloud.baidu.com/doc/WENXINWORKSHOP/s/clntwmv7t
-	suffix := "chat/"
-	if strings.HasPrefix(info.UpstreamModelName, "m3e") {
-		suffix = "embeddings"
+	// The endpoint follows the relay mode, not the model name: an embedding
+	// request for a model outside the m3e family used to be answered at
+	// <base>/chat/, which is a chat address.
+	switch info.RelayMode {
+	case constant.RelayModeEmbeddings:
+		return fmt.Sprintf("%s/embeddings", info.ChannelBaseUrl), nil
+	default:
+		return "", fmt.Errorf("unsupported relay mode: %d", info.RelayMode)
 	}
-	fullRequestURL := fmt.Sprintf("%s/%s", info.ChannelBaseUrl, suffix)
-	return fullRequestURL, nil
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
@@ -69,10 +70,13 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	switch info.RelayMode {
 	case constant.RelayModeEmbeddings:
-		baiduEmbeddingRequest := embeddingRequestOpenAI2Moka(*request)
-		return baiduEmbeddingRequest, nil
+		return embeddingRequestOpenAI2Moka(request.Model, request.Input), nil
 	default:
-		return nil, errors.New("not implemented")
+		// The adaptor carries only the embedding conversion. A chat request
+		// reaches it through a channel misconfiguration or with body
+		// passthrough on, and answering it here would send an OpenAI chat body
+		// to <base>/chat/ for an endpoint that was never converted.
+		return nil, channel.UnsupportedEndpoint(ChannelName, "/v1/chat/completions")
 	}
 }
 
@@ -89,15 +93,15 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
-
 	switch info.RelayMode {
 	case constant.RelayModeEmbeddings:
 		return mokaEmbeddingHandler(c, info, resp)
 	default:
-		// err, usage = mokaHandler(c, resp)
-
+		// The embedding handler is the only answer this adaptor can read. The
+		// relay asserts the returned usage, so an empty return would panic the
+		// caller instead of naming the endpoint that was never converted.
+		return nil, channel.UnsupportedEndpoint(ChannelName, "/v1/chat/completions")
 	}
-	return
 }
 
 func (a *Adaptor) GetModelList() []string {

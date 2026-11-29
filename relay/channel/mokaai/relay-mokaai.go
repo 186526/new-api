@@ -14,24 +14,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func embeddingRequestOpenAI2Moka(request dto.GeneralOpenAIRequest) *dto.EmbeddingRequest {
-	var input []string // Change input to []string
+// embeddingRequestOpenAI2Moka turns the OpenAI embedding input into the
+// string list Moka's endpoint expects. Every input form the OpenAI schema
+// allows is reduced to strings in the order the client sent them, because the
+// response indices are the positions of these entries.
+func embeddingRequestOpenAI2Moka(model string, input any) *dto.EmbeddingRequest {
+	var texts []string
 
-	switch v := request.Input.(type) {
+	switch v := input.(type) {
 	case string:
-		input = []string{v} // Convert string to []string
+		texts = []string{v}
 	case []string:
-		input = v // Already a []string, no conversion needed
-	case []interface{}:
+		texts = v
+	case []any:
+		texts = make([]string, 0, len(v))
 		for _, part := range v {
 			if str, ok := part.(string); ok {
-				input = append(input, str) // Append each string to the slice
+				texts = append(texts, str)
 			}
 		}
 	}
 	return &dto.EmbeddingRequest{
-		Input: input,
-		Model: request.Model,
+		Input: texts,
+		Model: model,
 	}
 }
 
@@ -39,7 +44,7 @@ func embeddingResponseMoka2OpenAI(response *dto.EmbeddingResponse) *dto.OpenAIEm
 	openAIEmbeddingResponse := dto.OpenAIEmbeddingResponse{
 		Object: "list",
 		Data:   make([]dto.OpenAIEmbeddingResponseItem, 0, len(response.Data)),
-		Model:  "baidu-embedding",
+		Model:  response.Model,
 		Usage:  response.Usage,
 	}
 	for _, item := range response.Data {
