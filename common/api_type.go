@@ -202,8 +202,7 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 	case constant.ChannelTypePaLM, constant.ChannelTypeBaidu,
 		constant.ChannelTypeZhipu, constant.ChannelTypeXunfei,
 		constant.ChannelTypeCohere, constant.ChannelTypeDify,
-		constant.ChannelTypeMokaAI, constant.ChannelTypeCoze,
-		constant.ChannelTypeSubmodel:
+		constant.ChannelTypeCoze, constant.ChannelTypeSubmodel:
 		// Each of these adaptors implements ConvertOpenAIRequest only; Claude,
 		// Gemini and Responses all report "not implemented".
 		return EndpointSupport{Chat: true}
@@ -230,6 +229,13 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 	case constant.ChannelTypeJina:
 		// Serves rerank and embeddings only; GetRequestURL refuses every other
 		// relay mode.
+		return EndpointSupport{}
+	case constant.ChannelTypeMokaAI:
+		// Serves embeddings only. ConvertOpenAIRequest handles RelayModeEmbeddings
+		// and reports "not implemented" for every other mode, which is the mode a
+		// /v1/chat/completions request carries, and DoResponse's chat branch is
+		// commented out. GetRequestURL still builds <base>/chat/ for a non-m3e
+		// model, but no converter produces a body for it.
 		return EndpointSupport{}
 	case constant.ChannelTypeReplicate:
 		// Serves image predictions only; ConvertOpenAIRequest and the three text

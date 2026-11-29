@@ -61,7 +61,7 @@ var endpointSupportCases = []struct {
 	{"xunfei", constant.ChannelTypeXunfei, chatOnly},
 	{"cohere", constant.ChannelTypeCohere, chatOnly},
 	{"dify", constant.ChannelTypeDify, chatOnly},
-	{"mokaai", constant.ChannelTypeMokaAI, chatOnly},
+	{"mokaai", constant.ChannelTypeMokaAI, EndpointSupport{}},
 	{"coze", constant.ChannelTypeCoze, chatOnly},
 	{"submodel", constant.ChannelTypeSubmodel, chatOnly},
 	{"tencent", constant.ChannelTypeTencent, chatOnly},
@@ -205,6 +205,7 @@ func TestMistralChannelDoesNotAcceptResponses(t *testing.T) {
 // a reason recorded here rather than a bare false.
 var channelTypesWithoutATextProtocol = map[int]string{
 	constant.ChannelTypeJina:           "serves rerank and embeddings only",
+	constant.ChannelTypeMokaAI:         "serves embeddings only; ConvertOpenAIRequest reports not implemented for the chat mode",
 	constant.ChannelTypeReplicate:      "serves image predictions only",
 	constant.ChannelTypeAIProxyLibrary: "ChannelType2APIType maps it to an api type GetAdaptor does not serve",
 	constant.ChannelTypeMidjourney:     "served by the task relay",
@@ -291,6 +292,11 @@ var driftExceptions = []struct {
 		constant.EndpointTypeOpenAI,
 		[]int{constant.ChannelTypeReplicate},
 		"relay/channel/replicate/adaptor.go:505-507 refuses ConvertOpenAIRequest, but the display table's default arm still advertises the OpenAI endpoint",
+	},
+	{
+		constant.EndpointTypeOpenAI,
+		[]int{constant.ChannelTypeMokaAI},
+		"relay/channel/mokaai/adaptor.go:71-77 refuses every relay mode but embeddings, but the display table's default arm still advertises the OpenAI endpoint",
 	},
 	{
 		constant.EndpointTypeOpenAI,
