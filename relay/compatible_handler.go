@@ -28,9 +28,13 @@ import (
 var adaptorFor = GetAdaptor
 
 // rejectUnsupportedInbound answers an inbound protocol the channel type has no
-// conversion for, before the adaptor's converter runs and before any quota is
-// held. The request cannot be served by this channel in its own format, so no
-// other channel is asked to try the same body.
+// conversion for, before the adaptor's converter runs. The retry loop has
+// already pre-consumed the request's billing when the handler runs
+// (controller/relay.go:146), so this guard does not precede the reservation: it
+// makes the failure retry-free, which lets the attempt be refunded rather than
+// charged. An adaptor that refuses the endpoint itself reports the same
+// condition as a conversion failure with its own error code; the two layers do
+// not share a code.
 func rejectUnsupportedInbound(info *relaycommon.RelayInfo, path string) *types.NewAPIError {
 	return types.NewErrorWithStatusCode(
 		fmt.Errorf("unsupported endpoint %q for channel type %d", path, info.GetChannelType()),

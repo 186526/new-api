@@ -168,8 +168,6 @@ func newInboundRequest(t *testing.T, call inboundCall, channelType int) (*gin.Co
 		request = &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}}}
 	}
 
-	info := ``
-	_ = info
 	var relayInfo *relaycommon.RelayInfo
 	switch call.protocol {
 	case "chat":

@@ -219,8 +219,11 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 		// resolution, not by this table.
 		return allInboundProtocols
 	case constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
-		// The configured routes decide the rest at runtime.
-		return EndpointSupport{Chat: true}
+		// model.Channel.Validate and GetOtherSettings replace the routes of these
+		// two with common.GetAdvancedCustomPreset, whose native routes cover chat,
+		// Responses and Messages, so an operator cannot remove those three entries
+		// and the adaptor converts each of them. Gemini has no preset route.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
 	case constant.ChannelTypeSiliconFlow:
 		// ConvertClaudeRequest delegates to the OpenAI adaptor, which builds a
 		// chat body, while GetRequestURL forwards the client's /v1/messages path
