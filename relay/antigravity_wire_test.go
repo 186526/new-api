@@ -146,6 +146,7 @@ func TestAntigravityChatViaResponsesStreamsContent(t *testing.T) {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Content-Disposition", "attachment")
 				w.WriteHeader(http.StatusOK)
 				_, _ = io.WriteString(w, upstream)
 			}))
@@ -177,6 +178,8 @@ func TestAntigravityChatViaResponsesStreamsContent(t *testing.T) {
 				assert.Contains(t, body, "data: [DONE]")
 			} else {
 				assert.NotContains(t, body, "data: ")
+				assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+				assert.Empty(t, recorder.Header().Get("Content-Disposition"))
 			}
 			assert.Equal(t, relayconstant.RelayModeChatCompletions, info.RelayMode)
 		})

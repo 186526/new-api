@@ -185,6 +185,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(unwrapped))
+		// 上游恒为 SSE，聚合后的正文是单个 JSON 文档；上游的媒体类型与附件头
+		// 描述的是它自己的流式帧，若原样转给客户端，浏览器会把 JSON 当附件下载。
+		resp.Header.Set("Content-Type", "application/json")
+		resp.Header.Del("Content-Disposition")
 	}
 
 	if info.RelayMode == relayconstant.RelayModeResponses {
