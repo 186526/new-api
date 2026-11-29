@@ -173,40 +173,62 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (any, *types.NewAPIError) {
 	if info.IsStream {
-		resp.Body = newUnwrapReader(resp.Body)
-	} else {
-		raw, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+		// An error that replaces the whole answer must not be read as a stream
+		// that ended: the handler would close it with a fabricated stop before
+		// the error surfaced. The first event is read ahead, so a whole-answer
+		// error is reported here as the non-stream lane reports the same
+		// envelope — 502 + bad_response_body, on the always-skip-retry list, so
+		// the consumed body is never replayed. An error after frames is recorded
+		// by the reader and reported once the handler delivered them.
+		if firstErr := streamFirstError(resp); firstErr != nil {
+			// The scanner never starts on this path, so the body stays open
+			// unless it is closed here. DoResponse owns what it consumed.
+			resp.Body.Close()
+			return nil, types.NewOpenAIError(firstErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		unwrapped, err := unwrapResponseBody(raw)
-		if err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		unwrapped := newUnwrapReader(resp.Body)
+		resp.Body = unwrapped
+		if usage, apiErr := a.streamResponse(c, resp, info); apiErr != nil || unwrapped.err == nil {
+			return usage, apiErr
 		}
-		resp.Body = io.NopCloser(bytes.NewReader(unwrapped))
-		// 上游恒为 SSE，聚合后的正文是单个 JSON 文档；上游的媒体类型与附件头
-		// 描述的是它自己的流式帧，若原样转给客户端，浏览器会把 JSON 当附件下载。
-		resp.Header.Set("Content-Type", "application/json")
-		resp.Header.Del("Content-Disposition")
+		return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	unwrapped, err := unwrapResponseBody(raw)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(unwrapped))
+	// 上游恒为 SSE，聚合后的正文是单个 JSON 文档；上游的媒体类型与附件头
+	// 描述的是它自己的流式帧，若原样转给客户端，浏览器会把 JSON 当附件下载。
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Del("Content-Disposition")
+	return a.handleResponse(c, resp, info)
+}
+
+// streamResponse dispatches a streaming response to the handler the mode needs.
+func (a *Adaptor) streamResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (any, *types.NewAPIError) {
 	if info.RelayMode == relayconstant.RelayModeResponses {
-		if info.IsStream {
-			return gemini.GeminiResponsesStreamHandler(c, info, resp)
-		}
+		return gemini.GeminiResponsesStreamHandler(c, info, resp)
+	}
+	if info.RelayMode == relayconstant.RelayModeGemini {
+		return gemini.GeminiTextGenerationStreamHandler(c, info, resp)
+	}
+	return gemini.GeminiChatStreamHandler(c, info, resp)
+}
+
+// handleResponse dispatches a response the non-stream lane already unwrapped.
+func (a *Adaptor) handleResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (any, *types.NewAPIError) {
+	if info.RelayMode == relayconstant.RelayModeResponses {
 		return gemini.GeminiResponsesHandler(c, info, resp)
 	}
-
 	if info.RelayMode == relayconstant.RelayModeGemini {
-		if info.IsStream {
-			return gemini.GeminiTextGenerationStreamHandler(c, info, resp)
-		}
 		return gemini.GeminiTextGenerationHandler(c, info, resp)
-	}
-
-	if info.IsStream {
-		return gemini.GeminiChatStreamHandler(c, info, resp)
 	}
 	return gemini.GeminiChatHandler(c, info, resp)
 }

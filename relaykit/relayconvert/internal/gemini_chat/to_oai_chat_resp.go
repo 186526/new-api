@@ -78,6 +78,42 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	return usage
 }
 
+// geminiFinishReason maps a Gemini finishReason onto the chat finish_reason.
+// The empty string and FINISH_REASON_UNSPECIFIED mean the upstream gave no
+// conclusion, so they stay empty and the caller leaves finish_reason unset for
+// the terminal chunk to fill. MALFORMED_FUNCTION_CALL and UNEXPECTED_TOOL_CALL
+// are a malformed tool turn, not a refusal: they read as a truncated answer,
+// while SAFETY and the other filters keep meaning content_filter. Any value
+// Google adds later passes through unchanged, the way reasonmap leaves its own
+// unknown stop reasons alone, rather than being reported as a content filter.
+func geminiFinishReason(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case "STOP":
+		return types.FinishReasonStop
+	case "MAX_TOKENS", "CONTINUATION", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL":
+		return types.FinishReasonLength
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER",
+		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		return types.FinishReasonContentFilter
+	case "FINISH_REASON_UNSPECIFIED":
+		return ""
+	default:
+		return reason
+	}
+}
+
+// geminiFinishReasonPointer is geminiFinishReason for the streaming path, where
+// an unset reason has to stay nil rather than become an empty string.
+func geminiFinishReasonPointer(reason string) *string {
+	mapped := geminiFinishReason(reason)
+	if mapped == "" {
+		return nil
+	}
+	return &mapped
+}
+
 func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      id,
@@ -169,16 +205,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			choice.Message.SetStringContent(content.String())
 		}
 		if candidate.FinishReason != nil {
-			switch *candidate.FinishReason {
-			case "STOP":
-				choice.FinishReason = types.FinishReasonStop
-			case "MAX_TOKENS", "CONTINUATION":
-				choice.FinishReason = types.FinishReasonLength
-			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
-				choice.FinishReason = types.FinishReasonContentFilter
-			default:
-				choice.FinishReason = types.FinishReasonContentFilter
-			}
+			choice.FinishReason = geminiFinishReason(*candidate.FinishReason)
 		}
 		if isToolCall {
 			choice.FinishReason = types.FinishReasonToolCalls
@@ -229,16 +256,7 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 		isTools := false
 		isThought := false
 		if candidate.FinishReason != nil {
-			switch *candidate.FinishReason {
-			case "STOP":
-				choice.FinishReason = &types.FinishReasonStop
-			case "MAX_TOKENS", "CONTINUATION":
-				choice.FinishReason = &types.FinishReasonLength
-			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
-				choice.FinishReason = &types.FinishReasonContentFilter
-			default:
-				choice.FinishReason = &types.FinishReasonContentFilter
-			}
+			choice.FinishReason = geminiFinishReasonPointer(*candidate.FinishReason)
 		}
 		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
 		for index, part := range candidate.Content.Parts {
@@ -383,7 +401,14 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	}
 	hasNonStopFinish := false
 	for _, candidate := range geminiResponse.Candidates {
-		if candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "STOP" {
+		if candidate.FinishReason == nil {
+			continue
+		}
+		// "" and FINISH_REASON_UNSPECIFIED carry no conclusion, so they must
+		// not read as an abnormal end that suppresses the tool-turn strip and
+		// the terminal chunk.
+		reason := *candidate.FinishReason
+		if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" && reason != "STOP" {
 			hasNonStopFinish = true
 			break
 		}
