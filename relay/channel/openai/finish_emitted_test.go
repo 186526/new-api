@@ -93,6 +93,72 @@ func TestHandleFinalResponseLeavesAFailedStreamWithoutATerminalChunk(t *testing.
 		"a failed stream keeps no fabricated stop:\n%s", recorder.Body.String())
 }
 
+// TestFormatCarriesFinishReasonOnlyForAConclusion covers the reader that decides
+// whether a forwarded chunk closed a stream. A Gemini frame that carries
+// FINISH_REASON_UNSPECIFIED, or an empty reason, states no conclusion: counting
+// it as one would suppress the terminal chunk that closes such a stream.
+func TestFormatCarriesFinishReasonOnlyForAConclusion(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		format types.RelayFormat
+		data   string
+		want   bool
+	}{
+		{
+			name:   "openai reason",
+			format: types.RelayFormatOpenAI,
+			data:   `{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+			want:   true,
+		},
+		{
+			name:   "openai null reason",
+			format: types.RelayFormatOpenAI,
+			data:   `{"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}`,
+			want:   false,
+		},
+		{
+			name:   "claude message_delta",
+			format: types.RelayFormatClaude,
+			data:   `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+			want:   true,
+		},
+		{
+			name:   "claude ping",
+			format: types.RelayFormatClaude,
+			data:   `{"type":"ping"}`,
+			want:   false,
+		},
+		{
+			name:   "gemini reason",
+			format: types.RelayFormatGemini,
+			data:   `{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}`,
+			want:   true,
+		},
+		{
+			name:   "gemini unspecified",
+			format: types.RelayFormatGemini,
+			data:   `{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}`,
+			want:   false,
+		},
+		{
+			name:   "gemini empty reason",
+			format: types.RelayFormatGemini,
+			data:   `{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":""}]}`,
+			want:   false,
+		},
+		{
+			name:   "empty data",
+			format: types.RelayFormatOpenAI,
+			data:   "",
+			want:   false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, formatCarriesFinishReason(tt.format, tt.data))
+		})
+	}
+}
+
 // streamsEndWithFinishReason applies the proxy predicate: a chunk counts as
 // terminal when one choice carries finish_reason that is neither null nor empty.
 func streamsEndWithFinishReason(t *testing.T, body string) bool {
