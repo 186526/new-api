@@ -3,8 +3,10 @@ package xunfei
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // top_k and n are different knobs: n asks for several answers, top_k narrows
@@ -38,6 +40,25 @@ func TestRequestOpenAI2XunfeiLeavesTopKUnsetWhenClientSendsNone(t *testing.T) {
 	converted := requestOpenAI2Xunfei(request, "app", "generalv3.5")
 
 	assert.Zero(t, converted.Parameter.Chat.TopK)
+}
+
+// top_k: 0 turns sampling off on the OpenAI and Anthropic side, so it means the
+// same as an absent top_k and must not reach the upstream. The field is an int
+// with omitempty, so the omission lives in the encoding: a 0 here is what keeps
+// top_k out of the body, and clamping 0 to the low edge would pin the sampler
+// to a single candidate, which is the defect this very test file guards against.
+func TestRequestOpenAI2XunfeiKeepsTopKZeroOutOfTheBody(t *testing.T) {
+	const body = `{"model":"generalv3.5","messages":[{"role":"user","content":"hi"}],"top_k":0}`
+
+	var request dto.GeneralOpenAIRequest
+	require.NoError(t, common.Unmarshal([]byte(body), &request))
+	require.NotNil(t, request.TopK, "the client did send top_k, as an explicit zero")
+
+	converted := requestOpenAI2Xunfei(request, "app", "generalv3.5")
+	encoded, err := common.Marshal(converted.Parameter)
+	require.NoError(t, err)
+
+	assert.JSONEq(t, `{"chat":{"domain":"generalv3.5"}}`, string(encoded))
 }
 
 // parameter.chat.top_k is documented as [1,6] on the Spark Web API, and the

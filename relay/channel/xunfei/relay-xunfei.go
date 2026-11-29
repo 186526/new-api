@@ -25,10 +25,13 @@ import (
 // https://www.xfyun.cn/doc/spark/Web.html
 
 // xunfeiTopK narrows the client's top_k to the range the Spark Web API
-// documents for parameter.chat.top_k. A client that sends no top_k keeps it
-// unset, so converting a request never invents a sampler width of its own.
+// documents for parameter.chat.top_k. An absent top_k and a top_k of 0 both
+// leave the field unsent, because 0 means "off" on the OpenAI and Anthropic
+// side and the field is an int with omitempty: only 0 falls out of the body.
+// A negative value is a request for the narrowest sampling and is clamped to
+// the low edge.
 func xunfeiTopK(topK *int) int {
-	if topK == nil {
+	if topK == nil || *topK == 0 {
 		return 0
 	}
 	return min(max(*topK, xunfeiTopKMin), xunfeiTopKMax)
