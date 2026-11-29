@@ -20,41 +20,60 @@ import (
 // on their own response.output_item.done events. raw is the wire bytes the
 // answer was parsed from: a JSON body, or the terminal frame of an event stream.
 //
-// The two sources are merged per item, never per category. A buffered stream's
-// answer is rebuilt from the events that carried text and tool arguments, so it
-// can only hold reasoning, message and function items; web_search_call,
-// file_search_call and image_generation_call arrive only on their own events.
-// Choosing one source for a whole category would therefore drop every streamed
-// search the moment the answer held one priced function call. An item the answer
-// already carries is identified by its id or call_id and counted once.
+// The two sources are merged by kind, never by the whole category of tools. A
+// buffered stream's answer is rebuilt from the events that carried text and tool
+// arguments, so it can hold reasoning, message and function items but never a
+// web_search_call, file_search_call or image_generation_call. Treating "the
+// answer has a tool item" as "the answer has every tool item" dropped each
+// streamed search as soon as the answer held one priced function call.
+//
+// The rule is therefore: an item of a kind the answer already carries is taken
+// from the answer, which is the complete list there; a kind the answer omits is
+// read from the stream. A streamed item that carries an id or call_id the answer
+// does not is an additional call and is counted too. Only an item with no
+// identity at all, of a kind the answer already holds, is treated as the same
+// call reported twice — the repository's own Azure fixture repeats three
+// anonymous web_search_call items across both sources for exactly one answer.
+//
+// Images are handed to one counter regardless of source. The counter already
+// deduplicates by id, call_id and payload hash, and it rejects an item whose
+// payload was stripped, so the streamed copy of a completed image still bills
+// when the terminal frame repeats it without its result.
 func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []dto.ResponsesOutput, raw []byte) {
 	if info == nil {
 		return
 	}
 
-	seenTool := make(map[string]struct{}, len(answer))
+	answerKinds := make(map[string]int, len(answer))
+	seenAnswer := make(map[string]struct{}, len(answer))
 	for _, item := range answer {
 		countBillableToolItem(info, item)
-		rememberItem(seenTool, item)
+		if kind := billableToolKind(item); kind != "" {
+			answerKinds[kind]++
+		}
+		rememberIdentity(seenAnswer, item)
 	}
+	seenStreamed := make(map[string]struct{}, len(streamed))
 	for _, item := range streamed {
-		if isBillableToolItem(item) && itemSeen(seenTool, item) {
+		if !isBillableToolItem(item) {
+			continue
+		}
+		if identitySeen(seenAnswer, item) || identitySeen(seenStreamed, item) {
+			continue
+		}
+		if len(itemIdentityKeys(item)) == 0 && answerKinds[billableToolKind(item)] > 0 {
 			continue
 		}
 		countBillableToolItem(info, item)
+		rememberIdentity(seenStreamed, item)
 	}
 	info.ApplyVendorToolUsage(raw)
 
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
-	seenImage := make(map[string]struct{}, len(answer))
 	for i := range answer {
-		imageCounter.Observe(&answer[i], &i)
-		rememberItem(seenImage, answer[i])
+		imageCounter.Observe(&answer[i], nil)
 	}
 	for i := range streamed {
-		if isImageGenerationCall(streamed[i]) && itemSeen(seenImage, streamed[i]) {
-			continue
-		}
 		imageCounter.Observe(&streamed[i], nil)
 	}
 	imageCounter.Commit(info)
@@ -71,19 +90,38 @@ func countBillableToolItem(info *relaycommon.RelayInfo, item dto.ResponsesOutput
 	}
 }
 
-// rememberItem records the identities an item can be reported under, so the
+// billableToolKind names the billing bucket an item belongs to, so the merge can
+// tell "the answer already holds this kind" from "the answer holds some other
+// kind of tool". A function call is keyed by its name: two different functions
+// are two kinds, the same function reported twice is one.
+func billableToolKind(item dto.ResponsesOutput) string {
+	switch item.Type {
+	case dto.BuildInCallWebSearchCall:
+		return dto.BuildInCallWebSearchCall
+	case dto.BuildInCallFileSearchCall:
+		return dto.BuildInCallFileSearchCall
+	case dto.BuildInCallFunctionCall:
+		if item.Name == "" {
+			return ""
+		}
+		return dto.BuildInCallFunctionCall + ":" + item.Name
+	}
+	return ""
+}
+
+// rememberIdentity records the identities an item can be reported under, so the
 // same call arriving again from the stream is not billed twice.
-func rememberItem(seen map[string]struct{}, item dto.ResponsesOutput) {
+func rememberIdentity(seen map[string]struct{}, item dto.ResponsesOutput) {
 	for _, key := range itemIdentityKeys(item) {
 		seen[key] = struct{}{}
 	}
 }
 
-// itemSeen reports whether the answer already carried this item. Any shared
-// identity is enough: a rebuilt answer and the event it was built from can
-// disagree on which of id and call_id they keep, so requiring every key to
+// identitySeen reports whether one of the item's identities was already recorded.
+// Any shared identity is enough: a rebuilt answer and the event it was built from
+// can disagree on which of id and call_id they keep, so requiring every key to
 // match would bill the same call twice.
-func itemSeen(seen map[string]struct{}, item dto.ResponsesOutput) bool {
+func identitySeen(seen map[string]struct{}, item dto.ResponsesOutput) bool {
 	for _, key := range itemIdentityKeys(item) {
 		if _, ok := seen[key]; ok {
 			return true
@@ -93,7 +131,8 @@ func itemSeen(seen map[string]struct{}, item dto.ResponsesOutput) bool {
 }
 
 // itemIdentityKeys returns the keys an item can be recognised by. An item with
-// neither id nor call_id cannot be matched and is always counted.
+// neither id nor call_id yields no key, which is why the merge falls back to the
+// item's kind for such items.
 func itemIdentityKeys(item dto.ResponsesOutput) []string {
 	keys := make([]string, 0, 2)
 	if item.ID != "" {

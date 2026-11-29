@@ -291,3 +291,82 @@ func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 	assert.Equal(t, want, nativeBuffered, "native Responses buffered stream")
 	assert.Equal(t, want, upgradedBuffered, "Chat-to-Responses buffered stream")
 }
+
+// The repository's own Azure fixture carries web search calls with no id and no
+// call_id, repeated both on their own events and in the terminal answer. Merging
+// them by identity alone billed each copy separately (6 instead of 3 against
+// master); the merge has to fall back to the item's kind for anonymous items.
+func TestResponsesBillingCountsAnonymousToolItemsOncePerAnswer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const anonymousSearchCall = `{"type":"web_search_call","status":"completed","action":{"type":"search","query":"go"}}`
+
+	jsonBody := `{"id":"resp_1","object":"response","status":"completed","output":[` +
+		strings.Repeat(anonymousSearchCall+",", 3) +
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"go"}]}],` +
+		`"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}`
+	streamBody := strings.Repeat(
+		`data: {"type":"response.output_item.done","output_index":0,"item":`+anonymousSearchCall+"}\n\n", 3) +
+		`data: {"type":"response.completed","response":{"status":"completed","output":[` +
+		strings.Repeat(anonymousSearchCall+",", 3) +
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"go"}]}],` +
+		`"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}` + "\n\ndata: [DONE]\n\n"
+
+	run := func(t *testing.T, body string, contentType string, handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) *types.NewAPIError) map[string]int {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAI,
+			OriginModelName: pricedToolModel,
+			ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: pricedToolModel},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{contentType}},
+		}
+		require.Nil(t, handle(c, info, resp))
+		return billedTools(info)
+	}
+
+	// No vendor reader is installed, which is the shape of a bare OpenAI,
+	// VolcEngine or Cloudflare channel: the protocol count is the bill.
+	native := run(t, jsonBody, "application/json", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+		_, apiErr := OaiResponsesHandler(c, info, resp)
+		return apiErr
+	})
+	nativeBuffered := run(t, streamBody, "text/event-stream", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+		_, apiErr := OaiResponsesBufferedStreamHandler(c, info, resp)
+		return apiErr
+	})
+	upgradedBuffered := run(t, streamBody, "text/event-stream", func(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) *types.NewAPIError {
+		_, apiErr := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+		return apiErr
+	})
+
+	want := map[string]int{dto.BuildInToolWebSearchPreview: 3}
+	assert.Equal(t, want, native, "native Responses path")
+	assert.Equal(t, want, nativeBuffered, "native Responses buffered stream")
+	assert.Equal(t, want, upgradedBuffered, "Chat-to-Responses buffered stream")
+}
+
+// A terminal frame may repeat a completed image without its payload. The
+// streamed copy is then the only billable one, so the image merge may not treat
+// the answer's stripped copy as covering it.
+func TestResponsesBillingBillsStreamedImageWhoseAnswerCopyIsStripped(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: pricedToolModel}
+
+	AccumulateResponsesBilling(info,
+		[]dto.ResponsesOutput{
+			{Type: dto.ResponsesOutputTypeImageGenerationCall, ID: "img_1", Status: "completed"},
+		},
+		[]dto.ResponsesOutput{
+			{Type: dto.ResponsesOutputTypeImageGenerationCall, ID: "img_1", Status: "completed", Result: "base64-a"},
+		},
+		nil,
+	)
+
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolImageGeneration)
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount,
+		"the completed payload the stream proved is billed")
+}

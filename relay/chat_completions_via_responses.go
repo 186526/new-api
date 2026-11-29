@@ -127,10 +127,11 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	// attempt bills what the upstream reports, before anything is counted.
 	//
 	// Only RelayMode and RequestURLPath are restored by the defer above. The
-	// reader itself is not: InitChannelMeta (relay/common/relay_info.go) nils
-	// VendorToolUsage at the start of every attempt and is the only place that
-	// resets it, so the value captured here is always nil and restoring it would
-	// be a no-op that reads as a guarantee this function does not provide.
+	// reader itself is not: every attempt starts from InitChannelMeta
+	// (relay/common/relay_info.go), which nils VendorToolUsage, and the server
+	// search rounds in relay/server_search.go nil it again before their own
+	// Init. The value captured here is therefore always nil, so restoring it
+	// would be a no-op that reads as a guarantee this function does not provide.
 	adaptor.Init(info)
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *responsesReq)
