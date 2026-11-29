@@ -3,6 +3,7 @@ package mistral
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,93 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// A pass-through Responses request never reaches ConvertOpenAIResponsesRequest:
+// PrepareResponsesRequest returns the stored body first, and the relay has
+// already addressed it to /v1/responses. DoResponse must read that answer with
+// the Responses readers, or a stream is consumed and written nowhere and a
+// non-stream answer is billed with no completion tokens.
+func TestDoResponseForwardsAPassThroughResponsesStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	upstreamEvents := "" +
+		"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"mistral-large-latest\",\"status\":\"in_progress\"}}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"mistral-large-latest\",\"status\":\"completed\",\"usage\":{\"input_tokens\":7,\"output_tokens\":5,\"total_tokens\":12}}}\n\n"
+
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAIResponses,
+		IsStream:    true,
+		DisablePing: true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "mistral-large-latest"},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(upstreamEvents)),
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+	}
+
+	usage, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+	if apiErr != nil {
+		t.Fatalf("DoResponse() error: %v", apiErr)
+	}
+	if !strings.Contains(recorder.Body.String(), "response.output_text.delta") {
+		t.Errorf("client body = %q, want the upstream events written through", recorder.Body.String())
+	}
+	collected, ok := usage.(*dto.Usage)
+	if !ok {
+		t.Fatalf("usage has type %T, want *dto.Usage", usage)
+	}
+	if collected.PromptTokens != 7 || collected.CompletionTokens != 5 || collected.TotalTokens != 12 {
+		t.Errorf("usage = %+v, want the upstream usage 7/5/12", collected)
+	}
+	if info.StreamStatus == nil || info.StreamStatus.HasErrors() {
+		t.Errorf("stream status = %v, want a stream the Responses reader consumed without an error", info.StreamStatus)
+	}
+}
+
+func TestDoResponseForwardsAPassThroughResponsesAnswer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	upstream := `{"id":"resp_1","object":"response","status":"completed","model":"mistral-large-latest","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12}}`
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAIResponses,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "mistral-large-latest"},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(upstream)),
+		Header:     http.Header{"Content-Type": {"application/json"}},
+	}
+
+	usage, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+	if apiErr != nil {
+		t.Fatalf("DoResponse() error: %v", apiErr)
+	}
+	if body := recorder.Body.String(); body != upstream {
+		t.Errorf("client body = %s, want the upstream response forwarded", body)
+	}
+	collected, ok := usage.(*dto.Usage)
+	if !ok {
+		t.Fatalf("usage has type %T, want *dto.Usage", usage)
+	}
+	if collected.CompletionTokens != 5 {
+		t.Errorf("CompletionTokens = %d, want the upstream 5 rather than the chat reader's 0", collected.CompletionTokens)
+	}
+	if collected.PromptTokens != 7 || collected.TotalTokens != 12 {
+		t.Errorf("usage = %+v, want the upstream usage 7/5/12", collected)
+	}
+}
 
 // Mistral channels serve chat completions only: the Responses protocol is
 // refused before any body is built, so a client asking for it gets a 400 it

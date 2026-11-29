@@ -130,7 +130,20 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	return channel.DoApiRequest(a, c, info, requestBody)
 }
 
+// DoResponse reads the answer in the format the attempt was sent in. A request
+// converted to a chat body reaches the chat handlers below; a Responses request
+// only reaches here when the channel forwards the body unchanged, because
+// PrepareResponsesRequest returns before ConvertOpenAIResponsesRequest runs and
+// the relay has already sent it to /v1/responses. That body needs the Responses
+// readers, or the chat ones drop every event of a stream and read a Responses
+// document as a chat answer with no completion tokens.
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.RelayFormat == types.RelayFormatOpenAIResponses {
+		if info.IsStream {
+			return openai.OaiResponsesStreamHandler(c, info, resp)
+		}
+		return openai.OaiResponsesHandler(c, info, resp)
+	}
 	if info.IsStream {
 		resp.Body = rewriteContentPartsStream(resp.Body)
 		usage, err = openai.OaiStreamHandler(c, info, resp)
