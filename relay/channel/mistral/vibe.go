@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -21,38 +22,114 @@ const mistralVibeCallSource = "vibe_code"
 // relayed request is always a top-level call.
 const mistralVibeCallType = "main_call"
 
-// ApplyVibeAttribution adds the metadata that makes the upstream attribute a
-// request to the Vibe allowance. The server bills a request without the tag to
-// the API allowance and rejects it once that allowance is spent, which is the
-// state a Vibe Code plan reaches first. Vibe plan keys and API console keys share
-// the mstrl_ prefix, so every plan key gets the tag; a key from another issuer
-// keeps its body untouched. Fields the caller already set win, so a client that
-// describes its own call keeps that description.
-func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, apiKey string) (*dto.GeneralOpenAIRequest, error) {
-	if !isMistralPlanAPIKey(apiKey) {
-		return request, nil
-	}
+const (
+	mistralVibeCallSourceKey = "call_source"
+	mistralVibeCallTypeKey   = "call_type"
+)
+
+// ApplyVibeAttribution rewrites the request metadata into the form Mistral
+// accepts, and adds the metadata that makes the upstream attribute a request to
+// the Vibe allowance when tagVibe is set. The server bills a request without the
+// tag to the API allowance and rejects it once that allowance is spent, which is
+// the state a Vibe Code plan reaches first. Vibe plan keys and API console keys
+// share the mstrl_ prefix, so every plan key gets the tag.
+//
+// Mistral answers 422 to the whole request as soon as one metadata value is not
+// a non-empty string, which is why every value is cleaned here rather than
+// forwarded. A value the caller already set to a legal string wins, so a client
+// that describes its own call keeps that description.
+func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, tagVibe bool) (*dto.GeneralOpenAIRequest, error) {
 	if request == nil {
 		return nil, nil
 	}
-	metadata := map[string]any{}
-	if len(request.Metadata) > 0 {
-		if err := common.Unmarshal(request.Metadata, &metadata); err != nil {
-			return nil, err
+	metadata, err := sanitizeMistralMetadata(request.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	if tagVibe {
+		metadata = withVibeTags(metadata)
+	}
+	request.Metadata, err = encodeMistralMetadata(metadata)
+	if err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+// tagsVibeAllowance reports whether a request of this channel is tagged for the
+// Vibe allowance: a Mistral plan key on a channel that has not turned the tag
+// off.
+func tagsVibeAllowance(info *relaycommon.RelayInfo) bool {
+	return info != nil && info.ChannelMeta != nil &&
+		info.ChannelSetting.UsesMistralVibeAttribution() &&
+		isMistralPlanAPIKey(info.ApiKey)
+}
+
+// sanitizeMistralMetadata is the metadata table Mistral accepts: every value is
+// a non-empty string. A member of another type keeps the JSON text of its value,
+// so an object keeps every member and a number keeps every digit; a null and an
+// empty string are dropped. A table with nothing left is nil.
+func sanitizeMistralMetadata(raw json.RawMessage) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var members map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &members); err != nil {
+		return nil, err
+	}
+	metadata := make(map[string]string, len(members))
+	for key, member := range members {
+		if text, ok := mistralMetadataValue(member); ok {
+			metadata[key] = text
 		}
 	}
-	if _, exists := metadata["call_source"]; !exists {
-		metadata["call_source"] = mistralVibeCallSource
+	if len(metadata) == 0 {
+		return nil, nil
 	}
-	if _, exists := metadata["call_type"]; !exists {
-		metadata["call_type"] = mistralVibeCallType
+	return metadata, nil
+}
+
+// mistralMetadataValue is one metadata value in the form Mistral accepts, and
+// whether the member survives. A JSON string survives with its text unless it is
+// empty; every other value survives as its own JSON text, which is the string
+// json.Marshal would produce for it but without the float64 round trip that
+// would rewrite the digits of a large number. A null reads as an empty string,
+// so it is dropped with one.
+func mistralMetadataValue(member json.RawMessage) (string, bool) {
+	var text string
+	if err := common.Unmarshal(member, &text); err == nil {
+		return text, text != ""
+	}
+	return string(member), true
+}
+
+// withVibeTags adds the two allowance tags to a cleaned metadata table. The
+// upstream reads their presence and not their value, so a table that lost an
+// illegal tag value here gets the legal one back.
+func withVibeTags(metadata map[string]string) map[string]string {
+	if metadata == nil {
+		metadata = make(map[string]string, 2)
+	}
+	if _, exists := metadata[mistralVibeCallSourceKey]; !exists {
+		metadata[mistralVibeCallSourceKey] = mistralVibeCallSource
+	}
+	if _, exists := metadata[mistralVibeCallTypeKey]; !exists {
+		metadata[mistralVibeCallTypeKey] = mistralVibeCallType
+	}
+	return metadata
+}
+
+// encodeMistralMetadata renders a cleaned metadata table as the request member.
+// A table with nothing in it is nil, so the caller never sends an empty object.
+func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) {
+	if len(metadata) == 0 {
+		return nil, nil
 	}
 	encoded, err := common.Marshal(metadata)
 	if err != nil {
 		return nil, err
 	}
-	request.Metadata = json.RawMessage(encoded)
-	return request, nil
+	return encoded, nil
 }
 
 // isMistralPlanAPIKey reports whether the key is a Mistral plan key. Both the

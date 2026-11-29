@@ -56,14 +56,11 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	if info != nil && info.ChannelMeta != nil &&
-		info.ChannelSetting.UsesMistralVibeAttribution() {
-		converted, err := ApplyVibeAttribution(request, info.ApiKey)
-		if err != nil {
-			return nil, err
-		}
-		request = converted
+	converted, err := ApplyVibeAttribution(request, tagsVibeAllowance(info))
+	if err != nil {
+		return nil, err
 	}
+	request = converted
 	body, err := requestOpenAI2Mistral(c, request)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
