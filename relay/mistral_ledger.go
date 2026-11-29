@@ -17,8 +17,8 @@ import (
 
 // sendWithLedgerRetry sends the request and, when the answer is a Mistral
 // channel's refusal on a ledger the relay governs, sends it once more on the
-// other ledger. Both answers come back from the same send, so the second one is
-// read exactly as the first: its media type decides the stream flag, and a
+// other ledger. Each answer decides the stream flag from its own media type, so
+// the retry is read on its answer alone rather than on the first one's, and a
 // second refusal reaches the caller to be handled the way the first would have
 // been.
 //
@@ -31,6 +31,10 @@ func sendWithLedgerRetry(
 	doer requestDoer,
 	buildBody func() (io.Reader, io.Closer, *types.NewAPIError),
 ) (*http.Response, *types.NewAPIError) {
+	// The send only raises the flag, so the first answer's flag has to be put
+	// back before the retry: otherwise a refusal written as an event stream
+	// leaves the flag raised for the answer that replaces it.
+	streamBefore := info.IsStream
 	httpResp, apiErr := sendUpstream(c, info, doer, buildBody)
 	if apiErr != nil || httpResp == nil {
 		return httpResp, apiErr
@@ -38,6 +42,7 @@ func sendWithLedgerRetry(
 	if !switchLedgerOnRefusal(c, info, httpResp) {
 		return httpResp, nil
 	}
+	info.IsStream = streamBefore
 	// The switch is written to the process state before the body is built
 	// again, because that conversion is what writes the other ledger's
 	// metadata.

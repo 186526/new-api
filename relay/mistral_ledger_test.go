@@ -276,3 +276,20 @@ func TestTheRetriedAnswerRaisesTheStreamFlag(t *testing.T) {
 	require.Len(t, adaptor.bodies, 2, "want the retry on the other ledger")
 	assert.True(t, info.IsStream, "the retried answer is an event stream, want the stream flag raised")
 }
+
+// The flag follows the answer being handled, not the earlier one. A refusal
+// written as an event stream does not decide how the answer that replaces it is
+// read: a JSON retry is read as JSON, even though the refusal raised the flag.
+func TestTheRetriedAnswerDropsTheFirstAnswersStreamFlag(t *testing.T) {
+	adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired, http.StatusOK)
+	adaptor.contentTypes = []string{"text/event-stream", "application/json"}
+	c, info := ledgerRequest(t, "chat", 5109, dto.ChannelSettings{MistralBillingLedger: "auto"}, "mstrl_plan_key")
+	require.False(t, info.IsStream, "the client asked for one JSON body")
+
+	_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+
+	require.Nil(t, apiErr)
+	require.Len(t, adaptor.bodies, 2, "want the retry on the other ledger")
+	assert.False(t, info.IsStream,
+		"the retried answer is application/json, so it must be read as JSON")
+}
