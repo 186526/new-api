@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -55,6 +56,8 @@ var (
 		Name: "newapi_upstream_quota_refresh_timestamp_seconds",
 		Help: "Unix time of the last successful upstream quota lookup.",
 	}, []string{labelChannel, labelChannelConfigured})
+
+	upstreamQuotaWindowSeries = newQuotaWindowSeries(upstreamQuotaRemainingRatio, upstreamQuotaResetTimestamp)
 )
 
 // QuotaWindow is one upstream quota window that reports a remaining fraction
@@ -64,6 +67,76 @@ type QuotaWindow struct {
 	Window         string
 	RemainingRatio float64
 	ResetAt        time.Time
+}
+
+// quotaWindowKey identifies one allowance series of a channel: the scope and
+// window labels together. It is comparable, so the series one channel left in a
+// gauge vector can be held as a set keyed by it.
+type quotaWindowKey struct {
+	scope  string
+	window string
+}
+
+// quotaWindowSeries keeps the ratio and reset vectors in step with the
+// windows each channel reports. A GaugeVec never deletes a series by itself, so
+// without the record below a window that a later tick stops reporting keeps
+// publishing the figure it was last written with, and a dashboard reads it as a
+// window that still holds allowance.
+type quotaWindowSeries struct {
+	ratios *prometheus.GaugeVec
+	resets *prometheus.GaugeVec
+
+	mu        sync.Mutex
+	byChannel map[string]map[quotaWindowKey]struct{}
+}
+
+func newQuotaWindowSeries(ratios, resets *prometheus.GaugeVec) *quotaWindowSeries {
+	return &quotaWindowSeries{
+		ratios:    ratios,
+		resets:    resets,
+		byChannel: make(map[string]map[quotaWindowKey]struct{}),
+	}
+}
+
+// publishWindow is one window of the current tick: the ratio every window
+// carries, and the reset time a window may lack.
+type publishWindow struct {
+	key            quotaWindowKey
+	remainingRatio float64
+	// resetAt is published only when the upstream reported one, so a window
+	// without a reset time keeps whatever the reset vector already held.
+	resetAt time.Time
+}
+
+// publish writes the windows of one channel and deletes the ratio and reset
+// series of every window the previous tick left that this one no longer
+// reports, whichever channel_configured value they were written with. The lock
+// spans the writes and the deletions, so two publishes of the same channel
+// cannot leave the record describing a vector that the next deletion misses.
+func (s *quotaWindowSeries) publish(channel, configured string, windows []publishWindow) {
+	current := make(map[quotaWindowKey]struct{}, len(windows))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, window := range windows {
+		current[window.key] = struct{}{}
+		s.ratios.WithLabelValues(channel, window.key.scope, window.key.window, configured).Set(window.remainingRatio)
+		if !window.resetAt.IsZero() {
+			s.resets.WithLabelValues(channel, window.key.scope, window.key.window, configured).Set(float64(window.resetAt.Unix()))
+		}
+	}
+	for key := range s.byChannel[channel] {
+		if _, kept := current[key]; kept {
+			continue
+		}
+		labels := prometheus.Labels{
+			labelChannel: channel,
+			labelScope:   key.scope,
+			labelWindow:  key.window,
+		}
+		s.ratios.DeletePartialMatch(labels)
+		s.resets.DeletePartialMatch(labels)
+	}
+	s.byChannel[channel] = current
 }
 
 // UpstreamQuota groups the quota windows of one channel together with the time
@@ -99,24 +172,36 @@ func ObserveUpstreamQuota(quota UpstreamQuota) {
 		}
 	}
 	// The label belongs to the channel, not to a window, so the opposite value is
-	// deleted for the whole channel before anything is written. Matching on the
-	// window here would only reach the windows of this tick, and a tick that
-	// publishes fewer windows than the last one — the console fallback reports
-	// only the Vibe allowance when the subscription page omits api_budget — would
-	// leave the dropped window reporting under the value it was last written with.
-	// The deletions run only when this tick publishes something, because a channel
-	// with no publishable window has nothing to replace and would otherwise lose
-	// the last figure it reported.
+	// deleted for the whole channel before anything is written. A window can flip
+	// on its own: the console fallback reports only the Vibe allowance when the
+	// subscription page omits api_budget, so the api window can disappear while
+	// the rest of the channel stays live, and the flip deletion alone would leave
+	// it behind under the value it was last written with.
+	//
+	// The per-window deletion behind it reaches the other case: a window that
+	// simply stops being reported, with no label flip at all — an Antigravity
+	// group the upstream stops offering, a Mistral api_budget that reaches zero.
+	// The trackers remember what this channel last left in each vector, so the
+	// deletion is driven by the (scope, window) set of this tick rather than by
+	// the label.
+	//
+	// Nothing is deleted when this tick publishes no window: a channel with
+	// nothing publishable has no information about its windows this time, and
+	// dropping the last figure would show it as gone rather than as unread.
 	if len(worst) > 0 {
 		channelLabels := prometheus.Labels{labelChannel: quota.Channel}
 		dropFlippedConfiguredSeries(upstreamQuotaRemainingRatio, configured, channelLabels)
 		dropFlippedConfiguredSeries(upstreamQuotaResetTimestamp, configured, channelLabels)
-	}
-	for _, window := range worst {
-		upstreamQuotaRemainingRatio.WithLabelValues(quota.Channel, window.Scope, window.Window, configured).Set(window.RemainingRatio)
-		if !window.ResetAt.IsZero() {
-			upstreamQuotaResetTimestamp.WithLabelValues(quota.Channel, window.Scope, window.Window, configured).Set(float64(window.ResetAt.Unix()))
+
+		windows := make([]publishWindow, 0, len(worst))
+		for _, window := range worst {
+			windows = append(windows, publishWindow{
+				key:            quotaWindowKey{scope: window.Scope, window: window.Window},
+				remainingRatio: window.RemainingRatio,
+				resetAt:        window.ResetAt,
+			})
 		}
+		upstreamQuotaWindowSeries.publish(quota.Channel, configured, windows)
 	}
 	if !quota.RefreshedAt.IsZero() {
 		dropFlippedConfiguredSeries(upstreamQuotaRefreshTimestamp, configured, prometheus.Labels{
