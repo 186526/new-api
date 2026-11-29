@@ -13,6 +13,7 @@ import (
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.OpenAIResponsesRequest, error) {
@@ -20,7 +21,7 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 		return nil, errors.New("model is required")
 	}
 
-	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages)
+	input, err := claudeMessagesToResponsesInput(ctx, claudeRequest.Messages)
 	if err != nil {
 		return nil, err
 	}
@@ -52,6 +53,7 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 		ToolChoice:        toolChoice,
 		ParallelToolCalls: parallelToolCalls,
 		TopP:              claudeRequest.TopP,
+		Text:              claudeOutputFormatToResponsesText(ctx, claudeRequest.OutputFormat),
 	}
 	if info != nil && !convmeta.OptionsOf(info).OpenRouterDialect {
 		// Keep the outgoing -thinking suffix so a cascaded downstream new-api
@@ -129,7 +131,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	return kitutil.Marshal(instructions.String())
 }
 
-func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessage, error) {
+func claudeMessagesToResponsesInput(ctx context.Context, messages []dto.ClaudeMessage) (json.RawMessage, error) {
 	input := make([]map[string]any, 0, len(messages))
 	for messageIndex := range messages {
 		message := messages[messageIndex]
@@ -174,20 +176,40 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 					"text": block.GetText(),
 				})
 			case "image":
-				if source := claudeSourceURL(block.Source); source != "" {
-					contentParts = append(contentParts, map[string]any{
-						"type":      "input_image",
-						"image_url": source,
-						"detail":    relaymedia.DefaultResponsesImageDetail,
-					})
+				url := claudeSourceURL(block.Source)
+				if url == "" {
+					convdiag.Add(ctx, unsupportedMediaDiagnostic(
+						fmt.Sprintf("messages[%d].content[%d].source", messageIndex, blockIndex),
+						"OpenAI Responses cannot reference a Claude image with source type %q; the image was omitted",
+						claudeSourceType(block.Source),
+					))
+					continue
 				}
+				contentParts = append(contentParts, map[string]any{
+					"type":      "input_image",
+					"image_url": url,
+					"detail":    relaymedia.DefaultResponsesImageDetail,
+				})
 			case "document":
-				if source := claudeSourceURL(block.Source); source != "" {
+				if block.Source != nil && block.Source.Type == "text" {
+					// A plain-text document is text, not a file: Responses has no
+					// input_file form for it, and an input_text part keeps the content.
 					contentParts = append(contentParts, map[string]any{
-						"type":      "input_file",
-						"file_data": source,
+						"type": "input_text",
+						"text": kitutil.Interface2String(block.Source.Data),
 					})
+					continue
 				}
+				inputFile, reason := claudeSourceToResponsesInputFile(block.Source)
+				if inputFile == nil {
+					convdiag.Add(ctx, unsupportedMediaDiagnostic(
+						fmt.Sprintf("messages[%d].content[%d].source", messageIndex, blockIndex),
+						"OpenAI Responses cannot carry this Claude document: %s; the document was omitted",
+						reason,
+					))
+					continue
+				}
+				contentParts = append(contentParts, inputFile)
 			case "tool_use":
 				flushContent()
 				arguments, err := kitutil.Marshal(block.Input)
@@ -205,7 +227,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 				})
 			case "tool_result":
 				flushContent()
-				output, err := claudeToolResultToResponsesOutput(block.Content)
+				output, err := claudeToolResultToResponsesOutput(ctx, block.Content, fmt.Sprintf("messages[%d].content[%d].content", messageIndex, blockIndex))
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
@@ -213,6 +235,26 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 					"type":    "function_call_output",
 					"call_id": block.ToolUseId,
 					"output":  output,
+				})
+			case "redacted_thinking":
+				// Encrypted thinking state is protocol-native continuation data
+				// with no Responses input form; report it under the code the
+				// response-side inspector uses for the same loss.
+				convdiag.Add(ctx, types.ConversionDiagnostic{
+					Code:     "continuation_state_lost",
+					Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+					Message:  "Claude encrypted thinking state has no OpenAI Responses input representation; the block was omitted",
+					Severity: types.ConversionDiagnosticError,
+				})
+			default:
+				// Provider-hosted tool blocks and any future block type have no
+				// Responses input form; dropping them silently would lose tool
+				// semantics without telling the caller.
+				convdiag.Add(ctx, types.ConversionDiagnostic{
+					Code:     "unsupported_content_block",
+					Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+					Message:  fmt.Sprintf("OpenAI Responses input carries no Claude content block of type %q; the block was omitted", strings.TrimSpace(block.Type)),
+					Severity: types.ConversionDiagnosticWarning,
 				})
 			}
 		}
@@ -282,7 +324,12 @@ func claudeToolChoiceToResponses(value any) (json.RawMessage, json.RawMessage, e
 	return toolChoice, parallelToolCalls, nil
 }
 
-func claudeToolResultToResponsesOutput(content any) (any, error) {
+// claudeToolResultToResponsesOutput maps a Claude tool_result payload onto the
+// Responses function_call_output output. Responses accepts only a string or an
+// array of input_text/input_image/input_file parts, so every other shape is
+// marshalled into a string: forwarding a raw object, number, boolean, or array
+// of strings makes the upstream reject the whole request.
+func claudeToolResultToResponsesOutput(ctx context.Context, content any, path string) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -291,46 +338,150 @@ func claudeToolResultToResponsesOutput(content any) (any, error) {
 	}
 	blocks, err := kitutil.Any2Type[[]dto.ClaudeMediaMessage](content)
 	if err != nil {
-		return content, nil
+		return stringifyToolResultContent(content), nil
 	}
 	parts := make([]map[string]any, 0, len(blocks))
+	var unrepresentable bool
+	var omitted []string
 	for _, block := range blocks {
 		switch block.Type {
 		case "text", "input_text":
 			parts = append(parts, map[string]any{"type": "input_text", "text": block.GetText()})
 		case "image":
-			if source := claudeSourceURL(block.Source); source != "" {
-				parts = append(parts, map[string]any{
-					"type":      "input_image",
-					"image_url": source,
-					"detail":    relaymedia.DefaultResponsesImageDetail,
-				})
+			url := claudeSourceURL(block.Source)
+			if url == "" {
+				omitted = append(omitted, fmt.Sprintf("image with source type %q", claudeSourceType(block.Source)))
+				unrepresentable = true
+				continue
 			}
+			parts = append(parts, map[string]any{
+				"type":      "input_image",
+				"image_url": url,
+				"detail":    relaymedia.DefaultResponsesImageDetail,
+			})
 		case "document":
-			if source := claudeSourceURL(block.Source); source != "" {
-				parts = append(parts, map[string]any{"type": "input_file", "file_data": source})
+			inputFile, reason := claudeSourceToResponsesInputFile(block.Source)
+			if inputFile == nil {
+				omitted = append(omitted, reason)
+				unrepresentable = true
+				continue
 			}
+			parts = append(parts, inputFile)
+		default:
+			omitted = append(omitted, fmt.Sprintf("content block of type %q", strings.TrimSpace(block.Type)))
+			unrepresentable = true
 		}
 	}
-	if len(parts) == 0 {
-		return content, nil
+	if len(parts) == 0 || unrepresentable {
+		// Either nothing usable survived or the array holds a block the part
+		// union cannot express. The JSON text keeps every block visible in a
+		// shape Responses accepts, so the loss is reported once here rather
+		// than per block as an omission that did not happen.
+		if len(omitted) > 0 {
+			convdiag.Add(ctx, unsupportedMediaDiagnostic(
+				path,
+				"OpenAI Responses cannot express %s as tool-result parts; the whole result was sent as JSON text",
+				strings.Join(omitted, ", "),
+			))
+		}
+		return stringifyToolResultContent(content), nil
 	}
 	return parts, nil
 }
 
+func stringifyToolResultContent(content any) string {
+	encoded, err := kitutil.Marshal(content)
+	if err != nil {
+		return fmt.Sprintf("%v", content)
+	}
+	return string(encoded)
+}
+
+// unsupportedMediaDiagnostic reports media the target protocol cannot carry.
+// The path names the dropped source and the details come from the caller.
+func unsupportedMediaDiagnostic(path string, format string, args ...any) types.ConversionDiagnostic {
+	return types.ConversionDiagnostic{
+		Code:     "unsupported_media_source",
+		Path:     path,
+		Message:  fmt.Sprintf(format, args...),
+		Severity: types.ConversionDiagnosticError,
+	}
+}
+
+func claudeSourceType(source *dto.ClaudeMessageSource) string {
+	if source == nil {
+		return ""
+	}
+	return source.Type
+}
+
+// claudeSourceURL is the image URL for a Claude image source, or "" when the
+// source has no URL-borne form the Responses protocol can carry.
 func claudeSourceURL(source *dto.ClaudeMessageSource) string {
 	if source == nil {
 		return ""
 	}
-	if strings.TrimSpace(source.Url) != "" {
-		return source.Url
-	}
-	data := kitutil.Interface2String(source.Data)
-	if data == "" {
+	switch source.Type {
+	case "url":
+		return strings.TrimSpace(source.Url)
+	case "base64":
+		data := kitutil.Interface2String(source.Data)
+		if data == "" {
+			return ""
+		}
+		if strings.HasPrefix(data, "data:") {
+			return data
+		}
+		return fmt.Sprintf("data:%s;base64,%s", source.MediaType, data)
+	case "":
+		// A source written without a type is either a URL or inline data;
+		// accept both, as the historical reader did.
+		if url := strings.TrimSpace(source.Url); url != "" {
+			return url
+		}
+		data := kitutil.Interface2String(source.Data)
+		if data == "" {
+			return ""
+		}
+		if strings.HasPrefix(data, "data:") {
+			return data
+		}
+		return fmt.Sprintf("data:%s;base64,%s", source.MediaType, data)
+	default:
+		// "file" (Files API reference), "text", and unknown source types have
+		// no input_image or input_file form.
 		return ""
 	}
-	if strings.HasPrefix(data, "data:") {
-		return data
+}
+
+// claudeSourceToResponsesInputFile maps a Claude document source onto a
+// Responses input_file part. Responses input_file carries PDF bytes; a URL
+// source would need a file_url field the relay does not emit, and a Files API
+// reference carries an id the relay cannot resolve back to bytes. A text
+// document is not a file at all and is handled as an input_text part.
+func claudeSourceToResponsesInputFile(source *dto.ClaudeMessageSource) (map[string]any, string) {
+	if source == nil {
+		return nil, "the document has no source"
 	}
-	return fmt.Sprintf("data:%s;base64,%s", source.MediaType, data)
+	switch source.Type {
+	case "text":
+		return nil, "a text document is not a file"
+	case "base64":
+		data := kitutil.Interface2String(source.Data)
+		if data == "" {
+			return nil, "the base64 document source has no data"
+		}
+		if source.MediaType != "" && source.MediaType != "application/pdf" {
+			return nil, fmt.Sprintf("Responses input_file carries PDF data, not %q", source.MediaType)
+		}
+		if strings.HasPrefix(data, "data:") {
+			return map[string]any{"type": "input_file", "file_data": data}, ""
+		}
+		return map[string]any{
+			"type":      "input_file",
+			"file_data": "data:application/pdf;base64," + data,
+		}, ""
+	default:
+		return nil, fmt.Sprintf("a %q document source has no Responses input_file form", source.Type)
+	}
 }

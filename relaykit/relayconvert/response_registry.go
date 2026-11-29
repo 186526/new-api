@@ -1166,9 +1166,22 @@ func convertClaudeMessagesStreamResponseChunkToOAIChat(_ context.Context, _ conv
 	if err != nil {
 		return nil, nil, err
 	}
-	usage := usageFromClaudeResponse(claudeResponse)
-	if openAIResponse != nil && usage != nil {
-		openAIResponse.Usage = usage
+	// Anthropic reports input tokens on message_start and only output tokens on
+	// message_delta, so the chunk's own usage is merged into the accumulated one.
+	// Attaching usage to a chunk that carried none would put a usage object on
+	// every stream event; the accumulated value therefore replaces the chunk's
+	// own only where the protocol already emits usage.
+	chunkUsage := usageFromClaudeResponse(claudeResponse)
+	if chunkUsage != nil {
+		streamState.SetStreamUsage(dto.MergeUsageNonZero(streamState.StreamUsage(), chunkUsage))
+	}
+	usage := streamState.StreamUsage()
+	if openAIResponse != nil && chunkUsage != nil && usage != nil {
+		// Snapshot rather than share the pointer: the accumulator is mutated by
+		// later chunks, and a shared pointer would rewrite events already sent.
+		snapshot := *usage
+		snapshot.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
+		openAIResponse.Usage = &snapshot
 	}
 	return streamValuesFromAny(openAIResponse), usage, nil
 }

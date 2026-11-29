@@ -55,8 +55,10 @@ func NewClaudeToChatStreamState() *ClaudeToChatStreamState {
 	return claudemessages.NewClaudeToChatStreamState()
 }
 
-func NewClaudeHostedStreamBridge() *ClaudeHostedStreamBridge {
-	return &ClaudeHostedStreamBridge{bridge: claudemessages.NewClaudeHostedStreamBridge()}
+// NewClaudeHostedStreamBridge builds a bridge that lets the request's tool loss
+// policy end the stream on a hosted-tool block with no Responses mapping.
+func NewClaudeHostedStreamBridge(options *convmeta.Options) *ClaudeHostedStreamBridge {
+	return &ClaudeHostedStreamBridge{bridge: claudemessages.NewClaudeHostedStreamBridge(options)}
 }
 
 func NewGeminiHostedStreamBridge() *GeminiHostedStreamBridge {

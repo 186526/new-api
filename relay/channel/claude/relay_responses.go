@@ -28,7 +28,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	hostedBridge := relayconvert.NewClaudeHostedStreamBridge()
+	hostedBridge := relayconvert.NewClaudeHostedStreamBridge(info.ConvOptions())
 
 	claudeInfo := &ClaudeResponseInfo{
 		ResponseId:   responseID,

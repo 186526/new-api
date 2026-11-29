@@ -5,8 +5,10 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 // ClaudeHostedStreamBridge keeps Anthropic server-executed tool blocks out of
@@ -15,6 +17,7 @@ import (
 // until content_block_stop and only then starts the Responses output item.
 type ClaudeHostedStreamBridge struct {
 	pending map[int]*claudeHostedStreamCall
+	options *convmeta.Options
 }
 
 type claudeHostedStreamCall struct {
@@ -27,8 +30,42 @@ type claudeHostedStreamCall struct {
 	input      strings.Builder
 }
 
-func NewClaudeHostedStreamBridge() *ClaudeHostedStreamBridge {
-	return &ClaudeHostedStreamBridge{pending: make(map[int]*claudeHostedStreamCall)}
+// NewClaudeHostedStreamBridge builds a bridge that consults options when a
+// hosted block has no Responses mapping. Under the safe and strict tool loss
+// policies the stream ends with a protocol-native failure event through
+// state.Fail; under the default allow policy the block is reported as an
+// ordinary error so the caller decides.
+func NewClaudeHostedStreamBridge(options *convmeta.Options) *ClaudeHostedStreamBridge {
+	return &ClaudeHostedStreamBridge{
+		pending: make(map[int]*claudeHostedStreamCall),
+		options: options,
+	}
+}
+
+// refuseUnsupportedHostedBlock ends the stream when the tool loss policy
+// demands a hard failure and reports whether it did so.
+func (b *ClaudeHostedStreamBridge) refuseUnsupportedHostedBlock(err error, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, bool) {
+	policy := types.ConversionLossPolicyAllow
+	if b != nil && b.options != nil {
+		policy = b.options.EffectiveToolLossPolicy()
+	}
+	if policy != types.ConversionLossPolicySafe && policy != types.ConversionLossPolicyStrict {
+		return nil, false
+	}
+	if state == nil {
+		return nil, false
+	}
+	return state.Fail("unsupported_tool", err.Error(), "content_block"), true
+}
+
+// unusableHostedBlock suppresses a hosted block that cannot be represented at
+// all: it returns the failure events and true when the policy ended the stream,
+// and (nil, true) when the block should be dropped without ending it.
+func (b *ClaudeHostedStreamBridge) unusableHostedBlock(err error, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, bool, error) {
+	if events, ended := b.refuseUnsupportedHostedBlock(err, state); ended {
+		return events, true, nil
+	}
+	return nil, true, err
 }
 
 // Convert consumes provider-hosted stream frames and reports whether the frame
@@ -61,7 +98,8 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 				return nil, true, fmt.Errorf("Claude MCP tool use must include name and server_name")
 			}
 			if _, err := claudeHostedCallOutputType(blockType, block.Name); err != nil {
-				return nil, true, err
+				events, consumed, policyErr := b.unusableHostedBlock(err, state)
+				return events, consumed, policyErr
 			}
 			pending := &claudeHostedStreamCall{
 				blockType:  blockType,
@@ -87,7 +125,8 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 		case "web_search_tool_result", "mcp_tool_result":
 			outputType, err := claudeHostedResultOutputType(blockType)
 			if err != nil {
-				return nil, true, err
+				events, consumed, policyErr := b.unusableHostedBlock(err, state)
+				return events, consumed, policyErr
 			}
 			var result []byte
 			if outputType != "web_search_call" {
@@ -131,7 +170,8 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 		}
 		outputType, err := claudeHostedCallOutputType(pending.blockType, pending.name)
 		if err != nil {
-			return nil, true, err
+			events, consumed, policyErr := b.unusableHostedBlock(err, state)
+			return events, consumed, policyErr
 		}
 		events, err := state.StartHostedTool(oaichat.HostedToolStreamStart{
 			Type:        outputType,

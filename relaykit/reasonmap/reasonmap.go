@@ -24,7 +24,10 @@ func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 	case "refusal":
 		return types.FinishReasonContentFilter
 	default:
-		return stopReason
+		// Chat Completions has no finish_reason for a Claude reason it does not
+		// know, and forwarding the raw Anthropic token would leak a value no
+		// OpenAI client understands. A terminal stop with no error is "stop".
+		return "stop"
 	}
 }
 
