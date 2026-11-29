@@ -5,50 +5,35 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/service"
 )
 
 // ShouldUpgradeChatToResponses decides whether a Chat Completions request is
 // converted to the Responses protocol before it is sent upstream.
 //
-// An advancedcustom channel that declares an entry converter on the matched
-// route already converts the request itself: its route says what the upstream
-// speaks, from the OpenAI Chat body or from the client protocol it names. The
-// global policy would insert the Responses protocol ahead of that converter and
-// hand the upstream a format the route never declared, so such a route is not
-// upgraded. Every other channel follows the global policy.
+// An advancedcustom channel converts the request itself as soon as its matched
+// route declares a converter: the route's converter names the format the upstream
+// speaks, from the client protocol or from the OpenAI Chat body, and the adaptor
+// dispatches on it. The global policy would insert the Responses protocol ahead
+// of that converter — a second conversion on a request that already has one, and
+// for a route whose converter targets another protocol, a body the adaptor's
+// Responses entry refuses. Such a route is therefore never upgraded. Every other
+// channel follows the global policy.
 func ShouldUpgradeChatToResponses(info *relaycommon.RelayInfo) bool {
 	if info == nil {
 		return false
 	}
-	if info.GetChannelType() == constant.ChannelTypeAdvancedCustom && advancedCustomRouteDeclaresEntryConverter(info) {
+	if info.GetChannelType() == constant.ChannelTypeAdvancedCustom && advancedCustomRouteConvertsBetweenProtocols(info) {
 		return false
 	}
 	return service.ShouldChatCompletionsUseResponsesGlobal(info.GetChannelID(), info.GetChannelType(), info.OriginModelName)
 }
 
-// advancedCustomRouteDeclaresEntryConverter reports whether the route matched by
-// this request names one of the converters that turn another protocol into the
-// format the upstream answers with.
-func advancedCustomRouteDeclaresEntryConverter(info *relaycommon.RelayInfo) bool {
-	if info == nil {
-		return false
-	}
+// advancedCustomRouteConvertsBetweenProtocols reports whether the route this
+// request matched forwards a converted body rather than the client's own.
+func advancedCustomRouteConvertsBetweenProtocols(info *relaycommon.RelayInfo) bool {
 	route, matched := info.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(chatUpgradeRequestPath(info), info.OriginModelName)
-	if !matched {
-		return false
-	}
-	switch strings.TrimSpace(route.Converter) {
-	case relayconvert.ConverterOpenAIChatToClaudeMessages,
-		relayconvert.ConverterOpenAIChatToGeminiContent,
-		relayconvert.ConverterOpenAIChatToOpenAIResponses,
-		relayconvert.ConverterClaudeMessagesToOpenAIChat,
-		relayconvert.ConverterGeminiContentToOpenAIChat:
-		return true
-	default:
-		return false
-	}
+	return matched && !route.IsNative()
 }
 
 // chatUpgradeRequestPath is the inbound path without its query, the form

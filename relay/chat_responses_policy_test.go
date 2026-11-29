@@ -19,53 +19,76 @@ func setChatResponsesPolicy(t *testing.T, policy model_setting.ChatCompletionsTo
 	t.Cleanup(func() { settings.ChatCompletionsToResponsesPolicy = previous })
 }
 
+// advancedCustomInfo builds the relay info of a request that reached path and
+// matched a route with the given converter declared on the same path.
+func advancedCustomInfo(path, converter string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		OriginModelName: "upstream-model",
+		RequestURLPath:  path,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:   7,
+			ChannelType: constant.ChannelTypeAdvancedCustom,
+			ChannelOtherSettings: dto.ChannelOtherSettings{
+				AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+					IncomingPath: path,
+					Converter:    converter,
+				}}},
+			},
+		},
+	}
+}
+
 // A global policy that upgrades every channel must leave an advancedcustom
-// channel whose matched route declares an entry converter alone: the route's
-// converter already decides the upstream protocol, and inserting Responses ahead
-// of it would send a format the route never declared.
+// channel whose matched route declares a converter alone: the route's converter
+// already decides the upstream protocol, and inserting Responses ahead of it
+// either converts a body twice or hands the adaptor's Responses entry a request
+// its converter does not accept.
 func TestShouldUpgradeChatToResponsesSkipsAdvancedCustomEntryConverters(t *testing.T) {
-	upgradeEveryChannel := model_setting.ChatCompletionsToResponsesPolicy{
+	setChatResponsesPolicy(t, model_setting.ChatCompletionsToResponsesPolicy{
 		Enabled:       true,
 		AllChannels:   true,
 		ModelPatterns: []string{"upstream-model"},
-	}
-	setChatResponsesPolicy(t, upgradeEveryChannel)
+	})
 
-	advancedCustom := func(converter string) *relaycommon.RelayInfo {
-		return &relaycommon.RelayInfo{
-			OriginModelName: "upstream-model",
-			RequestURLPath:  "/v1/chat/completions",
-			ChannelMeta: &relaycommon.ChannelMeta{
-				ChannelId:   7,
-				ChannelType: constant.ChannelTypeAdvancedCustom,
-				ChannelOtherSettings: dto.ChannelOtherSettings{
-					AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
-						IncomingPath: "/v1/chat/completions",
-						Converter:    converter,
-					}}},
-				},
-			},
-		}
-	}
-
-	for _, converter := range []string{
-		relayconvert.ConverterOpenAIChatToClaudeMessages,
-		relayconvert.ConverterOpenAIChatToGeminiContent,
-		relayconvert.ConverterOpenAIChatToOpenAIResponses,
-		relayconvert.ConverterClaudeMessagesToOpenAIChat,
-		relayconvert.ConverterGeminiContentToOpenAIChat,
+	for _, entry := range []struct {
+		path      string
+		converter string
+	}{
+		{"/v1/chat/completions", relayconvert.ConverterOpenAIChatToClaudeMessages},
+		{"/v1/chat/completions", relayconvert.ConverterOpenAIChatToOpenAIResponses},
+		{"/v1/chat/completions", relayconvert.ConverterOpenAIChatToGeminiContent},
+		{"/v1/messages", relayconvert.ConverterClaudeMessagesToOpenAIChat},
+		{"/v1/messages", relayconvert.ConverterClaudeMessagesToOpenAIResponses},
+		{"/v1beta/models/upstream-model:generateContent", relayconvert.ConverterGeminiContentToOpenAIChat},
+		{"/v1beta/models/upstream-model:generateContent", relayconvert.ConverterGeminiContentToOpenAIResponses},
 	} {
-		t.Run(converter, func(t *testing.T) {
-			assert.False(t, ShouldUpgradeChatToResponses(advancedCustom(converter)))
+		t.Run(entry.path+" "+entry.converter, func(t *testing.T) {
+			assert.False(t, ShouldUpgradeChatToResponses(advancedCustomInfo(entry.path, entry.converter)))
 		})
 	}
 
 	t.Run("route without a converter still upgrades", func(t *testing.T) {
-		assert.True(t, ShouldUpgradeChatToResponses(advancedCustom("none")))
+		assert.True(t, ShouldUpgradeChatToResponses(advancedCustomInfo("/v1/chat/completions", "none")))
+	})
+
+	t.Run("an empty converter counts as native and still upgrades", func(t *testing.T) {
+		assert.True(t, ShouldUpgradeChatToResponses(advancedCustomInfo("/v1/chat/completions", "")))
+	})
+
+	t.Run("a route that does not match the inbound path does not exempt", func(t *testing.T) {
+		info := advancedCustomInfo("/v1/chat/completions", relayconvert.ConverterOpenAIChatToClaudeMessages)
+		info.RequestURLPath = "/v1/embeddings"
+		assert.True(t, ShouldUpgradeChatToResponses(info))
+	})
+
+	t.Run("the query string does not defeat the route match", func(t *testing.T) {
+		info := advancedCustomInfo("/v1/chat/completions", relayconvert.ConverterOpenAIChatToClaudeMessages)
+		info.RequestURLPath = "/v1/chat/completions?beta=true"
+		assert.False(t, ShouldUpgradeChatToResponses(info))
 	})
 
 	t.Run("another channel type is unaffected", func(t *testing.T) {
-		info := advancedCustom(relayconvert.ConverterOpenAIChatToClaudeMessages)
+		info := advancedCustomInfo("/v1/chat/completions", relayconvert.ConverterOpenAIChatToClaudeMessages)
 		info.ChannelType = constant.ChannelTypeOpenAI
 		assert.True(t, ShouldUpgradeChatToResponses(info))
 	})
@@ -76,7 +99,7 @@ func TestShouldUpgradeChatToResponsesSkipsAdvancedCustomEntryConverters(t *testi
 			ChannelIDs:    []int{7},
 			ModelPatterns: []string{"upstream-model"},
 		})
-		info := advancedCustom("none")
+		info := advancedCustomInfo("/v1/chat/completions", "none")
 		info.ChannelId = 8
 		assert.False(t, ShouldUpgradeChatToResponses(info))
 	})
@@ -87,7 +110,7 @@ func TestShouldUpgradeChatToResponsesSkipsAdvancedCustomEntryConverters(t *testi
 
 	t.Run("the advanced custom channel does not upgrade when the policy is off", func(t *testing.T) {
 		setChatResponsesPolicy(t, model_setting.ChatCompletionsToResponsesPolicy{})
-		assert.False(t, ShouldUpgradeChatToResponses(advancedCustom("none")))
+		assert.False(t, ShouldUpgradeChatToResponses(advancedCustomInfo("/v1/chat/completions", "none")))
 	})
 }
 
