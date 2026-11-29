@@ -107,3 +107,46 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 		return false
 	}
 }
+
+// EndpointSupport describes which inbound protocols a channel type forwards
+// upstream itself, without the relay converting the body first.
+type EndpointSupport struct {
+	Chat      bool // /v1/chat/completions
+	Responses bool // /v1/responses
+	Claude    bool // /v1/messages
+	Gemini    bool // /v1beta/models/*:generateContent
+}
+
+// EndpointSupportFor reports the protocols a channel type serves natively. The
+// table is keyed by channel type because ChannelType2APIType folds every
+// unregistered channel into APITypeOpenAI, which would claim a Responses
+// endpoint those channels do not have.
+func EndpointSupportFor(channelType int) EndpointSupport {
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
+		constant.ChannelTypeOpenRouter, constant.ChannelTypeXinference:
+		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeCodex:
+		// The Codex adaptor rejects /v1/chat/completions, so only Responses is
+		// served natively.
+		return EndpointSupport{Responses: true}
+	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API, constant.ChannelTypeMoonshot:
+		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeAnthropic:
+		return EndpointSupport{Chat: true, Claude: true}
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi, constant.ChannelTypeAntigravity:
+		return EndpointSupport{Chat: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeAws:
+		return EndpointSupport{Claude: true}
+	case constant.ChannelCloudflare:
+		return EndpointSupport{Chat: true, Responses: true}
+	case constant.ChannelTypeMistral:
+		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+		// The channel's configured route converter decides the rest at runtime.
+		return EndpointSupport{Chat: true}
+	default:
+		// Channels not listed above accept chat only.
+		return EndpointSupport{Chat: true}
+	}
+}
