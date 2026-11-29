@@ -31,10 +31,11 @@ const (
 	mistralVibeUsagePath      = "/api/code-trpc/apiKey.getUsage"
 	mistralVibeUsageInput     = `{"0":{"json":null,"meta":{"values":["undefined"],"v":1}}}`
 
-	// The public billing endpoint answers an API key with the merged allowance of
-	// the plan that key is billed on, so it is the first source whenever the
-	// account has a key. A key of a free plan reports that plan's 10 USD, which is
-	// why a channel's own key is preferred over a key written into the file.
+	// The public billing endpoint answers an API key with the plan that key is
+	// billed on, which carries a Vibe and an API side, each with its own plan
+	// amount and reset date, so it is the first source whenever the account has a
+	// key. A key of a free plan reports that plan's 10 USD, which is why a
+	// channel's own key is preferred over a key written into the file.
 	defaultMistralAPIBaseURL = "https://api.mistral.ai"
 	mistralBillingBudgetPath = "/v1/billing/budget"
 
