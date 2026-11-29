@@ -303,6 +303,31 @@ func TestChatCompletionsRequestToResponsesRequestOmitsEmptyAssistantTurn(t *test
 	})
 }
 
+func TestChatCompletionsRequestToResponsesRequestCarriesForwardedFields(t *testing.T) {
+	topLogProbs := 3
+	includeUsage := true
+	req := &dto.GeneralOpenAIRequest{
+		Model:                "gpt-test",
+		Messages:             []dto.Message{{Role: "user", Content: "hi"}},
+		TopLogProbs:          &topLogProbs,
+		SafetyIdentifier:     json.RawMessage(`"user-42"`),
+		PromptCacheOptions:   json.RawMessage(`{"mode":"explicit"}`),
+		PromptCacheRetention: json.RawMessage(`"24h"`),
+		StreamOptions:        &dto.StreamOptions{IncludeUsage: includeUsage},
+	}
+
+	got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), req)
+	require.NoError(t, err)
+
+	require.NotNil(t, got.TopLogProbs)
+	assert.Equal(t, 3, *got.TopLogProbs)
+	assert.JSONEq(t, `"user-42"`, string(got.SafetyIdentifier))
+	assert.JSONEq(t, `{"mode":"explicit"}`, string(got.PromptCacheOptions))
+	assert.JSONEq(t, `"24h"`, string(got.PromptCacheRetention))
+	require.NotNil(t, got.StreamOptions)
+	assert.True(t, got.StreamOptions.IncludeUsage)
+}
+
 func assistantMessageWithTool(content string, id string, name string, args string) dto.Message {
 	msg := dto.Message{Role: "assistant", Content: content}
 	msg.SetToolCalls([]dto.ToolCallRequest{

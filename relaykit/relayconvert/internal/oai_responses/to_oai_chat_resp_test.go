@@ -455,6 +455,16 @@ func TestResponsesBufferedAccumulatorSupplementsEmptyTerminalOutput(t *testing.T
 	assert.Equal(t, `{"q":"x"}`, toolCalls[0].Function.Arguments)
 }
 
+func TestResponsesBufferedAccumulatorKeepsRefusalDelta(t *testing.T) {
+	acc := NewResponsesBufferedAccumulator()
+	acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventRefusalDelta, Delta: "I cannot help with that."})
+
+	output := acc.BuildOutput()
+	require.Len(t, output, 1)
+	require.Len(t, output[0].Content, 1)
+	assert.Equal(t, "I cannot help with that.", output[0].Content[0].Text)
+}
+
 func TestResponsesBufferedAccumulatorDoesNotDuplicatePendingArgsWithOutputIndexAndItemID(t *testing.T) {
 	acc := NewResponsesBufferedAccumulator()
 	outputIndex := 1

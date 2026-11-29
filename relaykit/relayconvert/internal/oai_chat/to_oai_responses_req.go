@@ -424,6 +424,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		ToolChoice:        toolChoiceRaw,
 		Tools:             toolsRaw,
 		TopP:              topP,
+		TopLogProbs:       req.TopLogProbs,
 		FrequencyPenalty:  frequencyPenaltyRaw,
 		PresencePenalty:   presencePenaltyRaw,
 		User:              req.User,
@@ -431,12 +432,23 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		Store:             req.Store,
 		Metadata:          req.Metadata,
 		PromptCacheKey:    promptCacheKeyRaw,
-		EnableThinking:    req.EnableThinking,
-		ThinkingBudget:    req.ThinkingBudget,
+		// safety_identifier is filtered by default unless the channel enables
+		// allow_safety_identifier. The converter only forwards it; the channel
+		// filter lives in relay/common/relay_info.go, so no check belongs here.
+		SafetyIdentifier:     req.SafetyIdentifier,
+		PromptCacheOptions:   req.PromptCacheOptions,
+		PromptCacheRetention: req.PromptCacheRetention,
+		StreamOptions:        req.StreamOptions,
+		EnableThinking:       req.EnableThinking,
+		ThinkingBudget:       req.ThinkingBudget,
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
 	}
+	// service_tier, safety_identifier and the prompt-cache fields are also
+	// filtered by relaycommon.RemoveDisabledFields after this conversion
+	// (relay/chat_completions_via_responses.go), so the converter forwards them
+	// unconditionally instead of re-implementing the channel policy here.
 	if serviceTier := chatServiceTierString(req.ServiceTier); serviceTier != "" {
 		out.ServiceTier = serviceTier
 	}
