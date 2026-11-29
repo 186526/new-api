@@ -56,6 +56,11 @@ export const channelsQueryKeys = {
     [...channelsQueryKeys.lists(), params] as const,
   details: () => [...channelsQueryKeys.all, 'detail'] as const,
   detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
+  // The endpoint support notice answers from the channel type, so a saved type
+  // change has to drop it. It sits under `all` so a whole-tree refresh, such as
+  // the upstream model update, also drops it.
+  endpointSupport: (id: number) =>
+    [...channelsQueryKeys.all, 'endpoint-support', id] as const,
 }
 
 function getChannelTestResponseTime(
@@ -115,6 +120,24 @@ function getChannelTestLabel(options?: {
 // ============================================================================
 // Single Channel Actions
 // ============================================================================
+
+/**
+ * Drop the cached reads of one channel after it was saved. The endpoint support
+ * notice answers from the channel type, which the drawer can change while
+ * editing, so a stale entry would keep reporting the old type's protocols.
+ */
+export function invalidateSavedChannel(
+  queryClient: QueryClient,
+  channelId: number
+): void {
+  queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+  queryClient.invalidateQueries({
+    queryKey: channelsQueryKeys.detail(channelId),
+  })
+  queryClient.invalidateQueries({
+    queryKey: channelsQueryKeys.endpointSupport(channelId),
+  })
+}
 
 /**
  * Enable a channel

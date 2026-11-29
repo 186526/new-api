@@ -67,6 +67,8 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/default_base_urls", permission: authz.ChannelRead, handler: controller.GetChannelDefaultBaseURLs},
 	{method: http.MethodGet, path: "/tool_capabilities", permission: authz.ChannelRead, handler: controller.GetChannelToolCapabilities},
 	{method: http.MethodPost, path: "/tool_capabilities/preflight", permission: authz.ChannelRead, handler: controller.PreflightChannelTools},
+	{method: http.MethodGet, path: "/endpoint-support", permission: authz.ChannelRead, handler: controller.GetChannelEndpointSupport},
+	{method: http.MethodPost, path: "/chat-responses-coverage", permission: authz.ChannelRead, handler: controller.CountChatResponsesCoverage},
 	{method: http.MethodGet, path: "/models_enabled", permission: authz.ChannelRead, handler: controller.EnabledListModels},
 	{method: http.MethodGet, path: "/ops", permission: authz.ChannelRead, handler: controller.GetChannelOps},
 	{method: http.MethodGet, path: "/:id", permission: authz.ChannelRead, handler: controller.GetChannel},

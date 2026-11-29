@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/controller"
@@ -22,6 +23,23 @@ func TestChannelDefaultBaseURLsRequireReadPermission(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/channel/default_base_urls", nil))
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+func TestChannelEndpointSupportRequiresReadPermission(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodGet, "/endpoint-support", authz.ChannelRead, controller.GetChannelEndpointSupport)
+	assertChannelRoutePermission(t, http.MethodPost, "/chat-responses-coverage", authz.ChannelRead, controller.CountChatResponsesCoverage)
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	registerChannelRoutes(engine.Group("/api"))
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/api/channel/endpoint-support?channelId=1", nil),
+		httptest.NewRequest(http.MethodPost, "/api/channel/chat-responses-coverage", strings.NewReader(`{"enabled":true}`)),
+	} {
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		assert.Equal(t, http.StatusUnauthorized, recorder.Code, "%s %s is admin-only", request.Method, request.URL.Path)
+	}
 }
 
 func TestChannelStatusRoutesUseExpectedPermissions(t *testing.T) {

@@ -48,6 +48,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { ChatResponsesCoveragePreview } from './chat-responses-coverage-preview'
 
 const thinkingBlacklistExample = JSON.stringify(
   ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking', 're:.*@sha256:.*'],
@@ -311,6 +312,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                     </Button>
                   </div>
                   <FormMessage />
+                  <ChatResponsesCoveragePreview policyText={field.value} />
                 </FormItem>
               )}
             />

@@ -8032,6 +8032,15 @@
     "Billing allowance": "Billing allowance",
     "Vibe allowance": "Vibe allowance",
     "API allowance": "API allowance",
-    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance."
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.",
+    "Native endpoint support": "Native endpoint support",
+    "No native text endpoint.": "No native text endpoint.",
+    "Endpoint support is unavailable.": "Endpoint support is unavailable.",
+    "Channels that will upgrade": "Channels that will upgrade",
+    "Matched, but the channel type is outside the upgrade list": "Matched, but the channel type is outside the upgrade list",
+    "Channels the policy does not enable, or whose models match no pattern": "Channels the policy does not enable, or whose models match no pattern",
+    "Upgrade coverage across {{count}} enabled channels": "Upgrade coverage across {{count}} enabled channels",
+    "Counting...": "Counting...",
+    "Failed to count channels.": "Failed to count channels."
   }
 }

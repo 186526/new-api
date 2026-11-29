@@ -186,6 +186,7 @@ import {
   extractMappingSourceModels,
   hasModelConfigChanged,
   findMissingModelsInMapping,
+  invalidateSavedChannel,
   validateModelMappingJson,
 } from '../../lib'
 import {
@@ -217,6 +218,7 @@ import {
 } from '../../lib/websearch-setting'
 import type { Channel } from '../../types'
 import { BalanceSourceSetting } from '../balance-source-setting'
+import { ChannelEndpointSupportNotice } from '../channel-endpoint-support-notice'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelToolBadges } from '../channel-tool-badges'
@@ -1561,11 +1563,10 @@ export function ChannelMutateDrawer({
 
   // Handle successful submission
   const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     if (channelId) {
-      queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.detail(channelId),
-      })
+      invalidateSavedChannel(queryClient, channelId)
+    } else {
+      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     }
     onOpenChange(false)
     setOpen(null)
@@ -2834,6 +2835,10 @@ export function ChannelMutateDrawer({
               )}
             />
           </fieldset>
+        )}
+
+        {isEditing && channelId !== null && (
+          <ChannelEndpointSupportNotice channelId={channelId} enabled={open} />
         )}
       </ChannelBasicSection>
     </div>
