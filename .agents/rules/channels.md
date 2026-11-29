@@ -33,32 +33,39 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 - Two channel settings change what the envelope carries: `AntigravityForwardSafetySettings` decides whether the client's `safetySettings` are forwarded, and `AntigravityEnableCreditTypes` decides whether `enabledCreditTypes: ["GOOGLE_ONE_AI"]` is written.
 - Refresh that table from a `fetchAvailableModels` response when the upstream adds or retires models.
 
-## Mistral merged monthly allowance
+## Mistral monthly allowance
 
-`service/mistral_quota.go`, `controller/mistral_quota.go` and `controller/channel_billing_mistral.go` serve the merged monthly allowance.
+`service/mistral_quota.go`, `controller/mistral_quota.go` and `controller/channel_billing_mistral.go` serve the monthly allowance.
 
 - Account entries come from `MISTRAL_VIBE_QUOTA_ACCOUNTS`, `MISTRAL_VIBE_QUOTA_ACCOUNTS_FILE`, or the single-account `MISTRAL_VIBE_QUOTA_CHANNEL` with `MISTRAL_VIBE_QUOTA_COOKIE`, `MISTRAL_VIBE_QUOTA_VIBE_KEY` or `MISTRAL_VIBE_QUOTA_STUDIO_KEY`.
 - An account entry requires a `channel` plus at least one of `cookie`, `vibeKey` or `studioKey`; a key alone is a valid entry, and an entry with none of the three is rejected.
-- Vibe and Studio share one "Included Vibe & Studio usage" allowance, so the account reports one figure rather than a budget per plan side.
+- Vibe and Studio share one "Included Vibe & Studio usage" allowance, which the public billing endpoint reports as `vibe_budget`. The same endpoint reports the plan's API allowance as `api_budget`, each side with its own plan amount and reset date, so one account can report two budgets; a plan whose API side carries no amount reports the Vibe side alone.
 - The allowance is read from the first source that answers:
   1. `api.mistral.ai/v1/billing/budget` with the account's key, which carries `usage_percentage` and `initial_budget` per plan side and names the plan the key is billed on.
-  2. Whenever the entry also carries a `cookie`, the console `admin.mistral.ai/api/trpc/billing.budget` with that cookie, which carries the merged percentage and the plan amount.
-  3. `chat.mistral.ai/api/code-trpc/apiKey.getUsage` with the same cookie, which carries the percentage alone.
+  2. Whenever the entry also carries a `cookie`, the console `admin.mistral.ai/api/trpc/billing.budget` with that cookie, which carries the merged percentage and the plan amount of the one budget it reports. Neither console source splits the allowance, so their budget is scoped `vibe`.
+  3. `chat.mistral.ai/api/code-trpc/apiKey.getUsage` with the same cookie, which carries the percentage alone and is scoped `vibe` for the same reason.
 - A cookie with no key is read on its own, and a key the billing endpoint refuses falls through to the cookie. A 401 or 403 on the key, or a 302 on the cookie, falls through to the next source.
 - `MistralQuotaAuthError` names the rejected credential and is reported only when nothing answers, which backs the loop off for up to an hour.
 - The key endpoint's own `initial_budget` is kept, because it names the plan that key is billed on, and `monthlyLimitUsd` fills in only an answer that reports none.
 - A key of a free plan reports that plan's 10 USD, which is why the allowance is read with the key the channel itself carries — `ChannelKey`, filled by `mistralChannelKey` in `controller/channel_billing_mistral.go`, which takes the first key of `channel.GetKeys()` — rather than with a key written into the accounts file.
 - Mistral no longer renders the allowance to a live console session: `admin.mistral.ai` answers a dead cookie with 200 plus the login page, which is why the key comes first. Cookie values are sent without the quotes they are copied with, because the quoted form answers the login redirect on a session that is still valid.
-- Each tick publishes `newapi_upstream_quota_remaining_ratio` with scope `vibe` and window `monthly`, the label the dashboard panels and the quota alert group by. The refresh reads each account once per tick and publishes that single window.
-- The channel balance is `initial_budget * (1 - usage_percentage/100)` for every Mistral channel of that account, read with that channel's own key. The same refresh stores the balance and publishes `newapi_channel_balance_usd`.
+- Each tick publishes `newapi_upstream_quota_remaining_ratio` with one window per budget: scope `vibe` or `api`, window `monthly`, the labels the dashboard panels and the quota alert group by. The refresh reads each account once per tick and publishes that tick's windows, so a plan that reports both sides publishes two series; the series a later tick stops reporting are deleted rather than left at their last figure.
+- The channel balance is the largest headroom any side still has: the maximum of `initial_budget * (1 - usage_percentage/100)` over the budgets that carry a plan amount, read with that channel's own key. A plan whose API side is spent therefore does not zero the balance of a channel whose Vibe side still has headroom, which matters because the sweep disables a channel at a balance of zero. The same refresh stores the balance and publishes `newapi_channel_balance_usd`.
 - The balance sweep, the quota refresh and the `/api/channel/:id/mistral/usage` dialog all resolve the channel first, so a stale key in the accounts file cannot decide a live channel's balance.
 - The channel row is loaded with its key (`GetChannelById(id, true)`), because `false` omits the `key` column.
 - The refresh does not pause between accounts, so the refresh interval alone sets how often the upstream is asked.
 
-## Mistral Vibe keys and request conversion
+## Mistral billing ledger and request conversion
 
-- Vibe plan keys (`mstrl_`) send the Vibe CLI User-Agent on relayed model calls and on the `/v1/models` fetch.
-- The Mistral channel keeps no provider-specific model list and follows the upstream model list through the generic fetch and auto-sync.
+- `relaykit/dto/channel_settings.go` holds the setting: `MistralBillingLedger` is `""` (unset), `auto`, `vibe` or `api`. Unset and `auto` both mean auto; `ValidateHTTPTransport` rejects any other value. The older `MistralVibeAttribution` boolean is still read for a channel that has not been saved since this setting existed, and the settings drawer no longer writes it.
+- `UsesMistralVibeAttribution` answers whether a channel tags its requests for the Vibe allowance: a pinned ledger decides it (`vibe` tags, `api` does not), and a channel that names no ledger falls back to the boolean, where an unset value means on. `PinsLedger` answers the pinned ledger and whether one is pinned at all; `IsMistralBillingLedgerAuto` is its negation.
+- `mistral_vibe_attribution` is read-compatible but no longer the decision. Both a plan key and an API console key carry the `mstrl_` prefix, so the key shape says nothing about which allowance a request draws from: the ledger setting alone decides. `mistralVibeAPIKeyPrefix` still exists, and is still consulted by `ApplyUpstreamUserAgent` (`relay/channel/mistral/constants.go`) to pick the Vibe CLI User-Agent on relayed model calls and the `/v1/models` fetch, but no ledger decision reads the key.
+- An auto channel starts on the Vibe allowance, which is the one a plan spends first, and moves to the API allowance when a request comes back with `402`. The choice lives in process state (`mistralLedgerStates` in `relay/channel/mistral/ledger.go`), not the database: a restart starts every channel on its first choice again, which costs one refused request at worst.
+- The window is ten minutes. `FailOverLedger` writes it once and answers false for a channel pinned to one ledger, for a failure on the second ledger, and for a channel already inside its window, so a second failure cannot extend it. The window ends early enough that a top-up is noticed without a restart.
+- `relay/mistral_ledger.go` sends the request and, when the answer is a `402` on a ledger the relay governs, switches the ledger and sends once more. `GovernsBillingLedger` is `requestBodyLedger(info) != bodyLedgerUnchanged`: only a request whose metadata the retry rewrites can be answered differently the second time. A pass-through request and a channel saved with the older switch turned off keep the client's own metadata and are not retried.
+- Both sends go through `sendUpstream`, which raises `info.IsStream` from the answer's own media type; the retry restores the flag to its value before the first send, so each answer is read on its own media type rather than on the first one's.
+- The conversion writes the ledger metadata rather than the client: `ApplyVibeAttribution` adds `call_source: vibe_code` and `call_type` for the Vibe allowance, and removes both for the API allowance, because the upstream reads their presence and a request on the API allowance that still carries them is billed to the Vibe one and refused once that is spent. A client's own `call_source: vibe_code` is removed by the API ledger; the client's other metadata is cleaned and kept. The two conversions — chat and Claude-to-chat — both go through `attributedRequest`, which reads the ledger the channel pinned or the selector picked.
+- A `/v1/messages` request is converted to a chat request with `service.ClaudeToOpenAIRequest`, attributed like a chat request, and rewritten by the same member rules; the client's stored body is not forwarded there, because on `/v1/messages` it holds the Claude document. The request is sent to `/v1/chat/completions` rather than the client's `/v1/messages`. When the channel takes part in the Chat→Responses upgrade, the Responses body is sent to `/v1/responses` instead.
 - The request conversion maps the OpenAI `developer` role to `system`, the only role set Mistral accepts. A `/v1/responses` request is refused rather than converted: `ConvertOpenAIResponsesRequest` answers 400 `invalid_request` with skip-retry, and `common.EndpointSupportFor` reports the Responses cell as false. A pass-through request bypasses that conversion, and `DoResponse` keeps the Responses answer readers for it, because a pass-through body is neither decoded nor converted and the refusal's reason does not apply there.
 - The chat conversion of a chat request forwards the stored client body itself and rewrites only the members Mistral rejects, because the upstream prompt cache is keyed on the request body and rebuilding it misses the cache on every call, which bills the whole prompt at ten times the input rate:
   - A `tool_calls[].id` or `tool_call_id` that is not nine alphanumerics becomes the first nine hex digits of its SHA-256, so the same id reads back the same in every turn of a conversation.
@@ -67,11 +74,10 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
   - An assistant message that carries tool calls and empty content gets `content: null`.
   - `reasoning_content` is dropped, because Mistral rejects every member a message does not declare.
   - Every other member keeps its value and its position in the body.
-- Two values come from the typed request instead of the body: `model`, because the relay layer resolves the channel `model_mapping` before the adaptor runs and the body still names the model the client asked for, and `metadata`, when the body carries none, because the adaptor tags it for the Vibe allowance.
-- A `/v1/messages` request is converted to a chat request with `service.ClaudeToOpenAIRequest`, tagged for the Vibe allowance like a chat request, and rewritten by the same member rules; the client's stored body is not forwarded there, because on `/v1/messages` it holds the Claude document. The request is sent to `/v1/chat/completions` rather than the client's `/v1/messages`. When the channel takes part in the Chat→Responses upgrade, the Responses body is sent to `/v1/responses` instead.
+- Two values come from the typed request instead of the body: `model`, because the relay layer resolves the channel `model_mapping` before the adaptor runs and the body still names the model the client asked for, and `metadata` when the body carries none, because the adaptor writes the ledger tags into it.
 - A body read without a stored request falls back to the parsed request, and so does a stored body that holds nothing: the empty storage is never parsed, because `encoding/json` answers it with `unexpected end of JSON input`. The channel test in `controller/channel-test.go` produces exactly that storage, since it builds its request in memory and sends no body.
 - The answer comes back as content parts when the request names a reasoning effort: `content` holds a list whose `thinking` parts carry the reasoning and whose `text` parts carry the answer, in both the streaming deltas and the non-streaming message. `relay/channel/mistral/content_parts.go` rewrites both into the OpenAI shape before the OpenAI handlers read them, so `content` is the string of its text parts and the reasoning lands in `reasoning_content`. A frame whose content is already a string is passed through byte for byte, and the non-streaming body is read and replaced whole. Without the rewrite the OpenAI stream parser fails every thinking frame with `cannot unmarshal array into … delta.content of type string`, drops the reasoning, and the client never sees it.
-- The channel setting `mistral_vibe_attribution` turns off the Vibe tag for a plan key and leaves its requests on the API allowance.
+- The Mistral channel keeps no provider-specific model list and follows the upstream model list through the generic fetch and auto-sync.
 
 ## Codex HTTP conversion
 
@@ -86,7 +92,7 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 
 `GET /api/channel/:id/mistral/usage` and `GET /api/channel/:id/commandcode/usage` (`controller/channel_usage_mistral.go`, `controller/channel_usage_commandcode.go`) back the two dialogs.
 
-- The first returns the account's merged monthly allowance as a one-element `budgets` array with scope `vibe` without touching the database, read with the channel's own key (the row is loaded with `GetChannelById(id, true)`, because `false` omits the `key` column).
+- The first returns the account's allowances as one `budgets` row per plan side the account reports, each labelled by scope `vibe` or `api`, without touching the database and read with the channel's own key (the row is loaded with `GetChannelById(id, true)`, because `false` omits the `key` column). A plan that reports both sides shows two rows; one whose API side carries no plan amount shows the Vibe row alone.
 - The second lists every key of a Command Code channel with its remaining credits and rolling windows, and never returns the key.
 
 ## Channel settings transport fields
@@ -94,5 +100,6 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 `relaykit/dto/channel_settings.go`:
 
 - `BalanceSource` and the `BalanceSourceCommandCode` constant.
+- `MistralBillingLedger` selects the allowance a Mistral channel's requests draw from (`""` or `auto` moves on a `402`, `vibe` and `api` pin one), and `MistralVibeAttribution` is the older boolean it replaced, still read for a channel not saved since and no longer written by the drawer. The ledger rules are in "Mistral billing ledger and request conversion" above.
 - `ResponseHeaderTimeoutSeconds` and `ResponseHeaderTimeoutRetrySeconds` override the global upstream header wait per channel, and `service/http_transport_policy.go` folds them into the cached client key so channels with different timeouts never share a transport.
 - `MaxImagesPerRequest` is the channel-wide upstream image ceiling and `MaxImagesPerModel` holds one ceiling per upstream model. `ValidateHTTPTransport` rejects both as negative, and additionally requires a non-empty model name on a per-model entry.
