@@ -51,8 +51,15 @@ type ChannelSettings struct {
 	// MistralVibeAttribution tags a Mistral plan key's requests so the upstream
 	// bills them to the Vibe Code allowance. A missing value means on, which is
 	// how the channels behaved before the setting existed; turning it off keeps
-	// the requests on the API allowance.
+	// the requests on the API allowance. MistralBillingLedger replaced it, and
+	// the field is still read as the fallback for a channel that has not been
+	// saved since: false means MistralBillingLedgerAPI.
 	MistralVibeAttribution *bool `json:"mistral_vibe_attribution,omitempty"`
+	// MistralBillingLedger selects the monthly allowance a Mistral channel's
+	// requests draw from. A missing value means auto, which starts every channel
+	// on the Vibe allowance and moves to the other one when a request comes back
+	// with the allowance exhausted.
+	MistralBillingLedger string `json:"mistral_billing_ledger,omitempty"`
 	// MaxImagesPerRequest holds the upstream's per-request image limit, which is
 	// how many images one request may carry. A request carrying more image
 	// occurrences is refused locally with context_length_exceeded, so the client
@@ -120,9 +127,62 @@ func (s ChannelSettings) ImageLimitForModel(modelNames ...string) int {
 	return s.MaxImagesPerRequest
 }
 
+// Ledger names one of the two monthly allowances a Mistral plan carries: the
+// Vibe allowance and the API allowance. Each is exhausted on its own, so the
+// relay decides per request which one a request draws from.
+type Ledger string
+
+const (
+	// LedgerVibe is the "Included Vibe & Studio usage" allowance of a plan. The
+	// upstream bills a request to it only when the request body carries the Vibe
+	// tags.
+	LedgerVibe Ledger = "vibe"
+	// LedgerAPI is the plan's API allowance, the one the upstream draws from
+	// when the request carries no Vibe tag.
+	LedgerAPI Ledger = "api"
+)
+
+// VibeLedgerSettingAuto starts a channel on the Vibe allowance and moves to the
+// API allowance when the upstream reports the Vibe one exhausted. It is the
+// default because the Vibe allowance is the one a plan spends first.
+const VibeLedgerSettingAuto = "auto"
+
+// PinsMistralBillingLedger reports whether the setting pins the channel to this
+// ledger. It is only true for the two explicit values, because auto is decided
+// per request rather than pinned.
+func (s ChannelSettings) PinsMistralBillingLedger(ledger Ledger) bool {
+	pinned, ok := s.pinnedMistralBillingLedger()
+	return ok && pinned == ledger
+}
+
+// IsMistralBillingLedgerAuto reports whether the channel leaves the ledger
+// choice to the relay. An unset value is auto.
+func (s ChannelSettings) IsMistralBillingLedgerAuto() bool {
+	_, pinned := s.pinnedMistralBillingLedger()
+	return !pinned
+}
+
+// pinnedMistralBillingLedger reads the two explicit values, so a caller can tell
+// "this channel only ever draws from the API allowance" from "this channel
+// starts on the Vibe allowance and may move".
+func (s ChannelSettings) pinnedMistralBillingLedger() (Ledger, bool) {
+	switch strings.ToLower(strings.TrimSpace(s.MistralBillingLedger)) {
+	case string(LedgerVibe):
+		return LedgerVibe, true
+	case string(LedgerAPI):
+		return LedgerAPI, true
+	}
+	return "", false
+}
+
 // UsesMistralVibeAttribution reports whether a Mistral channel tags its requests
-// for the Vibe allowance. An unset value means on.
+// for the Vibe allowance. A channel that names a ledger follows it, so an API
+// ledger never tags and a Vibe ledger always does. A channel saved before the
+// setting existed keeps the switch it had: an unset value means on.
 func (s ChannelSettings) UsesMistralVibeAttribution() bool {
+	if !s.IsMistralBillingLedgerAuto() {
+		return s.PinsMistralBillingLedger(LedgerVibe)
+	}
 	return s.MistralVibeAttribution == nil || *s.MistralVibeAttribution
 }
 
@@ -219,6 +279,11 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	}
 	if s.WebSearchFetchCacheTTLSeconds < -1 {
 		return fmt.Errorf("invalid websearch_fetch_cache_ttl_seconds: %d", s.WebSearchFetchCacheTTLSeconds)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.MistralBillingLedger)) {
+	case "", VibeLedgerSettingAuto, string(LedgerVibe), string(LedgerAPI):
+	default:
+		return fmt.Errorf("invalid mistral_billing_ledger: %s", s.MistralBillingLedger)
 	}
 	return nil
 }

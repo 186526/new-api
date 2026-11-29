@@ -775,3 +775,71 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
 }
+
+func TestChannelSettingsValidateMistralBillingLedger(t *testing.T) {
+	for _, value := range []string{"", "auto", "vibe", "api", " AUTO ", "Vibe"} {
+		settings := &ChannelSettings{MistralBillingLedger: value}
+		require.NoErrorf(t, settings.ValidateHTTPTransport(), "mistral_billing_ledger %q must be accepted", value)
+	}
+
+	for _, value := range []string{"vibes", "api2", "studio", "on", "true"} {
+		err := (&ChannelSettings{MistralBillingLedger: value}).ValidateHTTPTransport()
+		require.Errorf(t, err, "mistral_billing_ledger %q must be rejected", value)
+		assert.Contains(t, err.Error(), "mistral_billing_ledger")
+	}
+}
+
+// A channel that names its ledger follows it, and the switch it was saved with
+// no longer decides the tag; a channel saved before the setting existed keeps
+// the meaning that switch had. The weaker reading, letting the old switch win,
+// would leave a pinned API channel tagged for the Vibe allowance.
+func TestUsesMistralVibeAttributionFollowsTheNamedLedger(t *testing.T) {
+	off := false
+	on := true
+
+	assert.True(t, ChannelSettings{}.UsesMistralVibeAttribution(),
+		"an unset ledger keeps the switch's default of on")
+	assert.True(t, ChannelSettings{MistralBillingLedger: "auto"}.UsesMistralVibeAttribution(),
+		"an auto channel starts on the Vibe allowance and keeps the tag")
+	assert.True(t, ChannelSettings{MistralBillingLedger: "vibe"}.UsesMistralVibeAttribution(),
+		"a pinned Vibe ledger tags its requests")
+	assert.False(t, ChannelSettings{MistralBillingLedger: "api"}.UsesMistralVibeAttribution(),
+		"a pinned API ledger never tags its requests")
+
+	assert.False(t, ChannelSettings{MistralVibeAttribution: &off}.UsesMistralVibeAttribution(),
+		"a channel without a ledger keeps the switch turned off")
+	assert.False(t, ChannelSettings{MistralVibeAttribution: &off, MistralBillingLedger: "api"}.UsesMistralVibeAttribution())
+	assert.True(t, ChannelSettings{MistralVibeAttribution: &off, MistralBillingLedger: "vibe"}.UsesMistralVibeAttribution(),
+		"a pinned Vibe ledger overrides a switch left turned off")
+	assert.False(t, ChannelSettings{MistralVibeAttribution: &on, MistralBillingLedger: "api"}.UsesMistralVibeAttribution(),
+		"a pinned API ledger overrides a switch left turned on")
+}
+
+func TestChannelSettingsMistralBillingLedgerReads(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		pins   Ledger
+		auto   bool
+		ledger Ledger
+		known  bool
+	}{
+		{value: "", auto: true},
+		{value: "auto", auto: true},
+		{value: " vibe ", pins: LedgerVibe, ledger: LedgerVibe, known: true},
+		{value: "API", pins: LedgerAPI, ledger: LedgerAPI, known: true},
+	} {
+		settings := ChannelSettings{MistralBillingLedger: tc.value}
+		assert.Equalf(t, tc.auto, settings.IsMistralBillingLedgerAuto(), "auto for %q", tc.value)
+		ledger, known := settings.pinnedMistralBillingLedger()
+		assert.Equalf(t, tc.known, known, "known for %q", tc.value)
+		assert.Equalf(t, tc.ledger, ledger, "ledger for %q", tc.value)
+		if tc.pins != "" {
+			assert.Truef(t, settings.PinsMistralBillingLedger(tc.pins), "pinned to %q for %q", tc.pins, tc.value)
+			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerAPI) && settings.PinsMistralBillingLedger(LedgerVibe),
+				"a channel pins one ledger for %q", tc.value)
+		} else {
+			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerVibe), "no pin for %q", tc.value)
+			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerAPI), "no pin for %q", tc.value)
+		}
+	}
+}
