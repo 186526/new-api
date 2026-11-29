@@ -340,11 +340,16 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 // text or image survives, the bad image is omitted and reported as such; when nothing
 // survives, the original blocks are stringified, so the image stays inside the JSON text
 // and the diagnostic says the whole result was sent that way. Arrays holding any other
-// block type keep the historical stringified form so nothing is lost.
+// block type keep the historical stringified form, which also carries the image inside
+// the JSON text, and are reported the same way.
 func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage, path string) (string, []dto.MediaContent) {
 	texts := make([]string, 0, len(blocks))
 	media := make([]dto.MediaContent, 0, len(blocks))
 	var omitted []string
+	// A block type outside this mapping stringifies the whole result. The scan
+	// still visits the remaining blocks so every image without a Chat part is
+	// collected, wherever it sits relative to that block.
+	var unsupported bool
 	for _, block := range blocks {
 		switch {
 		case block.Type == "text" || block.Type == "input_text":
@@ -359,8 +364,14 @@ func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage
 			}
 			media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
 		default:
-			return requestToJSONString(blocks), nil
+			unsupported = true
 		}
+	}
+	if unsupported {
+		// Text may or may not be present here, so the reason names only what
+		// happened: the blocks travel as JSON text and carry the images inside it.
+		reportChatToolResultImages(ctx, path, omitted, "no part represents it; the whole result was sent as JSON text, which keeps the original blocks")
+		return requestToJSONString(blocks), nil
 	}
 	switch {
 	case len(texts) == 0 && len(media) == 0:

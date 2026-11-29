@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -306,5 +307,70 @@ func TestToolResultKeepsImageInsideStringifiedResult(t *testing.T) {
 	assert.Equal(t, "messages[2].content[0].content.source", diagnostics[0].Path)
 	assert.Contains(t, diagnostics[0].Message, `image with source type "file"`)
 	assert.NotContains(t, diagnostics[0].Message, "was omitted", "the image travelled in the JSON text, not nowhere")
+	assert.Contains(t, diagnostics[0].Message, "sent as JSON text")
+}
+
+// A block type outside the text/image mapping stringifies the whole result.
+// An image without a Chat part had already been collected by then, so the
+// report must still happen: dropping it would leave the image inside the JSON
+// text with nothing in the consume log saying so.
+func TestToolResultReportsImageAlongsideUnmappedBlock(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	request, err := ClaudeMessagesRequestToOpenAIChat(ctx, dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "read it"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_use", Id: "toolu_1", Name: "read", Input: map[string]any{}},
+			}},
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
+					{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
+					{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: "hello"}},
+				}},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	assert.Contains(t, request.Messages[2].StringContent(), "file_abc", "the image travels inside the JSON text")
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_media_source", diagnostics[0].Code)
+	assert.Equal(t, types.ConversionDiagnosticError, diagnostics[0].Severity)
+	assert.True(t, strings.HasSuffix(diagnostics[0].Path, ".source"), "path was %q", diagnostics[0].Path)
+	assert.Contains(t, diagnostics[0].Message, `image with source type "file"`)
+	assert.Contains(t, diagnostics[0].Message, "sent as JSON text")
+}
+
+// The same unmapped block can appear next to a text block, so the report for
+// that branch must not claim no text survived. It names only the outcome.
+func TestToolResultReportsImageAlongsideUnmappedBlockWithText(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	_, err := ClaudeMessagesRequestToOpenAIChat(ctx, dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "read it"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_use", Id: "toolu_1", Name: "read", Input: map[string]any{}},
+			}},
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_result", ToolUseId: "toolu_1", Content: []dto.ClaudeMediaMessage{
+					{Type: "text", Text: lo.ToPtr("page one")},
+					{Type: "image", Source: &dto.ClaudeMessageSource{Type: "file", Url: "file_abc"}},
+					{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: "hello"}},
+				}},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_media_source", diagnostics[0].Code)
+	assert.NotContains(t, diagnostics[0].Message, "no text survived", "text is present in this array")
 	assert.Contains(t, diagnostics[0].Message, "sent as JSON text")
 }
