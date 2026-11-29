@@ -43,7 +43,7 @@ const (
 
 	// MistralBudgetScopeVibe labels the Vibe side of a plan's allowance, which is
 	// the "Included Vibe & Studio usage" figure the console and the Vibe app
-	// report and the merged figure they answered before a plan carried two
+	// report, and the figure they answered before a plan carried two independent
 	// sides. The value stays "vibe" because the dashboard panels and the quota
 	// alert rule group by it.
 	MistralBudgetScopeVibe = "vibe"
@@ -63,7 +63,8 @@ const (
 )
 
 // MistralQuotaAccount is one Mistral subscription. The public billing endpoint
-// reports the merged monthly allowance to an API key, and Mistral no longer
+// reports the ledgers of the plan an API key is billed on — a Vibe and an API
+// side, each with its own plan amount and reset date — and Mistral no longer
 // renders that allowance to a console session, so a key is the credential that
 // reads it and the browser session cookie is the fallback for an entry that
 // carries one, which is also where a key the billing endpoint refuses falls
@@ -81,9 +82,10 @@ type MistralQuotaAccount struct {
 	// console. Either may be empty when the account only tracks one.
 	VibeKey   string `json:"vibeKey"`
 	StudioKey string `json:"studioKey"`
-	// MonthlyLimitUSD is the plan amount of the merged monthly allowance. The key
-	// endpoint reports the amount itself; the Vibe app does not, so an account
-	// read through it needs the amount here.
+	// MonthlyLimitUSD is the configured plan amount. It fills in a budget whose
+	// source reports no amount, so with an API side present both ledgers take
+	// this figure; the key endpoint reports its own amount per side, and the
+	// Vibe app reports none at all.
 	MonthlyLimitUSD float64 `json:"monthlyLimitUsd"`
 }
 
@@ -452,7 +454,7 @@ func newMistralHTTPClient() *http.Client {
 // the source reported no amount, and keeps every percentage inside its range. A
 // reported amount is never replaced: the console reports the plan the account is
 // on, and the configured amount is only the fallback for the source that reports
-// the percentage alone, which reports one merged budget and no API side.
+// the percentage alone, which reports one budget and no API side.
 func applyMistralAccountLimits(account MistralQuotaAccount, quota *MistralQuota) {
 	for index := range quota.Budgets {
 		budget := &quota.Budgets[index]
