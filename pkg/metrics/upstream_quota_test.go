@@ -345,6 +345,120 @@ func TestObserveUpstreamQuotaDropsTheSeriesOfTheFlippedConfiguredLabel(t *testin
 	assert.Equal(t, 1, counts[channelConfiguredFalse])
 }
 
+// TestObserveUpstreamQuotaDropsAWindowTheNextTickNoLongerPublishes is the
+// reproduction of the stale-series defect: a channel that reports two windows in
+// one tick and one window in the next must end up with one series. The
+// channel_configured value does not change here, so a deletion that only reaches
+// the flipped label leaves the dropped api window reporting the figure it was
+// last written with.
+func TestObserveUpstreamQuotaDropsAWindowTheNextTickNoLongerPublishes(t *testing.T) {
+	channel := "Mistral Vibe (window shrink test)"
+	reset := time.Unix(1_700_400_000, 0)
+	refresh := time.Unix(1_700_000_000, 0)
+
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel: channel,
+		Windows: []QuotaWindow{
+			{Scope: "api", Window: "monthly", RemainingRatio: 0.05, ResetAt: reset},
+			{Scope: "vibe", Window: "monthly", RemainingRatio: 0.5, ResetAt: reset},
+		},
+		RefreshedAt: refresh,
+	})
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel:     channel,
+		Windows:     []QuotaWindow{{Scope: "vibe", Window: "monthly", RemainingRatio: 0.5, ResetAt: reset}},
+		RefreshedAt: refresh,
+	})
+
+	ratios := samplesForChannel(t, "newapi_upstream_quota_remaining_ratio", channel)
+	require.Len(t, ratios, 1, "the api window of the first tick must not stay behind: %v", ratios)
+	assert.NotContains(t, ratios, "api|monthly")
+	assert.InDelta(t, 0.5, ratios["vibe|monthly"], 1e-9)
+
+	resets := samplesForChannel(t, "newapi_upstream_quota_reset_timestamp_seconds", channel)
+	require.Len(t, resets, 1, "the reset series of the dropped api window must go with it: %v", resets)
+	assert.NotContains(t, resets, "api|monthly")
+
+	counts := seriesCountByConfigured(t, "newapi_upstream_quota_remaining_ratio", channel)
+	assert.Equal(t, 1, counts[channelConfiguredTrue])
+	assert.Equal(t, 0, counts[channelConfiguredFalse])
+}
+
+// TestObserveUpstreamQuotaPublishesAWindowTheNextTickAdds is the other direction
+// of the same deletion: a channel whose upstream starts reporting a second
+// window must show both, with the figure of each rather than the figure of the
+// one that was already there.
+func TestObserveUpstreamQuotaPublishesAWindowTheNextTickAdds(t *testing.T) {
+	channel := "Mistral Vibe (window growth test)"
+	reset := time.Unix(1_700_500_000, 0)
+	refresh := time.Unix(1_700_000_000, 0)
+
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel:     channel,
+		Windows:     []QuotaWindow{{Scope: "vibe", Window: "monthly", RemainingRatio: 0.5, ResetAt: reset}},
+		RefreshedAt: refresh,
+	})
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel: channel,
+		Windows: []QuotaWindow{
+			{Scope: "api", Window: "monthly", RemainingRatio: 0.8, ResetAt: reset},
+			{Scope: "vibe", Window: "monthly", RemainingRatio: 0.5, ResetAt: reset},
+		},
+		RefreshedAt: refresh,
+	})
+
+	ratios := samplesForChannel(t, "newapi_upstream_quota_remaining_ratio", channel)
+	require.Len(t, ratios, 2, "the api window of the second tick must be published: %v", ratios)
+	assert.InDelta(t, 0.8, ratios["api|monthly"], 1e-9)
+	assert.InDelta(t, 0.5, ratios["vibe|monthly"], 1e-9)
+
+	configured, ratio, ok := configuredLabel(t, "newapi_upstream_quota_remaining_ratio", channel, "api", "monthly")
+	require.True(t, ok)
+	assert.Equal(t, channelConfiguredTrue, configured, "both windows belong to the live channel of the same tick")
+	assert.InDelta(t, 0.8, ratio, 1e-9)
+}
+
+// TestObserveUpstreamQuotaKeepsTheAntigravityMultiWindowPublishThenShrinks
+// covers the shape controller/channel_billing_antigravity.go publishes: one
+// series per model group and window, with the window falling back to "default".
+// A model the upstream stops offering leaves the response, so the series of that
+// model has to leave the registry too, while every remaining model keeps its own
+// windows and the bucket with the worst ratio per window still wins.
+func TestObserveUpstreamQuotaKeepsTheAntigravityMultiWindowPublishThenShrinks(t *testing.T) {
+	channel := "Google Antigravity (shrinking groups test)"
+	reset := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	refresh := time.Unix(1_700_600_000, 0)
+
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel: channel,
+		Windows: []QuotaWindow{
+			{Scope: "gemini-4-argon", Window: "default", RemainingRatio: 0.9, ResetAt: reset},
+			{Scope: "gemini-4-argon", Window: "weekly", RemainingRatio: 0.4, ResetAt: reset},
+			{Scope: "claude-opus-5-5", Window: "default", RemainingRatio: 0.7, ResetAt: reset},
+		},
+		RefreshedAt: refresh,
+	})
+	// The upstream stops offering claude-opus-5-5, and reports the same argon
+	// window through two bucket entries of which the worse one wins.
+	ObserveUpstreamQuota(UpstreamQuota{
+		Channel: channel,
+		Windows: []QuotaWindow{
+			{Scope: "gemini-4-argon", Window: "default", RemainingRatio: 0.9, ResetAt: reset},
+			{Scope: "gemini-4-argon", Window: "default", RemainingRatio: 0.3, ResetAt: reset},
+			{Scope: "gemini-4-argon", Window: "weekly", RemainingRatio: 0.4, ResetAt: reset},
+		},
+		RefreshedAt: refresh,
+	})
+
+	ratios := samplesForChannel(t, "newapi_upstream_quota_remaining_ratio", channel)
+	require.Len(t, ratios, 2, "only the windows of the model that is still offered may remain: %v", ratios)
+	assert.NotContains(t, ratios, "claude-opus-5-5|default")
+	assert.InDelta(t, 0.3, ratios["gemini-4-argon|default"], 1e-9)
+	assert.InDelta(t, 0.4, ratios["gemini-4-argon|weekly"], 1e-9)
+
+	assert.Len(t, samplesForChannel(t, "newapi_upstream_quota_reset_timestamp_seconds", channel), 2)
+}
+
 // seriesCountByConfigured counts the published series of one metric for a
 // channel, keyed by channel_configured value.
 func seriesCountByConfigured(t *testing.T, metricName, channel string) map[string]int {
