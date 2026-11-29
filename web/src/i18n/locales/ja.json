@@ -8028,6 +8028,15 @@
     "Billing allowance": "課金の利用枠",
     "Vibe allowance": "Vibe の利用枠",
     "API allowance": "API の利用枠",
-    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自動ではまず Vibe の利用枠から消費し、使い切ると API の利用枠に切り替えます。固定した選択ではもう一方の利用枠を使いません。"
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自動ではまず Vibe の利用枠から消費し、使い切ると API の利用枠に切り替えます。固定した選択ではもう一方の利用枠を使いません。",
+    "Native endpoint support": "ネイティブエンドポイント対応",
+    "No native text endpoint.": "ネイティブのテキストエンドポイントはありません。",
+    "Endpoint support is unavailable.": "エンドポイント対応を取得できません。",
+    "Channels that will upgrade": "アップグレードされるチャネル",
+    "Policy matches but the channel type does not serve Responses": "ポリシーに一致しますが、このチャネル種別は Responses に対応していません",
+    "Channels the policy does not select": "ポリシーで選択されないチャネル",
+    "Upgrade coverage across {{count}} enabled channels": "有効な {{count}} チャネルのアップグレード適用範囲",
+    "Counting...": "集計中…",
+    "Failed to count channels.": "チャネルの集計に失敗しました。"
   }
 }

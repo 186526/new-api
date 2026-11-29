@@ -8028,6 +8028,15 @@
     "Billing allowance": "Hạn mức tính phí",
     "Vibe allowance": "Hạn mức Vibe",
     "API allowance": "Hạn mức API",
-    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Tự động trừ vào hạn mức Vibe và chuyển sang hạn mức API khi hết. Lựa chọn cố định không dùng hạn mức còn lại."
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Tự động trừ vào hạn mức Vibe và chuyển sang hạn mức API khi hết. Lựa chọn cố định không dùng hạn mức còn lại.",
+    "Native endpoint support": "Hỗ trợ điểm cuối gốc",
+    "No native text endpoint.": "Không có điểm cuối văn bản gốc.",
+    "Endpoint support is unavailable.": "Không đọc được hỗ trợ điểm cuối.",
+    "Channels that will upgrade": "Kênh sẽ được nâng cấp",
+    "Policy matches but the channel type does not serve Responses": "Chính sách khớp nhưng loại kênh không hỗ trợ Responses",
+    "Channels the policy does not select": "Kênh chính sách không chọn",
+    "Upgrade coverage across {{count}} enabled channels": "Phạm vi nâng cấp trên {{count}} kênh đang bật",
+    "Counting...": "Đang đếm…",
+    "Failed to count channels.": "Đếm kênh thất bại."
   }
 }

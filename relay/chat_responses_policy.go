@@ -30,6 +30,15 @@ var chatResponsesUpgradeChannelTypes = map[int]bool{
 	constant.ChannelCloudflare:     true,
 }
 
+// IsChatResponsesUpgradeChannelType reports whether a channel of this type can
+// take the upgrade at all. It answers from the channel type alone, which is the
+// part of the decision an admin console can show before a request exists;
+// ShouldUpgradeChatToResponses adds the global policy, the choice count and, for
+// advancedcustom, the route the request matched.
+func IsChatResponsesUpgradeChannelType(channelType int) bool {
+	return chatResponsesUpgradeChannelTypes[channelType]
+}
+
 // ShouldUpgradeChatToResponses decides whether a Chat Completions request is
 // converted to the Responses protocol before it is sent upstream.
 //

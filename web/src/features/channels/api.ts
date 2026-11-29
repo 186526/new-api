@@ -31,6 +31,13 @@ import {
   type CustomTools,
   type CustomToolStatus,
 } from './lib/custom-tools'
+import {
+  channelEndpointSupportSchema,
+  chatResponsesCoverageSchema,
+  type ChannelEndpointSupport,
+  type ChatResponsesCoverage,
+  type ChatResponsesPolicyDraft,
+} from './lib/endpoint-support'
 import type { InferenceStatus } from './lib/inference-status'
 import {
   channelToolCatalogSchema,
@@ -73,6 +80,37 @@ export async function getChannelToolCapabilities(
     channelActionConfig({ signal, disableDuplicate: true })
   )
   return channelToolCatalogSchema.parse(
+    requireServerSuccess(response.data).data
+  )
+}
+
+export async function getChannelEndpointSupport(
+  channelId: number,
+  signal: AbortSignal
+): Promise<ChannelEndpointSupport> {
+  const response = await api.get<{ success: boolean; data: unknown }>(
+    '/api/channel/endpoint-support',
+    channelActionConfig({
+      signal,
+      disableDuplicate: true,
+      params: { channelId },
+    })
+  )
+  return channelEndpointSupportSchema.parse(
+    requireServerSuccess(response.data).data
+  )
+}
+
+export async function countChatResponsesCoverage(
+  draft: ChatResponsesPolicyDraft,
+  signal?: AbortSignal
+): Promise<ChatResponsesCoverage> {
+  const response = await api.post<{ success: boolean; data: unknown }>(
+    '/api/channel/chat-responses-coverage',
+    draft,
+    channelActionConfig({ signal, disableDuplicate: true })
+  )
+  return chatResponsesCoverageSchema.parse(
     requireServerSuccess(response.data).data
   )
 }

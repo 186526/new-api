@@ -217,6 +217,7 @@ import {
 } from '../../lib/websearch-setting'
 import type { Channel } from '../../types'
 import { BalanceSourceSetting } from '../balance-source-setting'
+import { ChannelEndpointSupportNotice } from '../channel-endpoint-support-notice'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelToolBadges } from '../channel-tool-badges'
@@ -2834,6 +2835,10 @@ export function ChannelMutateDrawer({
               )}
             />
           </fieldset>
+        )}
+
+        {isEditing && channelId !== null && (
+          <ChannelEndpointSupportNotice channelId={channelId} enabled={open} />
         )}
       </ChannelBasicSection>
     </div>

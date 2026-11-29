@@ -8036,6 +8036,15 @@
     "Billing allowance": "Лимит списания",
     "Vibe allowance": "Лимит Vibe",
     "API allowance": "Лимит API",
-    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Автоматически списывает с лимита Vibe и переходит на лимит API, когда он исчерпан. Выбранный лимит не использует другой."
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Автоматически списывает с лимита Vibe и переходит на лимит API, когда он исчерпан. Выбранный лимит не использует другой.",
+    "Native endpoint support": "Поддержка эндпоинтов нативно",
+    "No native text endpoint.": "Нет нативного текстового эндпоинта.",
+    "Endpoint support is unavailable.": "Поддержка эндпоинтов недоступна.",
+    "Channels that will upgrade": "Каналы, которые будут обновлены",
+    "Policy matches but the channel type does not serve Responses": "Политика совпадает, но тип канала не поддерживает Responses",
+    "Channels the policy does not select": "Каналы, не выбранные политикой",
+    "Upgrade coverage across {{count}} enabled channels": "Охват обновления по {{count}} включённым каналам",
+    "Counting...": "Подсчёт…",
+    "Failed to count channels.": "Не удалось подсчитать каналы."
   }
 }

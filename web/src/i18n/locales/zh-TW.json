@@ -8028,6 +8028,15 @@
     "Billing allowance": "計費額度",
     "Vibe allowance": "Vibe 額度",
     "API allowance": "API 額度",
-    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自動先計入 Vibe 額度，額度用盡後改用 API 額度。選定其中一項後不再使用另一項額度。"
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自動先計入 Vibe 額度，額度用盡後改用 API 額度。選定其中一項後不再使用另一項額度。",
+    "Native endpoint support": "原生端點支援",
+    "No native text endpoint.": "沒有原生文字端點。",
+    "Endpoint support is unavailable.": "無法讀取端點支援。",
+    "Channels that will upgrade": "會升級的通道",
+    "Policy matches but the channel type does not serve Responses": "策略命中，但該通道類型不支援 Responses",
+    "Channels the policy does not select": "策略未選中的通道",
+    "Upgrade coverage across {{count}} enabled channels": "{{count}} 個啟用通道的升級覆蓋",
+    "Counting...": "統計中…",
+    "Failed to count channels.": "統計通道失敗。"
   }
 }
