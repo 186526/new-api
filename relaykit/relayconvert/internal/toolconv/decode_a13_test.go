@@ -1,6 +1,7 @@
 package toolconv
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -76,4 +77,26 @@ func TestGeminiBareObjectToolsReachTheOpenAITarget(t *testing.T) {
 func TestGeminiToolListRejectsOtherJsonTypes(t *testing.T) {
 	_, _, err := ExtractRequest(types.RelayFormatGemini, geminiToolRequest(t, "not tools"))
 	require.ErrorContains(t, err, "invalid Gemini tools")
+}
+
+// TestGeminiNullToolsConvertWithNoTools pins that a request writing
+// "tools": null converts instead of failing. Marshalling a nil tools member
+// writes null, and unmarshalling null into a slice yields an empty one, so the
+// member means no tools rather than a malformed request.
+func TestGeminiNullToolsConvertWithNoTools(t *testing.T) {
+	request := &dto.GeminiChatRequest{
+		Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "weather?"}}}},
+		Tools:    json.RawMessage("null"),
+	}
+	_, set, err := ExtractRequest(types.RelayFormatGemini, request)
+	require.NoError(t, err)
+	assert.Empty(t, set.Definitions)
+
+	target := &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: "weather?"}}}
+	out, diagnostics, err := AttachRequest(types.RelayFormatOpenAI, target, set, &convmeta.Options{})
+	require.NoError(t, err)
+	assert.Empty(t, diagnostics)
+	attached, ok := out.(*dto.GeneralOpenAIRequest)
+	require.True(t, ok)
+	assert.Empty(t, attached.Tools)
 }

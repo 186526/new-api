@@ -249,9 +249,9 @@ const openAIChatStopLimit = 4
 // has no equivalent for are reported rather than dropped silently.
 func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) {
 	config := geminiRequest.GenerationConfig
-	if !strings.EqualFold(strings.TrimSpace(config.ResponseMimeType), "application/json") {
-		return
-	}
+	// Checked before the mime-type gate: responseModalities narrows what the
+	// model may return whether or not the client also asked for JSON, so a
+	// non-text request must be reported either way.
 	if len(config.ResponseModalities) > 0 {
 		modalities := make([]string, 0, len(config.ResponseModalities))
 		onlyText := true
@@ -273,6 +273,9 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 				Severity: types.ConversionDiagnosticWarning,
 			})
 		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(config.ResponseMimeType), "application/json") {
+		return
 	}
 	rawSchema := config.ResponseJsonSchema
 	if len(rawSchema) == 0 {
@@ -385,6 +388,8 @@ type geminiPendingFunctionCall struct {
 // different parallel functions to arrive out of order; same-name calls use
 // their original call order because old payloads contain no stronger identity.
 type geminiFunctionCallHistory struct {
+	// reservedIDs holds the IDs of function calls already written out, so a
+	// generated fallback ID never repeats one the client labelled.
 	reservedIDs map[string]struct{}
 	pending     []geminiPendingFunctionCall
 	nextID      int
@@ -397,13 +402,11 @@ func newGeminiFunctionCallHistory(contents []dto.GeminiChatContent) *geminiFunct
 	}
 	for _, content := range contents {
 		for _, part := range content.Parts {
+			// A function response's own ID stays out: reserving it would let
+			// an orphan response match itself and produce a tool message that
+			// names no call.
 			if part.FunctionCall != nil && part.FunctionCall.ID != "" {
 				history.reservedIDs[part.FunctionCall.ID] = struct{}{}
-			}
-			if part.FunctionResponse != nil {
-				if id := kitutil.JsonRawMessageToString(part.FunctionResponse.ID); id != "" {
-					history.reservedIDs[id] = struct{}{}
-				}
 			}
 		}
 	}
@@ -420,16 +423,14 @@ func (h *geminiFunctionCallHistory) add(call *dto.FunctionCall) string {
 }
 
 // match returns the call ID a function response answers, and whether any call
-// answers it. A response naming an ID this history never issued, or naming no
-// remaining call, is unmatched: the caller has to avoid a tool message whose
-// tool_call_id points at nothing.
+// answers it. Only a call this history actually emitted and has not consumed
+// yet can answer: a response naming an ID no emitted call carries, naming no
+// remaining call, or naming a call that appears later in contents is
+// unmatched, and the caller has to avoid a tool message whose tool_call_id
+// points at nothing.
 func (h *geminiFunctionCallHistory) match(response *dto.GeminiFunctionResponse) (id string, matched bool) {
 	if id := kitutil.JsonRawMessageToString(response.ID); id != "" {
 		if h.removePendingByID(id) {
-			return id, true
-		}
-		// The ID may belong to a call the client itself labelled.
-		if _, issued := h.reservedIDs[id]; issued {
 			return id, true
 		}
 		return "", false

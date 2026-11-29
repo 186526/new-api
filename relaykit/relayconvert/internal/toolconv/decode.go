@@ -397,6 +397,10 @@ func geminiToolList(tools json.RawMessage) ([]json.RawMessage, error) {
 		return nil, nil
 	}
 	switch kitutil.GetJsonType(tools) {
+	case "null":
+		// Encoding a nil tools member writes null, which means the request
+		// carries no tools rather than that it is malformed.
+		return nil, nil
 	case "object":
 		return []json.RawMessage{cloneRaw(tools)}, nil
 	case "array":

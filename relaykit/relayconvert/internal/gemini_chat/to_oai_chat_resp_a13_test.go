@@ -126,6 +126,31 @@ func TestGeminiToChatStreamLeavesUsageOffAFrameWithoutMetadata(t *testing.T) {
 	assert.Equal(t, 7, chunks[0].Usage.PromptTokens)
 }
 
+// TestGeminiToChatStreamLeavesUsageOffAZeroCountFrame keeps the stateful lane
+// in step with the stateless one. A frame that carries an explicit
+// usageMetadata object with only zero counts reported no usage, so the
+// caller's prompt estimate must stay out of it too.
+func TestGeminiToChatStreamLeavesUsageOffAZeroCountFrame(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	estimated := &dto.Usage{PromptTokens: 120, TotalTokens: 120}
+	chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{
+		Candidates:       []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "hi"}}}}},
+		UsageMetadata:    dto.GeminiUsageMetadata{},
+		HasUsageMetadata: true,
+	}, "gemini-test", estimated)
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	assert.Nil(t, chunks[0].Usage)
+
+	// The stateless lane must agree on the same frame.
+	event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{
+		Candidates:       []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "hi"}}}}},
+		UsageMetadata:    dto.GeminiUsageMetadata{},
+		HasUsageMetadata: true,
+	})
+	assert.Nil(t, event.Usage)
+}
+
 // TestGeminiToChatTerminalChunkAnswersEveryCandidate pins the terminal chunk
 // covering candidateCount > 1: candidate 1 used to never receive a
 // finish_reason at all.
@@ -328,4 +353,93 @@ func TestGeminiChatRequestReportsUnrepresentableModalities(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, collector.Diagnostics(), 1)
 	assert.Equal(t, "unsupported_response_modalities", collector.Diagnostics()[0].Code)
+}
+
+// TestGeminiChatRequestReportsModalitiesWithoutMimeType pins that the
+// diagnostic does not depend on a JSON mime type. responseModalities narrows
+// what the model may return on its own, so a non-text request has to be
+// reported even when responseMimeType is empty.
+func TestGeminiChatRequestReportsModalitiesWithoutMimeType(t *testing.T) {
+	for name, mimeType := range map[string]string{
+		"no mime type":    "",
+		"plain text mime": "text/plain",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, collector := convdiagCollector()
+			request, err := GeminiGenerateContentRequestToOpenAIChat(ctx, &dto.GeminiChatRequest{
+				GenerationConfig: dto.GeminiChatGenerationConfig{
+					ResponseMimeType:   mimeType,
+					ResponseModalities: []string{"TEXT", "IMAGE"},
+				},
+			}, nil)
+			require.NoError(t, err)
+			assert.Nil(t, request.ResponseFormat, "a non-JSON mime type leaves the response format unset")
+			require.Len(t, collector.Diagnostics(), 1)
+			assert.Equal(t, "unsupported_response_modalities", collector.Diagnostics()[0].Code)
+		})
+	}
+}
+
+// TestGeminiChatRequestRejectsGhostFunctionResponseID pins that an ID alone
+// does not make a function response match. The history used to reserve every
+// response ID, so a response naming an ID no call ever carried matched itself
+// and produced a tool message whose tool_call_id pointed at nothing.
+func TestGeminiChatRequestRejectsGhostFunctionResponseID(t *testing.T) {
+	ctx, collector := convdiagCollector()
+	request, err := GeminiGenerateContentRequestToOpenAIChat(ctx, &dto.GeminiChatRequest{
+		Contents: []dto.GeminiChatContent{{
+			Role: "user",
+			Parts: []dto.GeminiPart{{
+				FunctionResponse: &dto.GeminiFunctionResponse{
+					Name:     "get_weather",
+					Response: map[string]any{"result": "15 degrees"},
+					ID:       []byte(`"call_ghost"`),
+				},
+			}},
+		}},
+	}, nil)
+	require.NoError(t, err)
+
+	require.Len(t, request.Messages, 1)
+	assert.Equal(t, "user", request.Messages[0].Role)
+	assert.Empty(t, request.Messages[0].ToolCallId)
+	require.Len(t, collector.Diagnostics(), 1)
+	assert.Equal(t, "function_response_without_call", collector.Diagnostics()[0].Code)
+}
+
+// TestGeminiChatRequestRejectsFunctionResponseBeforeItsCall pins that a
+// response may only answer a call that has already been emitted. The history
+// used to reserve IDs over the whole contents in one pass, so a response that
+// named a call appearing later matched it and produced a tool message before
+// the assistant message that defines it.
+func TestGeminiChatRequestRejectsFunctionResponseBeforeItsCall(t *testing.T) {
+	ctx, collector := convdiagCollector()
+	request, err := GeminiGenerateContentRequestToOpenAIChat(ctx, &dto.GeminiChatRequest{
+		Contents: []dto.GeminiChatContent{
+			{
+				Role: "user",
+				Parts: []dto.GeminiPart{{
+					FunctionResponse: &dto.GeminiFunctionResponse{
+						Name:     "get_weather",
+						Response: map[string]any{"result": "15 degrees"},
+						ID:       []byte(`"call_later"`),
+					},
+				}},
+			},
+			{
+				Role: "model",
+				Parts: []dto.GeminiPart{{
+					FunctionCall: &dto.FunctionCall{ID: "call_later", FunctionName: "get_weather", Arguments: map[string]any{"city": "Paris"}},
+				}},
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+
+	require.Len(t, request.Messages, 2)
+	assert.Equal(t, "user", request.Messages[0].Role)
+	assert.Empty(t, request.Messages[0].ToolCallId)
+	assert.Equal(t, "assistant", request.Messages[1].Role)
+	require.Len(t, collector.Diagnostics(), 1)
+	assert.Equal(t, "function_response_without_call", collector.Diagnostics()[0].Code)
 }

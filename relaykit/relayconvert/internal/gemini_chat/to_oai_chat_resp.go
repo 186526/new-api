@@ -445,10 +445,13 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	response.Id = s.id
 	response.Created = s.created
 	response.Model = model
-	// Attach usage only from a chunk that actually reported it. The caller's
-	// fallback prompt estimate would otherwise enter the first frame, which
-	// converters downstream read as first-frame truth.
-	if geminiResponse.GetUsageMetadata() != nil {
+	// Attach usage only from a chunk that actually reported token counts. The
+	// caller's fallback prompt estimate would otherwise enter the first frame,
+	// which converters downstream read as first-frame truth. This matches the
+	// stateless lane, which uses the same predicate: an explicit usageMetadata
+	// object that carries only zeros reports nothing.
+	metadata := geminiResponse.GetUsageMetadata()
+	if dto.HasGeminiUsageMetadataTokens(metadata) {
 		response.Usage = usage
 	}
 	for index := range geminiResponse.Candidates {
