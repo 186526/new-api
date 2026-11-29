@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -74,6 +75,17 @@ func TestClaudeResponsesStreamStopsAfterHostedToolFailure(t *testing.T) {
 			assert.NotContains(t, after, "response.output_item.done")
 			assert.NotContains(t, after, "response.completed")
 			assert.NotContains(t, after, "leaked text")
+
+			// The client saw response.failed, so every consumer of StreamStatus
+			// must see a failure too: the request log writes status="error", the
+			// request policy records stream_not_successful, the health sample is
+			// a failure and the model rate limiter skips the success quota.
+			// Stopping with a nil error would leave all four reading success.
+			require.NotNil(t, info.StreamStatus)
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+			assert.Greater(t, info.StreamStatus.ErrorCount, 0)
+			assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(nil, info, nil))
 		})
 	}
 }

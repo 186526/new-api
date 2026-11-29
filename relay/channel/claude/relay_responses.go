@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -141,10 +142,19 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			// The bridge already sent error and response.failed and marked the
 			// state finalized. Continuing the scan would emit content after the
 			// terminal failure and no finalize could close it a second time.
-			// Stop takes a plain nil: a typed nil *NewAPIError survives the
-			// `err == nil` guard and panics in errors.As → ToOpenAIError.
+			// The stop error must be a real one: StreamResult.Error returns at
+			// once for nil, so the failed stream would reach the request log,
+			// the request policy, the upstream health samples and the model
+			// rate limiter as a success. A typed nil *NewAPIError is the other
+			// trap: it survives `err == nil` and panics in errors.As →
+			// ToOpenAIError, so this is an ordinary *NewAPIError carrying the
+			// policy rejection.
 			streamFailed = true
-			sr.Stop(nil)
+			sr.Stop(types.NewOpenAIError(
+				errors.New("hosted tool block is not representable in Responses"),
+				types.ErrorCodeBadResponse,
+				http.StatusInternalServerError,
+			))
 			return
 		}
 		if outcome == relayconvert.ClaudeHostedStreamDropped {
