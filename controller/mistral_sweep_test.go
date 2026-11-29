@@ -13,6 +13,43 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
+// TestMistralSweepKeepsAChannelWhoseAPIledgerIsExhausted drives the failure the
+// dual-ledger read is for end to end: the channel's key carries a Vibe plan with
+// 88.39% of 150 USD used and an API plan at 100% of 15 USD. The API ledger alone
+// is spent, so the channel still has about 17.42 USD to spend and the sweep must
+// leave it enabled; reading only the smallest ledger put it at zero and disabled
+// it for a plan side that does not decide the channel's availability.
+func TestMistralSweepKeepsAChannelWhoseAPIledgerIsExhausted(t *testing.T) {
+	setupMistralBalanceTest(t)
+	captureMistralSweepLog(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/billing/budget" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w,
+			`{"vibe_budget":{"usage_percentage":88.39,"initial_budget":150,"reset_at":"2026-12-01T00:00:00Z"},"api_budget":{"usage_percentage":100,"initial_budget":15,"reset_at":"2026-12-15T00:00:00Z"}}`)
+	}))
+	t.Cleanup(server.Close)
+	setMistralQuotaEnv(t, server.URL,
+		`[{"channel":"Mistral (pro)","vibeKey":"mstrl_vibe","studioKey":"mstrl_studio","monthlyLimitUsd":150}]`)
+
+	channel := &model.Channel{
+		Type: constant.ChannelTypeMistral, Key: "mstrl_vibe", Name: "Mistral (pro)",
+		Status: common.ChannelStatusEnabled, OtherInfo: "{}",
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	require.NoError(t, updateAllChannelsBalance())
+
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.Equal(t, common.ChannelStatusEnabled, stored.Status,
+		"an exhausted API ledger must not take the channel out while the Vibe ledger has allowance")
+	require.InDelta(t, 17.415, stored.Balance, 1e-9)
+}
+
 // TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets drives the
 // whole dead end end to end: an exhausted merged allowance takes the channel out,
 // and the same allowance coming back brings it in again. The sweep used to visit

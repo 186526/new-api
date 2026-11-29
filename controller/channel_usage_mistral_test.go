@@ -18,13 +18,17 @@ import (
 	"github.com/QuantumNous/new-api/service"
 )
 
-func TestNewMistralUsageReportsTheMergedAllowance(t *testing.T) {
+// TestNewMistralUsageReportsEveryBudget requires the dialog to report one row per
+// budget the account reports, each with its own scope, plan amount and reset
+// date: a key that carries both a Vibe and an API plan has allowance in both.
+func TestNewMistralUsageReportsEveryBudget(t *testing.T) {
+	vibeReset := time.Unix(1796083200, 0)
+	apiReset := time.Unix(1797292800, 0)
 	quota := &service.MistralQuota{
 		Channel: "Mistral (pro)",
-		Allowance: &service.MistralBudget{
-			UsagePercentage: 65.79,
-			LimitUSD:        150,
-			ResetAt:         time.Unix(1796083200, 0),
+		Budgets: []service.MistralBudget{
+			{Scope: service.MistralBudgetScopeVibe, UsagePercentage: 65.79, LimitUSD: 150, ResetAt: vibeReset},
+			{Scope: service.MistralBudgetScopeAPI, UsagePercentage: 100, LimitUSD: 15, ResetAt: apiReset},
 		},
 		PaygEnabled: false,
 		FetchedAt:   time.Unix(1793550000, 0),
@@ -33,15 +37,23 @@ func TestNewMistralUsageReportsTheMergedAllowance(t *testing.T) {
 	usage := newMistralUsage(service.MistralQuotaAccount{Channel: "Mistral (pro)"}, quota)
 
 	assert.Equal(t, "Mistral (pro)", usage.ChannelName)
-	require.Len(t, usage.Budgets, 1, "Vibe and Studio share one allowance, so the dialog reports one row")
+	require.Len(t, usage.Budgets, 2, "each reported budget is one row")
 
-	merged := usage.Budgets[0]
-	assert.Equal(t, service.MistralBudgetScopeVibe, merged.Scope)
-	assert.Equal(t, 65.79, merged.UsagePercentage)
-	assert.InDelta(t, 0.3421, merged.RemainingRatio, 1e-9)
-	assert.Equal(t, 150.0, merged.LimitUSD)
-	assert.InDelta(t, 51.315, merged.RemainingUSD, 1e-9)
-	assert.Equal(t, int64(1796083200), merged.ResetAt)
+	vibe := usage.Budgets[0]
+	assert.Equal(t, service.MistralBudgetScopeVibe, vibe.Scope)
+	assert.Equal(t, 65.79, vibe.UsagePercentage)
+	assert.InDelta(t, 0.3421, vibe.RemainingRatio, 1e-9)
+	assert.Equal(t, 150.0, vibe.LimitUSD)
+	assert.InDelta(t, 51.315, vibe.RemainingUSD, 1e-9)
+	assert.Equal(t, vibeReset.Unix(), vibe.ResetAt)
+
+	api := usage.Budgets[1]
+	assert.Equal(t, service.MistralBudgetScopeAPI, api.Scope)
+	assert.Equal(t, 100.0, api.UsagePercentage)
+	assert.InDelta(t, 0, api.RemainingRatio, 1e-9)
+	assert.Equal(t, 15.0, api.LimitUSD)
+	assert.InDelta(t, 0, api.RemainingUSD, 1e-9)
+	assert.Equal(t, apiReset.Unix(), api.ResetAt)
 
 	assert.False(t, usage.PaygEnabled)
 	assert.Equal(t, int64(1793550000), usage.FetchedAt)
@@ -59,7 +71,7 @@ func TestNewMistralUsageWithoutAnAllowanceReportsNoRows(t *testing.T) {
 
 func TestNewMistralUsageWithoutPlanAmountKeepsZeroDollars(t *testing.T) {
 	quota := &service.MistralQuota{
-		Allowance: &service.MistralBudget{UsagePercentage: 25},
+		Budgets:   []service.MistralBudget{{Scope: service.MistralBudgetScopeVibe, UsagePercentage: 25}},
 		FetchedAt: time.Unix(100, 0),
 	}
 
@@ -111,7 +123,7 @@ func getMistralUsage(t *testing.T, router *gin.Engine, id int) (int, map[string]
 	return response.Code, body
 }
 
-func TestGetMistralChannelUsageReturnsTheMergedAllowance(t *testing.T) {
+func TestGetMistralChannelUsageReturnsEveryBudget(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := newMistralConsoleServer(t, 25, 150)
 	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","vibeKey":"mstrl_vibe","studioKey":"mstrl_studio"}]`)
@@ -126,15 +138,21 @@ func TestGetMistralChannelUsageReturnsTheMergedAllowance(t *testing.T) {
 	data := body["data"].(map[string]any)
 	assert.Equal(t, "Mistral (pro)", data["channel_name"])
 	budgets := data["budgets"].([]any)
-	require.Len(t, budgets, 1, "Vibe and Studio share one allowance, so the dialog reports one row")
+	require.Len(t, budgets, 2, "the key answer carries a Vibe and an API side, so the dialog reports two rows")
 
-	merged := budgets[0].(map[string]any)
-	assert.Equal(t, service.MistralBudgetScopeVibe, merged["scope"])
-	assert.Equal(t, 25.0, merged["usage_percentage"])
-	assert.InDelta(t, 0.75, merged["remaining_ratio"], 1e-9)
-	assert.Equal(t, 150.0, merged["limit_usd"])
-	assert.InDelta(t, 112.5, merged["remaining_usd"], 1e-9)
-	assert.Equal(t, float64(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix()), merged["reset_at"])
+	vibe := budgets[0].(map[string]any)
+	assert.Equal(t, service.MistralBudgetScopeVibe, vibe["scope"])
+	assert.Equal(t, 25.0, vibe["usage_percentage"])
+	assert.InDelta(t, 0.75, vibe["remaining_ratio"], 1e-9)
+	assert.Equal(t, 150.0, vibe["limit_usd"])
+	assert.InDelta(t, 112.5, vibe["remaining_usd"], 1e-9)
+	assert.Equal(t, float64(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix()), vibe["reset_at"])
+
+	api := budgets[1].(map[string]any)
+	assert.Equal(t, service.MistralBudgetScopeAPI, api["scope"])
+	assert.Equal(t, 15.0, api["limit_usd"])
+	assert.InDelta(t, 11.25, api["remaining_usd"], 1e-9)
+
 	assert.NotZero(t, data["fetched_at"])
 }
 
