@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -133,6 +134,13 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		adaptor := claude.Adaptor{}
 		return adaptor.DoResponse(c, resp, info)
 	default:
+		if apiErr := checkChatBaseResp(resp, info.IsStream); apiErr != nil {
+			// The OpenAI handler that owns the body is never reached, so this
+			// arm does: a refusal the adaptor answers itself must not strand
+			// the upstream connection.
+			service.CloseResponseBodyGracefully(resp)
+			return nil, apiErr
+		}
 		adaptor := openai.Adaptor{}
 		return adaptor.DoResponse(c, resp, info)
 	}

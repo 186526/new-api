@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -184,32 +185,45 @@ func hmacSha256(s, key string) string {
 	return string(hashed.Sum(nil))
 }
 
-func getTencentSign(req TencentChatRequest, adaptor *Adaptor, secId, secKey string) string {
-	// build canonical request string
-	host := "hunyuan.tencentcloudapi.com"
-	httpRequestMethod := "POST"
-	canonicalURI := "/"
-	canonicalQueryString := ""
+// tencentService is the TC3 service name, which is also the path prefix and
+// the second element of the credential scope.
+const tencentService = "hunyuan"
+
+// getTencentSign signs the exact body bytes that will be sent, against the host
+// and path of the URL they are sent to. Both used to be literals, so a channel
+// with its own base URL signed for hunyuan.tencentcloudapi.com and POST / and
+// the upstream proxy rejected every request.
+func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL, contentType string) string {
+	parsedURL, err := url.Parse(fullRequestURL)
+	if err != nil {
+		// An unparsable URL is refused by http.NewRequest before this signature
+		// is used; keep the values a sign built from the raw string would carry.
+		parsedURL = &url.URL{}
+	}
+	host := parsedURL.Host
+	canonicalURI := parsedURL.EscapedPath()
+	if canonicalURI == "" {
+		canonicalURI = "/"
+	}
+
 	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\nx-tc-action:%s\n",
-		"application/json", host, strings.ToLower(adaptor.Action))
+		contentType, host, strings.ToLower(adaptor.Action))
 	signedHeaders := "content-type;host;x-tc-action"
-	payload, _ := json.Marshal(req)
-	hashedRequestPayload := sha256hex(string(payload))
+	hashedRequestPayload := sha256hex(string(body))
 	canonicalRequest := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",
-		httpRequestMethod,
+		http.MethodPost,
 		canonicalURI,
-		canonicalQueryString,
+		"",
 		canonicalHeaders,
 		signedHeaders,
 		hashedRequestPayload)
 	// build string to sign
 	algorithm := "TC3-HMAC-SHA256"
 	requestTimestamp := strconv.FormatInt(adaptor.Timestamp, 10)
-	timestamp, _ := strconv.ParseInt(requestTimestamp, 10, 64)
-	t := time.Unix(timestamp, 0).UTC()
+	t := time.Unix(adaptor.Timestamp, 0).UTC()
 	// must be the format 2006-01-02, ref to package time for more info
 	date := t.Format("2006-01-02")
-	credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, "hunyuan")
+	credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, tencentService)
 	hashedCanonicalRequest := sha256hex(canonicalRequest)
 	string2sign := fmt.Sprintf("%s\n%s\n%s\n%s",
 		algorithm,
@@ -218,15 +232,15 @@ func getTencentSign(req TencentChatRequest, adaptor *Adaptor, secId, secKey stri
 		hashedCanonicalRequest)
 
 	// sign string
-	secretDate := hmacSha256(date, "TC3"+secKey)
-	secretService := hmacSha256("hunyuan", secretDate)
-	secretKey := hmacSha256("tc3_request", secretService)
-	signature := hex.EncodeToString([]byte(hmacSha256(string2sign, secretKey)))
+	secretDate := hmacSha256(date, "TC3"+adaptor.SecretKey)
+	secretService := hmacSha256(tencentService, secretDate)
+	signingKey := hmacSha256("tc3_request", secretService)
+	signature := hex.EncodeToString([]byte(hmacSha256(string2sign, signingKey)))
 
 	// build authorization
 	authorization := fmt.Sprintf("%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		algorithm,
-		secId,
+		adaptor.SecretId,
 		credentialScope,
 		signedHeaders,
 		signature)

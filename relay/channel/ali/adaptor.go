@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -27,22 +28,42 @@ type Adaptor struct {
 const aliAnthropicMessagesModelsEnv = "ALI_ANTHROPIC_MESSAGES_MODELS"
 const defaultAliAnthropicMessagesModels = "qwen,deepseek-v4,kimi,glm,minimax-m"
 
+// supportsAliAnthropicMessages reports whether a model is served by DashScope's
+// Anthropic-compatible endpoint. A family names the start of a model id, so
+// "qwen3.8-flash" and "qwen-plus" belong to qwen while "acme-qwen-proxy" does
+// not: a name that merely mentions the family is served in compatible mode,
+// where every model of the channel can be called.
 func supportsAliAnthropicMessages(modelName string) bool {
 	normalizedModelName := strings.ToLower(strings.TrimSpace(modelName))
 	if normalizedModelName == "" {
 		return false
 	}
 
-	return lo.SomeBy(aliAnthropicMessagesModelPatterns(), func(pattern string) bool {
-		return strings.Contains(normalizedModelName, pattern)
+	return lo.SomeBy(aliAnthropicMessagesModelFamilies(), func(family string) bool {
+		return belongsToModelFamily(normalizedModelName, family)
 	})
 }
 
-func aliAnthropicMessagesModelPatterns() []string {
+// belongsToModelFamily reports whether a lower-cased model id starts with the
+// family name and continues past it at a boundary, so the family ends where a
+// new word of the id begins.
+func belongsToModelFamily(modelName string, family string) bool {
+	rest, found := strings.CutPrefix(modelName, family)
+	if !found {
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	next := rune(rest[0])
+	return !unicode.IsLetter(next)
+}
+
+func aliAnthropicMessagesModelFamilies() []string {
 	configuredModels := common.GetEnvOrDefaultString(aliAnthropicMessagesModelsEnv, defaultAliAnthropicMessagesModels)
 	return lo.FilterMap(strings.Split(configuredModels, ","), func(item string, _ int) (string, bool) {
-		pattern := strings.ToLower(strings.TrimSpace(item))
-		return pattern, pattern != ""
+		family := strings.ToLower(strings.TrimSpace(item))
+		return family, family != ""
 	})
 }
 
