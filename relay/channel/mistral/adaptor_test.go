@@ -2,17 +2,49 @@ package mistral
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
+
+// Mistral channels serve chat completions only: the Responses protocol is
+// refused before any body is built, so a client asking for it gets a 400 it
+// should not retry on another Mistral channel.
+func TestConvertOpenAIResponsesRequestRefusesTheProtocol(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral},
+	}, dto.OpenAIResponsesRequest{
+		Model: "mistral-large-latest",
+		Input: json.RawMessage(`[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]`),
+	})
+
+	if converted != nil {
+		t.Errorf("converted request = %v, want nil for a refused protocol", converted)
+	}
+	var apiErr *types.NewAPIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %v (%T), want *types.NewAPIError", err, err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("StatusCode = %d, want %d", apiErr.StatusCode, http.StatusBadRequest)
+	}
+	if code := apiErr.GetErrorCode(); code != types.ErrorCodeInvalidRequest {
+		t.Errorf("ErrorCode = %q, want %q", code, types.ErrorCodeInvalidRequest)
+	}
+	if !types.IsSkipRetryError(apiErr) {
+		t.Error("SkipRetry = false, want true: no Mistral channel serves the Responses protocol")
+	}
+}
 
 func TestSetupRequestHeaderUsesVibeUserAgentForPlanKeys(t *testing.T) {
 	header := setupHeaderForAPIKey(t, "mstrl_test_key_123")

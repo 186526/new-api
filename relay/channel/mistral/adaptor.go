@@ -117,15 +117,13 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 	return nil, errors.New("not implemented")
 }
 
-// ConvertOpenAIResponsesRequest forwards the request to Mistral's own
-// Responses endpoint, which keeps every response field the client expects;
-// only the model name and the developer role differ from what Mistral accepts.
+// ConvertOpenAIResponsesRequest refuses the Responses protocol: Mistral
+// channels serve chat completions only, and every inbound format is converted
+// to a chat body before it is sent. Refusing here keeps a Responses request
+// from reaching the upstream with a body the channel never sanitized, which is
+// what the deleted passthrough did.
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
-	if info.ChannelMeta != nil && info.UpstreamModelName != "" {
-		request.Model = info.UpstreamModelName
-	}
-	request.Input = mistralResponsesInput(request.Input)
-	return request, nil
+	return nil, types.NewErrorWithStatusCode(errors.New("Mistral channels accept only chat completions requests"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
@@ -133,12 +131,6 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
-	if info.RelayFormat == types.RelayFormatOpenAIResponses {
-		if info.IsStream {
-			return openai.OaiResponsesStreamHandler(c, info, resp)
-		}
-		return openai.OaiResponsesHandler(c, info, resp)
-	}
 	if info.IsStream {
 		resp.Body = rewriteContentPartsStream(resp.Body)
 		usage, err = openai.OaiStreamHandler(c, info, resp)
