@@ -89,7 +89,9 @@ func TestConvertOpenAIRequestDropsANullMetadata(t *testing.T) {
 	}
 }
 
-func TestConvertOpenAIRequestLeavesOtherKeysUntagged(t *testing.T) {
+// The key's shape does not decide attribution, so a key that does not carry the
+// plan prefix is tagged when its channel draws from the Vibe allowance.
+func TestConvertOpenAIRequestAttributesRequestsWhateverTheKeyShape(t *testing.T) {
 	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("plainMistralKey"), &dto.GeneralOpenAIRequest{
 		Model:    "mistral-large-latest",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
@@ -98,16 +100,23 @@ func TestConvertOpenAIRequestLeavesOtherKeysUntagged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConvertOpenAIRequest() error: %v", err)
 	}
-	members := bodyMembers(t, converted)
-	if string(members["metadata"]) != `{"trace":"abc"}` {
-		t.Errorf("metadata = %s, want the client's own metadata untouched", members["metadata"])
+	metadata := requestMetadata(t, converted)
+	if metadata["call_source"] != mistralVibeCallSource || metadata["call_type"] != mistralVibeCallType {
+		t.Errorf("metadata = %v, want both Vibe tags", metadata)
+	}
+	if metadata["trace"] != "abc" {
+		t.Errorf("metadata[trace] = %q, want the client's own member kept", metadata["trace"])
 	}
 }
 
-func TestConvertOpenAIRequestCleansOtherKeysMetadataWithoutTagging(t *testing.T) {
+// A channel pinned to the API ledger cleans the client's metadata without
+// tagging it, whatever shape the key has.
+func TestConvertOpenAIRequestCleansTheMetadataWithoutTaggingOnTheAPILedger(t *testing.T) {
 	body := `{"model":"mistral-large-latest","messages":[{"role":"user","content":"hello"}],"metadata":{"trace":7,"empty":""}}`
+	info := vibeRelayInfo("mstrl_studio_key")
+	info.ChannelSetting.MistralBillingLedger = "api"
 
-	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, body), vibeRelayInfo("plainMistralKey"), &dto.GeneralOpenAIRequest{
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, body), info, &dto.GeneralOpenAIRequest{
 		Model:    "mistral-large-latest",
 		Metadata: json.RawMessage(`{"trace":7,"empty":""}`),
 	})
@@ -322,8 +331,8 @@ func TestTagsVibeAllowance(t *testing.T) {
 		info *relaycommon.RelayInfo
 		want bool
 	}{
-		"plan key":                   {vibeRelayInfo("mstrl_vibe_key"), true},
-		"other issuer":               {vibeRelayInfo("plainMistralKey"), false},
+		"vibe plan key":              {vibeRelayInfo("mstrl_vibe_key"), true},
+		"key of any shape":           {vibeRelayInfo("plainMistralKey"), true},
 		"channel turned the tag off": {disabled, false},
 		"no relay info":              {nil, false},
 		"no channel meta":            {&relaycommon.RelayInfo{}, false},

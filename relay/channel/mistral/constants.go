@@ -17,8 +17,10 @@ var ModelList = []string{
 var ChannelName = "mistral"
 
 const (
-	// mistralVibeAPIKeyPrefix marks a Vibe Code plan key, which is issued on
-	// chat.mistral.ai rather than in the API console.
+	// mistralVibeAPIKeyPrefix is the prefix every key of a Mistral plan carries,
+	// whether it was issued on chat.mistral.ai or in the API console. Both kinds
+	// draw from the same two allowances, so the prefix says nothing about which
+	// ledger a key belongs to; it only selects the Vibe CLI User-Agent below.
 	mistralVibeAPIKeyPrefix = "mstrl_"
 	// mistralVibeUserAgent is the User-Agent the Vibe CLI sends for model
 	// calls. Relayed plan-key traffic uses it so it looks like Vibe CLI traffic

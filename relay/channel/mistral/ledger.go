@@ -65,17 +65,16 @@ func GovernsBillingLedger(info *relaycommon.RelayInfo) bool {
 
 // requestBodyLedger is the ledger the request's metadata is written for. A
 // request the relay does not govern keeps the client's own metadata: a
-// pass-through request is forwarded as written, a key from another issuer is not
-// a plan key, and a channel saved with the older switch turned off stays on the
-// API allowance. Every other request is written for the ledger it draws from.
+// pass-through request is forwarded as written, and a channel saved with the
+// older switch turned off stays on the API allowance. Every other request is
+// written for the ledger it draws from. The key is never read: both plan keys
+// and API console keys carry the mstrl_ prefix, so only the channel's setting
+// says which allowance the request is meant for.
 func requestBodyLedger(info *relaycommon.RelayInfo) bodyLedger {
 	if info == nil || info.ChannelMeta == nil {
 		return bodyLedgerUnchanged
 	}
 	if PassThroughRequest(info) {
-		return bodyLedgerUnchanged
-	}
-	if !isMistralPlanAPIKey(info.ApiKey) {
 		return bodyLedgerUnchanged
 	}
 	// A channel saved before mistral_billing_ledger existed keeps the older

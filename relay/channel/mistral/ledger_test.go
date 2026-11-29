@@ -239,11 +239,35 @@ func TestRequestBodyLedgerLeavesARequestWithoutChannelMetaAlone(t *testing.T) {
 	if got := requestBodyLedger(nil); got != bodyLedgerUnchanged {
 		t.Errorf("requestBodyLedger(nil) = %v, want the body left alone", got)
 	}
-	// A request that carries a key but no channel setting is a plan key with
-	// neither a pinned ledger nor the older switch turned off, so it draws from
-	// the Vibe allowance like any other plan-key request.
+	// A request that carries a key but no channel setting has neither a pinned
+	// ledger nor the older switch turned off, so it draws from the Vibe
+	// allowance.
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_plan_key"}}
 	if got := requestBodyLedger(info); got != bodyLedgerVibe {
-		t.Errorf("requestBodyLedger() for a plan key = %v, want the body written for %q", got, dto.LedgerVibe)
+		t.Errorf("requestBodyLedger() without a channel setting = %v, want the body written for %q", got, dto.LedgerVibe)
+	}
+}
+
+// Both ledgers' keys carry the same prefix, so the channel's setting alone
+// decides which allowance a request is written for. Every key shape follows the
+// same setting: a Vibe plan key and an API console key are attributed alike.
+func TestRequestBodyLedgerFollowsTheSettingWhateverTheKey(t *testing.T) {
+	for _, apiKey := range []string{"mstrl_vibe_key", "mstrl_studio_key", "plainMistralKey"} {
+		for name, tc := range map[string]struct {
+			settings dto.ChannelSettings
+			want     bodyLedger
+		}{
+			"pinned to the vibe ledger": {dto.ChannelSettings{MistralBillingLedger: "vibe"}, bodyLedgerVibe},
+			"pinned to the api ledger":  {dto.ChannelSettings{MistralBillingLedger: "api"}, bodyLedgerAPI},
+			"left on auto":              {dto.ChannelSettings{MistralBillingLedger: "auto"}, bodyLedgerVibe},
+		} {
+			t.Run(apiKey+"/"+name, func(t *testing.T) {
+				info := ledgerInfoForTest(t, 4112, tc.settings)
+				info.ChannelMeta.ApiKey = apiKey
+				if got := requestBodyLedger(info); got != tc.want {
+					t.Errorf("requestBodyLedger() = %v, want %v", got, tc.want)
+				}
+			})
+		}
 	}
 }

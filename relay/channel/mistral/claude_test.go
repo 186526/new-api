@@ -139,15 +139,19 @@ func TestConvertClaudeRequestAttributesRequestToVibeAllowance(t *testing.T) {
 	}
 }
 
-func TestConvertClaudeRequestLeavesOtherKeysUntagged(t *testing.T) {
+// The key's shape says nothing about the ledger, so a key that does not carry
+// the plan prefix is attributed like any other: the channel draws from the Vibe
+// allowance by default.
+func TestConvertClaudeRequestAttributesRequestsWhateverTheKeyShape(t *testing.T) {
 	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
 		"model":"mistral-large-latest",
 		"max_tokens":64,
 		"messages":[{"role":"user","content":"hello"}]
 	}`), claudeRelayInfoForTest("plainMistralKey"))
 
-	if strings.Contains(string(body), `"metadata"`) {
-		t.Errorf("converted body = %s, want no metadata for a key from another issuer", body)
+	metadata := requestMetadata(t, body)
+	if got := metadata["call_source"]; got != mistralVibeCallSource {
+		t.Errorf("call_source = %v, want %q", got, mistralVibeCallSource)
 	}
 }
 
