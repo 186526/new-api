@@ -39,6 +39,18 @@ func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest) ([
 	return common.Marshal(body)
 }
 
+// requestTypedOpenAI2Mistral rewrites a request the adaptor built itself, which
+// is what a Claude-format request becomes before it reaches Mistral. The stored
+// body cannot be reused there: on /v1/messages it holds the Claude document the
+// client sent, so the conversion of that document would be ignored.
+func requestTypedOpenAI2Mistral(request *dto.GeneralOpenAIRequest) ([]byte, error) {
+	raw, err := common.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	return mistralRequestBody(raw, request)
+}
+
 // clientRequestBody is the body the client sent. A channel tried without a
 // stored body falls back to the body the caller parsed. A storage that holds
 // nothing counts as no storage: the channel test in controller/channel-test.go

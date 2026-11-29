@@ -132,6 +132,14 @@ func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) 
 	return encoded, nil
 }
 
+// attributedRequest cleans the request metadata and tags it for the Vibe
+// allowance when the channel asks for the tag. Both request conversions use it,
+// so a Claude-format request is attributed like a chat one and reaches the
+// upstream in the form Mistral accepts either way.
+func attributedRequest(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
+	return ApplyVibeAttribution(request, tagsVibeAllowance(info))
+}
+
 // isMistralPlanAPIKey reports whether the key is a Mistral plan key. Both the
 // Vibe Code plan key and the API console key of a plan carry the same prefix.
 func isMistralPlanAPIKey(apiKey string) bool {
