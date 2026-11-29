@@ -196,20 +196,32 @@ func optionValueString(value any) string {
 	return fmt.Sprintf("%v", value)
 }
 
-// credentialPresent reports whether an OAuth Client ID is stored or arrives in
-// the same batch. A batch sends the credentials with the enable flag, so the
-// enable check must read the pending values instead of only the in-memory
-// settings, which the other writes of that batch have not applied yet.
-func credentialPresent(stored string, pending map[string]string, keys ...string) bool {
-	if strings.TrimSpace(stored) != "" {
-		return true
+// pendingCredential returns the value a request would leave stored: the pending
+// value when the batch carries the key, otherwise the stored one. A pending
+// empty string therefore clears a stored value instead of being ignored.
+func pendingCredential(stored string, pending map[string]string, key string) string {
+	if value, present := pending[key]; present {
+		return value
 	}
-	for _, key := range keys {
-		if strings.TrimSpace(pending[key]) != "" {
-			return true
-		}
-	}
-	return false
+	return stored
+}
+
+// clientIDPresent reports whether the provider has a Client ID once the request
+// is applied, stored or arriving in the same batch. Only the ID is required,
+// which is what the enable check has always demanded; the Client Secret is not
+// consulted, so the single-key route keeps accepting a stored ID alone.
+func clientIDPresent(storedID string, pending map[string]string, idKey string) bool {
+	return strings.TrimSpace(pendingCredential(storedID, pending, idKey)) != ""
+}
+
+// telegramConfigured mirrors TelegramSettings.IsConfigured against a batch.
+// Telegram authenticates with both values, so a pending Client ID alone is not
+// enough when neither a secret is stored nor one arrives in the same batch.
+func telegramConfigured(pending map[string]string) bool {
+	settings := system_setting.GetTelegramSettings()
+	clientID := pendingCredential(settings.ClientID, pending, "telegram.client_id")
+	clientSecret := pendingCredential(settings.ClientSecret, pending, "telegram.client_secret")
+	return strings.TrimSpace(clientID) != "" && strings.TrimSpace(clientSecret) != ""
 }
 
 // validateOptionUpdate rejects a value the settings API may not store. It
@@ -237,22 +249,22 @@ func validateOptionUpdate(c *gin.Context, key string, value string, pending map[
 	var err error
 	switch key {
 	case "GitHubOAuthEnabled":
-		if value == "true" && !credentialPresent(common.GitHubClientId, pending, "GitHubClientId", "GitHubClientSecret") {
+		if value == "true" && !clientIDPresent(common.GitHubClientId, pending, "GitHubClientId") {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "GitHub OAuth"})
 			return false
 		}
 	case "discord.enabled":
-		if value == "true" && !credentialPresent(system_setting.GetDiscordSettings().ClientId, pending, "discord.client_id", "discord.client_secret") {
+		if value == "true" && !clientIDPresent(system_setting.GetDiscordSettings().ClientId, pending, "discord.client_id") {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "Discord OAuth"})
 			return false
 		}
 	case "oidc.enabled":
-		if value == "true" && !credentialPresent(system_setting.GetOIDCSettings().ClientId, pending, "oidc.client_id", "oidc.client_secret") {
+		if value == "true" && !clientIDPresent(system_setting.GetOIDCSettings().ClientId, pending, "oidc.client_id") {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "OIDC"})
 			return false
 		}
 	case "LinuxDOOAuthEnabled":
-		if value == "true" && !credentialPresent(common.LinuxDOClientId, pending, "LinuxDOClientId", "LinuxDOClientSecret") {
+		if value == "true" && !clientIDPresent(common.LinuxDOClientId, pending, "LinuxDOClientId") {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "LinuxDO OAuth"})
 			return false
 		}
@@ -272,7 +284,7 @@ func validateOptionUpdate(c *gin.Context, key string, value string, pending map[
 			return false
 		}
 	case "TelegramOAuthEnabled":
-		if value == "true" && !system_setting.GetTelegramSettings().IsConfigured() {
+		if value == "true" && !telegramConfigured(pending) {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
 				"code":    "TELEGRAM_OAUTH_NOT_CONFIGURED",

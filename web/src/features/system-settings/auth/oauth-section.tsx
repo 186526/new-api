@@ -50,11 +50,11 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOptions } from './use-update-options'
 import {
   buildOAuthCallbackUrl,
   resolveOAuthSiteUrl,
 } from './oauth-callback-url'
+import { useUpdateOptions } from './use-update-options'
 
 /**
  * react-hook-form 7 treats dotted `name` strings as nested paths. To keep

@@ -21,12 +21,18 @@ type oauthProviderCase struct {
 	clientIDKey string
 	secretKey   string
 	enabled     func() bool
+	// rejectionCode is set for a provider that answers with a stable code
+	// instead of the shared message_key envelope.
+	rejectionCode string
+	// requiresSecret marks a provider that cannot authenticate with the Client
+	// ID alone, so a batch must carry both values.
+	requiresSecret bool
 }
 
-// The enable check reads the stored Client ID, so each provider is exercised
-// through the same three requests: credentials and the enable flag in one
-// batch, the enable flag alone on an empty store, and the enable flag alone
-// once credentials are stored.
+// Each provider is exercised through the same requests: credentials and the
+// enable flag in one batch, the enable flag alone on an empty store, a single
+// pending Client Secret with no Client ID, and the enable flag alone once
+// credentials are stored.
 func oauthProviderCases() []oauthProviderCase {
 	return []oauthProviderCase{
 		{
@@ -57,13 +63,37 @@ func oauthProviderCases() []oauthProviderCase {
 			secretKey:   "LinuxDOClientSecret",
 			enabled:     func() bool { return common.LinuxDOOAuthEnabled },
 		},
+		{
+			provider:       "Telegram OAuth",
+			enableKey:      "TelegramOAuthEnabled",
+			clientIDKey:    "telegram.client_id",
+			secretKey:      "telegram.client_secret",
+			enabled:        func() bool { return common.TelegramOAuthEnabled },
+			rejectionCode:  "TELEGRAM_OAUTH_NOT_CONFIGURED",
+			requiresSecret: true,
+		},
 	}
 }
 
 type optionResponse struct {
 	Success       bool           `json:"success"`
+	Code          string         `json:"code"`
 	MessageKey    string         `json:"message_key"`
 	MessageParams map[string]any `json:"message_params"`
+}
+
+// assertEnableRejected checks the provider's own rejection envelope: the shared
+// message_key for the OAuth providers, a stable code for Telegram.
+func assertEnableRejected(t *testing.T, provider oauthProviderCase, response optionResponse) {
+	t.Helper()
+	assert.False(t, response.Success)
+	if provider.rejectionCode != "" {
+		assert.Equal(t, provider.rejectionCode, response.Code)
+		assert.Empty(t, response.MessageKey)
+		return
+	}
+	assert.Equal(t, oauthCredentialRequiredMessageKey, response.MessageKey)
+	assert.Equal(t, provider.provider, response.MessageParams["provider"])
 }
 
 func storedOptionValue(t *testing.T, key string) (string, bool) {
@@ -82,19 +112,24 @@ func resetOAuthProvider(t *testing.T, provider oauthProviderCase) {
 	require.NoError(t, model.UpdateOption(provider.enableKey, "false"))
 	require.NoError(t, model.UpdateOption(provider.clientIDKey, ""))
 	require.NoError(t, model.UpdateOption(provider.secretKey, ""))
+	require.False(t, provider.enabled())
 }
 
 func preserveOAuthSettings(t *testing.T) {
 	t.Helper()
 	previousOIDC := *system_setting.GetOIDCSettings()
 	previousDiscord := *system_setting.GetDiscordSettings()
+	previousTelegram := *system_setting.GetTelegramSettings()
 	previousGitHubID, previousGitHubSecret := common.GitHubClientId, common.GitHubClientSecret
 	previousLinuxDOID, previousLinuxDOSecret := common.LinuxDOClientId, common.LinuxDOClientSecret
+	previousTelegramEnabled := common.TelegramOAuthEnabled
 	t.Cleanup(func() {
 		*system_setting.GetOIDCSettings() = previousOIDC
 		*system_setting.GetDiscordSettings() = previousDiscord
+		*system_setting.GetTelegramSettings() = previousTelegram
 		common.GitHubClientId, common.GitHubClientSecret = previousGitHubID, previousGitHubSecret
 		common.LinuxDOClientId, common.LinuxDOClientSecret = previousLinuxDOID, previousLinuxDOSecret
+		common.TelegramOAuthEnabled = previousTelegramEnabled
 	})
 }
 
@@ -131,9 +166,7 @@ func TestOAuthEnableChecksStoredOrBatchedCredentials(t *testing.T) {
 					Value: true,
 				}, &response)
 
-				assert.False(t, response.Success)
-				assert.Equal(t, oauthCredentialRequiredMessageKey, response.MessageKey)
-				assert.Equal(t, provider.provider, response.MessageParams["provider"])
+				assertEnableRejected(t, provider, response)
 				assert.Equal(t, "false", mustStoredOption(t, provider.enableKey))
 				assert.False(t, provider.enabled())
 			})
@@ -148,11 +181,49 @@ func TestOAuthEnableChecksStoredOrBatchedCredentials(t *testing.T) {
 					},
 				}, &response)
 
-				assert.False(t, response.Success)
-				assert.Equal(t, oauthCredentialRequiredMessageKey, response.MessageKey)
+				assertEnableRejected(t, provider, response)
 				assert.Equal(t, "false", mustStoredOption(t, provider.enableKey))
 				assert.Equal(t, "", mustStoredOption(t, provider.clientIDKey))
 				assert.False(t, provider.enabled())
+			})
+
+			t.Run("batch with only the Client Secret is rejected", func(t *testing.T) {
+				resetOAuthProvider(t, provider)
+				var response optionResponse
+				modelManagementRequest(t, UpdateOptions, http.MethodPut, "/api/option/batch", OptionBatchUpdateRequest{
+					Options: []OptionUpdateRequest{
+						{Key: provider.enableKey, Value: true},
+						{Key: provider.secretKey, Value: "secret-only"},
+					},
+				}, &response)
+
+				assertEnableRejected(t, provider, response)
+				assert.Equal(t, "false", mustStoredOption(t, provider.enableKey))
+				assert.Equal(t, "", mustStoredOption(t, provider.clientIDKey))
+				assert.False(t, provider.enabled())
+			})
+
+			t.Run("batch with only the Client ID", func(t *testing.T) {
+				resetOAuthProvider(t, provider)
+				var response optionResponse
+				modelManagementRequest(t, UpdateOptions, http.MethodPut, "/api/option/batch", OptionBatchUpdateRequest{
+					Options: []OptionUpdateRequest{
+						{Key: provider.enableKey, Value: true},
+						{Key: provider.clientIDKey, Value: "id-only"},
+					},
+				}, &response)
+
+				if provider.requiresSecret {
+					// Telegram authenticates with both values.
+					assertEnableRejected(t, provider, response)
+					assert.Equal(t, "false", mustStoredOption(t, provider.enableKey))
+					assert.False(t, provider.enabled())
+					return
+				}
+				// The enable check only ever required the Client ID.
+				require.True(t, response.Success, response.MessageKey)
+				assert.Equal(t, "true", mustStoredOption(t, provider.enableKey))
+				assert.True(t, provider.enabled())
 			})
 
 			t.Run("single enable with stored credentials succeeds", func(t *testing.T) {
@@ -170,6 +241,61 @@ func TestOAuthEnableChecksStoredOrBatchedCredentials(t *testing.T) {
 				assert.Equal(t, "true", mustStoredOption(t, provider.enableKey))
 				assert.True(t, provider.enabled())
 			})
+
+			t.Run("single enable with a stored Client ID alone still succeeds", func(t *testing.T) {
+				// The single-key route has always accepted a stored Client ID
+				// without a secret; the batch work must not tighten that.
+				resetOAuthProvider(t, provider)
+				require.NoError(t, model.UpdateOption(provider.clientIDKey, "stored-client"))
+				if provider.requiresSecret {
+					// Telegram reports itself unconfigured without both values.
+					var rejected optionResponse
+					modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{
+						Key:   provider.enableKey,
+						Value: true,
+					}, &rejected)
+					assertEnableRejected(t, provider, rejected)
+					assert.False(t, provider.enabled())
+					return
+				}
+
+				var response optionResponse
+				modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{
+					Key:   provider.enableKey,
+					Value: true,
+				}, &response)
+
+				require.True(t, response.Success, response.MessageKey)
+				assert.True(t, provider.enabled())
+			})
+		})
+	}
+}
+
+// A batch must not clear a stored credential by sending the key empty: the
+// pending value replaces the stored one, so the enable check sees the intent.
+func TestOAuthEnableRejectsBatchThatClearsStoredCredential(t *testing.T) {
+	modelManagementDB(t, "sqlite", "")
+	preserveOAuthSettings(t)
+
+	for _, provider := range oauthProviderCases() {
+		t.Run(provider.provider, func(t *testing.T) {
+			resetOAuthProvider(t, provider)
+			require.NoError(t, model.UpdateOption(provider.clientIDKey, "stored-client"))
+			require.NoError(t, model.UpdateOption(provider.secretKey, "stored-secret"))
+
+			var response optionResponse
+			modelManagementRequest(t, UpdateOptions, http.MethodPut, "/api/option/batch", OptionBatchUpdateRequest{
+				Options: []OptionUpdateRequest{
+					{Key: provider.enableKey, Value: true},
+					{Key: provider.clientIDKey, Value: ""},
+				},
+			}, &response)
+
+			assertEnableRejected(t, provider, response)
+			assert.Equal(t, "false", mustStoredOption(t, provider.enableKey))
+			assert.Equal(t, "stored-client", mustStoredOption(t, provider.clientIDKey))
+			assert.False(t, provider.enabled())
 		})
 	}
 }
