@@ -210,7 +210,7 @@ func previewReasoningOutbound(ctx *gin.Context, info *relaycommon.RelayInfo, ada
 	var err error
 	switch req := request.(type) {
 	case *dto.GeneralOpenAIRequest:
-		if info.ChannelType == constant.ChannelTypeCodex || service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
+		if info.ChannelType == constant.ChannelTypeCodex || relay.ShouldUpgradeChatToResponses(info) {
 			raw, err := previewApplyReasoningOverrides(info, req, true, true)
 			if err != nil {
 				return nil, err

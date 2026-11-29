@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -78,7 +77,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
 	round := textRound{adaptor: adaptor, passThrough: passThrough, viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThrough && (info.ChannelType == constant.ChannelTypeCodex ||
-		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName))}
+		ShouldUpgradeChatToResponses(info))}
 	if shouldUseServerSearch(info, request) {
 		return runServerSearch(c, info, request, round)
 	}
@@ -122,7 +121,9 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
+			info.IsStream = true
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			apiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			service.ResetStatusCode(apiErr, mapping)
