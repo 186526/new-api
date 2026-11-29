@@ -16,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -24,6 +23,16 @@ import (
 
 // https://console.xfyun.cn/services/cbm
 // https://www.xfyun.cn/doc/spark/Web.html
+
+// xunfeiTopK narrows the client's top_k to the range the Spark Web API
+// documents for parameter.chat.top_k. A client that sends no top_k keeps it
+// unset, so converting a request never invents a sampler width of its own.
+func xunfeiTopK(topK *int) int {
+	if topK == nil {
+		return 0
+	}
+	return min(max(*topK, xunfeiTopKMin), xunfeiTopKMax)
+}
 
 func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, domain string) *XunfeiChatRequest {
 	messages := make([]XunfeiMessage, 0, len(request.Messages))
@@ -49,7 +58,7 @@ func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, 
 	xunfeiRequest.Header.AppId = xunfeiAppId
 	xunfeiRequest.Parameter.Chat.Domain = domain
 	xunfeiRequest.Parameter.Chat.Temperature = request.Temperature
-	xunfeiRequest.Parameter.Chat.TopK = lo.FromPtrOr(request.TopK, 0)
+	xunfeiRequest.Parameter.Chat.TopK = xunfeiTopK(request.TopK)
 	xunfeiRequest.Parameter.Chat.MaxTokens = request.GetMaxTokens()
 	xunfeiRequest.Payload.Message.Text = messages
 	return &xunfeiRequest
