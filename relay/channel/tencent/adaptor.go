@@ -1,6 +1,7 @@
 package tencent
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,8 @@ import (
 type Adaptor struct {
 	Sign      string
 	AppID     int64
+	SecretId  string
+	SecretKey string
 	Action    string
 	Version   string
 	Timestamp int64
@@ -71,14 +74,16 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	apiKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
 	apiKey = strings.TrimPrefix(apiKey, "Bearer ")
 	appId, secretId, secretKey, err := parseTencentConfig(apiKey)
-	a.AppID = appId
 	if err != nil {
 		return nil, err
 	}
-	tencentRequest := requestOpenAI2Tencent(a, *request)
-	// we have to calculate the sign here
-	a.Sign = getTencentSign(*tencentRequest, a, secretId, secretKey)
-	return tencentRequest, nil
+	a.AppID = appId
+	a.SecretId = secretId
+	a.SecretKey = secretKey
+	// The signature covers the bytes that are actually sent, so it is computed
+	// in DoRequest: RemoveDisabledFields and the parameter override rewrite the
+	// body after this converter returns.
+	return requestOpenAI2Tencent(a, *request), nil
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
@@ -95,7 +100,33 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
-	return channel.DoApiRequest(a, c, info, requestBody)
+	// The timestamp and signature belong to the bytes that leave this call.
+	// Signing in ConvertOpenAIRequest signed an earlier encoding of the body,
+	// which RemoveDisabledFields and the parameter override rewrite afterwards.
+	a.Timestamp = common.GetTimestamp()
+	body, err := readRequestBodyBytes(requestBody)
+	if err != nil {
+		return nil, err
+	}
+	fullRequestURL, err := a.GetRequestURL(info)
+	if err != nil {
+		return nil, fmt.Errorf("get request url failed: %w", err)
+	}
+	a.Sign = getTencentSign(body, a, fullRequestURL)
+	return channel.DoApiRequest(a, c, info, bytes.NewReader(body))
+}
+
+// readRequestBodyBytes reads the outbound body once so its exact bytes can be
+// signed, and hands them back for the request.
+func readRequestBodyBytes(requestBody io.Reader) ([]byte, error) {
+	if requestBody == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(requestBody)
+	if err != nil {
+		return nil, fmt.Errorf("read request body failed: %w", err)
+	}
+	return body, nil
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
