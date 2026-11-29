@@ -403,3 +403,37 @@ func TestGeminiConvertChunkStillTerminatesOnUnspecified(t *testing.T) {
 	require.NotNil(t, final[0].Choices[0].FinishReason)
 	assert.Equal(t, types.FinishReasonStop, *final[0].Choices[0].FinishReason)
 }
+
+// TestGeminiConvertChunkKeepsStopWhenAnotherCandidateIsUnspecified covers the
+// mixed frame. The stateful lane publishes its own terminal chunk for a STOP
+// frame, so a candidate that carries no conclusion beside it must not be read
+// as an abnormal end: that would keep the STOP in the frame and publish no
+// terminal chunk, leaving the client a turn that ended without one.
+func TestGeminiConvertChunkKeepsStopWhenAnotherCandidateIsUnspecified(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	stopped := dto.GeminiChatCandidate{
+		Index:        0,
+		Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "done"}}},
+		FinishReason: kitutil.GetPointer("STOP"),
+	}
+	unspecified := dto.GeminiChatCandidate{
+		Index:        1,
+		Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "still going"}}},
+		FinishReason: kitutil.GetPointer("FINISH_REASON_UNSPECIFIED"),
+	}
+
+	chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{stopped, unspecified}}, "gemini-test", nil)
+	require.NoError(t, err)
+	require.Len(t, chunks, 2, "the content frame, then the terminal chunk the state publishes")
+	require.Len(t, chunks[0].Choices, 2)
+	assert.Nil(t, chunks[0].Choices[0].FinishReason, "the STOP stays out of the content frame")
+	assert.Nil(t, chunks[0].Choices[1].FinishReason, "the unspecified candidate carries none")
+
+	require.Len(t, chunks[1].Choices, 1)
+	require.NotNil(t, chunks[1].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonStop, *chunks[1].Choices[0].FinishReason)
+
+	final, err := state.Finalize("gemini-test")
+	require.NoError(t, err)
+	assert.Empty(t, final, "the stream already closed, so no second terminal chunk")
+}
