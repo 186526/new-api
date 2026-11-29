@@ -113,6 +113,27 @@ beforeEach(async () => {
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
+// The form saves a changed set as one PUT /api/option/batch request, so a test
+// reads the saved pairs from that request instead of from per-key calls.
+async function savedOptions() {
+  await waitFor(() => expect(api.put).toHaveBeenCalled())
+  expect(api.put).toHaveBeenCalledTimes(1)
+  expect(api.put).toHaveBeenCalledWith(
+    '/api/option/batch',
+    expect.objectContaining({ options: expect.any(Array) })
+  )
+  const [path, body] = vi.mocked(api.put).mock.calls[0]
+  expect(path).toBe('/api/option/batch')
+  return (body as { options: Array<{ key: string; value: unknown }> }).options
+}
+
+function savedValue(
+  options: Array<{ key: string; value: unknown }>,
+  key: string
+) {
+  return options.find((option) => option.key === key)?.value
+}
+
 describe('OAuth settings saves', () => {
   it.each([
     [false, 'provider.example.com/discovery'],
@@ -138,9 +159,8 @@ describe('OAuth settings saves', () => {
       await user.click(screen.getByRole('button', { name: 'Save Changes' }))
 
       await waitFor(() =>
-        expect(api.put).toHaveBeenCalledWith('/api/option/', {
-          key: 'GitHubClientId',
-          value: 'github-client',
+        expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+          options: [{ key: 'GitHubClientId', value: 'github-client' }],
         })
       )
       expect(api.put).toHaveBeenCalledTimes(1)
@@ -179,9 +199,8 @@ describe('OAuth settings saves', () => {
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
 
     await waitFor(() =>
-      expect(api.put).toHaveBeenCalledWith('/api/option/', {
-        key: 'oidc.enabled',
-        value: false,
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'oidc.enabled', value: false }],
       })
     )
     expect(api.put).toHaveBeenCalledTimes(1)
@@ -261,19 +280,45 @@ describe('OAuth settings saves', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
     )
-    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(4))
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'oidc.authorization_endpoint',
-      value: response.data.authorization_endpoint,
-    })
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'oidc.token_endpoint',
-      value: response.data.token_endpoint,
-    })
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'oidc.user_info_endpoint',
-      value: response.data.userinfo_endpoint,
-    })
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+    const options = await savedOptions()
+    expect(savedValue(options, 'oidc.well_known')).toBe(
+      'https://provider.example.com/discovery'
+    )
+    expect(savedValue(options, 'oidc.authorization_endpoint')).toBe(
+      response.data.authorization_endpoint
+    )
+    expect(savedValue(options, 'oidc.token_endpoint')).toBe(
+      response.data.token_endpoint
+    )
+    expect(savedValue(options, 'oidc.user_info_endpoint')).toBe(
+      response.data.userinfo_endpoint
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
+  })
+
+  it('saves enabling OIDC with its new credentials in one batch request', async () => {
+    const user = userEvent.setup()
+    await renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'OIDC' }))
+    await user.type(
+      screen.getByRole('textbox', { name: 'Client ID' }),
+      'oidc-client'
+    )
+    await user.type(
+      screen.getByPlaceholderText('OIDC Client Secret'),
+      'oidc-secret'
+    )
+    await user.click(screen.getByRole('switch', { name: 'Enable OIDC' }))
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    const options = await savedOptions()
+    expect(savedValue(options, 'oidc.enabled')).toBe(true)
+    expect(savedValue(options, 'oidc.client_id')).toBe('oidc-client')
+    expect(savedValue(options, 'oidc.client_secret')).toBe('oidc-secret')
+    expect(options).toHaveLength(3)
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
     )
@@ -330,9 +375,13 @@ describe('OAuth settings saves', () => {
     get.mockResolvedValue({ data: {} })
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
     await waitFor(() =>
-      expect(api.put).toHaveBeenCalledWith('/api/option/', {
-        key: 'oidc.well_known',
-        value: 'https://provider.example.com/discovery',
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [
+          {
+            key: 'oidc.well_known',
+            value: 'https://provider.example.com/discovery',
+          },
+        ],
       })
     )
   })
