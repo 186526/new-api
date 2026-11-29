@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -299,7 +300,7 @@ func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 // way, which is the shape a buffered test cannot tell apart from a count of
 // zero.
 func TestResponsesBillingAgreesOnTheUpgradeStreamPath(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	c, info := newResponsesBillingStreamContext(t)
 	withPricedFunction(t, "priced_fn")
 
 	oldTimeout := constant.StreamingTimeout
@@ -313,18 +314,6 @@ func TestResponsesBillingAgreesOnTheUpgradeStreamPath(t *testing.T) {
 		`data: [DONE]`,
 		``,
 	}, "\n")
-
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	c.Set(common.RequestIdKey, "responses-billing-stream")
-	info := &relaycommon.RelayInfo{
-		RelayFormat:        types.RelayFormatOpenAI,
-		IsStream:           true,
-		ShouldIncludeUsage: true,
-		DisablePing:        true,
-		OriginModelName:    pricedToolModel,
-		ChannelMeta:        &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: pricedToolModel},
-	}
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Body:       io.NopCloser(strings.NewReader(streamBody)),
@@ -338,6 +327,99 @@ func TestResponsesBillingAgreesOnTheUpgradeStreamPath(t *testing.T) {
 		dto.BuildInToolWebSearchPreview: 1,
 		"priced_fn":                     1,
 	}, billedTools(info), "Chat-to-Responses stream path")
+}
+
+// newResponsesBillingStreamContext builds what every stream settlement of the
+// upgrade path needs: a request context carrying an id, and the relay info of an
+// OpenAI streaming request against the priced test model.
+func newResponsesBillingStreamContext(t *testing.T) (*gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set(common.RequestIdKey, "responses-billing-stream")
+	return c, &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAI,
+		IsStream:           true,
+		ShouldIncludeUsage: true,
+		DisablePing:        true,
+		OriginModelName:    pricedToolModel,
+		ChannelMeta:        &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: pricedToolModel},
+	}
+}
+
+// An upstream that fails after it has already delivered output settles through
+// its own branch: the delivered output is billed and returned as a usage rather
+// than failing the request. The search item arrived before the failure, so it is
+// part of what the client received.
+func TestResponsesBillingAgreesOnTheUpgradeStreamPathAfterUpstreamFailure(t *testing.T) {
+	withPricedFunction(t, "priced_fn")
+	c, info := newResponsesBillingStreamContext(t)
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	streamBody := strings.Join([]string{
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`,
+		`data: {"type":"response.output_text.delta","output_index":1,"delta":"hello"}`,
+		`data: {"type":"response.failed","response":{"status":"failed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(streamBody)),
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+	}
+
+	usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.Equal(t, 5, usage.TotalTokens)
+
+	assert.Equal(t, map[string]int{
+		dto.BuildInToolWebSearchPreview: 1,
+	}, billedTools(info), "Chat-to-Responses stream path after an upstream failure")
+}
+
+// A client that disconnects mid-stream has already been sent the search item, so
+// it is billed for it. The upstream body blocks after its one chunk, which keeps
+// the scanner from reaching EOF on its own: only the client-gone watch ends the
+// stream, which is the branch under test.
+func TestResponsesBillingAgreesOnTheUpgradeStreamPathAfterClientGone(t *testing.T) {
+	withPricedFunction(t, "priced_fn")
+	c, info := newResponsesBillingStreamContext(t)
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	t.Cleanup(cancel)
+	c.Request = c.Request.WithContext(ctx)
+	c.Writer = &cancelAfterWriter{ResponseWriter: c.Writer, needle: "hello", cancel: cancel}
+
+	streamBody := strings.Join([]string{
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`,
+		`data: {"type":"response.output_text.delta","output_index":1,"delta":"hello"}`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       &blockingBody{chunk: []byte(streamBody), closed: make(chan struct{})},
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+	}
+
+	_, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.StreamStatus)
+	require.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason())
+
+	assert.Equal(t, map[string]int{
+		dto.BuildInToolWebSearchPreview: 1,
+	}, billedTools(info), "Chat-to-Responses stream path after the client left")
 }
 
 // The repository's own Azure fixture carries web search calls with no id and no
