@@ -128,8 +128,10 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 		case <-time.After(chatPollInterval):
 		}
 	}
-	// 发送获取消息请求
-	return getChatDetail(pollCtx, a, c, info)
+	// 发送获取消息请求。本次请求用请求自身的 context：消息列表的响应体要到
+	// cozeChatHandler 里才读完，而 pollCtx 的 defer cancel() 在 DoRequest 返回时
+	// 就执行，传输层会中止尚未读完的 body，长回答因此被截断。
+	return getChatDetail(c.Request.Context(), a, c, info)
 }
 
 // DoResponse implements channel.Adaptor.
