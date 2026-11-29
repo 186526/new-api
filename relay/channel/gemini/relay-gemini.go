@@ -192,12 +192,15 @@ func handleStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCom
 	return nil
 }
 
-func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCompletionsStreamResponse) error {
+// handleFinalStream sends the last frame. containStreamUsage says the client
+// already received this response's usage on an earlier chunk, so the final
+// usage chunk must not repeat it.
+func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCompletionsStreamResponse, containStreamUsage bool) error {
 	streamData, err := common.Marshal(resp)
 	if err != nil {
 		return fmt.Errorf("failed to marshal stream response: %w", err)
 	}
-	openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, false)
+	openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, containStreamUsage)
 	return nil
 }
 
@@ -306,20 +309,46 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
 	finishReason := constant.FinishReasonStop
+	// finishEmitted records whether a chunk carrying a finish_reason reached the
+	// client. A Gemini stream can end without one: a frame the content filter
+	// replaced carries candidates but no finishReason and no usageMetadata. A
+	// chat client reads that as a stream cut short, so the handler closes it
+	// itself.
+	finishEmitted := false
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
-		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
+		response, _ := streamResponseGeminiChat2OpenAI(geminiResponse)
 
 		response.Id = id
 		response.Created = createAt
 		response.Model = info.UpstreamModelName
-		if response.IsToolCall() {
+		isToolCall := response.IsToolCall()
+		if isToolCall {
 			finishReason = constant.FinishReasonToolCalls
-			if info.RelayFormat == types.RelayFormatClaude {
-				for choiceIdx := range response.Choices {
-					response.Choices[choiceIdx].FinishReason = nil
+		}
+		if info.RelayFormat == types.RelayFormatClaude {
+			// Claude ends on message_delta.delta.stop_reason, and the converter takes
+			// it from the last chunk carrying a finish reason. A tool turn's STOP
+			// frame holds no call of its own, so a `stop` there would overwrite the
+			// tool_calls the call frame recorded and the turn would end as end_turn,
+			// which ends an Anthropic agent loop. Clear the reason on the call frame
+			// and on the turn's STOP frames; a truncation or a safety block keeps its
+			// own reason.
+			for choiceIdx := range response.Choices {
+				choice := &response.Choices[choiceIdx]
+				if isToolCall || (finishReason == constant.FinishReasonToolCalls && choice.FinishReason != nil && *choice.FinishReason == constant.FinishReasonStop) {
+					choice.FinishReason = nil
+				}
+			}
+		} else if response.IsFinished() && finishReason == constant.FinishReasonToolCalls {
+			// A turn that called a tool ends on tool_calls, even when the frame
+			// that ends it reports STOP without a call part of its own. A
+			// truncation or a safety block keeps its own reason.
+			for choiceIdx := range response.Choices {
+				if reason := response.Choices[choiceIdx].FinishReason; reason != nil && *reason == constant.FinishReasonStop {
+					response.Choices[choiceIdx].FinishReason = &finishReason
 				}
 			}
 		}
@@ -385,10 +414,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if err != nil {
 			logger.LogError(c, err.Error())
 		}
-		if isStop {
-			if info.RelayFormat != types.RelayFormatClaude {
-				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
-			}
+		if response.IsFinished() {
+			finishEmitted = true
 		}
 		return true
 	})
@@ -397,12 +424,28 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
+	// Claude ends on message_delta.delta.stop_reason, which the final response
+	// below already carries. Every other format needs the chunk itself. The
+	// chunk carries the usage only when the client asked for it, and
+	// usageEmitted tells the final response below not to repeat that block.
+	usageEmitted := false
+	if !finishEmitted && info.RelayFormat != types.RelayFormatClaude {
+		terminal := helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
+		if info.ShouldIncludeUsage {
+			terminal.Usage = usage
+			usageEmitted = true
+		}
+		if handleErr := handleStream(c, info, terminal); handleErr != nil {
+			common.SysLog(common.LogText("send terminal response failed: %s", handleErr.Error()))
+		}
+	}
+
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil && !info.ClaudeConvertInfo.Done {
 		response = helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
 		response.Usage = usage
 	}
-	handleErr := handleFinalStream(c, info, response)
+	handleErr := handleFinalStream(c, info, response, usageEmitted)
 	if handleErr != nil {
 		common.SysLog(common.LogText("send final response failed: %s", handleErr.Error()))
 	}
