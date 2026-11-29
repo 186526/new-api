@@ -328,8 +328,10 @@ type ChannelOtherSettings struct {
 	// /v1/chat/completions endpoint. When unset, chat completions keep using
 	// the native /api/chat protocol.
 	OllamaOpenAIChat bool `json:"ollama_openai_chat,omitempty"`
-	// ToolLossPolicy is a channel-level opt-in for request-phase conversion
-	// rejection. Empty follows the default allow policy. Accepted values:
+	// ToolLossPolicy is a channel-level opt-in for conversion loss handling:
+	// the request phase rejects under safe and strict, and a stream that cannot
+	// represent a hosted-tool block ends with a protocol-native failure event.
+	// Empty follows the default allow policy. Accepted values:
 	// "", "allow", "safe", "strict".
 	ToolLossPolicy string `json:"tool_loss_policy,omitempty"`
 }
@@ -341,8 +343,8 @@ func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
 	return *s.OpenRouterEnterprise
 }
 
-// ValidateToolLossPolicy validates the channel-level request-phase tool-loss
-// policy. Empty keeps the default allow policy.
+// ValidateToolLossPolicy validates the channel-level tool-loss policy. Empty
+// keeps the default allow policy.
 func (s *ChannelOtherSettings) ValidateToolLossPolicy() error {
 	if s == nil {
 		return nil

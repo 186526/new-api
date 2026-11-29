@@ -13,8 +13,10 @@ type Options struct {
 	// ToolLossPolicy controls whether a cross-protocol conversion may omit or
 	// approximate built-in-tool semantics. The zero value uses the allow
 	// policy: conversion succeeds and every loss is returned as a diagnostic.
-	// safe/strict rejection is request-phase opt-in only; response and stream
-	// conversion never reject regardless of this field.
+	// In the request phase, safe and strict reject through
+	// RejectConversionLoss. Stream conversion applies it differently: under
+	// safe and strict an unrepresentable hosted-tool block terminates that
+	// stream with a protocol-native failure event instead.
 	ToolLossPolicy types.ConversionLossPolicy
 
 	// OpenRouterDialect marks the upstream as OpenRouter's OpenAI-compatible

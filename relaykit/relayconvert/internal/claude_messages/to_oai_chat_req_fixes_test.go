@@ -203,10 +203,15 @@ func TestUnsupportedContentBlocksAreReportedOnChatPath(t *testing.T) {
 }
 
 // The same redacted_thinking block loses encrypted continuation state on
-// either target. The safe policy only rejects error-severity diagnostics, so
-// reporting it as a warning here let a request through that the Responses
-// route refuses; both routes now report the same code at the same severity.
-func TestRedactedThinkingLossMatchesBothRoutes(t *testing.T) {
+// either target, so both routes must describe the loss with the same code and
+// the same severity. Reporting it as a warning here let the two routes tell
+// different stories about one request.
+//
+// This test covers the diagnostic shape only. Neither route rejects the
+// request under the safe policy today: the only production call to
+// types.RejectConversionLoss sits in toolconv/encode.go and sees the tool
+// set's diagnostics, not the token-level collector these two paths write to.
+func TestRedactedThinkingLossIsReportedIdenticallyOnBothRoutes(t *testing.T) {
 	request := dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
 		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
 			{Type: "redacted_thinking", Data: "encrypted-state"},
@@ -232,10 +237,4 @@ func TestRedactedThinkingLossMatchesBothRoutes(t *testing.T) {
 		assert.Equal(t, types.ConversionDiagnosticError, diagnostics[0].Severity)
 		assert.Equal(t, "messages[0].content[0]", diagnostics[0].Path)
 	}
-
-	// The safe policy rejects error-severity losses only, so the two targets
-	// now agree on whether this request may proceed.
-	assert.Error(t, types.RejectConversionLoss(types.ConversionLossPolicySafe, chatDiagnostics))
-	assert.Error(t, types.RejectConversionLoss(types.ConversionLossPolicySafe, responsesDiagnostics))
-	assert.NoError(t, types.RejectConversionLoss(types.ConversionLossPolicyAllow, chatDiagnostics))
 }

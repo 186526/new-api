@@ -285,9 +285,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				case "redacted_thinking":
 					// Encrypted thinking state is protocol-native continuation
 					// data with no Chat input form. Report it with the same code
-					// and severity the Responses conversion uses, so the safe
-					// policy rejects the loss on both targets instead of letting
-					// the Chat route through.
+					// and severity the Responses conversion uses, so both
+					// targets describe the same loss to the caller and the
+					// diagnostic reaches the consume log identically.
 					convdiag.Add(ctx, types.ConversionDiagnostic{
 						Code:     "continuation_state_lost",
 						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),

@@ -1159,3 +1159,45 @@ func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
 		})
 	}
 }
+
+// A caller reaching the public ConvertRequest entry point sees one story about
+// a redacted_thinking block on both targets. Neither route refuses the request
+// under the safe policy today: the only production RejectConversionLoss call
+// lives in toolconv/encode.go and inspects the tool set's diagnostics, so these
+// token-level diagnostics reach the consume log instead. That wiring gap
+// predates this branch; the contract asserted here is that both targets
+// describe the loss identically, not that either rejects.
+func TestConvertRequestReportsRedactedThinkingLossOnBothTargets(t *testing.T) {
+	request := &dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "redacted_thinking", Data: "encrypted-state"},
+				{Type: "text", Text: lo.ToPtr("hi")},
+			}},
+		},
+	}
+	info := &convmeta.Values{Options: &convmeta.Options{ToolLossPolicy: types.ConversionLossPolicySafe}}
+
+	codes := make(map[types.RelayFormat]string, 2)
+	severities := make(map[types.RelayFormat]types.ConversionDiagnosticSeverity, 2)
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		result, err := ConvertRequest(context.Background(), info, target, request)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		var found bool
+		for _, diagnostic := range result.Diagnostics {
+			if diagnostic.Code != "continuation_state_lost" {
+				continue
+			}
+			found = true
+			codes[target] = diagnostic.Code
+			severities[target] = diagnostic.Severity
+		}
+		require.True(t, found, "target %s did not report the continuation loss", target)
+	}
+	assert.Equal(t, codes[types.RelayFormatOpenAI], codes[types.RelayFormatOpenAIResponses])
+	assert.Equal(t, types.ConversionDiagnosticError, severities[types.RelayFormatOpenAI])
+	assert.Equal(t, types.ConversionDiagnosticError, severities[types.RelayFormatOpenAIResponses])
+}

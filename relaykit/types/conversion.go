@@ -24,9 +24,11 @@ type ConversionDiagnostic struct {
 type ConversionLossPolicy string
 
 const (
-	// ConversionLossPolicySafe rejects request-phase conversions that would
-	// change tool execution semantics, while returning non-fatal loss as
-	// diagnostics. It is opt-in; the default is ConversionLossPolicyAllow.
+	// ConversionLossPolicySafe rejects conversion losses that would change tool
+	// execution semantics, while returning non-fatal loss as diagnostics. The
+	// request phase reports its rejection as a ConversionLossError; a stream
+	// ends the affected response with a protocol-native failure event. It is
+	// opt-in; the default is ConversionLossPolicyAllow.
 	ConversionLossPolicySafe ConversionLossPolicy = "safe"
 	// ConversionLossPolicyStrict rejects every lossy conversion, including
 	// presentation-only metadata loss.
