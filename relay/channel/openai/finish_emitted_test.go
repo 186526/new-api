@@ -1,16 +1,19 @@
 package openai
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
@@ -157,6 +160,53 @@ func TestFormatCarriesFinishReasonOnlyForAConclusion(t *testing.T) {
 			assert.Equal(t, tt.want, formatCarriesFinishReason(tt.format, tt.data))
 		})
 	}
+}
+
+// TestOaiStreamHandlerForwardsAConcludingChunkThatAlsoCarriesUsage covers the
+// one shape the fallback used to miss: the only chunk carrying finish_reason
+// also carries the usage, and the client did not ask for usage. That chunk was
+// dropped as a usage filler while the stream was marked completed, so the
+// fallback stood down and the client read content followed by [DONE] with no
+// reason at all. It is the terminal frame, so it must reach the client.
+func TestOaiStreamHandlerForwardsAConcludingChunkThatAlsoCarriesUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const stream = `data: {"id":"chunk-1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{"content":"hi"}}]}
+
+data: {"id":"chunk-2","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+data: [DONE]
+
+`
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAI,
+		IsStream:           true,
+		ShouldIncludeUsage: false,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	_, apiErr := OaiStreamHandler(c, info, resp)
+	require.Nil(t, apiErr, "the stream ends normally: %s", recorder.Body.String())
+
+	body := recorder.Body.String()
+	assert.True(t, streamsEndWithFinishReason(t, body),
+		"the client must read the finish_reason the upstream sent, not only [DONE]:\n%s", body)
+	assert.Equal(t, 1, strings.Count(body, `"finish_reason":"stop"`),
+		"the concluding chunk is forwarded once and not duplicated:\n%s", body)
+	assert.NotContains(t, body, `"usage"`,
+		"a client that did not ask for usage reads none on the concluding chunk either:\n%s", body)
 }
 
 // streamsEndWithFinishReason applies the proxy predicate: a chunk counts as

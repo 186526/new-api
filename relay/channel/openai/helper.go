@@ -17,6 +17,8 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // 辅助函数
@@ -283,13 +285,37 @@ func handleLastResponse(lastStreamData string, responseId *string, createAt *int
 		*containStreamUsage = true
 		*usage = dto.MergeUsageNonZero(*usage, lastStreamResponse.Usage)
 		if !info.ShouldIncludeUsage {
+			// A chunk that states the conclusion is the terminal frame, not a
+			// usage filler. Dropping it leaves the client without any finish
+			// reason, because this is the only chunk that carries one and
+			// nothing later replaces it. The usage it also carries is stripped
+			// before it is forwarded, so a client that did not ask for usage
+			// still reads none.
 			*shouldSendLastResp = lo.SomeBy(lastStreamResponse.Choices, func(choice dto.ChatCompletionsStreamResponseChoice) bool {
-				return choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != ""
+				return choice.Delta.GetContentString() != "" ||
+					choice.Delta.GetReasoningContent() != "" ||
+					choice.FinishReason != nil && *choice.FinishReason != ""
 			})
 		}
 	}
 
 	return nil
+}
+
+// StreamDataWithoutUsage removes the usage an upstream attached to a chunk that
+// is forwarded anyway. The final usage chunk is written by the include_usage
+// gate, so a client that did not ask for usage must not read one off a chunk
+// that carries content or a conclusion. A chunk that does not unpack as a JSON
+// object is returned unchanged, because it cannot be edited safely.
+func StreamDataWithoutUsage(data string) string {
+	if data == "" || !gjson.Valid(data) {
+		return data
+	}
+	stripped, err := sjson.Delete(data, "usage")
+	if err != nil {
+		return data
+	}
+	return stripped
 }
 
 func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStreamData string,
