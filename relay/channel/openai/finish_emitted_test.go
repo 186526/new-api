@@ -1,0 +1,117 @@
+package openai
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/tidwall/gjson"
+)
+
+// newFinalResponseContext builds the gin context HandleFinalResponse writes to,
+// with an OpenAI-format request whose stream status the test sets up.
+func newFinalResponseContext(t *testing.T, status *relaycommon.StreamStatus) (*gin.Context, *httptest.ResponseRecorder, *relaycommon.RelayInfo) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		RelayFormat:  types.RelayFormatOpenAI,
+		IsStream:     true,
+		StreamStatus: status,
+		ChannelMeta:  &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+	}
+	return c, recorder, info
+}
+
+// TestHandleFinalResponseClosesAStreamWithoutTerminalChunk covers an upstream
+// that accepted a stream and closed before any chunk carried finish_reason.
+// Without the fallback the client reads ordinary chunks followed by [DONE], and
+// a calling proxy turns that into "stream closed before any chunk carried
+// finish_reason". The fallback writes exactly one chunk carrying it.
+func TestHandleFinalResponseClosesAStreamWithoutTerminalChunk(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	// The scanner recorded a normal end, and MarkCompleted was never reached
+	// because no chunk carried a reason.
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	c, recorder, info := newFinalResponseContext(t, status)
+
+	usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
+	HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{"content":"hi"}}]}`,
+		"chatcmpl-test", 7, "gpt-test", "", usage, true)
+
+	body := recorder.Body.String()
+	assert.True(t, streamsEndWithFinishReason(t, body),
+		"the client must read a chunk carrying finish_reason before [DONE]:\n%s", body)
+	assert.Equal(t, 1, strings.Count(body, `"finish_reason":"stop"`),
+		"exactly one terminal chunk, and no duplicate:\n%s", body)
+}
+
+// TestHandleFinalResponseKeepsATerminalChunkTheUpstreamSent is the counter-case:
+// when the stream already carried finish_reason the fallback must stay quiet, so
+// the client reads one terminal chunk rather than two.
+func TestHandleFinalResponseKeepsATerminalChunkTheUpstreamSent(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	// observeStreamChoices marks the status completed on the chunk carrying a
+	// reason, which is what the handler reads to stand down.
+	status.MarkCompleted()
+	c, recorder, info := newFinalResponseContext(t, status)
+
+	usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
+	HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
+		"chatcmpl-test", 7, "gpt-test", "", usage, true)
+
+	body := recorder.Body.String()
+	assert.False(t, strings.Contains(body, `"finish_reason":"stop"`),
+		"the fallback must not add a second terminal chunk:\n%s", body)
+	assert.Equal(t, 0, strings.Count(body, `"finish_reason"`),
+		"the final usage chunk carries none, and no terminal chunk is added:\n%s", body)
+}
+
+// TestHandleFinalResponseLeavesAFailedStreamWithoutATerminalChunk keeps the
+// fallback out of a stream that failed or recorded a soft error. That stream's
+// own error frame already tells the client what happened, so a fabricated stop
+// would turn it into a success.
+func TestHandleFinalResponseLeavesAFailedStreamWithoutATerminalChunk(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonScannerErr, nil)
+	status.MarkFailed(string(types.ErrorCodeBadResponseBody), "bad_response_body", http.StatusBadGateway)
+	c, recorder, info := newFinalResponseContext(t, status)
+
+	usage := &dto.Usage{}
+	HandleFinalResponse(c, info, "", "chatcmpl-test", 7, "gpt-test", "", usage, true)
+
+	assert.False(t, strings.Contains(recorder.Body.String(), `"finish_reason":"stop"`),
+		"a failed stream keeps no fabricated stop:\n%s", recorder.Body.String())
+}
+
+// streamsEndWithFinishReason applies the proxy predicate: a chunk counts as
+// terminal when one choice carries finish_reason that is neither null nor empty.
+func streamsEndWithFinishReason(t *testing.T, body string) bool {
+	t.Helper()
+	for line := range strings.SplitSeq(body, "\n") {
+		payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		if !ok {
+			continue
+		}
+		payload = strings.TrimSpace(payload)
+		if payload == "[DONE]" || payload == "" {
+			continue
+		}
+		for _, choice := range gjson.Get(payload, "choices").Array() {
+			reason := choice.Get("finish_reason")
+			if reason.Exists() && reason.Type != gjson.Null && reason.String() != "" {
+				return true
+			}
+		}
+	}
+	return false
+}

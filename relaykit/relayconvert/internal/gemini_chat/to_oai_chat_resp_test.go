@@ -324,3 +324,82 @@ func TestGeminiToChatStreamGroundingArrivingLaterMatchesVerbatimText(t *testing.
 		{start: 5, end: 6, text: "晴"},
 	}, citations)
 }
+
+// A Gemini finishReason that carries no conclusion must not become a chat
+// finish_reason at all. It used to fall into the content_filter default, which
+// made IsFinished() true and ended a still-running turn as a filtered one. The
+// terminal chunk, not the frame, is what closes such a turn.
+
+func TestGeminiFinishReasonLeavesUnspecifiedUnset(t *testing.T) {
+	for _, reason := range []string{"", "FINISH_REASON_UNSPECIFIED"} {
+		candidate := dto.GeminiChatCandidate{
+			Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "still going"}}},
+			FinishReason: kitutil.GetPointer(reason),
+		}
+		frame, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}})
+		require.Len(t, frame.Choices, 1)
+		assert.Nil(t, frame.Choices[0].FinishReason, "stream finish_reason for %q", reason)
+
+		response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}})
+		require.Len(t, response.Choices, 1)
+		assert.Empty(t, response.Choices[0].FinishReason, "non-stream finish_reason for %q", reason)
+	}
+}
+
+func TestGeminiFinishReasonMapsKnownValues(t *testing.T) {
+	for _, tt := range []struct {
+		reason string
+		want   string
+	}{
+		{reason: "STOP", want: types.FinishReasonStop},
+		{reason: "MAX_TOKENS", want: types.FinishReasonLength},
+		{reason: "CONTINUATION", want: types.FinishReasonLength},
+		{reason: "MALFORMED_FUNCTION_CALL", want: types.FinishReasonLength},
+		{reason: "UNEXPECTED_TOOL_CALL", want: types.FinishReasonLength},
+		{reason: "SAFETY", want: types.FinishReasonContentFilter},
+		{reason: "RECITATION", want: types.FinishReasonContentFilter},
+		{reason: "BLOCKLIST", want: types.FinishReasonContentFilter},
+		{reason: "OTHER", want: types.FinishReasonContentFilter},
+		{reason: "IMAGE_SAFETY", want: types.FinishReasonContentFilter},
+		// A value Google adds later passes through rather than being reported
+		// as a content filter the way the old default did.
+		{reason: "SOME_FUTURE_REASON", want: "SOME_FUTURE_REASON"},
+	} {
+		t.Run(tt.reason, func(t *testing.T) {
+			assert.Equal(t, tt.want, geminiFinishReason(tt.reason))
+
+			candidate := dto.GeminiChatCandidate{
+				Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "x"}}},
+				FinishReason: kitutil.GetPointer(tt.reason),
+			}
+			frame, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}})
+			require.Len(t, frame.Choices, 1)
+			require.NotNil(t, frame.Choices[0].FinishReason)
+			assert.Equal(t, tt.want, *frame.Choices[0].FinishReason)
+		})
+	}
+}
+
+// TestGeminiConvertChunkStillTerminatesOnUnspecified covers the stateful lane.
+// FINISH_REASON_UNSPECIFIED must not read as an abnormal end: the turn ends on
+// the terminal chunk the state publishes, not as a filtered, reason-carrying
+// frame that suppresses it.
+func TestGeminiConvertChunkStillTerminatesOnUnspecified(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	candidate := dto.GeminiChatCandidate{
+		Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "answer"}}},
+		FinishReason: kitutil.GetPointer("FINISH_REASON_UNSPECIFIED"),
+	}
+	chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}}, "gemini-test", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, chunks)
+	assert.False(t, chunks[0].IsFinished(), "an unspecified frame carries no finish_reason: %+v", chunks[0].Choices)
+
+	// Finalize then closes the stream on a terminal chunk carrying stop.
+	final, err := state.Finalize("gemini-test")
+	require.NoError(t, err)
+	require.Len(t, final, 1, "the stateful lane must still close an unspecified-only stream")
+	require.Len(t, final[0].Choices, 1)
+	require.NotNil(t, final[0].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonStop, *final[0].Choices[0].FinishReason)
+}

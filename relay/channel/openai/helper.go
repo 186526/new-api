@@ -21,6 +21,18 @@ import (
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	// Every format this handler forwards is a point at which a chunk carrying
+	// finish_reason may reach the client. Marking the stream completed here is
+	// what lets HandleFinalResponse tell that it still has to close one, and it
+	// also covers the handlers that build their own terminal chunk and send it
+	// through this path (the Gemini lane), so their chunk is not followed by a
+	// second one.
+	if formatCarriesFinishReason(info.RelayFormat, data) {
+		if info.StreamStatus == nil {
+			info.StreamStatus = relaycommon.NewStreamStatus()
+		}
+		info.StreamStatus.MarkCompleted()
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		info.SendResponseCount++
@@ -34,6 +46,96 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 		return handleGeminiFormat(c, data, info)
 	}
 	return nil
+}
+
+// formatCarriesFinishReason reads the finish_reason out of one chunk in the
+// format the client asked for. An absent reason, or an empty one, reports false
+// so a frame with no conclusion never counts as the terminal one.
+func formatCarriesFinishReason(format types.RelayFormat, data string) bool {
+	if data == "" {
+		return false
+	}
+	switch format {
+	case types.RelayFormatOpenAI:
+		var chunk struct {
+			Choices []struct {
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
+			return false
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && *choice.FinishReason != "" {
+				return true
+			}
+		}
+	case types.RelayFormatClaude:
+		var event struct {
+			Type  string `json:"type"`
+			Delta struct {
+				StopReason *string `json:"stop_reason"`
+			} `json:"delta"`
+		}
+		if err := common.UnmarshalJsonStr(data, &event); err != nil {
+			return false
+		}
+		return event.Type == "message_delta" && event.Delta.StopReason != nil && *event.Delta.StopReason != ""
+	case types.RelayFormatGemini:
+		var frame dto.GeminiChatResponse
+		if err := common.UnmarshalJsonStr(data, &frame); err != nil {
+			return false
+		}
+		for _, candidate := range frame.Candidates {
+			if candidate.FinishReason == nil {
+				continue
+			}
+			// FINISH_REASON_UNSPECIFIED and "" mean the upstream gave no
+			// conclusion, so they must not close the stream.
+			if reason := *candidate.FinishReason; reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// streamLacksTerminalChunk reports whether an OpenAI-format stream reached its
+// end without any chunk carrying finish_reason. HandleStreamFormat marks the
+// status completed on that chunk, and the status is rebuilt for every attempt,
+// so the answer also stays correct across a retry. An upstream that closed
+// before writing one leaves the client a [DONE] with no reason, which calling
+// proxies read as "stream closed before any chunk carried finish_reason" — the
+// same failure the Gemini lane closes itself.
+func streamLacksTerminalChunk(info *relaycommon.RelayInfo) bool {
+	status := info.StreamStatus
+	if status.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+		return false
+	}
+	// A stream that failed, recorded a soft error or did not end normally is
+	// not the case this closes: its own frame already says what happened.
+	return status.IsNormalEnd() && !status.HasErrors() && !status.ResponseFailed()
+}
+
+// streamTerminalChunk closes a stream that ended without a reason. It keeps the
+// chat chunk shape a client would have read from the upstream, with no usage —
+// the final usage chunk below carries that under the same include_usage gate.
+// The reason is stop: a stream with no terminal frame never reported that a
+// tool turn ended it.
+func streamTerminalChunk(responseId string, createAt int64, model string, systemFingerprint string) *dto.ChatCompletionsStreamResponse {
+	finishReason := types.FinishReasonStop
+	chunk := &dto.ChatCompletionsStreamResponse{
+		Id:      responseId,
+		Object:  "chat.completion.chunk",
+		Created: createAt,
+		Model:   model,
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
+			FinishReason: &finishReason,
+		}},
+	}
+	chunk.SetSystemFingerprint(systemFingerprint)
+	return chunk
 }
 
 func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
@@ -196,6 +298,11 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
+		if streamLacksTerminalChunk(info) {
+			if err := helper.ObjectData(c, streamTerminalChunk(responseId, createAt, model, systemFingerprint)); err != nil {
+				common.SysLog(common.LogText("send terminal chunk failed: %s", err.Error()))
+			}
+		}
 		if info.ShouldIncludeUsage && !containStreamUsage {
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
 			response.SetSystemFingerprint(systemFingerprint)
