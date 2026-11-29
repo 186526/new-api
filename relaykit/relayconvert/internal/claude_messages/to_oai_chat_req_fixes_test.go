@@ -2,11 +2,14 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,4 +145,59 @@ func TestOutputFormatUnknownTypeIsReported(t *testing.T) {
 	diagnostics := collector.Diagnostics()
 	require.Len(t, diagnostics, 1)
 	assert.Equal(t, "output_format_unrepresentable", diagnostics[0].Code)
+}
+
+// Claude's output_format has no name unless the caller sets one, but Chat's
+// response_format.json_schema.name is required; leaving it out makes the
+// upstream reject the request. Both the Chat and the Responses conversion must
+// fill the same default.
+func TestOutputFormatWithoutNameFillsBothRoutes(t *testing.T) {
+	const format = `{"type":"json_schema","schema":{"type":"object"},"strict":true}`
+
+	chat, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:        "claude-test",
+		MaxTokens:    lo.ToPtr(uint(64)),
+		Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+		OutputFormat: []byte(format),
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	require.NotNil(t, chat.ResponseFormat)
+	assert.JSONEq(t, `{"schema":{"type":"object"},"name":"output","strict":true}`, string(chat.ResponseFormat.JsonSchema))
+
+	responses, _ := responsesRequestFor(t, nil, dto.ClaudeRequest{
+		Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+		OutputFormat: []byte(format),
+	})
+	var text map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(responses.Text, &text))
+	require.Contains(t, text, "format")
+	assert.JSONEq(t, `{"type":"json_schema","schema":{"type":"object"},"name":"output","strict":true}`, string(text["format"]))
+}
+
+// A block Chat cannot carry used to disappear without a trace; the conversion
+// now names the block it dropped. Thinking has no request-side Chat part, and
+// mcp_tool_use belongs to a Responses-only surface.
+func TestUnsupportedContentBlocksAreReportedOnChatPath(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	_, err := ClaudeMessagesRequestToOpenAIChat(ctx, dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "thinking", Thinking: lo.ToPtr("considering")},
+				{Type: "mcp_tool_use", Id: "mcp_1", Name: "mcp_server"},
+				{Type: "text", Text: lo.ToPtr("hi")},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 2)
+	for index, blockType := range []string{"thinking", "mcp_tool_use"} {
+		assert.Equal(t, "unsupported_content_block", diagnostics[index].Code)
+		assert.Equal(t, types.ConversionDiagnosticWarning, diagnostics[index].Severity)
+		assert.Equal(t, fmt.Sprintf("messages[0].content[%d]", index), diagnostics[index].Path)
+		assert.Contains(t, diagnostics[index].Message, blockType)
+	}
 }

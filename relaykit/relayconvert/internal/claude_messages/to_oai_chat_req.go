@@ -282,6 +282,18 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						mediaMessages = append(mediaMessages, media...)
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
+				default:
+					// Chat has no part that can carry this block. Thinking and
+					// encrypted reasoning have no request-side Chat form, and a
+					// provider-hosted tool block belongs to a Responses-only
+					// surface; dropping them silently would lose tool semantics
+					// without telling the caller.
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "unsupported_content_block",
+						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+						Message:  fmt.Sprintf("OpenAI Chat Completions input carries no Claude content block of type %q; the block was omitted", strings.TrimSpace(mediaMsg.Type)),
+						Severity: types.ConversionDiagnosticWarning,
+					})
 				}
 			}
 
@@ -399,6 +411,14 @@ func claudeOutputFormatToChatResponseFormat(ctx context.Context, raw json.RawMes
 			continue
 		}
 		jsonSchema[key] = value
+	}
+	// Claude's output_config.format carries no name, but Chat's
+	// response_format.json_schema requires one; an unnamed schema is rejected
+	// by the upstream with "missing required parameter".
+	if _, ok := jsonSchema["name"]; !ok {
+		if name, err := kitutil.Marshal("output"); err == nil {
+			jsonSchema["name"] = name
+		}
 	}
 	schema, err := kitutil.Marshal(jsonSchema)
 	if err != nil {

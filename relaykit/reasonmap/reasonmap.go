@@ -14,6 +14,12 @@ func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 		return "stop"
 	case "max_tokens":
 		return "length"
+	case "model_context_window_exceeded":
+		// Anthropic documents this as a truncation: generation stopped because
+		// the context window filled, not because the turn completed. The
+		// Responses mapping turns "length" into an incomplete response, which is
+		// the truthful signal for a client that must retry with more room.
+		return "length"
 	case "tool_use":
 		return "tool_calls"
 	case "pause_turn":

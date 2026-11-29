@@ -116,18 +116,18 @@ func hostedToolStartChunk(t *testing.T) *dto.ClaudeResponse {
 }
 
 // Under the safe and strict tool loss policies a hosted-tool block with no
-// Responses mapping ends the stream with a protocol-native failed response;
-// before this change the failure surfaced as a bare Go error and the client
-// saw a truncated stream with no terminal event.
+// Responses mapping ends the stream with a protocol-native failed response.
+// The outcome must be Terminated rather than Dropped: the caller that only
+// skipped the frame would keep forwarding content after response.failed.
 func TestClaudeHostedStreamSafePolicyEmitsFailedResponse(t *testing.T) {
 	for _, policy := range []types.ConversionLossPolicy{types.ConversionLossPolicySafe, types.ConversionLossPolicyStrict} {
 		t.Run(string(policy), func(t *testing.T) {
 			state := newClaudeToResponsesStreamState(t)
 			bridge := NewClaudeHostedStreamBridge(&convmeta.Options{ToolLossPolicy: policy})
 
-			events, consumed, err := bridge.Convert(hostedToolStartChunk(t), state)
+			events, outcome, err := bridge.Convert(hostedToolStartChunk(t), state)
 			require.NoError(t, err)
-			assert.True(t, consumed)
+			assert.Equal(t, ClaudeHostedStreamTerminated, outcome)
 
 			eventTypes := streamEventTypes(events)
 			assert.Contains(t, eventTypes, "error")
@@ -151,8 +151,8 @@ func TestClaudeHostedStreamAllowPolicyReturnsError(t *testing.T) {
 	state := newClaudeToResponsesStreamState(t)
 	bridge := NewClaudeHostedStreamBridge(&convmeta.Options{ToolLossPolicy: types.ConversionLossPolicyAllow})
 
-	events, consumed, err := bridge.Convert(hostedToolStartChunk(t), state)
-	assert.True(t, consumed)
+	events, outcome, err := bridge.Convert(hostedToolStartChunk(t), state)
+	assert.Equal(t, ClaudeHostedStreamDropped, outcome)
 	assert.Empty(t, events)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "code_execution")
@@ -165,15 +165,15 @@ func TestClaudeHostedStreamMappableToolStreamsUnderRestrictivePolicy(t *testing.
 	bridge := NewClaudeHostedStreamBridge(&convmeta.Options{ToolLossPolicy: types.ConversionLossPolicyStrict})
 
 	start := claudeChunk(t, `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"type":"search","query":"golang"}}}`)
-	events, consumed, err := bridge.Convert(start, state)
+	events, outcome, err := bridge.Convert(start, state)
 	require.NoError(t, err)
-	assert.True(t, consumed)
+	assert.Equal(t, ClaudeHostedStreamDropped, outcome)
 	assert.Empty(t, events)
 
 	stop := claudeChunk(t, `{"type":"content_block_stop","index":0}`)
-	events, consumed, err = bridge.Convert(stop, state)
+	events, outcome, err = bridge.Convert(stop, state)
 	require.NoError(t, err)
-	assert.True(t, consumed)
+	assert.Equal(t, ClaudeHostedStreamDropped, outcome)
 	assert.NotEmpty(t, events)
 }
 
@@ -199,4 +199,29 @@ func TestClaudeMessageDeltaKeepsStopSequence(t *testing.T) {
 	encoded, err := json.Marshal(chunk)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"END"},"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":2,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}`, string(encoded))
+}
+
+// Anthropic reports model_context_window_exceeded when the context window, not
+// the caller's max_tokens, ended generation. Treating it as an unknown reason
+// used to reach a Responses client as "completed", so the client retried the
+// same oversized prompt instead of trimming it.
+func TestContextWindowStopReasonIsIncomplete(t *testing.T) {
+	assert.Equal(t, "length", StopReasonClaudeToOpenAI("model_context_window_exceeded"))
+
+	status, details := ResponsesStatusFromChatFinishReason(StopReasonClaudeToOpenAI("model_context_window_exceeded"))
+	assert.Equal(t, "incomplete", status)
+	require.NotNil(t, details)
+	assert.Equal(t, "max_output_tokens", details.Reason)
+
+	converted, err := ConvertResponse(nil, &convmeta.Values{}, types.RelayFormatOpenAIResponses, &dto.ClaudeResponse{
+		Type:       "message",
+		Role:       "assistant",
+		StopReason: "model_context_window_exceeded",
+		Content:    []dto.ClaudeMediaMessage{{Type: "text", Text: func() *string { s := "partial"; return &s }()}},
+	})
+	require.NoError(t, err)
+	responses := converted.Value.(*dto.OpenAIResponsesResponse)
+	assert.JSONEq(t, `"incomplete"`, string(responses.Status))
+	require.NotNil(t, responses.IncompleteDetails)
+	assert.Equal(t, "max_output_tokens", responses.IncompleteDetails.Reason)
 }

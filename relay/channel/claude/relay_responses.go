@@ -121,7 +121,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		hostedEvents, consumed, err := hostedBridge.Convert(&claudeResponse, state)
+		hostedEvents, outcome, err := hostedBridge.Convert(&claudeResponse, state)
 		if err != nil {
 			if failResponsesStream(err) {
 				sr.Stop(streamErr)
@@ -137,7 +137,17 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return
 			}
 		}
-		if consumed {
+		if outcome == relayconvert.ClaudeHostedStreamTerminated {
+			// The bridge already sent error and response.failed and marked the
+			// state finalized. Continuing the scan would emit content after the
+			// terminal failure and no finalize could close it a second time.
+			// Stop takes a plain nil: a typed nil *NewAPIError survives the
+			// `err == nil` guard and panics in errors.As → ToOpenAIError.
+			streamFailed = true
+			sr.Stop(nil)
+			return
+		}
+		if outcome == relayconvert.ClaudeHostedStreamDropped {
 			return
 		}
 
