@@ -64,13 +64,23 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
-// GetRequestURL is the upstream endpoint for the request format the client
-// used. Mistral serves only the chat and Responses endpoints, so a Claude
-// Messages request is sent to the chat endpoint after ConvertClaudeRequest has
-// turned it into a chat body; the client's own /v1/messages path would be a 404
-// there.
+// GetRequestURL is the upstream endpoint for the body this adaptor built.
+// Mistral serves only the chat and Responses endpoints, so a Claude Messages
+// request is sent to the chat endpoint once ConvertClaudeRequest has turned it
+// into a chat body; the client's own /v1/messages path would be a 404 there.
+//
+// The guard reads the final request format rather than RelayFormat, because a
+// request the relay upgraded to the Responses protocol keeps RelayFormat at
+// "claude" while its body is a Responses body: relay/claude_handler.go hands
+// such a request to textRequestViaResponses, which sets the path to
+// /v1/responses, and the conversion chain records "openai_responses". That body
+// belongs on /v1/responses, so the chat endpoint is returned only when the body
+// is not a Responses one. On the plain Claude path the chain ends at "openai"
+// (appended by service.ClaudeToOpenAIRequest) and the chat endpoint is returned.
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	if info.RelayFormat == types.RelayFormatClaude && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeMistral {
+	if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeMistral &&
+		info.RelayFormat == types.RelayFormatClaude &&
+		info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses {
 		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, "/v1/chat/completions", info.ChannelType), nil
 	}
 	return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, info.RequestURLPath, info.ChannelType), nil

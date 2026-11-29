@@ -11,8 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -277,9 +279,21 @@ func TestConvertClaudeRequestReportsAConversionFailure(t *testing.T) {
 }
 
 // A Claude request must reach Mistral's chat endpoint: /v1/messages is not one
-// of the paths the upstream serves.
+// of the paths the upstream serves. The info is driven through the conversion
+// first, so it carries the conversion chain the relay has when it asks for the
+// URL: ClaudeToOpenAIRequest records "openai" there, and the chat endpoint must
+// still be returned on top of that state.
 func TestGetRequestURLSendsAClaudeRequestToTheChatEndpoint(t *testing.T) {
 	info := claudeRelayInfoForTest("plainMistralKey")
+	claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`), info)
+
+	if final := info.GetFinalRequestRelayFormat(); final != types.RelayFormatOpenAI {
+		t.Fatalf("final request format after the conversion = %q, want %q", final, types.RelayFormatOpenAI)
+	}
 
 	url, err := (&Adaptor{}).GetRequestURL(info)
 	if err != nil {
@@ -290,6 +304,38 @@ func TestGetRequestURLSendsAClaudeRequestToTheChatEndpoint(t *testing.T) {
 	}
 	if strings.HasSuffix(url, "/v1/messages") {
 		t.Errorf("GetRequestURL() = %q, want the chat endpoint rather than the client's path", url)
+	}
+}
+
+// The relay upgrades a Claude request to the Responses protocol when the
+// Chat→Responses policy names the channel: relay/claude_handler.go hands it to
+// textRequestViaResponses, and relay/chat_completions_via_responses.go points
+// the attempt at /v1/responses. RelayFormat stays "claude" throughout, so the
+// URL must follow the body's format rather than RelayFormat, or a Responses
+// body would be addressed to the chat endpoint.
+func TestGetRequestURLKeepsTheResponsesEndpointAfterTheUpgrade(t *testing.T) {
+	info := claudeRelayInfoForTest("plainMistralKey")
+	request := claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`)
+
+	if _, err := service.ConvertRequest(nil, info, types.RelayFormatOpenAIResponses, request); err != nil {
+		t.Fatalf("convert to a Responses request: %v", err)
+	}
+	info.RelayMode = relayconstant.RelayModeResponses
+	info.RequestURLPath = "/v1/responses"
+
+	if got := info.RelayFormat; got != types.RelayFormatClaude {
+		t.Fatalf("RelayFormat after the upgrade = %q, want it to stay %q", got, types.RelayFormatClaude)
+	}
+	url, err := (&Adaptor{}).GetRequestURL(info)
+	if err != nil {
+		t.Fatalf("GetRequestURL() error: %v", err)
+	}
+	if want := "https://api.mistral.ai/v1/responses"; url != want {
+		t.Errorf("GetRequestURL() = %q, want %q: the body is a Responses request", url, want)
 	}
 }
 
