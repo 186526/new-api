@@ -1,6 +1,7 @@
 package siliconflow
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,14 +37,27 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	return adaptor.ConvertAudioRequest(c, info, request)
 }
 
+// ConvertImageRequest builds the SiliconFlow image body. Two sources feed it:
+// request.Extra, which holds the members the shared ImageRequest does not
+// declare, and the declared members themselves. Reading only Extra dropped
+// image (an image-to-image input) and every other declared member.
+//
+// SiliconFlow has no response_format member and always answers with URLs, so a
+// b64_json request is refused instead of answered in the wrong format.
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	// 解析extra到SFImageRequest里，以填入SiliconFlow特殊字段。若失败重建一个空的。
+	if request.ResponseFormat != "" && request.ResponseFormat != "url" {
+		return nil, types.NewErrorWithStatusCode(
+			fmt.Errorf("siliconflow: response_format %q is not supported, only \"url\"", request.ResponseFormat),
+			types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+
 	sfRequest := &SFImageRequest{}
-	extra, err := common.Marshal(request.Extra)
-	if err == nil {
-		err = common.Unmarshal(extra, sfRequest)
-		if err != nil {
-			sfRequest = &SFImageRequest{}
+	if len(request.Extra) > 0 {
+		extra, err := common.Marshal(request.Extra)
+		if err == nil {
+			if err = common.Unmarshal(extra, sfRequest); err != nil {
+				sfRequest = &SFImageRequest{}
+			}
 		}
 	}
 
@@ -53,13 +67,28 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	if sfRequest.ImageSize == "" {
 		sfRequest.ImageSize = request.Size
 	}
-	if sfRequest.BatchSize == 0 {
-		if request.N != nil {
-			sfRequest.BatchSize = lo.FromPtr(request.N)
-		}
+	if sfRequest.BatchSize == 0 && request.N != nil {
+		sfRequest.BatchSize = lo.FromPtr(request.N)
 	}
+	sfRequest.Image = rawString(request.Image)
+	sfRequest.Image2 = rawString(request.Extra["image2"])
+	sfRequest.Image3 = rawString(request.Extra["image3"])
 
 	return sfRequest, nil
+}
+
+// rawString returns the string a raw JSON value holds, or "" for any other
+// shape. The upstream rejects a non-string image member, and an empty member is
+// omitted from the body.
+func rawString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var value string
+	if err := common.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	return value
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
