@@ -27,7 +27,7 @@ import (
 // tc3Signature recomputes the TC3 signature of the Tencent Cloud signing
 // procedure, independently of getTencentSign, so a test can prove which bytes
 // and which host a signature covers.
-func tc3Signature(secretID, secretKey, action string, timestamp int64, host, path string, body []byte) string {
+func tc3Signature(secretID, secretKey, action string, timestamp int64, host, path, contentType string, body []byte) string {
 	hash := func(value string) string {
 		sum := sha256.Sum256([]byte(value))
 		return hex.EncodeToString(sum[:])
@@ -38,8 +38,8 @@ func tc3Signature(secretID, secretKey, action string, timestamp int64, host, pat
 		return string(h.Sum(nil))
 	}
 
-	canonicalRequest := fmt.Sprintf("POST\n%s\n\ncontent-type:application/json\nhost:%s\nx-tc-action:%s\n\ncontent-type;host;x-tc-action\n%s",
-		path, host, strings.ToLower(action), hash(string(body)))
+	canonicalRequest := fmt.Sprintf("POST\n%s\n\ncontent-type:%s\nhost:%s\nx-tc-action:%s\n\ncontent-type;host;x-tc-action\n%s",
+		path, contentType, host, strings.ToLower(action), hash(string(body)))
 	date := time.Unix(timestamp, 0).UTC().Format("2006-01-02")
 	scope := fmt.Sprintf("%s/%s/tc3_request", date, tencentService)
 	stringToSign := fmt.Sprintf("TC3-HMAC-SHA256\n%d\n%s\n%s", timestamp, scope, hash(canonicalRequest))
@@ -62,10 +62,10 @@ func TestSignMatchesTheTencentDocumentedExample(t *testing.T) {
 	)
 	adaptor := &Adaptor{SecretId: secretID, SecretKey: secretKey, Action: "ChatCompletions", Timestamp: timestamp}
 
-	got := getTencentSign([]byte(body), adaptor, "https://example.com/proxy/")
+	got := getTencentSign([]byte(body), adaptor, "https://example.com/proxy/", "application/json")
 
 	assert.Equal(t, want, got)
-	assert.Equal(t, want, tc3Signature(secretID, secretKey, "ChatCompletions", timestamp, "example.com", "/proxy/", []byte(body)),
+	assert.Equal(t, want, tc3Signature(secretID, secretKey, "ChatCompletions", timestamp, "example.com", "/proxy/", "application/json", []byte(body)),
 		"the independent helper must reproduce the same value")
 }
 
@@ -80,11 +80,11 @@ func TestSignFollowsTheRequestURL(t *testing.T) {
 	)
 	adaptor := &Adaptor{SecretId: secretID, SecretKey: secretKey, Action: "ChatCompletions", Timestamp: 1700000000}
 
-	official := getTencentSign([]byte(body), adaptor, "https://hunyuan.tencentcloudapi.com/")
-	custom := getTencentSign([]byte(body), adaptor, "https://example.com/tencent/")
+	official := getTencentSign([]byte(body), adaptor, "https://hunyuan.tencentcloudapi.com/", "application/json")
+	custom := getTencentSign([]byte(body), adaptor, "https://example.com/tencent/", "application/json")
 
-	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "hunyuan.tencentcloudapi.com", "/", []byte(body)), official)
-	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "example.com", "/tencent/", []byte(body)), custom)
+	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "hunyuan.tencentcloudapi.com", "/", "application/json", []byte(body)), official)
+	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "example.com", "/tencent/", "application/json", []byte(body)), custom)
 	assert.NotEqual(t, official, custom, "a different upstream must not reuse the official host's signature")
 }
 
@@ -93,6 +93,10 @@ func TestSignFollowsTheRequestURL(t *testing.T) {
 // upstream received. The signature used to be computed in ConvertOpenAIRequest,
 // so it covered the body before RemoveDisabledFields and the parameter override
 // rewrote it, and the upstream rejected the request.
+//
+// The content type is not a constant either: SetupApiRequestHeader forwards the
+// client's header and a header override can replace it, so the signature has to
+// cover whatever value the request actually carries.
 func TestDoRequestSignsTheBytesItSends(t *testing.T) {
 	const (
 		secretID  = "AKIDexampleSecretId"
@@ -105,71 +109,94 @@ func TestDoRequestSignsTheBytesItSends(t *testing.T) {
 		authorization string
 		action        string
 		timestamp     string
+		contentType   string
 		body          []byte
 		host          string
 		path          string
 	}
-	receivedCh := make(chan received, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		receivedCh <- received{
-			authorization: r.Header.Get("Authorization"),
-			action:        r.Header.Get("X-TC-Action"),
-			timestamp:     r.Header.Get("X-TC-Timestamp"),
-			body:          body,
-			host:          r.Host,
-			path:          r.URL.Path,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"Response":{"Id":"chatcmpl-1","Choices":[]}}`)
-	}))
-	defer server.Close()
 
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	c.Request.Header.Set("Content-Type", "application/json")
-	common.SetContextKey(c, constant.ContextKeyChannelKey, fmt.Sprintf("1300000000|%s|%s", secretID, secretKey))
+	for _, tt := range []struct {
+		name            string
+		clientType      string
+		headerOverride  map[string]any
+		wantContentType string
+	}{
+		{name: "plain json", clientType: "application/json", wantContentType: "application/json"},
+		{name: "client charset", clientType: "application/json; charset=utf-8", wantContentType: "application/json; charset=utf-8"},
+		{
+			name:            "channel override",
+			clientType:      "application/json; charset=utf-8",
+			headerOverride:  map[string]any{"content-type": "application/json; charset=gbk"},
+			wantContentType: "application/json; charset=gbk",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			receivedCh := make(chan received, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				receivedCh <- received{
+					authorization: r.Header.Get("Authorization"),
+					action:        r.Header.Get("X-TC-Action"),
+					timestamp:     r.Header.Get("X-TC-Timestamp"),
+					contentType:   r.Header.Get("Content-Type"),
+					body:          body,
+					host:          r.Host,
+					path:          r.URL.Path,
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"Response":{"Id":"chatcmpl-1","Choices":[]}}`)
+			}))
+			defer server.Close()
 
-	// The override rewrites the body after ConvertOpenAIRequest returned, which
-	// is the rewrite the old signature never saw.
-	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
-		ChannelType:    constant.ChannelTypeTencent,
-		ApiKey:         fmt.Sprintf("1300000000|%s|%s", secretID, secretKey),
-		ChannelBaseUrl: server.URL,
-		ParamOverride:  map[string]any{"temperature": 0.25},
-	}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			c.Request.Header.Set("Content-Type", tt.clientType)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, fmt.Sprintf("1300000000|%s|%s", secretID, secretKey))
 
-	adaptor := &Adaptor{}
-	adaptor.Init(info)
-	request := &dto.GeneralOpenAIRequest{Model: "hunyuan-pro", Messages: []dto.Message{{Role: "user", Content: "hi"}}}
-	converted, err := adaptor.ConvertOpenAIRequest(c, info, request)
-	require.NoError(t, err)
+			// The override rewrites the body after ConvertOpenAIRequest returned,
+			// which is the rewrite the old signature never saw.
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:     constant.ChannelTypeTencent,
+				ApiKey:          fmt.Sprintf("1300000000|%s|%s", secretID, secretKey),
+				ChannelBaseUrl:  server.URL,
+				ParamOverride:   map[string]any{"temperature": 0.25},
+				HeadersOverride: tt.headerOverride,
+			}}
 
-	jsonData, err := common.Marshal(converted)
-	require.NoError(t, err)
-	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, false)
-	require.NoError(t, err)
-	jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-	require.NoError(t, err)
-	require.Contains(t, string(jsonData), `"temperature":0.25`, "the override must change the body the request carries")
+			adaptor := &Adaptor{}
+			adaptor.Init(info)
+			request := &dto.GeneralOpenAIRequest{Model: "hunyuan-pro", Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+			converted, err := adaptor.ConvertOpenAIRequest(c, info, request)
+			require.NoError(t, err)
 
-	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	require.NoError(t, err)
-	defer closer.Close()
+			jsonData, err := common.Marshal(converted)
+			require.NoError(t, err)
+			jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, false)
+			require.NoError(t, err)
+			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+			require.NoError(t, err)
+			require.Contains(t, string(jsonData), `"temperature":0.25`, "the override must change the body the request carries")
 
-	response, err := adaptor.DoRequest(c, info, body)
-	require.NoError(t, err)
-	httpResponse, ok := response.(*http.Response)
-	require.True(t, ok, "DoRequest must hand back the upstream response")
-	defer httpResponse.Body.Close()
+			body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+			require.NoError(t, err)
+			defer closer.Close()
 
-	got := <-receivedCh
-	require.Contains(t, string(got.body), `"temperature":0.25`)
-	signedAt, err := strconv.ParseInt(got.timestamp, 10, 64)
-	require.NoError(t, err, "X-TC-Timestamp must carry the timestamp the signature was built from")
-	want := tc3Signature(secretID, secretKey, got.action, signedAt, got.host, got.path, got.body)
-	assert.Equal(t, want, got.authorization, "the signature must cover the bytes the upstream received")
+			response, err := adaptor.DoRequest(c, info, body)
+			require.NoError(t, err)
+			httpResponse, ok := response.(*http.Response)
+			require.True(t, ok, "DoRequest must hand back the upstream response")
+			defer httpResponse.Body.Close()
+
+			got := <-receivedCh
+			require.Contains(t, string(got.body), `"temperature":0.25`)
+			require.Equal(t, tt.wantContentType, got.contentType, "the request must carry the value this case names")
+			signedAt, err := strconv.ParseInt(got.timestamp, 10, 64)
+			require.NoError(t, err, "X-TC-Timestamp must carry the timestamp the signature was built from")
+			want := tc3Signature(secretID, secretKey, got.action, signedAt, got.host, got.path, got.contentType, got.body)
+			assert.Equal(t, want, got.authorization, "the signature must cover the bytes and headers the upstream received")
+		})
+	}
 }
 
 // TestUnreadableKeyLeavesTheAdaptorUntouched asks for a conversion with keys

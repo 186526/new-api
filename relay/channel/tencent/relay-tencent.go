@@ -193,7 +193,7 @@ const tencentService = "hunyuan"
 // and path of the URL they are sent to. Both used to be literals, so a channel
 // with its own base URL signed for hunyuan.tencentcloudapi.com and POST / and
 // the upstream proxy rejected every request.
-func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL string) string {
+func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL, contentType string) string {
 	parsedURL, err := url.Parse(fullRequestURL)
 	if err != nil {
 		// An unparsable URL is refused by http.NewRequest before this signature
@@ -207,7 +207,7 @@ func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL string) string
 	}
 
 	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\nx-tc-action:%s\n",
-		"application/json", host, strings.ToLower(adaptor.Action))
+		contentType, host, strings.ToLower(adaptor.Action))
 	signedHeaders := "content-type;host;x-tc-action"
 	hashedRequestPayload := sha256hex(string(body))
 	canonicalRequest := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",

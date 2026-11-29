@@ -112,8 +112,33 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
-	a.Sign = getTencentSign(body, a, fullRequestURL)
+	contentType, err := a.OutboundContentType(c, info)
+	if err != nil {
+		return nil, fmt.Errorf("resolve content type failed: %w", err)
+	}
+	a.Sign = getTencentSign(body, a, fullRequestURL, contentType)
 	return channel.DoApiRequest(a, c, info, bytes.NewReader(body))
+}
+
+// OutboundContentType resolves the content-type the request will carry.
+// SetupApiRequestHeader forwards the client's header and a channel header
+// override can still replace it, so signing this value keeps the canonical
+// header equal to the one the upstream sees. A client that sends
+// "application/json; charset=utf-8" would otherwise be signed as the bare
+// media type and rejected.
+func (a *Adaptor) OutboundContentType(c *gin.Context, info *relaycommon.RelayInfo) (string, error) {
+	header := http.Header{}
+	channel.SetupApiRequestHeader(info, c, &header)
+	overrides, err := channel.ResolveHeaderOverride(info, c)
+	if err != nil {
+		return "", err
+	}
+	for key, value := range overrides {
+		if strings.EqualFold(key, "content-type") {
+			header.Set("Content-Type", value)
+		}
+	}
+	return header.Get("Content-Type"), nil
 }
 
 // readRequestBodyBytes reads the outbound body once so its exact bytes can be
