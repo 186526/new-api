@@ -366,12 +366,10 @@ func extractGeminiRequest(request any) (any, Set, error) {
 	if source.ToolConfig != nil {
 		set.NativeToolConfig, _ = rawJSON(source.ToolConfig)
 	}
-	if len(source.Tools) > 0 {
-		var tools []json.RawMessage
-		if err := kitutil.Unmarshal(source.Tools, &tools); err != nil {
-			return nil, Set{}, fmt.Errorf("invalid Gemini tools: %w", err)
-		}
-		for index, rawTool := range tools {
+	if rawToolList, err := geminiToolList(source.Tools); err != nil {
+		return nil, Set{}, err
+	} else if len(rawToolList) > 0 {
+		for index, rawTool := range rawToolList {
 			definitions, err := decodeGeminiDefinitions(rawTool)
 			if err != nil {
 				return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
@@ -388,6 +386,28 @@ func extractGeminiRequest(request any) (any, Set, error) {
 	clone.Tools = nil
 	clone.ToolConfig = nil
 	return &clone, set, nil
+}
+
+// geminiToolList reads the tools member as a list of tool objects. Gemini
+// accepts a single tool object wherever it accepts a list, and
+// dto.GeminiChatRequest.GetTools reads that shape for the direct path, so the
+// converter has to read it too rather than rejecting the request.
+func geminiToolList(tools json.RawMessage) ([]json.RawMessage, error) {
+	if len(tools) == 0 {
+		return nil, nil
+	}
+	switch kitutil.GetJsonType(tools) {
+	case "object":
+		return []json.RawMessage{cloneRaw(tools)}, nil
+	case "array":
+		var rawTools []json.RawMessage
+		if err := kitutil.Unmarshal(tools, &rawTools); err != nil {
+			return nil, fmt.Errorf("invalid Gemini tools: %w", err)
+		}
+		return rawTools, nil
+	default:
+		return nil, fmt.Errorf("invalid Gemini tools: expected an object or an array, got %s", kitutil.GetJsonType(tools))
+	}
 }
 
 func decodeOpenAIResponsesDefinition(raw json.RawMessage) (Definition, error) {

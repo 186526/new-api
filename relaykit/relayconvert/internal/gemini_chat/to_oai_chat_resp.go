@@ -123,6 +123,9 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 	}
 	isToolCall := false
 	for _, candidate := range response.Candidates {
+		// Declared per candidate: a function call on candidate 0 must not mark
+		// a later text-only candidate as a tool turn.
+		isToolCall = false
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
 			Message: dto.Message{
@@ -132,6 +135,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			FinishReason: types.FinishReasonStop,
 		}
 		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
+		var reasoningTexts []string
 		if len(candidate.Content.Parts) > 0 {
 			var content strings.Builder
 			var inlineGrow int
@@ -177,7 +181,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 						toolCalls = append(toolCalls, *call)
 					}
 				} else if part.Thought {
-					choice.Message.ReasoningContent = &part.Text
+					reasoningTexts = append(reasoningTexts, part.Text)
 				} else {
 					if part.ExecutableCode != nil {
 						writeSep(false)
@@ -203,6 +207,10 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 				isToolCall = true
 			}
 			choice.Message.SetStringContent(content.String())
+		}
+		if len(reasoningTexts) > 0 {
+			reasoningContent := strings.Join(reasoningTexts, "\n")
+			choice.Message.ReasoningContent = &reasoningContent
 		}
 		if candidate.FinishReason != nil {
 			choice.FinishReason = geminiFinishReason(*candidate.FinishReason)
@@ -235,6 +243,7 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{},
 		}
 		var content strings.Builder
+		var reasoning strings.Builder
 		var inlineGrow int
 		for _, part := range candidate.Content.Parts {
 			if part.InlineData != nil {
@@ -254,7 +263,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			lastWasText = text
 		}
 		isTools := false
-		isThought := false
 		if candidate.FinishReason != nil {
 			choice.FinishReason = geminiFinishReasonPointer(*candidate.FinishReason)
 		}
@@ -277,9 +285,7 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
 				}
 			} else if part.Thought {
-				isThought = true
-				writeSep(false)
-				content.WriteString(part.Text)
+				reasoning.WriteString(part.Text)
 			} else {
 				if part.ExecutableCode != nil {
 					writeSep(false)
@@ -300,12 +306,15 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				}
 			}
 		}
+		// Body text is always content. A frame that also carried a thought keeps
+		// it in reasoning_content, so neither of the two is lost.
 		var emittedParts []renderedGeminiPart
-		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
+		if content.Len() > 0 {
 			choice.Delta.SetContentString(content.String())
 			emittedParts = textParts
+		}
+		if reasoning.Len() > 0 {
+			choice.Delta.SetReasoningContent(reasoning.String())
 		}
 		if isTools {
 			choice.FinishReason = &types.FinishReasonToolCalls
@@ -333,6 +342,11 @@ type GeminiToChatStreamState struct {
 	sawToolCall   bool
 	finishEmitted bool
 	latestUsage   *dto.Usage
+	// candidateIndexes records every candidate the stream reported, in the
+	// order first seen, so the terminal chunk answers each one rather than
+	// leaving candidates 1..n without a finish_reason when candidateCount > 1.
+	candidateIndexes []int64
+	sawCandidate     map[int64]struct{}
 	// Gemini generateContent streams complete function calls. Keep their
 	// occurrence indexes monotonic because chunk-local indexes restart at zero.
 	nextToolIndexByCandidate map[int64]int
@@ -372,6 +386,7 @@ func NewGeminiToChatStreamState(id string, created int64) *GeminiToChatStreamSta
 		partialToolByCandidate:   make(map[int64]*geminiPartialToolCall),
 		groundingByCandidate:     make(map[int64]*geminiGroundingStreamCandidate),
 		sentGroundingAnnotations: make(map[string]struct{}),
+		sawCandidate:             make(map[int64]struct{}),
 	}
 }
 
@@ -394,10 +409,20 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	if s.partialToolByCandidate == nil {
 		s.partialToolByCandidate = make(map[int64]*geminiPartialToolCall)
 	}
+	if s.sawCandidate == nil {
+		s.sawCandidate = make(map[int64]struct{})
+	}
 	var err error
 	geminiResponse, err = s.preparePartialFunctionCalls(geminiResponse)
 	if err != nil {
 		return nil, err
+	}
+	for _, candidate := range geminiResponse.Candidates {
+		if _, seen := s.sawCandidate[candidate.Index]; seen {
+			continue
+		}
+		s.sawCandidate[candidate.Index] = struct{}{}
+		s.candidateIndexes = append(s.candidateIndexes, candidate.Index)
 	}
 	hasNonStopFinish := false
 	for _, candidate := range geminiResponse.Candidates {
@@ -420,7 +445,12 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	response.Id = s.id
 	response.Created = s.created
 	response.Model = model
-	response.Usage = usage
+	// Attach usage only from a chunk that actually reported it. The caller's
+	// fallback prompt estimate would otherwise enter the first frame, which
+	// converters downstream read as first-frame truth.
+	if geminiResponse.GetUsageMetadata() != nil {
+		response.Usage = usage
+	}
 	for index := range geminiResponse.Candidates {
 		if index >= len(response.Choices) {
 			break
@@ -757,18 +787,27 @@ func (s *GeminiToChatStreamState) terminalChunk(model string) *dto.ChatCompletio
 		finishReason = types.FinishReasonToolCalls
 	}
 	s.finishEmitted = true
+	indexes := s.candidateIndexes
+	if len(indexes) == 0 {
+		// A stream that never reported a candidate still needs one terminal
+		// choice, so an idx-less zero candidate mirrors the old shape.
+		indexes = []int64{0}
+	}
+	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(indexes))
+	for _, index := range indexes {
+		choices = append(choices, dto.ChatCompletionsStreamResponseChoice{
+			Index:        int(index),
+			Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
+			FinishReason: kitutil.GetPointer(finishReason),
+		})
+	}
 	return &dto.ChatCompletionsStreamResponse{
 		Id:      s.id,
 		Object:  "chat.completion.chunk",
 		Created: s.created,
 		Model:   model,
-		Choices: []dto.ChatCompletionsStreamResponseChoice{
-			{
-				Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
-				FinishReason: &finishReason,
-			},
-		},
-		Usage: s.latestUsage,
+		Choices: choices,
+		Usage:   s.latestUsage,
 	}
 }
 
