@@ -28,16 +28,20 @@ const (
 )
 
 // ApplyVibeAttribution rewrites the request metadata into the form Mistral
-// accepts, and adds the metadata that makes the upstream attribute a request to
-// the Vibe allowance when tagVibe is set. The server bills a request without the
-// tag to the API allowance and rejects it once that allowance is spent, which is
-// the state a Vibe Code plan reaches first. Vibe plan keys and API console keys
-// share the mstrl_ prefix, so every plan key gets the tag.
+// accepts, and writes the metadata that makes the upstream bill the request to
+// the ledger it draws from. tagVibe selects the Vibe allowance: the two tags are
+// added, and a tag the client wrote is replaced when its value is one Mistral
+// rejects. Otherwise the tags are removed, because a request on the API
+// allowance must reach the upstream without them or it is billed to the Vibe
+// one and refused with "API budget exhausted" once that is spent.
+//
+// Vibe plan keys and API console keys share the mstrl_ prefix, so the caller
+// decides by ledger rather than by key shape.
 //
 // Mistral answers 422 to the whole request as soon as one metadata value is not
 // a non-empty string, which is why every value is cleaned here rather than
-// forwarded. A value the caller already set to a legal string wins, so a client
-// that describes its own call keeps that description.
+// forwarded. A legal value the caller already set wins, so a client that
+// describes its own call keeps that description.
 func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, tagVibe bool) (*dto.GeneralOpenAIRequest, error) {
 	if request == nil {
 		return nil, nil
@@ -48,6 +52,8 @@ func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, tagVibe bool) (*dto
 	}
 	if tagVibe {
 		metadata = withVibeTags(metadata)
+	} else {
+		metadata = withoutVibeTags(metadata)
 	}
 	request.Metadata, err = encodeMistralMetadata(metadata)
 	if err != nil {
@@ -57,12 +63,13 @@ func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, tagVibe bool) (*dto
 }
 
 // tagsVibeAllowance reports whether a request of this channel is tagged for the
-// Vibe allowance: a Mistral plan key on a channel that has not turned the tag
-// off.
+// Vibe allowance: a Mistral plan key whose request draws from that ledger. The
+// ledger is the one the channel pinned, or for an auto channel the one the
+// selector picked for this request. It is the single decision the conversion and
+// the forwarded body both read, so a request can never carry a tag on one ledger
+// and not the other.
 func tagsVibeAllowance(info *relaycommon.RelayInfo) bool {
-	return info != nil && info.ChannelMeta != nil &&
-		info.ChannelSetting.UsesMistralVibeAttribution() &&
-		isMistralPlanAPIKey(info.ApiKey)
+	return requestBodyLedger(info) == bodyLedgerVibe
 }
 
 // sanitizeMistralMetadata is the metadata table Mistral accepts: every value is
@@ -119,6 +126,21 @@ func withVibeTags(metadata map[string]string) map[string]string {
 	return metadata
 }
 
+// withoutVibeTags drops the two allowance tags from a cleaned metadata table, so
+// the request draws from the API allowance. A table with nothing left is nil,
+// which the caller does not write at all.
+func withoutVibeTags(metadata map[string]string) map[string]string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	delete(metadata, mistralVibeCallSourceKey)
+	delete(metadata, mistralVibeCallTypeKey)
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
 // encodeMistralMetadata renders a cleaned metadata table as the request member.
 // A table with nothing in it is nil, so the caller never sends an empty object.
 func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) {
@@ -133,9 +155,10 @@ func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) 
 }
 
 // attributedRequest cleans the request metadata and tags it for the Vibe
-// allowance when the channel asks for the tag. Both request conversions use it,
-// so a Claude-format request is attributed like a chat one and reaches the
-// upstream in the form Mistral accepts either way.
+// allowance when the request draws from that ledger. Both request conversions
+// use it, so a Claude-format request is attributed like a chat one and reaches
+// the upstream in the form Mistral accepts either way. The ledger is read from
+// the process state when the channel leaves the choice to the relay.
 func attributedRequest(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
 	return ApplyVibeAttribution(request, tagsVibeAllowance(info))
 }

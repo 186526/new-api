@@ -127,29 +127,20 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 		applySystemPromptIfNeeded(c, info, request)
 		return textRequestViaResponses(c, info, round.adaptor, request)
 	}
-	requestBody, closer, apiErr := round.body(c, info, request)
+	buildBody := func() (io.Reader, io.Closer, *types.NewAPIError) {
+		return round.body(c, info, request)
+	}
+	// A Mistral channel whose ledger reports its allowance exhausted is asked
+	// again on the other ledger before the refusal is final.
+	httpResp, apiErr := sendWithLedgerRetry(c, info, round.adaptor, buildBody)
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	if closer != nil {
-		defer closer.Close()
-	}
-	resp, err := round.adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
 	mapping := c.GetString("status_code_mapping")
-	var httpResp *http.Response
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
-			info.IsStream = true
-		}
-		if httpResp.StatusCode != http.StatusOK {
-			apiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			service.ResetStatusCode(apiErr, mapping)
-			return nil, apiErr
-		}
+	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		apiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		service.ResetStatusCode(apiErr, mapping)
+		return nil, apiErr
 	}
 	usage, apiErr := round.adaptor.DoResponse(c, httpResp, info)
 	if apiErr != nil {

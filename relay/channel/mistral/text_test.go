@@ -60,7 +60,7 @@ func TestChannelTestRequestStoresAnEmptyBody(t *testing.T) {
 // is left empty: the conversion reads the body, not its fields.
 func conversionForTest(t *testing.T, body string) []byte {
 	t.Helper()
-	encoded, err := requestOpenAI2Mistral(clientBodyForTest(t, body), &dto.GeneralOpenAIRequest{})
+	encoded, err := requestOpenAI2Mistral(clientBodyForTest(t, body), &dto.GeneralOpenAIRequest{}, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert request: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestRequestOpenAI2MistralSendsTheMappedModel(t *testing.T) {
 	c := clientBodyForTest(t, `{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}`)
 	request := &dto.GeneralOpenAIRequest{Model: "deepseek-v4-1-flash-1017"}
 
-	encoded, err := requestOpenAI2Mistral(c, request)
+	encoded, err := requestOpenAI2Mistral(c, request, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert request: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestRequestOpenAI2MistralFallsBackToTheParsedRequestWhenTheStoredBodyIsEmpt
 		Messages:  []dto.Message{{Role: "user", Content: "hi"}},
 	}
 
-	encoded, err := requestOpenAI2Mistral(channelTestContextForTest(t), request)
+	encoded, err := requestOpenAI2Mistral(channelTestContextForTest(t), request, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert a request whose stored body is empty: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestRequestOpenAI2MistralFallsBackToTheParsedRequestWhenTheStoredBodyIsEmpt
 // empty body must not surface as a JSON parse failure, and a nil request must
 // not read as success.
 func TestRequestOpenAI2MistralRefusesWithoutAStoredBodyOrAParsedRequest(t *testing.T) {
-	_, err := requestOpenAI2Mistral(channelTestContextForTest(t), nil)
+	_, err := requestOpenAI2Mistral(channelTestContextForTest(t), nil, bodyLedgerUnchanged)
 
 	if err == nil {
 		t.Fatalf("convert a request with neither a stored body nor a parsed request: error = nil, want an explicit refusal")
@@ -290,7 +290,7 @@ func TestRequestOpenAI2MistralForwardsAStoredBodyInsteadOfTheParsedRequest(t *te
 		Messages:    []dto.Message{{Role: "user", Content: "rebuilt"}},
 	}
 
-	encoded, err := requestOpenAI2Mistral(clientBodyForTest(t, body), request)
+	encoded, err := requestOpenAI2Mistral(clientBodyForTest(t, body), request, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert a request with a stored body: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestRequestOpenAI2MistralTakesOverAMetadataTheBodyAlreadyCarries(t *testing
 		Metadata: json.RawMessage(`{"call_source":"vibe_code","call_type":"main_call"}`),
 	}
 
-	encoded, err := requestOpenAI2Mistral(c, request)
+	encoded, err := requestOpenAI2Mistral(c, request, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert request: %v", err)
 	}
@@ -415,7 +415,7 @@ func TestRequestOpenAI2MistralWritesTheParsedRequestMetadataOverTheBody(t *testi
 	c := clientBodyForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"call_source":"api"}}`)
 	request := &dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`{"call_source":"vibe_code"}`)}
 
-	encoded, err := requestOpenAI2Mistral(c, request)
+	encoded, err := requestOpenAI2Mistral(c, request, bodyLedgerUnchanged)
 	if err != nil {
 		t.Fatalf("convert request: %v", err)
 	}
