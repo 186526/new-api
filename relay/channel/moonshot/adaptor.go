@@ -49,11 +49,15 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	baseURL := info.ChannelBaseUrl
 	if specialPlan, ok := channelconstant.ChannelSpecialBases[baseURL]; ok {
-		if info.RelayFormat == types.RelayFormatClaude {
+		switch info.RelayFormat {
+		case types.RelayFormatClaude:
 			return fmt.Sprintf("%s/v1/messages", specialPlan.ClaudeBaseURL), nil
-		}
-		if info.RelayFormat == types.RelayFormatOpenAI {
+		case types.RelayFormatOpenAI:
 			return fmt.Sprintf("%s/chat/completions", specialPlan.OpenAIBaseURL), nil
+		case types.RelayFormatOpenAIResponses:
+			if specialPlan.ResponsesBaseURL != "" {
+				return fmt.Sprintf("%s/responses", specialPlan.ResponsesBaseURL), nil
+			}
 		}
 	}
 
