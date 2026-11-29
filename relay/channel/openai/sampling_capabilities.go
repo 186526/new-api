@@ -6,21 +6,39 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
-// samplingNarrowingChannels lists the channel types whose upstream refuses the
-// sampling parameters an OpenAI reasoning model does not accept. The rules in
-// dto.GetOpenAIChatCapabilities describe OpenAI itself; every other channel
-// type that reuses this adaptor is a separate upstream that decides for itself
-// whether it takes temperature, top_p and logprobs. Stripping them there
-// silently changed the client's request.
+// samplingNarrowingChannels holds the channel types whose gpt-5 and o-series
+// model names reach an OpenAI model, so the capability rules in
+// dto.GetOpenAIChatCapabilities describe the upstream: the pruning only fires
+// on those two name families, and on these channels such a name is either an
+// OpenAI model behind an OpenAI-compatible upstream (OpenAI and Azure serve it,
+// OpenAIMax/OhMyGPT/AILS/AIProxy/API2GPT/AIGC2D proxy api.openai.com per
+// constant.ChannelBaseURLs, OpenRouter forwards it) or a model that refuses the
+// parameters anyway.
 //
-// OpenRouter is on the list because it forwards o-series and gpt-5 requests to
-// OpenAI and relays the same rejection. Xinference is deliberately absent: it
-// hosts local models that accept the sampling parameters whatever the model
-// name says.
+// The list is common/api_type.go's EndpointSupportFor arm for this adaptor
+// minus Xinference and Custom, and the two lists move together: every type
+// there reaches this function. Keeping a type off the list leaves the client's
+// request intact, which is the right default for a channel whose model names do
+// not mean OpenAI.
+//
+// Xinference is off deliberately: it has no default base URL and serves whatever
+// model the operator loaded, so a local model called gpt-5 there takes
+// temperature. Custom is off for the same reason — it points at an address the
+// operator chose. The unnamed channel numbers fall through to this adaptor by
+// common.ChannelType2APIType's default arm and are the Custom case.
 var samplingNarrowingChannels = map[int]bool{
-	constant.ChannelTypeOpenAI:     true,
-	constant.ChannelTypeAzure:      true,
-	constant.ChannelTypeOpenRouter: true,
+	constant.ChannelTypeOpenAI:      true,
+	constant.ChannelTypeAzure:       true,
+	constant.ChannelTypeOpenAIMax:   true,
+	constant.ChannelTypeOhMyGPT:     true,
+	constant.ChannelTypeAILS:        true,
+	constant.ChannelTypeAIProxy:     true,
+	constant.ChannelTypeAPI2GPT:     true,
+	constant.ChannelTypeAIGC2D:      true,
+	constant.ChannelType360:         true,
+	constant.ChannelTypeFastGPT:     true,
+	constant.ChannelTypeLingYiWanWu: true,
+	constant.ChannelTypeOpenRouter:  true,
 }
 
 // samplingCapabilities narrows one axis of the model capabilities: the sampling

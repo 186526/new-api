@@ -46,11 +46,28 @@ func channelName(channelType int) string {
 	return fmt.Sprint(channelType)
 }
 
-// A reasoning model name alone is not evidence that the selected upstream
-// refuses sampling parameters. The capability rules describe OpenAI; a channel
-// that hosts its own models must receive the client's request intact.
+// A reasoning model name alone does not prove the selected upstream refuses
+// sampling parameters, but on every channel type that resolves to this adaptor
+// except Xinference the name denotes an OpenAI model: the resellers below are
+// proxies of api.openai.com, and 360, FastGPT and LingYiWanWu forward to the
+// provider their operator configured. Sending temperature to gpt-6-astra or
+// o3-mini through them gets the same 400 from the same model, which the client
+// reads as an upstream fault and retries against a degraded channel.
 func TestSamplingNarrowingIsScopedToTheChannelsThatRejectIt(t *testing.T) {
-	for _, channelType := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAzure, constant.ChannelTypeOpenRouter} {
+	for _, channelType := range []int{
+		constant.ChannelTypeOpenAI,
+		constant.ChannelTypeAzure,
+		constant.ChannelTypeOpenAIMax,
+		constant.ChannelTypeOhMyGPT,
+		constant.ChannelTypeAILS,
+		constant.ChannelTypeAIProxy,
+		constant.ChannelTypeAPI2GPT,
+		constant.ChannelTypeAIGC2D,
+		constant.ChannelType360,
+		constant.ChannelTypeFastGPT,
+		constant.ChannelTypeLingYiWanWu,
+		constant.ChannelTypeOpenRouter,
+	} {
 		t.Run(channelName(channelType), func(t *testing.T) {
 			got := convertSamplingRequest(t, channelType, "gpt-6-astra")
 			assert.NotContains(t, got, "temperature")
@@ -61,11 +78,13 @@ func TestSamplingNarrowingIsScopedToTheChannelsThatRejectIt(t *testing.T) {
 	}
 }
 
+// Xinference and Custom point at a backend the operator chose, so a reasoning
+// model name there is not evidence the upstream refuses the parameters. The
+// unnamed channel numbers resolve to this adaptor by the default arm of
+// common.ChannelType2APIType and are the same case as Custom.
 func TestOtherOpenAICompatibleChannelsKeepSamplingParameters(t *testing.T) {
 	for _, channelType := range []int{
 		constant.ChannelTypeXinference,
-		constant.ChannelType360,
-		constant.ChannelTypeLingYiWanWu,
 		constant.ChannelTypeCustom,
 	} {
 		t.Run(channelName(channelType), func(t *testing.T) {
