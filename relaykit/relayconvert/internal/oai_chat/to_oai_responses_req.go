@@ -39,45 +39,92 @@ func normalizeChatImageURLToString(v any) any {
 	}
 }
 
-func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) json.RawMessage {
-	if reqFormat == nil || strings.TrimSpace(reqFormat.Type) == "" {
+// convertChatResponseFormatToResponsesText builds the Responses `text` object.
+// `format` carries the structured-output request; `verbosity` has no field of
+// its own on the Responses request and is nested here beside `format`.
+func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat, verbosity json.RawMessage) json.RawMessage {
+	text := map[string]any{}
+	if reqFormat != nil && strings.TrimSpace(reqFormat.Type) != "" {
+		format := map[string]any{
+			"type": reqFormat.Type,
+		}
+
+		if reqFormat.Type == "json_schema" && len(reqFormat.JsonSchema) > 0 {
+			// Members stay raw JSON: the model fills the schema properties in
+			// their order, and a decoded map would sort them.
+			var chatSchema map[string]json.RawMessage
+			if err := kitutil.Unmarshal(reqFormat.JsonSchema, &chatSchema); err == nil {
+				for key, value := range chatSchema {
+					if key == "type" {
+						continue
+					}
+					format[key] = value
+				}
+
+				var nested map[string]json.RawMessage
+				if err := kitutil.Unmarshal(chatSchema["json_schema"], &nested); err == nil && nested != nil {
+					for key, value := range nested {
+						if _, exists := format[key]; !exists {
+							format[key] = value
+						}
+					}
+					delete(format, "json_schema")
+				}
+			} else {
+				format["json_schema"] = reqFormat.JsonSchema
+			}
+		}
+
+		text["format"] = format
+	}
+	if len(verbosity) > 0 && kitutil.GetJsonType(verbosity) != "null" {
+		text["verbosity"] = verbosity
+	}
+	if len(text) == 0 {
 		return nil
 	}
 
-	format := map[string]any{
-		"type": reqFormat.Type,
-	}
-
-	if reqFormat.Type == "json_schema" && len(reqFormat.JsonSchema) > 0 {
-		// Members stay raw JSON: the model fills the schema properties in
-		// their order, and a decoded map would sort them.
-		var chatSchema map[string]json.RawMessage
-		if err := kitutil.Unmarshal(reqFormat.JsonSchema, &chatSchema); err == nil {
-			for key, value := range chatSchema {
-				if key == "type" {
-					continue
-				}
-				format[key] = value
-			}
-
-			var nested map[string]json.RawMessage
-			if err := kitutil.Unmarshal(chatSchema["json_schema"], &nested); err == nil && nested != nil {
-				for key, value := range nested {
-					if _, exists := format[key]; !exists {
-						format[key] = value
-					}
-				}
-				delete(format, "json_schema")
-			}
-		} else {
-			format["json_schema"] = reqFormat.JsonSchema
-		}
-	}
-
-	textRaw, _ := kitutil.Marshal(map[string]any{
-		"format": format,
-	})
+	textRaw, _ := kitutil.Marshal(text)
 	return textRaw
+}
+
+// chatServiceTierString decodes the Chat request's raw service_tier into the
+// plain string the Responses request carries. The value decides upstream
+// billing tier, so it is forwarded whenever the client sent a non-empty string
+// and left unset for a null, empty, or non-string payload.
+func chatServiceTierString(raw json.RawMessage) string {
+	if len(raw) == 0 || kitutil.GetJsonType(raw) != "string" {
+		return ""
+	}
+	var value string
+	if err := kitutil.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+// appendFunctionCalls writes one assistant turn's tool calls as Responses
+// function_call items, in the order the calls were made.
+func appendFunctionCalls(inputItems []map[string]any, msg dto.Message) []map[string]any {
+	for _, tc := range msg.ParseToolCalls() {
+		if strings.TrimSpace(tc.ID) == "" {
+			continue
+		}
+		if tc.Type != "" && tc.Type != "function" {
+			continue
+		}
+		name := strings.TrimSpace(tc.Function.Name)
+		if name == "" {
+			continue
+		}
+		inputItems = append(inputItems, map[string]any{
+			"type":      "function_call",
+			"call_id":   tc.ID,
+			"name":      name,
+			"arguments": tc.Function.Arguments,
+		})
+	}
+	return inputItems
 }
 
 func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
@@ -164,55 +211,23 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		}
 
 		if msg.Content == nil {
+			// An assistant turn that only carries tool calls has no message
+			// item: a Responses message needs text, and an empty one adds an
+			// empty turn to the conversation the model reads back.
+			if role == "assistant" {
+				inputItems = appendFunctionCalls(inputItems, msg)
+				continue
+			}
 			item["content"] = ""
 			inputItems = append(inputItems, item)
-
-			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
-					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
-					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
-					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
-					})
-				}
-			}
 			continue
 		}
 
 		if msg.IsStringContent() {
 			item["content"] = msg.StringContent()
 			inputItems = append(inputItems, item)
-
 			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
-					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
-					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
-					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
-					})
-				}
+				inputItems = appendFunctionCalls(inputItems, msg)
 			}
 			continue
 		}
@@ -271,28 +286,18 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 				})
 			}
 		}
+		// Content parts that all map to nothing (an empty array, or parts no
+		// Responses input form can carry) must not become a text-less message
+		// item either.
+		if len(contentParts) == 0 && role == "assistant" {
+			inputItems = appendFunctionCalls(inputItems, msg)
+			continue
+		}
 		item["content"] = contentParts
 		inputItems = append(inputItems, item)
 
 		if role == "assistant" {
-			for _, tc := range msg.ParseToolCalls() {
-				if strings.TrimSpace(tc.ID) == "" {
-					continue
-				}
-				if tc.Type != "" && tc.Type != "function" {
-					continue
-				}
-				name := strings.TrimSpace(tc.Function.Name)
-				if name == "" {
-					continue
-				}
-				inputItems = append(inputItems, map[string]any{
-					"type":      "function_call",
-					"call_id":   tc.ID,
-					"name":      name,
-					"arguments": tc.Function.Arguments,
-				})
-			}
+			inputItems = appendFunctionCalls(inputItems, msg)
 		}
 	}
 
@@ -377,7 +382,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		parallelToolCallsRaw, _ = kitutil.Marshal(*req.ParallelTooCalls)
 	}
 
-	textRaw := convertChatResponseFormatToResponsesText(req.ResponseFormat)
+	textRaw := convertChatResponseFormatToResponsesText(req.ResponseFormat, req.Verbosity)
 
 	maxOutputTokens := lo.FromPtrOr(req.MaxTokens, uint(0))
 	if req.MaxCompletionTokens != nil {
@@ -431,6 +436,9 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
+	}
+	if serviceTier := chatServiceTierString(req.ServiceTier); serviceTier != "" {
+		out.ServiceTier = serviceTier
 	}
 
 	reasoningIntent, diagnostics, err := reasoning.FromOpenAIChat(req)

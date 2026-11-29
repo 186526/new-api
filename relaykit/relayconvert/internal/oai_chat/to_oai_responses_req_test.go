@@ -193,6 +193,116 @@ func TestChatCompletionsRequestToResponsesRequestPreservesPenalties(t *testing.T
 	}
 }
 
+func TestChatCompletionsRequestToResponsesRequestCarriesServiceTierAndVerbosity(t *testing.T) {
+	tests := []struct {
+		name          string
+		serviceTier   json.RawMessage
+		wantTier      string
+		wantTierShown bool
+	}{
+		{
+			name:          "string tier is forwarded, it decides the billing tier",
+			serviceTier:   json.RawMessage(`"priority"`),
+			wantTier:      "priority",
+			wantTierShown: true,
+		},
+		{
+			name:        "absent tier stays absent",
+			serviceTier: nil,
+		},
+		{
+			name:        "null tier stays absent",
+			serviceTier: json.RawMessage(`null`),
+		},
+		{
+			name:        "empty string stays absent",
+			serviceTier: json.RawMessage(`""`),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+				Model:       "gpt-test",
+				Messages:    []dto.Message{{Role: "user", Content: "hello"}},
+				ServiceTier: tt.serviceTier,
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantTier, got.ServiceTier)
+			encoded, err := kitutil.Marshal(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTierShown, gjson.GetBytes(encoded, "service_tier").Exists())
+		})
+	}
+}
+
+func TestChatCompletionsRequestToResponsesRequestNestsVerbosityInText(t *testing.T) {
+	t.Run("verbosity rides beside format", func(t *testing.T) {
+		got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+			Model:          "gpt-test",
+			Messages:       []dto.Message{{Role: "user", Content: "hello"}},
+			Verbosity:      json.RawMessage(`"low"`),
+			ResponseFormat: &dto.ResponseFormat{Type: "json_object"},
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, "json_object", gjson.GetBytes(got.Text, "format.type").String())
+		assert.Equal(t, "low", gjson.GetBytes(got.Text, "verbosity").String())
+	})
+
+	t.Run("verbosity alone still produces a text object", func(t *testing.T) {
+		got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+			Model:     "gpt-test",
+			Messages:  []dto.Message{{Role: "user", Content: "hello"}},
+			Verbosity: json.RawMessage(`"high"`),
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, "high", gjson.GetBytes(got.Text, "verbosity").String())
+		assert.False(t, gjson.GetBytes(got.Text, "format").Exists())
+	})
+}
+
+func TestChatCompletionsRequestToResponsesRequestOmitsEmptyAssistantTurn(t *testing.T) {
+	t.Run("tool-only assistant turn keeps its calls and no message item", func(t *testing.T) {
+		msg := dto.Message{Role: "assistant"}
+		msg.SetToolCalls([]dto.ToolCallRequest{{
+			ID:       "call_1",
+			Type:     "function",
+			Function: dto.FunctionRequest{Name: "lookup", Arguments: `{"q":"x"}`},
+		}})
+
+		got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+			Model: "gpt-test",
+			Messages: []dto.Message{
+				{Role: "user", Content: "look it up"},
+				msg,
+				{Role: "tool", ToolCallId: "call_1", Content: "result"},
+			},
+		})
+		require.NoError(t, err)
+
+		input := gjson.ParseBytes(got.Input)
+		require.Equal(t, int64(3), input.Get("#").Int(), "input = %s", string(got.Input))
+		assert.Equal(t, "user", input.Get("0.role").String())
+		assert.Equal(t, "function_call", input.Get("1.type").String())
+		assert.Equal(t, "call_1", input.Get("1.call_id").String())
+		assert.Equal(t, "function_call_output", input.Get("2.type").String())
+	})
+
+	t.Run("empty non-assistant turn still reaches the input", func(t *testing.T) {
+		got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
+			Model:    "gpt-test",
+			Messages: []dto.Message{{Role: "user", Content: nil}},
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, "user", gjson.GetBytes(got.Input, "0.role").String())
+		assert.Equal(t, "", gjson.GetBytes(got.Input, "0.content").String())
+	})
+}
+
 func assistantMessageWithTool(content string, id string, name string, args string) dto.Message {
 	msg := dto.Message{Role: "assistant", Content: content}
 	msg.SetToolCalls([]dto.ToolCallRequest{

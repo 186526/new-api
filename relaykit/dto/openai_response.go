@@ -577,6 +577,10 @@ type ResponsesOutputContent struct {
 	Type        string `json:"type"`
 	Text        string `json:"text"`
 	Annotations []any  `json:"annotations"`
+	// Refusal carries the text of a `{"type":"refusal"}` content part. Without
+	// this field the text is dropped at unmarshal time and no converter below
+	// can recover it.
+	Refusal string `json:"refusal,omitempty"`
 }
 
 type ResponsesReasoningSummaryPart struct {
