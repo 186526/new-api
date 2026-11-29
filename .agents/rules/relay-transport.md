@@ -18,6 +18,18 @@ Files: `service/http_transport_policy.go`, `service/http_transport_sharded.go`, 
 - `response_header_timeout_seconds` (or `RELAY_RESPONSE_HEADER_TIMEOUT`) covers the first attempt; `response_header_timeout_retry_seconds` (or `RELAY_RESPONSE_HEADER_TIMEOUT_RETRY`) covers later attempts. The total silence of a retried request therefore stays inside the edge timeout.
 - `applyHTTPTransportPolicy` also sets `HTTP2.SendPingTimeout` (15s) and `HTTP2.PingTimeout` (5s), so an idle HTTP/2 connection is probed and a dead one is dropped instead of parking every multiplexed request until the header timeout.
 
+## Gemini streams always end on a chunk carrying finish_reason
+
+Files: `relay/channel/gemini/relay-gemini.go`, `relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go`.
+
+- A Gemini stream can end without any frame that carries a finishReason: when the content filter replaces the whole answer, the only frame holds a candidate with the refusal text and neither `finishReason` nor `usageMetadata`.
+- A chat client treats a stream with no `choices[].finish_reason` as cut short. Some calling proxies turn that into `upstream stream closed before any chunk carried finish_reason`.
+- `GeminiChatStreamHandler` therefore records whether a sent chunk carried a finish reason (every frame, after `handleStream`, via `response.IsFinished()`), and when the stream ends normally without one it sends a terminal chunk from `helper.GenerateStopResponse` carrying the usage. It does not wait for an upstream `STOP`, and it does not rely on the final `GenerateFinalUsageResponse`, whose `choices` is empty by construction.
+- The stateless converter (`StreamResponseGeminiChat2OpenAI`) keeps the finish reason on the frame that carried it; it no longer strips `STOP`. The stateful `GeminiToChatStreamState` still strips it, because that path publishes its own `terminalChunk` and its golden snapshot pins that shape.
+- The terminal chunk's finish reason follows the turn: `tool_calls` once the stream carried a tool call, `stop` otherwise.
+- The Claude relay format is excluded: it ends on `message_delta.delta.stop_reason`, and adding a chat chunk to it would put a foreign object type in an Anthropic event stream.
+- `GeminiChatStreamHandler` serves the gemini, vertex and antigravity channels, so the guarantee covers all three. Vertex is covered by shared-handler reasoning only; no Vertex frame has been captured against a real upstream.
+
 ## Payment signatures never reach the logs
 
 Files: `middleware/logger.go`, `middleware/recover.go`, `relay/common/relay_utils.go`.

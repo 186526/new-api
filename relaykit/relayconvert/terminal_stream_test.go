@@ -275,7 +275,11 @@ func TestConvertStreamResponseKeepsStatelessCompatibility(t *testing.T) {
 		require.Len(t, response.Choices, 1)
 		require.NotNil(t, response.Choices[0].Delta.Content)
 		assert.Equal(t, "Hello", *response.Choices[0].Delta.Content)
-		assert.Nil(t, response.Choices[0].FinishReason)
+		// The stateless converter keeps the finish reason on the frame that
+		// carried it, so a client that reads only chunk-level finish_reason
+		// sees the STOP Gemini sent instead of a stream cut short.
+		require.NotNil(t, response.Choices[0].FinishReason)
+		assert.Equal(t, types.FinishReasonStop, *response.Choices[0].FinishReason)
 		assert.Equal(t, "upstream-model", response.Model)
 		require.NotNil(t, response.Usage)
 		assert.Equal(t, 4, response.Usage.PromptTokens)

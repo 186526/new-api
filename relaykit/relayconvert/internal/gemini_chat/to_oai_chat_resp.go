@@ -202,7 +202,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 	for _, candidate := range geminiResponse.Candidates {
 		if candidate.FinishReason != nil && *candidate.FinishReason == "STOP" {
 			isStop = true
-			candidate.FinishReason = nil
 		}
 		choice := dto.ChatCompletionsStreamResponseChoice{
 			Index: int(candidate.Index),
@@ -433,13 +432,21 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 		)
 	}
 
+	// The stateful lane publishes its own terminal chunk, so the frame that
+	// carried Gemini's STOP stays content-only here, as the Responses chain has
+	// always published it.
+	if isStop && !hasNonStopFinish {
+		for index := range response.Choices {
+			response.Choices[index].FinishReason = nil
+		}
+	}
 	if response.IsToolCall() {
 		s.sawToolCall = true
-		if !hasNonStopFinish {
-			for i := range response.Choices {
-				if response.Choices[i].FinishReason != nil && *response.Choices[i].FinishReason == types.FinishReasonToolCalls {
-					response.Choices[i].FinishReason = nil
-				}
+	}
+	if s.sawToolCall && !hasNonStopFinish {
+		for i := range response.Choices {
+			if response.Choices[i].FinishReason != nil && *response.Choices[i].FinishReason == types.FinishReasonToolCalls {
+				response.Choices[i].FinishReason = nil
 			}
 		}
 	}
