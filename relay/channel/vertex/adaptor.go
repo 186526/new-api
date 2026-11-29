@@ -360,7 +360,16 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			return openai.OpenaiHandler(c, info, resp)
 		}
 	}
-	return
+	// Init always resolves one of the three modes from the upstream model name,
+	// so this is reachable only when DoResponse runs on an adaptor that was
+	// never initialised. Answering nil,nil there handed the caller a nil usage
+	// that its *dto.Usage assertion panicked on.
+	return nil, types.NewErrorWithStatusCode(
+		fmt.Errorf("vertex adaptor: no request mode selected for %q", info.UpstreamModelName),
+		types.ErrorCodeInvalidApiType,
+		http.StatusInternalServerError,
+		types.ErrOptionWithSkipRetry(),
+	)
 }
 
 func (a *Adaptor) GetModelList() []string {
