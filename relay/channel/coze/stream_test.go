@@ -153,6 +153,43 @@ func TestChatCreationClosesItsBody(t *testing.T) {
 	}
 }
 
+// TestStreamFoldsCRLFFrames covers the fold itself: a frame the upstream writes
+// with CRLF line endings has to reach the scanner as one data line that keeps
+// its event name, and a body that ends without a trailing blank line still
+// delivers its last frame.
+func TestStreamFoldsCRLFFrames(t *testing.T) {
+	stream := "event: conversation.message.delta\r\ndata: {\"content\":\"Hi\"}\r\n\r\n" +
+		"event: conversation.chat.completed\r\ndata: {\"usage\":{\"token_count\":2}}"
+	body := newCozeStreamBody(io.NopCloser(strings.NewReader(stream)))
+
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("reading the folded stream failed: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var frames []cozeStreamFrame
+	for _, line := range lines {
+		payload, found := strings.CutPrefix(line, "data: ")
+		if !found {
+			continue
+		}
+		var frame cozeStreamFrame
+		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
+			t.Fatalf("folded line %q is not a frame: %v", line, err)
+		}
+		frames = append(frames, frame)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("frames = %d, want 2", len(frames))
+	}
+	if frames[0].Event != "conversation.message.delta" || string(frames[0].Payload) != `{"content":"Hi"}` {
+		t.Errorf("first frame = %+v, want the delta frame with its payload", frames[0])
+	}
+	if frames[1].Event != "conversation.chat.completed" {
+		t.Errorf("last frame event = %q, want the terminal frame even without a trailing blank line", frames[1].Event)
+	}
+}
+
 // cozeStreamFrameText builds one upstream SSE frame the way Coze writes it: the
 // event name on its own line, the payload on the next, then a blank line.
 func cozeStreamFrameText(event, payload string) string {
