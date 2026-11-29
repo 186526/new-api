@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -53,6 +54,16 @@ func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, apiKey string) (*dt
 	}
 	request.Metadata = json.RawMessage(encoded)
 	return request, nil
+}
+
+// attributedRequest tags the request for the Vibe allowance when the channel
+// asks for the tag, and returns the request unchanged otherwise. Both request
+// conversions use it, so a Claude-format request is attributed like a chat one.
+func attributedRequest(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
+	if info == nil || info.ChannelMeta == nil || !info.ChannelSetting.UsesMistralVibeAttribution() {
+		return request, nil
+	}
+	return ApplyVibeAttribution(request, info.ApiKey)
 }
 
 // isMistralPlanAPIKey reports whether the key is a Mistral plan key. Both the
