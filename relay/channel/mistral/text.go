@@ -110,12 +110,57 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest) (json.Raw
 		}
 		body["model"] = model
 	}
-	// The metadata carries the allowance tag. It is absent from a body read
-	// from a channel test or a retry, so the tag the adaptor applied survives.
-	if _, ok := body["metadata"]; !ok && request != nil && len(request.Metadata) > 0 {
-		body["metadata"] = request.Metadata
+	// The metadata is taken over rather than forwarded: Mistral answers 422 to
+	// the whole request as soon as one metadata value is not a non-empty string,
+	// and the allowance tag is read from the same member. The body may carry the
+	// client's metadata, a stale copy, or none at all, so it is parsed and
+	// rewritten here whatever shape it has. The caller cleans request.Metadata
+	// and adds the tag before the conversion; both are re-derived from the two
+	// inputs below, so a body read without them still reaches the upstream in the
+	// form Mistral accepts.
+	metadata, err := mistralBodyMetadata(body["metadata"], request)
+	if err != nil {
+		return nil, err
+	}
+	if metadata == nil {
+		delete(body, "metadata")
+	} else {
+		encoded, err := common.Marshal(metadata)
+		if err != nil {
+			return nil, err
+		}
+		body["metadata"] = encoded
 	}
 	return common.Marshal(body)
+}
+
+// mistralBodyMetadata is the metadata the forwarded body carries: the client's
+// own member cleaned of every value Mistral rejects, plus the members the
+// conversion was handed on the parsed request. Mistral reads the allowance tag
+// from the presence of a key rather than from its value, so a member the
+// conversion added is written over the body's copy of it.
+func mistralBodyMetadata(raw json.RawMessage, request *dto.GeneralOpenAIRequest) (map[string]string, error) {
+	metadata, err := sanitizeMistralMetadata(raw)
+	if err != nil {
+		return nil, err
+	}
+	if request == nil {
+		return metadata, nil
+	}
+	fromRequest, err := sanitizeMistralMetadata(request.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	if len(fromRequest) == 0 {
+		return metadata, nil
+	}
+	if metadata == nil {
+		metadata = make(map[string]string, len(fromRequest))
+	}
+	for key, value := range fromRequest {
+		metadata[key] = value
+	}
+	return metadata, nil
 }
 
 // rewriteMistralMessage rewrites one message member of the messages array and

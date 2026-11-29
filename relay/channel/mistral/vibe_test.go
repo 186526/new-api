@@ -2,10 +2,13 @@ package mistral
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func TestConvertOpenAIRequestAttributesRequestToVibeAllowance(t *testing.T) {
@@ -36,14 +39,53 @@ func TestConvertOpenAIRequestKeepsClientMetadata(t *testing.T) {
 	}
 }
 
+// A metadata that is not a JSON object is a client error and must answer 400
+// with SkipRetry, as it did before the sanitizer existed: a bare type error
+// would fall through to the 500 default and let a client drag the relay into its
+// 5xx retry path. A null metadata is not an object either but is legal, and is
+// dropped.
 func TestConvertOpenAIRequestRejectsMalformedMetadata(t *testing.T) {
-	_, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+	for name, metadata := range map[string]string{
+		"array":   `[1]`,
+		"string":  `"not an object"`,
+		"number":  `42`,
+		"boolean": `true`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+				Model:    "deepseek-v4.1-flash",
+				Messages: []dto.Message{{Role: "user", Content: "hello"}},
+				Metadata: json.RawMessage(metadata),
+			})
+			if err == nil {
+				t.Fatalf("ConvertOpenAIRequest() accepted metadata that is not an object: %s", metadata)
+			}
+			var apiErr *types.NewAPIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("error = %v (%T), want the API error the relay answers with", err, err)
+			}
+			if apiErr.StatusCode != http.StatusBadRequest {
+				t.Errorf("StatusCode = %d, want %d for metadata %s", apiErr.StatusCode, http.StatusBadRequest, metadata)
+			}
+			if !types.IsSkipRetryError(apiErr) {
+				t.Errorf("SkipRetry = false, want true for metadata %s", metadata)
+			}
+		})
+	}
+}
+
+func TestConvertOpenAIRequestDropsANullMetadata(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
 		Model:    "deepseek-v4.1-flash",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
-		Metadata: json.RawMessage(`"not an object"`),
+		Metadata: json.RawMessage(`null`),
 	})
-	if err == nil {
-		t.Fatal("ConvertOpenAIRequest() accepted metadata that is not an object")
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error: %v, want a null metadata to be dropped", err)
+	}
+	metadata := requestMetadata(t, converted)
+	if len(metadata) != 2 || metadata["call_source"] != "vibe_code" || metadata["call_type"] != "main_call" {
+		t.Errorf("metadata = %v, want only the two tags", metadata)
 	}
 }
 
@@ -59,6 +101,22 @@ func TestConvertOpenAIRequestLeavesOtherKeysUntagged(t *testing.T) {
 	members := bodyMembers(t, converted)
 	if string(members["metadata"]) != `{"trace":"abc"}` {
 		t.Errorf("metadata = %s, want the client's own metadata untouched", members["metadata"])
+	}
+}
+
+func TestConvertOpenAIRequestCleansOtherKeysMetadataWithoutTagging(t *testing.T) {
+	body := `{"model":"mistral-large-latest","messages":[{"role":"user","content":"hello"}],"metadata":{"trace":7,"empty":""}}`
+
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, body), vibeRelayInfo("plainMistralKey"), &dto.GeneralOpenAIRequest{
+		Model:    "mistral-large-latest",
+		Metadata: json.RawMessage(`{"trace":7,"empty":""}`),
+	})
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error: %v", err)
+	}
+	metadata := requestMetadata(t, converted)
+	if len(metadata) != 1 || metadata["trace"] != "7" {
+		t.Errorf("metadata = %v, want only the cleaned trace and no tag", metadata)
 	}
 }
 
@@ -82,6 +140,212 @@ func TestConvertOpenAIRequestSkipsAttributionWhenTheChannelDisablesIt(t *testing
 	if metadata, ok := members["metadata"]; ok {
 		t.Errorf("metadata = %s, want none for a channel that keeps the API allowance", metadata)
 	}
+}
+
+// Mistral answers 422 to the whole request as soon as one metadata value is not
+// a non-empty string, so a body the client fills with numbers, booleans and
+// objects must reach the upstream as strings.
+func TestConvertOpenAIRequestCleansADirtyBodyMetadata(t *testing.T) {
+	body := `{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hello"}],"metadata":{"trace":42,"streaming":true,"empty":"","gone":null}}`
+
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, body), vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+		Model:    "deepseek-v4.1-flash",
+		Messages: []dto.Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error: %v", err)
+	}
+
+	metadata := requestMetadata(t, converted)
+	if len(metadata) != 4 {
+		t.Fatalf("metadata = %v, want trace, streaming and the two tags", metadata)
+	}
+	for key, want := range map[string]string{
+		"trace":       "42",
+		"streaming":   "true",
+		"call_source": "vibe_code",
+		"call_type":   "main_call",
+	} {
+		if got := metadata[key]; got != want {
+			t.Errorf("metadata[%q] = %v, want %q", key, got, want)
+		}
+	}
+	if _, ok := metadata["empty"]; ok {
+		t.Errorf("metadata = %v, want the empty string member dropped", metadata)
+	}
+	if _, ok := metadata["gone"]; ok {
+		t.Errorf("metadata = %v, want the null member dropped", metadata)
+	}
+}
+
+func TestApplyVibeAttributionTurnsMetadataValuesIntoStrings(t *testing.T) {
+	cases := []struct {
+		name     string
+		metadata string
+		key      string
+		want     string
+	}{
+		{"number", `{"n":42}`, "n", "42"},
+		{"number keeps every digit", `{"n":1234567890123456789}`, "n", "1234567890123456789"},
+		{"fraction", `{"n":0.25}`, "n", "0.25"},
+		{"boolean", `{"b":true}`, "b", "true"},
+		{"object keeps its members", `{"o":{"k":"v","n":1}}`, "o", `{"k":"v","n":1}`},
+		{"array", `{"a":[1,"two"]}`, "a", `[1,"two"]`},
+		{"string", `{"s":"kept"}`, "s", "kept"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(tc.metadata)}, false)
+			if err != nil {
+				t.Fatalf("ApplyVibeAttribution() error: %v", err)
+			}
+			metadata := metadataOfRequest(t, converted)
+			if got := metadata[tc.key]; got != tc.want {
+				t.Errorf("metadata[%q] = %q, want %q", tc.key, got, tc.want)
+			}
+			if len(metadata) != 1 {
+				t.Errorf("metadata = %v, want the single member %q", metadata, tc.key)
+			}
+		})
+	}
+}
+
+func TestApplyVibeAttributionDropsMetadataNothingSurvivesOf(t *testing.T) {
+	for name, metadata := range map[string]string{
+		"null":            `{"a":null}`,
+		"empty string":    `{"a":""}`,
+		"empty object":    `{}`,
+		"nothing legal":   `{"a":null,"b":""}`,
+		"absent metadata": ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(metadata)}, false)
+			if err != nil {
+				t.Fatalf("ApplyVibeAttribution() error: %v", err)
+			}
+			if converted.Metadata != nil {
+				t.Errorf("metadata = %s, want none", converted.Metadata)
+			}
+		})
+	}
+}
+
+func TestApplyVibeAttributionWritesOnlyTheTagsWhenNothingSurvives(t *testing.T) {
+	converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`{"a":null,"b":""}`)}, true)
+	if err != nil {
+		t.Fatalf("ApplyVibeAttribution() error: %v", err)
+	}
+	metadata := metadataOfRequest(t, converted)
+	want := map[string]string{"call_source": "vibe_code", "call_type": "main_call"}
+	if len(metadata) != len(want) {
+		t.Fatalf("metadata = %v, want only the two tags", metadata)
+	}
+	for key, value := range want {
+		if metadata[key] != value {
+			t.Errorf("metadata[%q] = %q, want %q", key, metadata[key], value)
+		}
+	}
+}
+
+// A tag whose value Mistral would reject must not be forwarded as it stands: the
+// upstream reads the presence of the key, so a legal value replaces the illegal
+// one and the request keeps the Vibe allowance.
+func TestApplyVibeAttributionReplacesAnIllegalTagValue(t *testing.T) {
+	for name, metadata := range map[string]string{
+		"empty string": `{"call_source":"","call_type":""}`,
+		"null":         `{"call_source":null,"call_type":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(metadata)}, true)
+			if err != nil {
+				t.Fatalf("ApplyVibeAttribution() error: %v", err)
+			}
+			got := metadataOfRequest(t, converted)
+			if got["call_source"] != "vibe_code" {
+				t.Errorf("call_source = %q, want %q", got["call_source"], "vibe_code")
+			}
+			if got["call_type"] != "main_call" {
+				t.Errorf("call_type = %q, want %q", got["call_type"], "main_call")
+			}
+		})
+	}
+}
+
+func TestApplyVibeAttributionKeepsALegalTagValue(t *testing.T) {
+	converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`{"call_source":"api"}`)}, true)
+	if err != nil {
+		t.Fatalf("ApplyVibeAttribution() error: %v", err)
+	}
+	metadata := metadataOfRequest(t, converted)
+	if got := metadata["call_source"]; got != "api" {
+		t.Errorf("call_source = %q, want the client's %q", got, "api")
+	}
+	if got := metadata["call_type"]; got != "main_call" {
+		t.Errorf("call_type = %q, want the tag %q", got, "main_call")
+	}
+}
+
+func TestApplyVibeAttributionLeavesAnUntaggedRequestWithoutMetadata(t *testing.T) {
+	converted, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`{"trace":"abc"}`)}, false)
+	if err != nil {
+		t.Fatalf("ApplyVibeAttribution() error: %v", err)
+	}
+	metadata := metadataOfRequest(t, converted)
+	if len(metadata) != 1 || metadata["trace"] != "abc" {
+		t.Errorf("metadata = %v, want only the client's trace", metadata)
+	}
+}
+
+func TestApplyVibeAttributionRejectsMetadataThatIsNotAnObject(t *testing.T) {
+	_, err := ApplyVibeAttribution(&dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`[1,2]`)}, true)
+	if err == nil {
+		t.Fatal("ApplyVibeAttribution() accepted metadata that is not an object")
+	}
+}
+
+func TestApplyVibeAttributionLeavesANilRequestAlone(t *testing.T) {
+	converted, err := ApplyVibeAttribution(nil, true)
+	if err != nil {
+		t.Fatalf("ApplyVibeAttribution(nil) error: %v", err)
+	}
+	if converted != nil {
+		t.Errorf("ApplyVibeAttribution(nil) = %v, want nil", converted)
+	}
+}
+
+func TestTagsVibeAllowance(t *testing.T) {
+	off := false
+	disabled := vibeRelayInfo("mstrl_vibe_key")
+	disabled.ChannelSetting.MistralVibeAttribution = &off
+
+	for name, tc := range map[string]struct {
+		info *relaycommon.RelayInfo
+		want bool
+	}{
+		"plan key":                   {vibeRelayInfo("mstrl_vibe_key"), true},
+		"other issuer":               {vibeRelayInfo("plainMistralKey"), false},
+		"channel turned the tag off": {disabled, false},
+		"no relay info":              {nil, false},
+		"no channel meta":            {&relaycommon.RelayInfo{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tagsVibeAllowance(tc.info); got != tc.want {
+				t.Errorf("tagsVibeAllowance() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func metadataOfRequest(t *testing.T, request *dto.GeneralOpenAIRequest) map[string]string {
+	t.Helper()
+	if request == nil {
+		t.Fatal("request = nil, want the converted request")
+	}
+	var metadata map[string]string
+	if err := json.Unmarshal(request.Metadata, &metadata); err != nil {
+		t.Fatalf("metadata %s is not a JSON object of strings: %v", request.Metadata, err)
+	}
+	return metadata
 }
 
 // selectedKeyBody carries the body a client sends alongside its key, so the

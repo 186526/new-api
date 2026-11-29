@@ -313,3 +313,171 @@ func TestRequestOpenAI2MistralDropsReasoningContent(t *testing.T) {
 		t.Errorf("converted body still carries reasoning_content: %s", encoded)
 	}
 }
+
+// decodedMetadataOfTest is the metadata member of a converted body, with whether
+// the member is there at all.
+func decodedMetadataOfTest(t *testing.T, encoded []byte) (map[string]string, bool) {
+	t.Helper()
+	body, _ := decodedForTest(t, encoded)
+	raw, ok := body["metadata"]
+	if !ok {
+		return nil, false
+	}
+	var metadata map[string]string
+	if err := common.Unmarshal(raw, &metadata); err != nil {
+		t.Fatalf("metadata %s is not a JSON object of strings: %v", raw, err)
+	}
+	return metadata, true
+}
+
+// Mistral answers 422 to the whole request as soon as one metadata value is not
+// a non-empty string, so every value the client sends is rewritten into the form
+// the upstream accepts.
+func TestRequestOpenAI2MistralCleansTheClientMetadata(t *testing.T) {
+	encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],
+		"metadata":{"n":42,"b":true,"o":{"k":"v"},"empty":"","gone":null}}`)
+
+	metadata, ok := decodedMetadataOfTest(t, encoded)
+	if !ok {
+		t.Fatal("metadata member is missing, want the cleaned client metadata")
+	}
+	want := map[string]string{"n": "42", "b": "true", "o": `{"k":"v"}`}
+	if len(metadata) != len(want) {
+		t.Fatalf("metadata = %v, want %v", metadata, want)
+	}
+	for key, value := range want {
+		if metadata[key] != value {
+			t.Errorf("metadata[%q] = %q, want %q", key, metadata[key], value)
+		}
+	}
+	for _, key := range []string{"empty", "gone"} {
+		if _, ok := metadata[key]; ok {
+			t.Errorf("metadata = %v, want the %q member dropped", metadata, key)
+		}
+	}
+}
+
+// A metadata member that holds nothing Mistral accepts is removed rather than
+// sent as an empty object, and the member is absent when the client sent none.
+func TestRequestOpenAI2MistralDropsAMetadataThatCleansToNothing(t *testing.T) {
+	for name, metadata := range map[string]string{
+		"null":          `"metadata":null,`,
+		"empty object":  `"metadata":{},`,
+		"nothing legal": `"metadata":{"a":null,"b":""},`,
+		"absent":        ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			encoded := conversionForTest(t, `{"model":"m",`+metadata+`"messages":[{"role":"user","content":"hi"}]}`)
+			if _, ok := decodedMetadataOfTest(t, encoded); ok {
+				t.Errorf("converted body %s still carries a metadata member", encoded)
+			}
+		})
+	}
+}
+
+// The takeover does not depend on whether the body already carries a metadata
+// member: the client's copy is cleaned and the members the conversion was handed
+// are written over it. Before the takeover, a body with any metadata skipped the
+// parsed request, so the allowance tag never reached the upstream.
+func TestRequestOpenAI2MistralTakesOverAMetadataTheBodyAlreadyCarries(t *testing.T) {
+	c := clientBodyForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"trace":5}}`)
+	request := &dto.GeneralOpenAIRequest{
+		Metadata: json.RawMessage(`{"call_source":"vibe_code","call_type":"main_call"}`),
+	}
+
+	encoded, err := requestOpenAI2Mistral(c, request)
+	if err != nil {
+		t.Fatalf("convert request: %v", err)
+	}
+
+	metadata, ok := decodedMetadataOfTest(t, encoded)
+	if !ok {
+		t.Fatal("metadata member is missing, want the cleaned client metadata plus the tags")
+	}
+	want := map[string]string{
+		"trace":       "5",
+		"call_source": "vibe_code",
+		"call_type":   "main_call",
+	}
+	if len(metadata) != len(want) {
+		t.Fatalf("metadata = %v, want %v", metadata, want)
+	}
+	for key, value := range want {
+		if metadata[key] != value {
+			t.Errorf("metadata[%q] = %q, want %q", key, metadata[key], value)
+		}
+	}
+}
+
+// A member the conversion was handed wins over the body's copy of it, so the tag
+// survives a body that carries a stale one.
+func TestRequestOpenAI2MistralWritesTheParsedRequestMetadataOverTheBody(t *testing.T) {
+	c := clientBodyForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"call_source":"api"}}`)
+	request := &dto.GeneralOpenAIRequest{Metadata: json.RawMessage(`{"call_source":"vibe_code"}`)}
+
+	encoded, err := requestOpenAI2Mistral(c, request)
+	if err != nil {
+		t.Fatalf("convert request: %v", err)
+	}
+
+	metadata, _ := decodedMetadataOfTest(t, encoded)
+	if got := metadata["call_source"]; got != "vibe_code" {
+		t.Errorf("call_source = %q, want the conversion's %q", got, "vibe_code")
+	}
+}
+
+// A body read without a parsed request, as a retry of the stored bytes is,
+// still has its own dirty metadata cleaned.
+func TestRequestOpenAI2MistralCleansTheMetadataWithoutAParsedRequest(t *testing.T) {
+	encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"n":1.5}}`)
+
+	metadata, ok := decodedMetadataOfTest(t, encoded)
+	if !ok {
+		t.Fatal("metadata member is missing, want the cleaned client metadata")
+	}
+	if got := metadata["n"]; got != "1.5" {
+		t.Errorf("n = %q, want %q", got, "1.5")
+	}
+}
+
+// assertMetadataIsAcceptedByUpstream applies the rule measured on
+// api.mistral.ai to a converted body: every metadata value must be a non-empty
+// string, and a single value of another type rejects the whole request with 422
+// "Input should be a valid string". The tag does not rescue such a request.
+func assertMetadataIsAcceptedByUpstream(t *testing.T, encoded []byte) {
+	t.Helper()
+	body, _ := decodedForTest(t, encoded)
+	raw, ok := body["metadata"]
+	if !ok {
+		return
+	}
+	var metadata map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &metadata); err != nil {
+		t.Fatalf("metadata %s is not an object, which the upstream rejects with 422", raw)
+	}
+	for key, value := range metadata {
+		var text string
+		if err := common.Unmarshal(value, &text); err != nil || text == "" {
+			t.Errorf("metadata[%q] = %s, which the upstream rejects with 422 %q", key, value, "Input should be a valid string")
+		}
+	}
+}
+
+func TestRequestOpenAI2MistralForwardsOnlyStringMetadataValues(t *testing.T) {
+	for name, metadata := range map[string]string{
+		"number":         `{"n":42}`,
+		"boolean":        `{"b":false}`,
+		"object":         `{"o":{"n":1}}`,
+		"array":          `{"a":[1,"two"]}`,
+		"empty string":   `{"e":""}`,
+		"null":           `{"z":null}`,
+		"all at once":    `{"n":1,"b":true,"o":{},"a":[],"e":"","z":null}`,
+		"with a tag":     `{"call_source":"api","n":1}`,
+		"nested objects": `{"o":{"inner":{"deep":true}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":`+metadata+`}`)
+			assertMetadataIsAcceptedByUpstream(t, encoded)
+		})
+	}
+}
