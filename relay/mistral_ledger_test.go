@@ -233,18 +233,30 @@ func TestAPassThroughRequestDoesNotSwitchTheLedger(t *testing.T) {
 	assert.Len(t, adaptor.bodies, 1, "a pass-through request must not be sent again with a rewritten body")
 }
 
-// A key from another issuer is not a plan key, so the conversion never writes
-// the ledger metadata and a second request would be byte for byte the first one.
-// The refusal reaches the client without a second upstream request.
-func TestANonPlanKeyDoesNotSwitchTheLedger(t *testing.T) {
-	adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired)
-	c, info := ledgerRequest(t, "chat", 5106, dto.ChannelSettings{MistralBillingLedger: "auto"}, "sk_not_a_plan_key")
+// The key's shape says nothing about the ledger: Vibe plan keys and API console
+// keys carry the same mstrl_ prefix, and a key issued elsewhere draws from the
+// same two allowances. The channel setting alone decides, so both key shapes are
+// written with the Vibe tags first and switched to the API ledger on a 402.
+// Adding a key-shape gate back to requestBodyLedger turns this red.
+func TestEveryKeyShapeSwitchesTheLedgerTheSameWay(t *testing.T) {
+	for name, apiKey := range map[string]string{
+		"plan key":  "mstrl_plan_key",
+		"other key": "sk_not_a_plan_key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired, http.StatusOK)
+			c, info := ledgerRequest(t, "chat", 5106, dto.ChannelSettings{MistralBillingLedger: "auto"}, apiKey)
 
-	_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+			_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
 
-	require.NotNil(t, apiErr)
-	assert.Equal(t, http.StatusPaymentRequired, apiErr.StatusCode)
-	assert.Len(t, adaptor.bodies, 1, "a request whose metadata the ledger does not write must not be sent again")
+			require.Nil(t, apiErr, "the second ledger answered successfully, want the request to finish")
+			require.Len(t, adaptor.bodies, 2, "want exactly one retry on the other ledger")
+			assert.True(t, strings.Contains(adaptor.bodies[0], "vibe_code"),
+				"the first request draws from the Vibe allowance: %s", adaptor.bodies[0])
+			assert.False(t, strings.Contains(adaptor.bodies[1], "vibe_code"),
+				"the retry draws from the API allowance: %s", adaptor.bodies[1])
+		})
+	}
 }
 
 // A channel saved before mistral_billing_ledger existed keeps the older switch.

@@ -2,7 +2,6 @@ package mistral
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -63,11 +62,10 @@ func ApplyVibeAttribution(request *dto.GeneralOpenAIRequest, tagVibe bool) (*dto
 }
 
 // tagsVibeAllowance reports whether a request of this channel is tagged for the
-// Vibe allowance: a Mistral plan key whose request draws from that ledger. The
-// ledger is the one the channel pinned, or for an auto channel the one the
-// selector picked for this request. It is the single decision the conversion and
-// the forwarded body both read, so a request can never carry a tag on one ledger
-// and not the other.
+// Vibe allowance: a request whose ledger is that allowance. The ledger is the
+// one the channel pinned, or for an auto channel the one the selector picked for
+// this request. It is the single decision the conversion and the forwarded body
+// both read, so a request can never carry a tag on one ledger and not the other.
 func tagsVibeAllowance(info *relaycommon.RelayInfo) bool {
 	return requestBodyLedger(info) == bodyLedgerVibe
 }
@@ -161,10 +159,4 @@ func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) 
 // the process state when the channel leaves the choice to the relay.
 func attributedRequest(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
 	return ApplyVibeAttribution(request, tagsVibeAllowance(info))
-}
-
-// isMistralPlanAPIKey reports whether the key is a Mistral plan key. Both the
-// Vibe Code plan key and the API console key of a plan carry the same prefix.
-func isMistralPlanAPIKey(apiKey string) bool {
-	return strings.HasPrefix(strings.TrimSpace(apiKey), mistralVibeAPIKeyPrefix)
 }
