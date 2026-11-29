@@ -23,6 +23,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// adaptorFor resolves the adaptor of a channel API type for the four inbound
+// text handlers. Tests replace it to count the conversions a handler reaches.
+var adaptorFor = GetAdaptor
+
+// rejectUnsupportedInbound answers an inbound protocol the channel type has no
+// conversion for, before the adaptor's converter runs. The retry loop has
+// already pre-consumed the request's billing when the handler runs
+// (controller/relay.go:146), so this guard does not precede the reservation: it
+// makes the failure retry-free, which lets the attempt be refunded rather than
+// charged. An adaptor that refuses the endpoint itself reports the same
+// condition as a conversion failure with its own error code; the two layers do
+// not share a code.
+func rejectUnsupportedInbound(info *relaycommon.RelayInfo, path string) *types.NewAPIError {
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("unsupported endpoint %q for channel type %d", path, info.GetChannelType()),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -68,7 +89,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	info.ShouldIncludeUsage = includeUsage
 
-	adaptor := GetAdaptor(info.ApiType)
+	adaptor := adaptorFor(info.ApiType)
 	if adaptor == nil {
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
@@ -159,6 +180,9 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 			}
 		}
 		return common.NewReplayableBodyReader(storage), nil, nil
+	}
+	if !common.EndpointSupportFor(info.GetChannelType()).Chat {
+		return nil, nil, rejectUnsupportedInbound(info, "/v1/chat/completions")
 	}
 	convertedRequest, err := round.adaptor.ConvertOpenAIRequest(c, info, request)
 	if err != nil {
