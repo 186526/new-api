@@ -55,10 +55,9 @@ func PassThroughRequest(info *relaycommon.RelayInfo) bool {
 // GovernsBillingLedger reports whether the relay decides which allowance this
 // request draws from. It is the one condition a ledger switch needs: a 402 can
 // only be answered by asking again when the request body carries the ledger
-// metadata the retry rewrites. A pass-through request, a key from another
-// issuer and a channel saved with the older switch turned off all keep the
-// client's own metadata, so asking again would resend the same body and get the
-// same refusal.
+// metadata the retry rewrites. A pass-through request and a channel saved with
+// the older switch turned off both keep the client's own metadata, so asking
+// again would resend the same body and get the same refusal.
 func GovernsBillingLedger(info *relaycommon.RelayInfo) bool {
 	return requestBodyLedger(info) != bodyLedgerUnchanged
 }

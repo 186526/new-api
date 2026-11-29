@@ -56,9 +56,9 @@ func sendWithLedgerRetry(
 //
 // It reports false for every other answer, and for a request the ledger does not
 // govern. Only a request whose metadata the ledger writes can be answered
-// differently the second time; a pass-through body, a key from another issuer
-// and a channel saved with the older switch off would all be sent again byte for
-// byte and refused the same way.
+// differently the second time; a pass-through body and a channel saved with the
+// older switch off would both be sent again byte for byte and refused the same
+// way.
 func switchLedgerOnRefusal(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) bool {
 	if resp == nil || resp.StatusCode != http.StatusPaymentRequired {
 		return false
