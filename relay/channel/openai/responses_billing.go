@@ -29,11 +29,11 @@ import (
 //
 // The rule is therefore: an item of a kind the answer already carries is taken
 // from the answer, which is the complete list there; a kind the answer omits is
-// read from the stream. A streamed item that carries an id or call_id the answer
-// does not is an additional call and is counted too. Only an item with no
-// identity at all, of a kind the answer already holds, is treated as the same
-// call reported twice — the repository's own Azure fixture repeats three
-// anonymous web_search_call items across both sources for exactly one answer.
+// read from the stream. The answer is authoritative for a kind whatever
+// identities the streamed copies carry — the repository's Azure fixture repeats
+// three anonymous web_search_call items across both sources, and a stream may
+// equally repeat three that carry ids against an answer that strips them. In
+// both shapes the answer's three are the bill, not six.
 //
 // Images are handed to one counter regardless of source. The counter already
 // deduplicates by id, call_id and payload hash, and it rejects an item whose
@@ -45,23 +45,21 @@ func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []
 	}
 
 	answerKinds := make(map[string]int, len(answer))
-	seenAnswer := make(map[string]struct{}, len(answer))
 	for _, item := range answer {
 		countBillableToolItem(info, item)
 		if kind := billableToolKind(item); kind != "" {
 			answerKinds[kind]++
 		}
-		rememberIdentity(seenAnswer, item)
 	}
 	seenStreamed := make(map[string]struct{}, len(streamed))
 	for _, item := range streamed {
 		if !isBillableToolItem(item) {
 			continue
 		}
-		if identitySeen(seenAnswer, item) || identitySeen(seenStreamed, item) {
+		if answerKinds[billableToolKind(item)] > 0 {
 			continue
 		}
-		if len(itemIdentityKeys(item)) == 0 && answerKinds[billableToolKind(item)] > 0 {
+		if identitySeen(seenStreamed, item) {
 			continue
 		}
 		countBillableToolItem(info, item)
@@ -195,8 +193,4 @@ func isBillableToolItem(item dto.ResponsesOutput) bool {
 		return true
 	}
 	return false
-}
-
-func isImageGenerationCall(item dto.ResponsesOutput) bool {
-	return item.Type == dto.ResponsesOutputTypeImageGenerationCall
 }

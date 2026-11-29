@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -295,18 +296,24 @@ func TestResponsesBillingAgreesBetweenNativeAndUpgradePaths(t *testing.T) {
 // The repository's own Azure fixture carries web search calls with no id and no
 // call_id, repeated both on their own events and in the terminal answer. Merging
 // them by identity alone billed each copy separately (6 instead of 3 against
-// master); the merge has to fall back to the item's kind for anonymous items.
-func TestResponsesBillingCountsAnonymousToolItemsOncePerAnswer(t *testing.T) {
+// master); the merge has to treat the answer as authoritative for a kind.
+func TestResponsesBillingCountsToolItemsOncePerAnswer(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const anonymousSearchCall = `{"type":"web_search_call","status":"completed","action":{"type":"search","query":"go"}}`
 
+	// The reverse asymmetry: the stream names its three calls, the answer repeats
+	// the same three with the ids stripped. Skipping only the anonymous streamed
+	// copies counted these twice, which is the second shape the rule must hold.
 	jsonBody := `{"id":"resp_1","object":"response","status":"completed","output":[` +
 		strings.Repeat(anonymousSearchCall+",", 3) +
 		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"go"}]}],` +
 		`"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}`
-	streamBody := strings.Repeat(
-		`data: {"type":"response.output_item.done","output_index":0,"item":`+anonymousSearchCall+"}\n\n", 3) +
-		`data: {"type":"response.completed","response":{"status":"completed","output":[` +
+	streamBody := ""
+	for i := 1; i <= 3; i++ {
+		streamBody += `data: {"type":"response.output_item.done","output_index":` + strconv.Itoa(i-1) +
+			`,"item":{"type":"web_search_call","id":"ws_` + strconv.Itoa(i) + `","status":"completed"}}` + "\n\n"
+	}
+	streamBody += `data: {"type":"response.completed","response":{"status":"completed","output":[` +
 		strings.Repeat(anonymousSearchCall+",", 3) +
 		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"go"}]}],` +
 		`"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}` + "\n\ndata: [DONE]\n\n"
@@ -348,6 +355,35 @@ func TestResponsesBillingCountsAnonymousToolItemsOncePerAnswer(t *testing.T) {
 	assert.Equal(t, want, native, "native Responses path")
 	assert.Equal(t, want, nativeBuffered, "native Responses buffered stream")
 	assert.Equal(t, want, upgradedBuffered, "Chat-to-Responses buffered stream")
+}
+
+// Both directions of the asymmetry, at unit level: the answer's copy of a kind
+// decides that kind, whether it is the side that carries the identities or the
+// side that lacks them.
+func TestAccumulateResponsesBillingLetsTheAnswerDecideAKind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer []dto.ResponsesOutput
+		stream []dto.ResponsesOutput
+	}{
+		{
+			name:   "answer anonymous, stream identified",
+			answer: []dto.ResponsesOutput{{Type: dto.BuildInCallWebSearchCall}},
+			stream: []dto.ResponsesOutput{{Type: dto.BuildInCallWebSearchCall, ID: "ws_1"}},
+		},
+		{
+			name:   "answer identified, stream anonymous",
+			answer: []dto.ResponsesOutput{{Type: dto.BuildInCallWebSearchCall, ID: "ws_1"}},
+			stream: []dto.ResponsesOutput{{Type: dto.BuildInCallWebSearchCall}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{OriginModelName: pricedToolModel}
+			AccumulateResponsesBilling(info, tc.answer, tc.stream, nil)
+			assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount,
+				"one call reported by both sources bills once")
+		})
+	}
 }
 
 // A terminal frame may repeat a completed image without its payload. The
