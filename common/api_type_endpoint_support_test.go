@@ -193,10 +193,10 @@ func TestBaiduV2ChannelDoesNotAcceptClaude(t *testing.T) {
 	assert.False(t, EndpointSupportFor(constant.ChannelTypeBaiduV2).Claude)
 }
 
-// Mistral's Responses cell is deliberately false: the passthrough at
-// relay/channel/mistral/adaptor.go:120-129 is scheduled for deletion by M22,
-// after which inbound Responses requests are converted to chat. The Claude cell
-// is true because ConvertClaudeRequest converts to chat, which landed with M15.
+// Mistral's Responses cell is deliberately false: ConvertOpenAIResponsesRequest
+// answers 400 for the protocol, while the Claude cell is true because
+// ConvertClaudeRequest converts to chat. A pass-through request bypasses both
+// conversions and still reaches the adaptor's Responses answer readers.
 func TestMistralChannelDoesNotAcceptResponses(t *testing.T) {
 	assert.False(t, EndpointSupportFor(constant.ChannelTypeMistral).Responses)
 }

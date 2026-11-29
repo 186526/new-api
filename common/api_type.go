@@ -195,10 +195,10 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 		// every other entry is chat, TTS or images, and Responses is unimplemented.
 		return EndpointSupport{Chat: true, Claude: true}
 	case constant.ChannelTypeMistral:
-		// Claude is converted to chat by ConvertClaudeRequest, added by M15.
-		// Responses is refused here even though the adaptor still forwards it at
-		// relay/channel/mistral/adaptor.go:120-129: M22 deletes that
-		// passthrough, after which inbound Responses is converted to chat too.
+		// Claude is converted to chat by ConvertClaudeRequest. Responses is
+		// refused because ConvertOpenAIResponsesRequest answers 400: the Mistral
+		// upstream serves the protocol, but the body it accepts there is not the
+		// one the converter builds, so the request is not converted at all.
 		return EndpointSupport{Chat: true, Claude: true}
 	case constant.ChannelTypeXai, constant.ChannelCloudflare:
 		return EndpointSupport{Chat: true, Responses: true}
