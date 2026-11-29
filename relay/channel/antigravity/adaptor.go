@@ -181,6 +181,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		// the consumed body is never replayed. An error after frames is recorded
 		// by the reader and reported once the handler delivered them.
 		if firstErr := streamFirstError(resp); firstErr != nil {
+			// The scanner never starts on this path, so the body stays open
+			// unless it is closed here. DoResponse owns what it consumed.
+			resp.Body.Close()
 			return nil, types.NewOpenAIError(firstErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
 		unwrapped := newUnwrapReader(resp.Body)

@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -182,5 +184,185 @@ func setStreamingTimeout(t *testing.T) {
 	t.Helper()
 	previous := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+}
+
+// silentBody accepts a response whose headers arrived and then blocks, the way an
+// upstream that never starts writing does. Close has to release the blocked read,
+// which is how the pre-read deadline reaches it.
+type silentBody struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newSilentBody() *silentBody {
+	return &silentBody{closed: make(chan struct{})}
+}
+
+func (b *silentBody) Read(p []byte) (int, error) {
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b *silentBody) Close() error {
+	b.once.Do(func() {
+		close(b.closed)
+	})
+	return nil
+}
+
+func (b *silentBody) isClosed() bool {
+	select {
+	case <-b.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// gatedBody serves the given parts with a pause between them, so a test can let
+// a deadline pass while the stream is still open.
+func newGatedBody(t *testing.T, parts ...any) io.ReadCloser {
+	t.Helper()
+	reader, writer := io.Pipe()
+	go func() {
+		defer writer.Close()
+		for _, part := range parts {
+			switch value := part.(type) {
+			case time.Duration:
+				time.Sleep(value)
+			case string:
+				if _, err := writer.Write([]byte(value)); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return reader
+}
+
+// recordingBody counts Close calls so a test can assert the upstream body was
+// released without waiting for anything to become observable over time.
+type recordingBody struct {
+	reader io.Reader
+	mu     sync.Mutex
+	closes int
+}
+
+func (b *recordingBody) Read(p []byte) (int, error) { return b.reader.Read(p) }
+
+func (b *recordingBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closes++
+	return nil
+}
+
+func (b *recordingBody) closeCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closes
+}
+
+// newStreamResponse builds the response DoResponse receives in the stream lane.
+func newStreamResponse(t *testing.T, body io.ReadCloser) (*Adaptor, *gin.Context, *httptest.ResponseRecorder, *relaycommon.RelayInfo, *http.Response) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		IsStream:    true,
+		RelayMode:   relayconstant.RelayModeChatCompletions,
+		RelayFormat: types.RelayFormatOpenAI,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-hydrogen"},
+	}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body}
+	return &Adaptor{}, c, recorder, info, resp
+}
+
+// TestStreamLookAheadStopsAStreamThatNeverWrites covers an upstream that accepted
+// the request and then wrote nothing. The scanner behind the look-ahead ends such
+// a stream at constant.StreamingTimeout, and the look-ahead must not outlast it:
+// the keepalive has already committed the headers, so the client only sees pings
+// until something ends the request.
+func TestStreamLookAheadStopsAStreamThatNeverWrites(t *testing.T) {
+	setStreamingTimeoutSeconds(t, 1)
+	body := newSilentBody()
+	adaptor, c, _, info, resp := newStreamResponse(t, body)
+
+	start := time.Now()
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	elapsed := time.Since(start)
+
+	require.NotNil(t, apiErr, "a stream that never wrote must end as an error")
+	assert.Less(t, elapsed, 3*time.Second, "the look-ahead must end at the streaming timeout, not wait for the upstream")
+	assert.True(t, body.isClosed(), "the upstream body is released when the wait ends")
+}
+
+// TestStreamLookAheadLeavesAStreamThatAnsweredOpen covers the handshake: once the
+// first event has arrived the body belongs to the stream, so a deadline that
+// fires late must not close it. The server writes one frame, waits past the
+// deadline, and only then writes the rest; a body closed by a late timer ends
+// the read early and the test reports that as a nil read instead of the bytes.
+func TestStreamLookAheadLeavesAStreamThatAnsweredOpen(t *testing.T) {
+	setStreamingTimeoutSeconds(t, 1)
+	const first = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n"
+	const second = "data: [DONE]\n\n"
+	body := newGatedBody(t, first, 1200*time.Millisecond, second)
+
+	lookAhead, reader, err := readFirstEvent(body, time.Second)
+	require.NoError(t, err, "a stream that answered must not read as a failed wait")
+	assert.Contains(t, lookAhead, `"parts":[{"text":"hi"}]`)
+
+	rest, err := io.ReadAll(reader)
+	require.NoError(t, err, "the late deadline must not close a body the look-ahead already read")
+	assert.Equal(t, second, string(rest))
+}
+
+// TestWholeAnswerErrorReleasesTheUpstreamBody covers the return that skips the
+// scanner. Nothing else closes the body on that path, so the error frame the
+// controller writes would leave the upstream connection open.
+func TestWholeAnswerErrorReleasesTheUpstreamBody(t *testing.T) {
+	setStreamingTimeout(t)
+	body := &recordingBody{reader: strings.NewReader(`data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}
+
+data: [DONE]
+
+`)}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, 1, body.closeCount(), "DoResponse owns the body it consumed")
+	assert.Empty(t, recorder.Body.String(), "no chunk is written when the error is the whole answer")
+}
+
+// TestStreamLookAheadKeepsALongFirstEvent covers a first event longer than the
+// reader's default buffer. Stopping at the buffer boundary left the stream
+// unexamined, so the handler closed it with a fabricated stop before the error
+// surfaced; the look-ahead keeps accumulating to the scanner's own limit.
+func TestStreamLookAheadKeepsALongFirstEvent(t *testing.T) {
+	setStreamingTimeout(t)
+	padding := strings.Repeat("x", 5000)
+	body := &recordingBody{reader: strings.NewReader(`data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"},"traceId":"` + padding + `"}
+
+data: [DONE]
+
+`)}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr, "a long error envelope is still an error")
+	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+	assert.NotContains(t, recorder.Body.String(), "finish_reason",
+		"the client must not read a terminal chunk before the error")
+}
+
+// setStreamingTimeoutSeconds pins the idle limit a test needs, since the
+// look-ahead bounded by it and the timer behind the read share the value.
+func setStreamingTimeoutSeconds(t *testing.T, seconds int) {
+	t.Helper()
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = seconds
 	t.Cleanup(func() { constant.StreamingTimeout = previous })
 }

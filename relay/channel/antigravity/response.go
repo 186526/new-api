@@ -9,8 +9,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 )
 
 // sseEnvelope 是 Antigravity 每个 SSE 帧的外层结构。
@@ -231,6 +234,11 @@ func isPlainText(part map[string]any) bool {
 	return true
 }
 
+// sseLookAheadLimit bounds the bytes the look-ahead accepts, matching the line
+// size the scanner behind it accepts, so a first event this refuses is one the
+// stream itself could not have read.
+const sseLookAheadLimit = 8 * 1024 * 1024
+
 // streamFirstError reads the first event of a stream ahead of the handler and
 // returns the error of an {"error":…} envelope there, or nil. The bytes read
 // are played back, so the handler still reads the whole stream. Only the first
@@ -238,31 +246,26 @@ func isPlainText(part map[string]any) bool {
 // the non-stream lane answers with an error and no content, and this keeps the
 // two lanes on the same result. An error that arrives after frames is recorded
 // by unwrapReader and reported once the handler has delivered them.
+//
+// The wait for that first event is bounded by constant.StreamingTimeout, the
+// idle limit the scanner behind it enforces, because the scanner is what
+// normally ends a stream whose upstream accepted the request and then wrote
+// nothing. A stream still silent at the limit ends the same way it would there:
+// as a read failure.
 func streamFirstError(resp *http.Response) error {
-	reader := bufio.NewReader(resp.Body)
-	var lookAhead strings.Builder
-	payload := ""
-	for {
-		line, err := reader.ReadSlice('\n')
-		lookAhead.Write(line)
-		if err != nil {
-			break
-		}
-		text := strings.TrimSpace(string(line))
-		if text == "" {
-			// The blank line closes the first event.
-			break
-		}
-		if data, ok := strings.CutPrefix(text, "data:"); ok && payload == "" {
-			payload = strings.TrimSpace(data)
-		}
-	}
+	lookAhead, reader, err := readFirstEvent(resp.Body, time.Duration(constant.StreamingTimeout)*time.Second)
 	resp.Body = &restoredStreamBody{
-		read: strings.NewReader(lookAhead.String()),
+		read: strings.NewReader(lookAhead),
 		rest: reader,
 		body: resp.Body,
 	}
-	if payload == "" || payload == "[DONE]" || !strings.HasPrefix(payload, "{") {
+	if err != nil {
+		// The wait ended without a first event: the body was released by the
+		// deadline, so there is no stream left to hand the handler.
+		return err
+	}
+	payload, ok := firstEventData(lookAhead)
+	if !ok || payload == "[DONE]" || !strings.HasPrefix(payload, "{") {
 		return nil
 	}
 	var envelope sseEnvelope
@@ -270,6 +273,85 @@ func streamFirstError(resp *http.Response) error {
 		return nil
 	}
 	return upstreamError(envelope.Error)
+}
+
+// readFirstEvent reads up to the end of the first event and returns those bytes
+// with a reader positioned after them. A line longer than the reader's buffer is
+// still part of that event, so it keeps accumulating until the limit instead of
+// stopping early and handing the handler a stream it never examined.
+func readFirstEvent(body io.Reader, idle time.Duration) (string, *bufio.Reader, error) {
+	reader := bufio.NewReader(body)
+
+	// The deadline only ends the wait for a stream that never wrote. Closing the
+	// body is what releases a blocked read, and the handshake below keeps that
+	// close from landing after the first event already arrived.
+	var (
+		guard    sync.Mutex
+		finished bool
+		expired  bool
+	)
+	timer := time.AfterFunc(idle, func() {
+		guard.Lock()
+		defer guard.Unlock()
+		if finished {
+			return
+		}
+		expired = true
+		if closer, ok := body.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	})
+
+	var lookAhead strings.Builder
+	var readErr error
+	for {
+		line, err := reader.ReadSlice('\n')
+		lookAhead.Write(line)
+		if err == nil {
+			if strings.TrimSpace(string(line)) == "" {
+				// The blank line closes the first event.
+				break
+			}
+			continue
+		}
+		// A line longer than the buffer is still part of this event.
+		if err == bufio.ErrBufferFull && lookAhead.Len() < sseLookAheadLimit {
+			continue
+		}
+		readErr = err
+		break
+	}
+
+	// Claiming the end under the same lock the deadline takes is what decides
+	// which of the two wins: either the deadline already closed the body, and
+	// the read below has seen it, or it never will.
+	guard.Lock()
+	finished = true
+	expiredAtRead := expired
+	guard.Unlock()
+	timer.Stop()
+
+	// The deadline closed the body, so whatever arrived before that is not a
+	// stream this handler can keep reading.
+	if expiredAtRead {
+		return lookAhead.String(), reader, errors.New("antigravity channel: upstream stream wrote nothing within the streaming timeout")
+	}
+	if readErr != nil && readErr != io.EOF {
+		return lookAhead.String(), reader, fmt.Errorf("antigravity channel: reading the first stream event: %w", readErr)
+	}
+	return lookAhead.String(), reader, nil
+}
+
+// firstEventData returns the payload of the first data line in an event.
+func firstEventData(event string) (string, bool) {
+	for line := range strings.SplitSeq(event, "\n") {
+		data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		if !ok {
+			continue
+		}
+		return strings.TrimSpace(data), true
+	}
+	return "", false
 }
 
 // restoredStreamBody serves the bytes a look-ahead took before the stream they
