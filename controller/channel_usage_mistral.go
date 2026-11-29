@@ -18,9 +18,8 @@ import (
 
 const channelUsageFetchTimeout = 30 * time.Second
 
-// mistralUsageBudget is the merged monthly allowance of the usage dialog.
-// Mistral bills Vibe and Studio from one "Included Vibe & Studio usage" figure,
-// so the account reports one row.
+// mistralUsageBudget is one allowance of the usage dialog, one row per plan side
+// the account reports.
 type mistralUsageBudget struct {
 	Scope           string  `json:"scope"`
 	UsagePercentage float64 `json:"usage_percentage"`
@@ -39,14 +38,14 @@ type mistralUsage struct {
 	FetchedAt   int64                `json:"fetched_at"`
 }
 
-// newMistralUsage turns the merged monthly allowance into the usage dialog
-// payload.
+// newMistralUsage turns the reported allowances into the usage dialog payload,
+// one row per budget: a plan that carries a Vibe and an API side shows both.
 func newMistralUsage(account service.MistralQuotaAccount, quota *service.MistralQuota) mistralUsage {
-	budgets := make([]mistralUsageBudget, 0, 1)
-	if budget := quota.Allowance; budget != nil {
+	budgets := make([]mistralUsageBudget, 0, len(quota.Budgets))
+	for _, budget := range quota.Budgets {
 		remainingRatio := clampRatio(1 - budget.UsagePercentage/100)
 		budgets = append(budgets, mistralUsageBudget{
-			Scope:           service.MistralBudgetScopeVibe,
+			Scope:           budget.Scope,
 			UsagePercentage: budget.UsagePercentage,
 			RemainingRatio:  remainingRatio,
 			LimitUSD:        budget.LimitUSD,

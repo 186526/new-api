@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -123,10 +124,48 @@ func TestMistralQuotaRefreshPublishesTheAllowanceOfAnAccountWithoutAChannel(t *t
 	})
 	require.NoError(t, err)
 	windows := mistralQuotaWindows(quota)
-	require.Len(t, windows, 1, "Vibe and Studio share one allowance, so one window is published")
+	require.Len(t, windows, 1, "a console answer carries the merged allowance alone, so one window is published")
 	assert.Equal(t, service.MistralBudgetScopeVibe, windows[0].Scope)
 	assert.Equal(t, "monthly", windows[0].Window)
 	assert.InDelta(t, 0.75, windows[0].RemainingRatio, 1e-9)
+}
+
+// TestMistralQuotaWindowsPublishBothLedgers requires a key answer that carries a
+// Vibe and an API side to publish one window per side, each labelled with its own
+// scope: the dashboard and the quota alert rule group by scope, and a single
+// window would hide one of the two allowances.
+func TestMistralQuotaWindowsPublishBothLedgers(t *testing.T) {
+	quota := &service.MistralQuota{
+		Channel: "Mistral (pro)",
+		Budgets: []service.MistralBudget{
+			{
+				Scope:           service.MistralBudgetScopeVibe,
+				UsagePercentage: 88.39,
+				LimitUSD:        150,
+				ResetAt:         time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				Scope:           service.MistralBudgetScopeAPI,
+				UsagePercentage: 100,
+				LimitUSD:        15,
+				ResetAt:         time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
+			},
+		},
+	}
+
+	windows := mistralQuotaWindows(quota)
+
+	require.Len(t, windows, 2, "one window per reported budget")
+	assert.Equal(t, service.MistralBudgetScopeVibe, windows[0].Scope)
+	assert.InDelta(t, 0.1161, windows[0].RemainingRatio, 1e-9)
+	assert.Equal(t, "monthly", windows[0].Window)
+	assert.Equal(t, service.MistralBudgetScopeAPI, windows[1].Scope)
+	assert.InDelta(t, 0, windows[1].RemainingRatio, 1e-9)
+	assert.Equal(t, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), windows[1].ResetAt)
+}
+
+func TestMistralQuotaWindowsWithoutABudgetReportsNothing(t *testing.T) {
+	assert.Empty(t, mistralQuotaWindows(&service.MistralQuota{Channel: "Mistral (pro)"}))
 }
 
 // TestMistralQuotaRefreshReadsTheChannelKeyOverTheFileKey requires the refresh to

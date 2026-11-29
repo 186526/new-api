@@ -36,13 +36,14 @@ func setupMistralBalanceTest(t *testing.T) {
 	})
 }
 
-// newMistralConsoleServer answers both allowance sources with one merged
-// allowance used at percentage percent of limit dollars: the public billing
-// endpoint for the channel key, which the balance path reads first, and the
-// console trpc endpoint for a cookie, which is the fallback for an entry that
-// carries one and also what a key the billing endpoint refuses falls through to.
-// The key endpoint is answered with its own two-sided shape, so a test drives the
-// source the balance path actually reads.
+// newMistralConsoleServer answers both allowance sources with one allowance used
+// at percentage percent of limit dollars: the public billing endpoint for the
+// channel key, which the balance path reads first, and the console trpc endpoint
+// for a cookie, which is the fallback for an entry that carries one and also what
+// a key the billing endpoint refuses falls through to. The key endpoint is
+// answered with its own two-sided shape, so a test drives the source the balance
+// path actually reads; its API side carries the same percentage of 15 USD, which
+// a test can read as the second budget.
 func newMistralConsoleServer(t *testing.T, percentage float64, limit float64) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,9 +136,11 @@ func TestMistralBalanceFallsBackToTheSessionWhenTheChannelKeyIsRejected(t *testi
 }
 
 // TestMistralBalanceIsTheSameForEveryKeyOfTheAccount requires the channel
-// balance to stop depending on which key the channel carries: Vibe and Studio
-// draw on one monthly allowance, so a Studio key and a Vibe plan key of the same
-// account report the same figure. 65.79% of 150 USD leaves 51.315 USD.
+// balance to be decided by the key the channel carries and by the plan that key
+// is billed on, not by which configured key happens to match it: the balance path
+// always reads with the channel's own key, so every key of one account reports the
+// same figure. 65.79% of the Vibe side's 150 USD leaves 51.315 USD, which is more
+// than the API side's 5.13 USD and therefore the balance.
 func TestMistralBalanceIsTheSameForEveryKeyOfTheAccount(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := newMistralConsoleServer(t, 65.79, 150)
@@ -153,9 +156,15 @@ func TestMistralBalanceIsTheSameForEveryKeyOfTheAccount(t *testing.T) {
 	}
 }
 
+// TestMistralBalanceRejectsAnAccountWithoutAPlanAmount requires an account whose
+// every budget side reports no plan amount to be an error instead of a stored
+// balance of zero, which the sweep would read as an exhausted allowance.
 func TestMistralBalanceRejectsAnAccountWithoutAPlanAmount(t *testing.T) {
 	setupMistralBalanceTest(t)
-	server := newMistralConsoleServer(t, 25, 0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":25,"initial_budget":0},"api_budget":{"usage_percentage":0,"initial_budget":0}}`))
+	}))
+	t.Cleanup(server.Close)
 	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1"}]`)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
@@ -291,18 +300,29 @@ func TestChannelBalanceSweepLeavesARelayDisableAlone(t *testing.T) {
 	assert.Equal(t, "upstream returned 401", stored.GetOtherInfo()["status_reason"])
 }
 
-// TestApplyMistralChannelBalanceReadsTheMergedAllowance requires the stored
-// balance to be the plan amount minus what the merged allowance used, whatever
-// key the channel carries.
-func TestApplyMistralChannelBalanceReadsTheMergedAllowance(t *testing.T) {
+// TestApplyMistralChannelBalanceKeepsTheSideThatStillHasHeadroom requires an
+// account whose API side is exhausted but whose Vibe side still has allowance to
+// keep a non-zero balance: an exhausted API plan does not take the channel out of
+// service, and taking the smaller side would have zeroed the balance and let the
+// sweep disable the channel.
+func TestApplyMistralChannelBalanceKeepsTheSideThatStillHasHeadroom(t *testing.T) {
 	setupMistralBalanceTest(t)
-	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_studio", Name: "Mistral (pro)"}
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 	quota := &service.MistralQuota{
 		Channel: "Mistral (pro)",
-		Allowance: &service.MistralBudget{
-			UsagePercentage: 65.79,
-			LimitUSD:        150,
-			ResetAt:         time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		Budgets: []service.MistralBudget{
+			{
+				Scope:           service.MistralBudgetScopeVibe,
+				UsagePercentage: 88.39,
+				LimitUSD:        150,
+				ResetAt:         time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				Scope:           service.MistralBudgetScopeAPI,
+				UsagePercentage: 100,
+				LimitUSD:        15,
+				ResetAt:         time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
+			},
 		},
 		FetchedAt: time.Unix(1793550000, 0),
 	}
@@ -310,6 +330,59 @@ func TestApplyMistralChannelBalanceReadsTheMergedAllowance(t *testing.T) {
 	balance, err := applyMistralChannelBalance(channel, quota)
 
 	require.NoError(t, err)
-	assert.InDelta(t, 51.315, balance, 1e-9)
-	assert.InDelta(t, 51.315, channel.Balance, 1e-9)
+	assert.InDelta(t, 17.415, balance, 1e-9, "the Vibe side still has 11.61% of 150 USD left")
+	assert.InDelta(t, 17.415, channel.Balance, 1e-9)
+}
+
+// TestApplyMistralChannelBalanceNeverGoesNegative requires an overdrawn side not
+// to pull the balance below the headroom of the other, and a side with no plan
+// amount to be skipped instead of counting as zero allowance.
+func TestApplyMistralChannelBalanceNeverGoesNegative(t *testing.T) {
+	setupMistralBalanceTest(t)
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
+	quota := &service.MistralQuota{
+		Channel: "Mistral (pro)",
+		Budgets: []service.MistralBudget{
+			{Scope: service.MistralBudgetScopeVibe, UsagePercentage: 120, LimitUSD: 150},
+			{Scope: service.MistralBudgetScopeAPI, UsagePercentage: 0, LimitUSD: 15},
+		},
+	}
+
+	balance, err := applyMistralChannelBalance(channel, quota)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 15, balance, 1e-9, "the API side is untouched and the overdrawn Vibe side is not counted")
+}
+
+// TestApplyMistralChannelBalanceRejectsAnAccountWithoutAnyBudget requires an
+// answer that carried no budget at all to be reported as such, instead of being
+// read as an account whose plan amount is missing.
+func TestApplyMistralChannelBalanceRejectsAnAccountWithoutAnyBudget(t *testing.T) {
+	setupMistralBalanceTest(t)
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
+
+	_, err := applyMistralChannelBalance(channel, &service.MistralQuota{Channel: "Mistral (pro)"})
+
+	require.ErrorContains(t, err, "reported no monthly allowance")
+}
+
+// TestApplyMistralChannelBalanceIsZeroWhenEverySideIsExhausted requires both
+// budget sides to be spent before the balance reports nothing, which is what lets
+// the sweep disable the channel.
+func TestApplyMistralChannelBalanceIsZeroWhenEverySideIsExhausted(t *testing.T) {
+	setupMistralBalanceTest(t)
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
+	quota := &service.MistralQuota{
+		Channel: "Mistral (pro)",
+		Budgets: []service.MistralBudget{
+			{Scope: service.MistralBudgetScopeVibe, UsagePercentage: 100, LimitUSD: 150},
+			{Scope: service.MistralBudgetScopeAPI, UsagePercentage: 100, LimitUSD: 15},
+		},
+	}
+
+	balance, err := applyMistralChannelBalance(channel, quota)
+
+	require.NoError(t, err)
+	assert.Zero(t, balance)
+	assert.Zero(t, channel.Balance)
 }

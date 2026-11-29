@@ -31,22 +31,29 @@ const (
 	mistralVibeUsagePath      = "/api/code-trpc/apiKey.getUsage"
 	mistralVibeUsageInput     = `{"0":{"json":null,"meta":{"values":["undefined"],"v":1}}}`
 
-	// The public billing endpoint answers an API key with the merged allowance of
-	// the plan that key is billed on, so it is the first source whenever the
-	// account has a key. A key of a free plan reports that plan's 10 USD, which is
-	// why a channel's own key is preferred over a key written into the file.
+	// The public billing endpoint answers an API key with the plan that key is
+	// billed on, which carries a Vibe and an API side, each with its own plan
+	// amount and reset date, so it is the first source whenever the account has a
+	// key. A key of a free plan reports that plan's 10 USD, which is why a
+	// channel's own key is preferred over a key written into the file.
 	defaultMistralAPIBaseURL = "https://api.mistral.ai"
 	mistralBillingBudgetPath = "/v1/billing/budget"
 
 	mistralQuotaTimeout   = 30 * time.Second
 	mistralQuotaBodyLimit = 4 << 20
 
-	// MistralBudgetScopeVibe labels the merged monthly allowance. The label used
-	// to name the Vibe Code budget alone; Mistral now reports one "Included Vibe &
-	// Studio usage" figure, so one label describes it. The value stays "vibe"
-	// because the dashboard panels and the quota alert rule group by it, and a new
-	// value would leave every existing Mistral row without a sample.
+	// MistralBudgetScopeVibe labels the Vibe side of a plan's allowance, which is
+	// the "Included Vibe & Studio usage" figure the console and the Vibe app
+	// report, and the figure they answered before a plan carried two independent
+	// sides. The value stays "vibe" because the dashboard panels and the quota
+	// alert rule group by it.
 	MistralBudgetScopeVibe = "vibe"
+
+	// MistralBudgetScopeAPI labels the API side of a plan's allowance, which the
+	// public billing endpoint reports next to the Vibe side with its own plan
+	// amount and reset date. A plan whose API side carries no amount has no API
+	// allowance, and the account reports the Vibe side alone.
+	MistralBudgetScopeAPI = "api"
 
 	// The console answers session cookies only with browser-like headers. No
 	// pause separates the accounts of one refresh, so the refresh interval is the
@@ -57,7 +64,8 @@ const (
 )
 
 // MistralQuotaAccount is one Mistral subscription. The public billing endpoint
-// reports the merged monthly allowance to an API key, and Mistral no longer
+// reports the ledgers of the plan an API key is billed on — a Vibe and an API
+// side, each with its own plan amount and reset date — and Mistral no longer
 // renders that allowance to a console session, so a key is the credential that
 // reads it and the browser session cookie is the fallback for an entry that
 // carries one, which is also where a key the billing endpoint refuses falls
@@ -75,24 +83,30 @@ type MistralQuotaAccount struct {
 	// console. Either may be empty when the account only tracks one.
 	VibeKey   string `json:"vibeKey"`
 	StudioKey string `json:"studioKey"`
-	// MonthlyLimitUSD is the plan amount of the merged monthly allowance. The key
-	// endpoint reports the amount itself; the Vibe app does not, so an account
-	// read through it needs the amount here.
+	// MonthlyLimitUSD is the configured plan amount. It fills in a budget whose
+	// source reports no amount, so with an API side present both ledgers take
+	// this figure; the key endpoint reports its own amount per side, and the
+	// Vibe app reports none at all.
 	MonthlyLimitUSD float64 `json:"monthlyLimitUsd"`
 }
 
-// MistralBudget is the merged monthly allowance: the source reports the used
-// percentage and the plan amount, which together give the remaining dollars.
+// MistralBudget is one allowance of a plan: the source reports the used
+// percentage, the plan amount and the reset date, which together give the
+// remaining dollars. A plan that carries two sides reports one budget per side,
+// each with its own plan amount and reset date.
 type MistralBudget struct {
+	// Scope names the side the budget belongs to, one of MistralBudgetScopeVibe
+	// and MistralBudgetScopeAPI.
+	Scope           string
 	UsagePercentage float64
 	LimitUSD        float64
 	ResetAt         time.Time
 }
 
-// MistralQuota holds the allowance one source reported for an account.
+// MistralQuota holds the allowances one source reported for an account.
 type MistralQuota struct {
 	Channel     string
-	Allowance   *MistralBudget
+	Budgets     []MistralBudget
 	PaygEnabled bool
 	FetchedAt   time.Time
 }
@@ -240,17 +254,17 @@ func (c *MistralQuotaClient) Fetch(ctx context.Context, account MistralQuotaAcco
 	quota := &MistralQuota{Channel: channel, FetchedAt: time.Now()}
 	var firstErr error
 	for _, fetch := range c.allowanceSources(account) {
-		allowance, payg, err := fetch(ctx, account)
+		budgets, payg, err := fetch(ctx, account)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if allowance == nil {
+		if len(budgets) == 0 {
 			continue
 		}
-		quota.Allowance, quota.PaygEnabled = allowance, payg
+		quota.Budgets, quota.PaygEnabled = budgets, payg
 		applyMistralAccountLimits(account, quota)
 		return quota, nil
 	}
@@ -261,18 +275,18 @@ func (c *MistralQuotaClient) Fetch(ctx context.Context, account MistralQuotaAcco
 }
 
 // allowanceSources lists the endpoints the allowance is read from, in order. The
-// public billing endpoint answers the merged allowance of the plan the key is
-// billed on, and it is the first source whenever the account has a key: the
-// console renders that allowance to nobody now, because a dead session is still
-// answered with 200 and the login page, so the cookie cannot be trusted to
-// report it. The console trpc endpoint, which carries the plan amount, and the
-// Vibe app, which carries the percentage alone, stay as the fallbacks for an
-// entry that carries a cookie, which is also where a key the billing endpoint
-// refuses falls through. A source that answers 401 or 403 for the key, or a
-// login redirect for the cookie, falls through to the next source instead of
-// being reported as the allowance.
-func (c *MistralQuotaClient) allowanceSources(account MistralQuotaAccount) []func(context.Context, MistralQuotaAccount) (*MistralBudget, bool, error) {
-	var sources []func(context.Context, MistralQuotaAccount) (*MistralBudget, bool, error)
+// public billing endpoint answers the allowance of the plan the key is billed on,
+// which may carry a Vibe and an API side, and it is the first source whenever the
+// account has a key: the console renders that allowance to nobody now, because a
+// dead session is still answered with 200 and the login page, so the cookie
+// cannot be trusted to report it. The console trpc endpoint, which carries the
+// plan amount, and the Vibe app, which carries the percentage alone, stay as the
+// fallbacks for an entry that carries a cookie, which is also where a key the
+// billing endpoint refuses falls through. A source that answers 401 or 403 for
+// the key, or a login redirect for the cookie, falls through to the next source
+// instead of being reported as the allowance.
+func (c *MistralQuotaClient) allowanceSources(account MistralQuotaAccount) []func(context.Context, MistralQuotaAccount) ([]MistralBudget, bool, error) {
+	var sources []func(context.Context, MistralQuotaAccount) ([]MistralBudget, bool, error)
 	if account.APIKey() != "" {
 		sources = append(sources, c.fetchKeyBudget)
 	}
@@ -282,9 +296,10 @@ func (c *MistralQuotaClient) allowanceSources(account MistralQuotaAccount) []fun
 	return sources
 }
 
-// fetchConsoleBudget reads the merged allowance from the console's trpc budget
-// endpoint. One answer carries the percentage and the plan amount.
-func (c *MistralQuotaClient) fetchConsoleBudget(ctx context.Context, account MistralQuotaAccount) (*MistralBudget, bool, error) {
+// fetchConsoleBudget reads the allowance from the console's trpc budget
+// endpoint. One answer carries the percentage and the plan amount of the merged
+// allowance, so it reports one budget.
+func (c *MistralQuotaClient) fetchConsoleBudget(ctx context.Context, account MistralQuotaAccount) ([]MistralBudget, bool, error) {
 	baseURL := strings.TrimRight(c.adminBaseURL(), "/")
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+mistralConsoleBudgetPath, nil)
 	if err != nil {
@@ -308,9 +323,9 @@ func (c *MistralQuotaClient) fetchConsoleBudget(ctx context.Context, account Mis
 	return parseMistralAllowance(body)
 }
 
-// fetchVibeUsage reads the merged allowance from the Vibe app, which reports the
+// fetchVibeUsage reads the allowance from the Vibe app, which reports the
 // percentage alone.
-func (c *MistralQuotaClient) fetchVibeUsage(ctx context.Context, account MistralQuotaAccount) (*MistralBudget, bool, error) {
+func (c *MistralQuotaClient) fetchVibeUsage(ctx context.Context, account MistralQuotaAccount) ([]MistralBudget, bool, error) {
 	baseURL := strings.TrimRight(c.vibeBaseURL(), "/")
 	query := url.Values{}
 	query.Set("batch", "1")
@@ -340,9 +355,10 @@ func (c *MistralQuotaClient) fetchVibeUsage(ctx context.Context, account Mistral
 }
 
 // fetchKeyBudget reads the allowance the public billing endpoint reports to an
-// API key. The answer names the plan the key is billed on, so its own amount is
-// kept; a configured plan amount fills in only an answer that reports none.
-func (c *MistralQuotaClient) fetchKeyBudget(ctx context.Context, account MistralQuotaAccount) (*MistralBudget, bool, error) {
+// API key. The answer names the plan the key is billed on and may carry a Vibe
+// and an API side, so its own amounts are kept; a configured plan amount fills in
+// only a side that reports none.
+func (c *MistralQuotaClient) fetchKeyBudget(ctx context.Context, account MistralQuotaAccount) ([]MistralBudget, bool, error) {
 	apiKey := account.APIKey()
 	if apiKey == "" {
 		return nil, false, errMistralAccountWithoutCredential
@@ -436,30 +452,30 @@ func newMistralHTTPClient() *http.Client {
 }
 
 // applyMistralAccountLimits fills the plan amount from the account entry when
-// the source reported no amount, and keeps a percentage inside its range. A
+// the source reported no amount, and keeps every percentage inside its range. A
 // reported amount is never replaced: the console reports the plan the account is
 // on, and the configured amount is only the fallback for the source that reports
-// the percentage alone.
+// the percentage alone, which reports one budget and no API side.
 func applyMistralAccountLimits(account MistralQuotaAccount, quota *MistralQuota) {
-	budget := quota.Allowance
-	if budget == nil {
-		return
-	}
-	if budget.LimitUSD <= 0 {
-		budget.LimitUSD = account.MonthlyLimitUSD
-	}
-	if budget.UsagePercentage < 0 {
-		budget.UsagePercentage = 0
-	}
-	if budget.UsagePercentage > 100 {
-		budget.UsagePercentage = 100
+	for index := range quota.Budgets {
+		budget := &quota.Budgets[index]
+		if budget.LimitUSD <= 0 {
+			budget.LimitUSD = account.MonthlyLimitUSD
+		}
+		if budget.UsagePercentage < 0 {
+			budget.UsagePercentage = 0
+		}
+		if budget.UsagePercentage > 100 {
+			budget.UsagePercentage = 100
+		}
 	}
 }
 
 // parseMistralAllowance reads the merged allowance out of a trpc answer. The
 // console reports the plan amount next to the percentage; the Vibe app reports
-// the percentage alone.
-func parseMistralAllowance(body []byte) (*MistralBudget, bool, error) {
+// the percentage alone. Neither endpoint splits the allowance into an API side,
+// so the answer is the Vibe budget.
+func parseMistralAllowance(body []byte) ([]MistralBudget, bool, error) {
 	var raw any
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, false, fmt.Errorf("decode Mistral allowance: %w", err)
@@ -472,8 +488,9 @@ func parseMistralAllowance(body []byte) (*MistralBudget, bool, error) {
 	if allowance == nil {
 		return nil, false, errors.New("Mistral usage percentage is missing or invalid")
 	}
+	allowance.Scope = MistralBudgetScopeVibe
 	payg, _ := mistralField(payload, "payg_enabled", "paygEnabled").(bool)
-	return allowance, payg, nil
+	return []MistralBudget{*allowance}, payg, nil
 }
 
 // findMistralAllowanceObject walks a trpc answer to the object that names the
@@ -558,25 +575,47 @@ func mistralResetTime(value any) time.Time {
 	return time.Time{}
 }
 
-// parseMistralBillingBudget reads the merged allowance out of the public billing
-// endpoint's answer. The endpoint still reports a budget per plan side; the
-// merged allowance is the Vibe one, which is the side the console renders, and
-// the API side is read only when the answer carries nothing else.
-func parseMistralBillingBudget(body []byte) (*MistralBudget, bool, error) {
+// parseMistralBillingBudget reads the allowances out of the public billing
+// endpoint's answer. The endpoint reports one budget per plan side, each with its
+// own plan amount and reset date: the Vibe side is the "Included Vibe & Studio
+// usage" figure the console renders, the API side the API plan of the same key.
+// A plan whose API side carries no amount has no API allowance, so the answer
+// reports the Vibe side alone; an answer that carries neither side is an error.
+func parseMistralBillingBudget(body []byte) ([]MistralBudget, bool, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, false, fmt.Errorf("decode Mistral billing allowance: %w", err)
 	}
-	side := mistralObject(raw["vibe_budget"])
-	if _, ok := mistralNumber(side["usage_percentage"]); !ok {
-		side = mistralObject(raw["api_budget"])
+	vibe := newMistralBudgetFromObject(mistralObject(raw["vibe_budget"]))
+	if vibe != nil {
+		vibe.Scope = MistralBudgetScopeVibe
 	}
-	allowance := newMistralBudgetFromObject(side)
-	if allowance == nil {
+	api := newMistralBudgetFromObject(mistralObject(raw["api_budget"]))
+	if api != nil {
+		api.Scope = MistralBudgetScopeAPI
+	}
+	budgets := make([]MistralBudget, 0, 2)
+	if vibe != nil {
+		budgets = append(budgets, *vibe)
+	}
+	// An API side without a plan amount is not an API allowance: the endpoint
+	// reports usage_percentage 0 for it on every account, and a budget of zero
+	// dollars would make the channel look exhausted.
+	if api != nil && api.LimitUSD > 0 {
+		budgets = append(budgets, *api)
+	}
+	if len(budgets) == 0 {
 		return nil, false, errors.New("Mistral billing endpoint reported no monthly allowance")
 	}
-	payg, _ := mistralField(side, "payg_enabled", "paygEnabled").(bool)
-	return allowance, payg, nil
+	// PAYG is read from the Vibe side, which is the side the console renders and
+	// the one the answer carried before a plan split; the API side answers it only
+	// when the answer carries no Vibe side.
+	paygSide := mistralObject(raw["vibe_budget"])
+	if vibe == nil {
+		paygSide = mistralObject(raw["api_budget"])
+	}
+	payg, _ := mistralField(paygSide, "payg_enabled", "paygEnabled").(bool)
+	return budgets, payg, nil
 }
 
 // newMistralBudgetFromObject reads one allowance out of a decoded object.

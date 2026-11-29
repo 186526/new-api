@@ -93,10 +93,11 @@ func refreshMistralQuotasContext(ctx context.Context) mistralQuotaRefreshResult 
 		if orphaned {
 			missing.recordAbsent(account.Channel)
 		}
-		// The channel balance shows the account's merged allowance, and the
-		// balance sweep visits a disabled channel only when it disabled it
-		// itself, so it is refreshed here for every configured channel instead.
-		// An account without a channel has no balance to store.
+		// The channel balance is the largest headroom left across the account's
+		// independent ledgers, and the balance sweep visits a disabled channel
+		// only when it disabled it itself, so it is refreshed here for every
+		// configured channel instead. An account without a channel has no
+		// balance to store.
 		if err := storeMistralChannelBalance(channel, quota); err != nil {
 			common.SysLog(common.LogText("failed to refresh Mistral channel balance: channel=%s, error=%v", account.Channel, err))
 		}
@@ -188,20 +189,21 @@ var mistralMissingChannelLog struct {
 	reported string
 }
 
-// mistralQuotaWindows lists the merged monthly allowance the source reported.
-// Vibe and Studio draw on one allowance, so the account publishes one window:
-// a second scope would show a plan amount every plan has stopped carrying.
+// mistralQuotaWindows lists the allowances the source reported, one window per
+// budget. A plan that carries a Vibe and an API side publishes both, each with
+// its own plan amount and reset date; a plan whose API side has no allowance
+// publishes the Vibe side alone.
 func mistralQuotaWindows(quota *service.MistralQuota) []appmetrics.QuotaWindow {
-	budget := quota.Allowance
-	if budget == nil {
-		return nil
+	windows := make([]appmetrics.QuotaWindow, 0, len(quota.Budgets))
+	for _, budget := range quota.Budgets {
+		windows = append(windows, appmetrics.QuotaWindow{
+			Scope:          budget.Scope,
+			Window:         "monthly",
+			RemainingRatio: clampMistralQuotaRatio(1 - budget.UsagePercentage/100),
+			ResetAt:        budget.ResetAt,
+		})
 	}
-	return []appmetrics.QuotaWindow{{
-		Scope:          service.MistralBudgetScopeVibe,
-		Window:         "monthly",
-		RemainingRatio: clampMistralQuotaRatio(1 - budget.UsagePercentage/100),
-		ResetAt:        budget.ResetAt,
-	}}
+	return windows
 }
 
 // StartMistralQuotaRefresh polls the monthly allowances in the background until

@@ -77,18 +77,22 @@ func TestFetchMistralQuotaReadsTheKeyBudgetFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil {
-		t.Fatalf("Allowance = nil, want the key budget answer")
+	if got, want := mistralBudgetScopes(quota.Budgets), []string{MistralBudgetScopeVibe, MistralBudgetScopeAPI}; !equalPaths(got, want) {
+		t.Fatalf("budget scopes = %v, want %v: the key answer carries a Vibe and an API side", got, want)
 	}
-	if quota.Allowance.UsagePercentage != 1.238795712 {
-		t.Errorf("usage percentage = %v, want the key endpoint's 1.238795712", quota.Allowance.UsagePercentage)
+	vibe := quota.Budgets[0]
+	if vibe.UsagePercentage != 1.238795712 {
+		t.Errorf("vibe usage percentage = %v, want the key endpoint's 1.238795712", vibe.UsagePercentage)
 	}
-	if quota.Allowance.LimitUSD != 150 {
-		t.Errorf("plan amount = %v, want the 150 the key endpoint reports", quota.Allowance.LimitUSD)
+	if vibe.LimitUSD != 150 {
+		t.Errorf("vibe plan amount = %v, want the 150 the key endpoint reports", vibe.LimitUSD)
 	}
 	wantReset := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if !quota.Allowance.ResetAt.Equal(wantReset) {
-		t.Errorf("ResetAt = %v, want %v", quota.Allowance.ResetAt, wantReset)
+	if !vibe.ResetAt.Equal(wantReset) {
+		t.Errorf("ResetAt = %v, want %v", vibe.ResetAt, wantReset)
+	}
+	if api := quota.Budgets[1]; api.UsagePercentage != 0.00018766 || api.LimitUSD != 15 {
+		t.Errorf("api budget = %#v, want 0.00018766%% of 15", api)
 	}
 	if want := []string{mistralBillingBudgetPath}; !equalPaths(*asked, want) {
 		t.Errorf("paths asked = %v, want %v", *asked, want)
@@ -115,12 +119,13 @@ func TestFetchMistralQuotaReadsTheChannelKeyOverTheFileKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil {
-		t.Fatalf("Allowance = nil, want the channel key's answer")
+	if len(quota.Budgets) == 0 {
+		t.Fatal("Budgets = empty, want the channel key's answer")
 	}
-	remaining := quota.Allowance.LimitUSD * (1 - quota.Allowance.UsagePercentage/100)
+	vibe := quota.Budgets[0]
+	remaining := vibe.LimitUSD * (1 - vibe.UsagePercentage/100)
 	if want := 148.14; remaining < want-0.01 || remaining > want+0.01 {
-		t.Errorf("remaining = %v USD, want about %v USD", remaining, want)
+		t.Errorf("vibe remaining = %v USD, want about %v USD", remaining, want)
 	}
 	if want := []string{mistralBillingBudgetPath}; !equalPaths(*asked, want) {
 		t.Errorf("paths asked = %v, want %v", *asked, want)
@@ -144,8 +149,8 @@ func TestFetchMistralQuotaFallsThroughARejectedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil || quota.Allowance.UsagePercentage != 65.79 {
-		t.Fatalf("Allowance = %#v, want the console's 65.79%%", quota.Allowance)
+	if len(quota.Budgets) != 1 || quota.Budgets[0].Scope != MistralBudgetScopeVibe || quota.Budgets[0].UsagePercentage != 65.79 {
+		t.Fatalf("Budgets = %#v, want the console's single Vibe budget at 65.79%%", quota.Budgets)
 	}
 	if want := []string{mistralBillingBudgetPath, mistralConsoleBudgetPath}; !equalPaths(*asked, want) {
 		t.Errorf("paths asked = %v, want the key endpoint then the console", *asked)
@@ -177,11 +182,11 @@ func TestFetchMistralQuotaFallsThroughARejectedConsoleSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil || quota.Allowance.UsagePercentage != 65.79 {
-		t.Fatalf("Allowance = %#v, want the Vibe app's 65.79%%", quota.Allowance)
+	if len(quota.Budgets) != 1 || quota.Budgets[0].UsagePercentage != 65.79 {
+		t.Fatalf("Budgets = %#v, want the Vibe app's 65.79%%", quota.Budgets)
 	}
-	if quota.Allowance.LimitUSD != 150 {
-		t.Errorf("plan amount = %v, want the configured 150 because the Vibe app reports no amount", quota.Allowance.LimitUSD)
+	if quota.Budgets[0].LimitUSD != 150 {
+		t.Errorf("plan amount = %v, want the configured 150 because the Vibe app reports no amount", quota.Budgets[0].LimitUSD)
 	}
 	if want := []string{mistralConsoleBudgetPath, mistralVibeUsagePath}; !equalPaths(asked, want) {
 		t.Errorf("paths asked = %v, want %v", asked, want)
@@ -243,11 +248,11 @@ func TestFetchMistralQuotaReadsTheKeyBudgetWithoutACookie(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil {
-		t.Fatal("Allowance = nil, want the key budget answer")
+	if len(quota.Budgets) != 2 {
+		t.Fatalf("len(Budgets) = %d, want the key answer's Vibe and API side", len(quota.Budgets))
 	}
-	if quota.Allowance.LimitUSD != 150 {
-		t.Errorf("plan amount = %v, want the 150 the key endpoint reports", quota.Allowance.LimitUSD)
+	if quota.Budgets[0].LimitUSD != 150 {
+		t.Errorf("plan amount = %v, want the 150 the key endpoint reports", quota.Budgets[0].LimitUSD)
 	}
 	if want := []string{mistralBillingBudgetPath}; !equalPaths(*asked, want) {
 		t.Errorf("paths asked = %v, want %v", *asked, want)
@@ -279,8 +284,8 @@ func TestFetchMistralQuotaSendsTheSessionWithoutQuotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch() error: %v", err)
 	}
-	if quota.Allowance == nil || quota.Allowance.UsagePercentage != 65.79 {
-		t.Fatalf("Allowance = %#v, want the console answer", quota.Allowance)
+	if len(quota.Budgets) != 1 || quota.Budgets[0].UsagePercentage != 65.79 {
+		t.Fatalf("Budgets = %#v, want the console answer", quota.Budgets)
 	}
 }
 
@@ -294,6 +299,16 @@ func equalPaths(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+// mistralBudgetScopes lists the scopes of the budgets in the order they were
+// reported, so a test can require both plan sides and their order.
+func mistralBudgetScopes(budgets []MistralBudget) []string {
+	scopes := make([]string, 0, len(budgets))
+	for _, budget := range budgets {
+		scopes = append(scopes, budget.Scope)
+	}
+	return scopes
 }
 
 func TestParseMistralAllowanceAcceptsKnownShapes(t *testing.T) {
@@ -335,9 +350,16 @@ func TestParseMistralAllowanceAcceptsKnownShapes(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			allowance, _, err := parseMistralAllowance([]byte(testCase.body))
+			budgets, _, err := parseMistralAllowance([]byte(testCase.body))
 			if err != nil {
 				t.Fatalf("parseMistralAllowance() error: %v", err)
+			}
+			if len(budgets) != 1 {
+				t.Fatalf("len(budgets) = %d, want the one merged budget of a console answer", len(budgets))
+			}
+			allowance := budgets[0]
+			if allowance.Scope != MistralBudgetScopeVibe {
+				t.Errorf("scope = %q, want %q: neither console source splits the allowance", allowance.Scope, MistralBudgetScopeVibe)
 			}
 			if allowance.UsagePercentage != testCase.percentage {
 				t.Errorf("usage percentage = %v, want %v", allowance.UsagePercentage, testCase.percentage)
@@ -361,35 +383,79 @@ func TestParseMistralAllowanceRejectsMissingPercentage(t *testing.T) {
 	}
 }
 
-// TestParseMistralBillingBudgetPrefersTheVibeSide requires the merged allowance
-// of the public endpoint to be the Vibe side the console renders, and the API
-// side to be read only when the answer carries no Vibe side. The top-level
-// object holds no percentage, so its numbers can never become the allowance.
-func TestParseMistralBillingBudgetPrefersTheVibeSide(t *testing.T) {
-	allowance, payg, err := parseMistralBillingBudget([]byte(paidKeyBudgetAnswer))
+// TestParseMistralBillingBudgetReadsBothSides requires the public endpoint's
+// answer to report one budget per plan side, each with its own scope, plan amount
+// and reset date: the #17 answer of 2026-11-29 carried a Vibe side at 88.39% of
+// its plan and an API side at 100% of 15 USD, and keeping only one of them made
+// the other unreadable.
+func TestParseMistralBillingBudgetReadsBothSides(t *testing.T) {
+	const twoLedgerAnswer = `{"vibe_budget":{"usage_percentage":88.39,"initial_budget":150,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":true},"api_budget":{"usage_percentage":100,"initial_budget":15,"currency":"USD","reset_at":"2026-12-15T00:00:00Z","payg_enabled":false}}`
+	budgets, payg, err := parseMistralBillingBudget([]byte(twoLedgerAnswer))
 	if err != nil {
 		t.Fatalf("parseMistralBillingBudget() error: %v", err)
 	}
-	if allowance.UsagePercentage != 1.238795712 || allowance.LimitUSD != 150 {
-		t.Errorf("allowance = %#v, want the Vibe side's 1.238795712%% of 150", allowance)
+	if got, want := mistralBudgetScopes(budgets), []string{MistralBudgetScopeVibe, MistralBudgetScopeAPI}; !equalPaths(got, want) {
+		t.Fatalf("scopes = %v, want %v", got, want)
 	}
-	if payg {
-		t.Error("PaygEnabled = true, want false")
+	vibe, api := budgets[0], budgets[1]
+	if vibe.UsagePercentage != 88.39 || vibe.LimitUSD != 150 {
+		t.Errorf("vibe budget = %#v, want 88.39%% of 150", vibe)
 	}
+	if api.UsagePercentage != 100 || api.LimitUSD != 15 {
+		t.Errorf("api budget = %#v, want 100%% of 15", api)
+	}
+	if want := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC); !api.ResetAt.Equal(want) {
+		t.Errorf("api reset = %v, want its own %v", api.ResetAt, want)
+	}
+	if !payg {
+		t.Error("PaygEnabled = false, want the Vibe side's true to carry over")
+	}
+}
 
-	allowance, _, err = parseMistralBillingBudget([]byte(`{"vibe_budget":{},"api_budget":{"usage_percentage":40,"initial_budget":15}}`))
+// TestParseMistralBillingBudgetDropsAnAPISideWithoutAPlan requires an API side
+// whose plan amount is zero to produce no budget: the endpoint reports
+// usage_percentage 0 alongside initial_budget 0 for every account without an API
+// plan, and a budget of zero dollars would read as an exhausted allowance.
+func TestParseMistralBillingBudgetDropsAnAPISideWithoutAPlan(t *testing.T) {
+	const studioKeyAnswer = `{"vibe_budget":{"usage_percentage":100,"initial_budget":150,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"},"api_budget":{"usage_percentage":0.0,"initial_budget":0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"}}`
+	budgets, _, err := parseMistralBillingBudget([]byte(studioKeyAnswer))
 	if err != nil {
 		t.Fatalf("parseMistralBillingBudget() error: %v", err)
 	}
-	if allowance.UsagePercentage != 40 || allowance.LimitUSD != 15 {
-		t.Errorf("allowance = %#v, want the API side as the only one reported", allowance)
+	if got, want := mistralBudgetScopes(budgets), []string{MistralBudgetScopeVibe}; !equalPaths(got, want) {
+		t.Fatalf("scopes = %v, want %v: an API side without an amount is no API allowance", got, want)
+	}
+	if budgets[0].UsagePercentage != 100 {
+		t.Errorf("vibe usage = %v, want the reported 100%%", budgets[0].UsagePercentage)
+	}
+}
+
+// TestParseMistralBillingBudgetReadsTheAPISideAlone requires an answer whose Vibe
+// side carries nothing to report the API side, with that side's PAYG flag, and an
+// answer with neither side to be an error.
+func TestParseMistralBillingBudgetReadsTheAPISideAlone(t *testing.T) {
+	budgets, payg, err := parseMistralBillingBudget([]byte(`{"vibe_budget":{},"api_budget":{"usage_percentage":40,"initial_budget":15,"payg_enabled":true}}`))
+	if err != nil {
+		t.Fatalf("parseMistralBillingBudget() error: %v", err)
+	}
+	if got, want := mistralBudgetScopes(budgets), []string{MistralBudgetScopeAPI}; !equalPaths(got, want) {
+		t.Fatalf("scopes = %v, want %v", got, want)
+	}
+	if budgets[0].UsagePercentage != 40 || budgets[0].LimitUSD != 15 {
+		t.Errorf("api budget = %#v, want 40%% of 15", budgets[0])
+	}
+	if !payg {
+		t.Error("PaygEnabled = false, want the API side's flag when the answer carries no Vibe side")
 	}
 
-	if _, _, err := parseMistralBillingBudget([]byte(`{"usage_percentage":0,"initial_budget":0}`)); err == nil {
-		t.Fatal("parseMistralBillingBudget() error = nil, want an error when neither side is reported")
-	}
-	if _, _, err := parseMistralBillingBudget([]byte(`{}`)); err == nil {
-		t.Fatal("parseMistralBillingBudget() error = nil, want an error when no side is reported")
+	for _, body := range []string{
+		`{"usage_percentage":0,"initial_budget":0}`,
+		`{}`,
+		`{"vibe_budget":{},"api_budget":{"usage_percentage":100,"initial_budget":0}}`,
+	} {
+		if _, _, err := parseMistralBillingBudget([]byte(body)); err == nil {
+			t.Fatalf("parseMistralBillingBudget(%s) error = nil, want an error when no side is reported", body)
+		}
 	}
 }
 
@@ -536,26 +602,34 @@ func TestNormalizeMistralCookieDropsTheQuotesOfAValue(t *testing.T) {
 
 // TestApplyMistralAccountLimitsKeepsAReportedAmount requires a plan amount the
 // console reported to survive, and the configured amount to fill in only a
-// missing one: the Vibe app reports the percentage alone.
+// missing one: the Vibe app reports the percentage alone. Every budget of the
+// account is filled in and clamped on its own.
 func TestApplyMistralAccountLimitsKeepsAReportedAmount(t *testing.T) {
-	reported := &MistralBudget{UsagePercentage: 65.79, LimitUSD: 150}
-	quota := &MistralQuota{Allowance: reported}
+	quota := &MistralQuota{Budgets: []MistralBudget{
+		{Scope: MistralBudgetScopeVibe, UsagePercentage: 65.79, LimitUSD: 150},
+	}}
 	applyMistralAccountLimits(MistralQuotaAccount{MonthlyLimitUSD: 10}, quota)
-	if reported.LimitUSD != 150 {
-		t.Errorf("plan amount = %v, want the console's 150 to survive a configured 10", reported.LimitUSD)
+	if quota.Budgets[0].LimitUSD != 150 {
+		t.Errorf("plan amount = %v, want the console's 150 to survive a configured 10", quota.Budgets[0].LimitUSD)
 	}
 
-	missing := &MistralBudget{UsagePercentage: 65.79}
-	quota = &MistralQuota{Allowance: missing}
+	quota = &MistralQuota{Budgets: []MistralBudget{
+		{Scope: MistralBudgetScopeVibe, UsagePercentage: 65.79},
+	}}
 	applyMistralAccountLimits(MistralQuotaAccount{MonthlyLimitUSD: 150}, quota)
-	if missing.LimitUSD != 150 {
-		t.Errorf("plan amount = %v, want the configured 150", missing.LimitUSD)
+	if quota.Budgets[0].LimitUSD != 150 {
+		t.Errorf("plan amount = %v, want the configured 150", quota.Budgets[0].LimitUSD)
 	}
 
-	outOfRange := &MistralBudget{UsagePercentage: 140, LimitUSD: 150}
-	quota = &MistralQuota{Allowance: outOfRange}
+	quota = &MistralQuota{Budgets: []MistralBudget{
+		{Scope: MistralBudgetScopeVibe, UsagePercentage: 140, LimitUSD: 150},
+		{Scope: MistralBudgetScopeAPI, UsagePercentage: -5, LimitUSD: 15},
+	}}
 	applyMistralAccountLimits(MistralQuotaAccount{}, quota)
-	if outOfRange.UsagePercentage != 100 {
-		t.Errorf("usage percentage = %v, want it held at 100", outOfRange.UsagePercentage)
+	if quota.Budgets[0].UsagePercentage != 100 {
+		t.Errorf("vibe usage percentage = %v, want it held at 100", quota.Budgets[0].UsagePercentage)
+	}
+	if quota.Budgets[1].UsagePercentage != 0 {
+		t.Errorf("api usage percentage = %v, want it held at 0", quota.Budgets[1].UsagePercentage)
 	}
 }
