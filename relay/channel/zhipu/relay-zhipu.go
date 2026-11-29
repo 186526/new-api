@@ -42,7 +42,7 @@ func getZhipuToken(apikey string) string {
 	split := strings.Split(apikey, ".")
 	if len(split) != 2 {
 		// The key itself must never reach the log: it is the channel credential.
-		common.SysLog(common.LogText("invalid zhipu key: %s", "redacted, expected <id>.<secret>"))
+		common.SysLog(common.LogText("invalid zhipu key: expected <id>.<secret>"))
 		return ""
 	}
 

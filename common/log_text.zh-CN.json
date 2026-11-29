@@ -640,7 +640,7 @@
   "invalid task artifact store configuration: %s; using upstream mode": "任务制品存储配置无效: %s，改用 upstream 模式",
   "invalid thinking_model_blacklist regex %q: %v": "thinking_model_blacklist 正则 %q 无效: %v",
   "invalid thinking_model_blacklist regex %q: pattern is empty": "thinking_model_blacklist 正则 %q 无效: 表达式为空",
-  "invalid zhipu key: %s": "智谱密钥格式无效: %s",
+  "invalid zhipu key: expected <id>.<secret>": "智谱密钥格式无效: 密钥需要形如 <id>.<secret>",
   "json decode failed from %s: %s": "解析 %s 返回的 JSON 失败: %s",
   "json marshal failed: %s": "JSON 序列化失败: %s",
   "legacy Uptime Kuma options were not migrated: %v": "旧的 Uptime Kuma 配置迁移失败: %v",
