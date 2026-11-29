@@ -354,7 +354,19 @@ func TestApplyMistralChannelBalanceNeverGoesNegative(t *testing.T) {
 	assert.InDelta(t, 15, balance, 1e-9, "the API side is untouched and the overdrawn Vibe side is not counted")
 }
 
-// TestApplyMistralChannelBalanceIsZeroOnlyWhenEverySideIsExhausted requires both
+// TestApplyMistralChannelBalanceRejectsAnAccountWithoutAnyBudget requires an
+// answer that carried no budget at all to be reported as such, instead of being
+// read as an account whose plan amount is missing.
+func TestApplyMistralChannelBalanceRejectsAnAccountWithoutAnyBudget(t *testing.T) {
+	setupMistralBalanceTest(t)
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
+
+	_, err := applyMistralChannelBalance(channel, &service.MistralQuota{Channel: "Mistral (pro)"})
+
+	require.ErrorContains(t, err, "reported no monthly allowance")
+}
+
+// TestApplyMistralChannelBalanceIsZeroWhenEverySideIsExhausted requires both
 // budget sides to be spent before the balance reports nothing, which is what lets
 // the sweep disable the channel.
 func TestApplyMistralChannelBalanceIsZeroWhenEverySideIsExhausted(t *testing.T) {
