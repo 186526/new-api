@@ -24,7 +24,9 @@ const (
 
 	// maxChatProbeBytes bounds how much of a stream is read before the first
 	// event ends. A refusal arrives as one JSON body, so this only has to hold
-	// a framed error.
+	// a framed error. It also has to be the line buffer: an SSE line carries a
+	// whole text delta, which is far past bufio's 4 KiB default, and ReadSlice
+	// answers a longer line with ErrBufferFull instead of assembling it.
 	maxChatProbeBytes = 64 << 10
 )
 
@@ -95,12 +97,22 @@ func probeWholeBody(resp *http.Response) ([]byte, error) {
 
 // probeFirstEvent reads up to the end of the first event and replays it ahead
 // of the reader, which still holds the rest of the stream.
+//
+// The reader is sized to the probe bound and ErrBufferFull keeps reading, so a
+// first event larger than a single line buffer is assembled rather than
+// reported as a read failure. A line that does fill the buffer ends the probe,
+// which leaves the reader unable to replay the rest of the event; the caller
+// treats the unparsable prefix as "no base_resp" and a stream whose first event
+// is that large is not a refusal.
 func probeFirstEvent(resp *http.Response) ([]byte, error) {
-	reader := bufio.NewReader(resp.Body)
+	reader := bufio.NewReaderSize(resp.Body, maxChatProbeBytes)
 	var buffered bytes.Buffer
 	for buffered.Len() < maxChatProbeBytes {
 		line, err := reader.ReadSlice('\n')
 		buffered.Write(line)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
 		if err != nil {
 			resp.Body = readCloser{Reader: io.MultiReader(bytes.NewReader(buffered.Bytes()), reader), Closer: resp.Body}
 			if errors.Is(err, io.EOF) {

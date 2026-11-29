@@ -110,6 +110,23 @@ func TestChatSuccessKeepsTheAnswer(t *testing.T) {
 	}
 }
 
+// The first event of a healthy stream routinely carries a large text delta:
+// MiniMax escapes the text as JSON and the same DoResponse serves Anthropic
+// bodies. A probe bounded by bufio's default 4 KiB line buffer answered such a
+// stream with 500 read_response_body_failed.
+func TestChatProbeReadsAFirstEventLargerThanTheLineBuffer(t *testing.T) {
+	delta := strings.Repeat("a", 8<<10)
+	body := `data: {"base_resp":{"status_code":0},"choices":[{"delta":{"content":"` + delta + `"}}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	require.Greater(t, len(body)-len("data: [DONE]\n\n"), 4<<10, "the first event must cross bufio's 4 KiB line buffer")
+
+	resp := newResponse(body)
+	require.Nil(t, checkChatBaseResp(resp, true), "a first event past the line buffer is not a read failure")
+	replayed, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(replayed), "the answer must reach the handler unchanged")
+}
+
 // The probe of a stream stops at the end of the first event, so a long answer
 // still reaches the handler whole and unread.
 func TestChatSuccessKeepsTheRestOfTheStream(t *testing.T) {
