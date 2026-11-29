@@ -179,6 +179,23 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		return nil, newApiErr
 	}
 
+	// 只有上游最终真的说 OpenAI Responses 时，下面的解析器才读得懂这条响应。
+	// 已转换成 Gemini 或 Claude 的渠道在 adaptor.DoResponse 里完成信封解包与
+	// 协议转换，恢复客户端的模式与流式意图后交回给它。
+	if info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses {
+		info.RelayMode = savedRelayMode
+		info.RequestURLPath = savedRequestURLPath
+		// Antigravity 的上游恒为 streamGenerateContent，非流式客户端也会收到
+		// SSE，因此按客户端意图恢复，让 DoResponse 自己聚合。
+		info.IsStream = clientStream
+		converted, newApiErr := adaptor.DoResponse(c, httpResp, info)
+		if newApiErr != nil {
+			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
+			return nil, newApiErr
+		}
+		return converted.(*dto.Usage), nil
+	}
+
 	if upstreamStream && clientStream {
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
 		if newApiErr != nil {

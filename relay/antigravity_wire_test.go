@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,6 +123,62 @@ func TestAntigravityRelayWire(t *testing.T) {
 			default:
 				t.Fatal("no request reached the local upstream")
 			}
+		})
+	}
+}
+
+// The chat→Responses path must hand an Antigravity response back to the channel
+// adaptor: only it unwraps the `{"response":{...}}` envelope, so a Responses
+// parser reading the same stream sees no delta and no usage. The non-streaming
+// client is served from the same SSE upstream, so restoring the client's
+// stream intent is what keeps that branch aggregating instead of passing SSE on.
+func TestAntigravityChatViaResponsesStreamsContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const modelName = "gemini-4-hydrogen-medium"
+	const upstream = "data: " + `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]}}],"usageMetadata":{"promptTokenCount":38,"candidatesTokenCount":1,"totalTokenCount":39},"modelVersion":"gemini-4-hydrogen"}}` + "\n\n" +
+		"data: " + `{"response":{"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"signature","text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":38,"candidatesTokenCount":1,"totalTokenCount":39},"modelVersion":"gemini-4-hydrogen"}}` + "\n\n"
+
+	for _, stream := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, upstream)
+			}))
+			defer server.Close()
+
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(ctx, constant.ContextKeyChannelType, constant.ChannelTypeAntigravity)
+			common.SetContextKey(ctx, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(ctx, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(ctx, constant.ContextKeyChannelKey, `{"access_token":"test-access","refresh_token":"test-refresh","project_id":"test-project","expired":"2099-01-01T00:00:00Z"}`)
+
+			request := &dto.GeneralOpenAIRequest{Model: modelName, Stream: common.GetPointer(stream), Messages: []dto.Message{{Role: "user", Content: "ping"}}}
+			info := relaycommon.GenRelayInfoOpenAI(ctx, request)
+			info.InitChannelMeta(ctx)
+			adaptor := GetAdaptor(info.ApiType)
+			adaptor.Init(info)
+
+			usage, apiErr := textRequestViaResponses(ctx, info, adaptor, request)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 39, usage.TotalTokens)
+
+			body := recorder.Body.String()
+			assert.Contains(t, body, `"content":"pong"`)
+			if stream {
+				assert.Contains(t, body, "data: [DONE]")
+			} else {
+				assert.NotContains(t, body, "data: ")
+			}
+			assert.Equal(t, relayconstant.RelayModeChatCompletions, info.RelayMode)
 		})
 	}
 }
