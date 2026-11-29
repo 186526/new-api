@@ -830,16 +830,11 @@ func TestChannelSettingsMistralBillingLedgerReads(t *testing.T) {
 	} {
 		settings := ChannelSettings{MistralBillingLedger: tc.value}
 		assert.Equalf(t, tc.auto, settings.IsMistralBillingLedgerAuto(), "auto for %q", tc.value)
-		ledger, known := settings.pinnedMistralBillingLedger()
+		ledger, known := settings.PinsLedger()
 		assert.Equalf(t, tc.known, known, "known for %q", tc.value)
 		assert.Equalf(t, tc.ledger, ledger, "ledger for %q", tc.value)
 		if tc.pins != "" {
-			assert.Truef(t, settings.PinsMistralBillingLedger(tc.pins), "pinned to %q for %q", tc.pins, tc.value)
-			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerAPI) && settings.PinsMistralBillingLedger(LedgerVibe),
-				"a channel pins one ledger for %q", tc.value)
-		} else {
-			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerVibe), "no pin for %q", tc.value)
-			assert.Falsef(t, settings.PinsMistralBillingLedger(LedgerAPI), "no pin for %q", tc.value)
+			assert.Equalf(t, tc.pins, ledger, "pinned ledger for %q", tc.value)
 		}
 	}
 }

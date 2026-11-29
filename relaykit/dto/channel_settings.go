@@ -147,25 +147,11 @@ const (
 // default because the Vibe allowance is the one a plan spends first.
 const VibeLedgerSettingAuto = "auto"
 
-// PinsMistralBillingLedger reports whether the setting pins the channel to this
-// ledger. It is only true for the two explicit values, because auto is decided
-// per request rather than pinned.
-func (s ChannelSettings) PinsMistralBillingLedger(ledger Ledger) bool {
-	pinned, ok := s.pinnedMistralBillingLedger()
-	return ok && pinned == ledger
-}
-
-// IsMistralBillingLedgerAuto reports whether the channel leaves the ledger
-// choice to the relay. An unset value is auto.
-func (s ChannelSettings) IsMistralBillingLedgerAuto() bool {
-	_, pinned := s.pinnedMistralBillingLedger()
-	return !pinned
-}
-
-// pinnedMistralBillingLedger reads the two explicit values, so a caller can tell
-// "this channel only ever draws from the API allowance" from "this channel
-// starts on the Vibe allowance and may move".
-func (s ChannelSettings) pinnedMistralBillingLedger() (Ledger, bool) {
+// PinsLedger answers the ledger the channel is pinned to, and whether it is
+// pinned at all: an auto channel is not. A pinned channel never draws from the
+// other ledger, so the choice is also the decision on whether to tag a request
+// for the Vibe allowance.
+func (s ChannelSettings) PinsLedger() (Ledger, bool) {
 	switch strings.ToLower(strings.TrimSpace(s.MistralBillingLedger)) {
 	case string(LedgerVibe):
 		return LedgerVibe, true
@@ -175,13 +161,20 @@ func (s ChannelSettings) pinnedMistralBillingLedger() (Ledger, bool) {
 	return "", false
 }
 
+// IsMistralBillingLedgerAuto reports whether the channel leaves the ledger
+// choice to the relay. An unset value is auto.
+func (s ChannelSettings) IsMistralBillingLedgerAuto() bool {
+	_, pinned := s.PinsLedger()
+	return !pinned
+}
+
 // UsesMistralVibeAttribution reports whether a Mistral channel tags its requests
 // for the Vibe allowance. A channel that names a ledger follows it, so an API
 // ledger never tags and a Vibe ledger always does. A channel saved before the
 // setting existed keeps the switch it had: an unset value means on.
 func (s ChannelSettings) UsesMistralVibeAttribution() bool {
-	if !s.IsMistralBillingLedgerAuto() {
-		return s.PinsMistralBillingLedger(LedgerVibe)
+	if pinned, ok := s.PinsLedger(); ok {
+		return pinned == LedgerVibe
 	}
 	return s.MistralVibeAttribution == nil || *s.MistralVibeAttribution
 }

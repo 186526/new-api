@@ -27,12 +27,12 @@ var mistralToolCallIdRegexp = regexp.MustCompile("^[a-zA-Z0-9]{9}$")
 // tool message, which becomes the string of its text parts, and the empty
 // content of an assistant message that carries tool calls, which becomes null.
 // Every other member keeps its value and its position in the body.
-func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest) ([]byte, error) {
+func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest, ledger bodyLedger) ([]byte, error) {
 	raw, err := clientRequestBody(c, request)
 	if err != nil {
 		return nil, err
 	}
-	body, err := mistralRequestBody(raw, request)
+	body, err := mistralRequestBody(raw, request, ledger)
 	if err != nil {
 		return nil, err
 	}
@@ -43,13 +43,29 @@ func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest) ([
 // is what a Claude-format request becomes before it reaches Mistral. The stored
 // body cannot be reused there: on /v1/messages it holds the Claude document the
 // client sent, so the conversion of that document would be ignored.
-func requestTypedOpenAI2Mistral(request *dto.GeneralOpenAIRequest) ([]byte, error) {
+func requestTypedOpenAI2Mistral(request *dto.GeneralOpenAIRequest, ledger bodyLedger) ([]byte, error) {
 	raw, err := common.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	return mistralRequestBody(raw, request)
+	return mistralRequestBody(raw, request, ledger)
 }
+
+// bodyLedger is the ledger the forwarded body is written for. The body may carry
+// the client's own metadata, so the member is enforced here rather than only on
+// the parsed request: a client that sends the Vibe tags with every call would
+// otherwise keep a request on the API ledger from ever reaching it.
+type bodyLedger int
+
+const (
+	// bodyLedgerUnchanged keeps the client's tags, which is the shape of a
+	// request the relay does not forward itself.
+	bodyLedgerUnchanged bodyLedger = iota
+	// bodyLedgerVibe adds the tags so the upstream bills the Vibe allowance.
+	bodyLedgerVibe
+	// bodyLedgerAPI removes the tags so the upstream bills the API allowance.
+	bodyLedgerAPI
+)
 
 // clientRequestBody is the body the client sent. A channel tried without a
 // stored body falls back to the body the caller parsed. A storage that holds
@@ -79,7 +95,7 @@ func clientRequestBody(c *gin.Context, request *dto.GeneralOpenAIRequest) ([]byt
 // mistralRequestBody parses the client body and rewrites the members Mistral
 // rejects. Each member stays a json.RawMessage, which keeps both its value and
 // its order.
-func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest) (json.RawMessage, error) {
+func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bodyLedger) (json.RawMessage, error) {
 	var body map[string]json.RawMessage
 	if err := common.Unmarshal(raw, &body); err != nil {
 		return nil, err
@@ -118,7 +134,7 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest) (json.Raw
 	// and adds the tag before the conversion; both are re-derived from the two
 	// inputs below, so a body read without them still reaches the upstream in the
 	// form Mistral accepts.
-	metadata, err := mistralBodyMetadata(body["metadata"], request)
+	metadata, err := mistralBodyMetadata(body["metadata"], request, ledger)
 	if err != nil {
 		return nil, err
 	}
@@ -138,29 +154,36 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest) (json.Raw
 // own member cleaned of every value Mistral rejects, plus the members the
 // conversion was handed on the parsed request. Mistral reads the allowance tag
 // from the presence of a key rather than from its value, so a member the
-// conversion added is written over the body's copy of it.
-func mistralBodyMetadata(raw json.RawMessage, request *dto.GeneralOpenAIRequest) (map[string]string, error) {
+// conversion added is written over the body's copy of it. The ledger then decides
+// the two tag members for the whole table, so a body that carried the Vibe tags
+// cannot keep a request on the API ledger from reaching it.
+func mistralBodyMetadata(raw json.RawMessage, request *dto.GeneralOpenAIRequest, ledger bodyLedger) (map[string]string, error) {
 	metadata, err := sanitizeMistralMetadata(raw)
 	if err != nil {
 		return nil, err
 	}
-	if request == nil {
+	if request != nil {
+		fromRequest, err := sanitizeMistralMetadata(request.Metadata)
+		if err != nil {
+			return nil, err
+		}
+		if len(fromRequest) > 0 {
+			if metadata == nil {
+				metadata = make(map[string]string, len(fromRequest))
+			}
+			for key, value := range fromRequest {
+				metadata[key] = value
+			}
+		}
+	}
+	switch ledger {
+	case bodyLedgerVibe:
+		return withVibeTags(metadata), nil
+	case bodyLedgerAPI:
+		return withoutVibeTags(metadata), nil
+	default:
 		return metadata, nil
 	}
-	fromRequest, err := sanitizeMistralMetadata(request.Metadata)
-	if err != nil {
-		return nil, err
-	}
-	if len(fromRequest) == 0 {
-		return metadata, nil
-	}
-	if metadata == nil {
-		metadata = make(map[string]string, len(fromRequest))
-	}
-	for key, value := range fromRequest {
-		metadata[key] = value
-	}
-	return metadata, nil
 }
 
 // rewriteMistralMessage rewrites one message member of the messages array and
