@@ -429,9 +429,13 @@ func TestGeminiConvertChunkKeepsStopWhenAnotherCandidateIsUnspecified(t *testing
 	assert.Nil(t, chunks[0].Choices[0].FinishReason, "the STOP stays out of the content frame")
 	assert.Nil(t, chunks[0].Choices[1].FinishReason, "the unspecified candidate carries none")
 
-	require.Len(t, chunks[1].Choices, 1)
+	require.Len(t, chunks[1].Choices, 2, "the terminal chunk answers every candidate")
 	require.NotNil(t, chunks[1].Choices[0].FinishReason)
 	assert.Equal(t, types.FinishReasonStop, *chunks[1].Choices[0].FinishReason)
+	assert.Equal(t, 0, chunks[1].Choices[0].Index)
+	require.NotNil(t, chunks[1].Choices[1].FinishReason)
+	assert.Equal(t, types.FinishReasonStop, *chunks[1].Choices[1].FinishReason)
+	assert.Equal(t, 1, chunks[1].Choices[1].Index)
 
 	final, err := state.Finalize("gemini-test")
 	require.NoError(t, err)
