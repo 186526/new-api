@@ -86,6 +86,8 @@ data: [DONE]
 	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
 	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
 	assert.Contains(t, apiErr.Error(), "quota exhausted", "the upstream message is preserved")
+	assert.Empty(t, recorder.Body.String(),
+		"no chunk is written when the error is the whole answer: a stop here would read as success")
 }
 
 // TestNonStreamLaneReportsTheSameEnvelope pins the non-stream half of the
