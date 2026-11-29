@@ -146,8 +146,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
+	// The refund runs before the recovery above, because defers unwind last-in
+	// first: this one was registered after it. A panic here would therefore
+	// skip the refund and leave the pre-consumed quota with the gateway, so the
+	// panic is recovered here, refunded like any other final failure, and
+	// re-raised for the handler above to report. The recovery defer cannot do
+	// this instead: by the time it runs, the billing session has been left
+	// untouched and assigning a result there cannot settle it.
 	defer func() {
-		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
+		recovered := recover()
+		if recovered == nil {
+			newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
+			return
+		}
+		relay.RefundFailedRequestBilling(c, relayInfo, types.NewError(fmt.Errorf("relay panic: %v", recovered), types.ErrorCodeBadResponse))
+		panic(recovered)
 	}()
 
 	if group, builtin := service.BuiltinToolsGroup(c); builtin {

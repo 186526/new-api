@@ -121,6 +121,18 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 
 	info.RelayMode = relayconstant.RelayModeResponses
 	info.RequestURLPath = "/v1/responses"
+	// The upgrade changes the mode after the handler's own Init ran, and the
+	// adaptors that bill a vendor-side tool count (Azure, Ali, xAI, DeepSeek)
+	// decide from the mode whether to install their reader. Init again so this
+	// attempt bills what the upstream reports, before anything is counted.
+	//
+	// Only RelayMode and RequestURLPath are restored by the defer above. The
+	// reader itself is not: every attempt starts from InitChannelMeta
+	// (relay/common/relay_info.go), which nils VendorToolUsage, and the server
+	// search rounds in relay/server_search.go nil it again before their own
+	// Init. The value captured here is therefore always nil, so restoring it
+	// would be a no-op that reads as a guarantee this function does not provide.
+	adaptor.Init(info)
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *responsesReq)
 	if err != nil {
