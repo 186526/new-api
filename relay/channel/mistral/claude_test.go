@@ -1,0 +1,342 @@
+package mistral
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+
+	"github.com/gin-gonic/gin"
+)
+
+// claudeContextForTest is the context a /v1/messages request arrives on.
+func claudeContextForTest(t *testing.T) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	return c
+}
+
+// claudeRelayInfoForTest describes a Mistral channel reached through
+// /v1/messages, with the client's path kept the way the relay records it.
+func claudeRelayInfoForTest(apiKey string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatClaude,
+		RequestURLPath:  "/v1/messages",
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral, ChannelBaseUrl: "https://api.mistral.ai", ApiKey: apiKey},
+		OriginModelName: "mistral-large-latest",
+	}
+}
+
+func claudeBodyForTest(t *testing.T, request *dto.ClaudeRequest, info *relaycommon.RelayInfo) []byte {
+	t.Helper()
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(claudeContextForTest(t), info, request)
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	body, ok := converted.([]byte)
+	if !ok {
+		t.Fatalf("ConvertClaudeRequest() = %T, want the chat body", converted)
+	}
+	return body
+}
+
+func claudeRequestForTest(t *testing.T, body string) *dto.ClaudeRequest {
+	t.Helper()
+	var request dto.ClaudeRequest
+	if err := common.UnmarshalJsonStr(body, &request); err != nil {
+		t.Fatalf("build Claude request %s: %v", body, err)
+	}
+	return &request
+}
+
+var claudeChatMembers = map[string]bool{
+	"model":       true,
+	"messages":    true,
+	"max_tokens":  true,
+	"stream":      true,
+	"tools":       true,
+	"tool_choice": true,
+	"metadata":    true,
+	"temperature": true,
+	"top_p":       true,
+	"stop":        true,
+}
+
+// A Claude request must leave the adaptor as the chat body Mistral accepts, not
+// as the Claude document it arrived in.
+func TestConvertClaudeRequestProducesAChatBody(t *testing.T) {
+	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"system":"be brief",
+		"messages":[{"role":"user","content":"hello"}]
+	}`), claudeRelayInfoForTest("mstrl_plan_key"))
+
+	var members map[string]json.RawMessage
+	if err := common.Unmarshal(body, &members); err != nil {
+		t.Fatalf("converted body %s is not a JSON object: %v", body, err)
+	}
+	for name := range members {
+		if !claudeChatMembers[name] {
+			t.Errorf("converted body carries %q, which the chat format does not define: %s", name, body)
+		}
+	}
+	if _, ok := members["system"]; ok {
+		t.Errorf("converted body still carries the Claude system member: %s", body)
+	}
+
+	var messages []map[string]json.RawMessage
+	if err := common.Unmarshal(members["messages"], &messages); err != nil {
+		t.Fatalf("converted messages %s: %v", members["messages"], err)
+	}
+	wantRoles := []string{"system", "user"}
+	if len(messages) != len(wantRoles) {
+		t.Fatalf("got %d messages, want %d: %s", len(messages), len(wantRoles), members["messages"])
+	}
+	for i, want := range wantRoles {
+		if got := jsonString(messages[i]["role"]); got != want {
+			t.Errorf("message %d role = %q, want %q", i, got, want)
+		}
+	}
+	if got := jsonString(messages[0]["content"]); got != "be brief" {
+		t.Errorf("system content = %q, want %q", got, "be brief")
+	}
+	if got := jsonString(messages[1]["content"]); got != "hello" {
+		t.Errorf("user content = %q, want %q", got, "hello")
+	}
+	if got := string(members["max_tokens"]); got != "64" {
+		t.Errorf("max_tokens = %s, want 64", got)
+	}
+}
+
+// A plan key's Claude request is tagged the way a chat request is, so the
+// upstream bills it to the Vibe allowance.
+func TestConvertClaudeRequestAttributesRequestToVibeAllowance(t *testing.T) {
+	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`), claudeRelayInfoForTest("mstrl_plan_key"))
+
+	metadata := requestMetadata(t, body)
+	if got := metadata["call_source"]; got != mistralVibeCallSource {
+		t.Errorf("call_source = %v, want %q", got, mistralVibeCallSource)
+	}
+	if got := metadata["call_type"]; got != mistralVibeCallType {
+		t.Errorf("call_type = %v, want %q", got, mistralVibeCallType)
+	}
+}
+
+func TestConvertClaudeRequestLeavesOtherKeysUntagged(t *testing.T) {
+	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`), claudeRelayInfoForTest("plainMistralKey"))
+
+	if strings.Contains(string(body), `"metadata"`) {
+		t.Errorf("converted body = %s, want no metadata for a key from another issuer", body)
+	}
+}
+
+// The channel setting turns the tag off, so the request stays on the API
+// allowance.
+func TestConvertClaudeRequestSkipsAttributionWhenTheChannelDisablesIt(t *testing.T) {
+	off := false
+	info := claudeRelayInfoForTest("mstrl_plan_key")
+	info.ChannelSetting.MistralVibeAttribution = &off
+
+	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`), info)
+
+	if strings.Contains(string(body), `"metadata"`) {
+		t.Errorf("converted body = %s, want no metadata for a channel that keeps the API allowance", body)
+	}
+}
+
+// A relay info without a channel meta has no key to read, so the request is
+// converted and left untagged.
+func TestConvertClaudeRequestWithoutChannelMetaConvertsUntagged(t *testing.T) {
+	request := claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`)
+
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(claudeContextForTest(t), &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude}, request)
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	if strings.Contains(string(converted.([]byte)), `"metadata"`) {
+		t.Errorf("converted body = %s, want no metadata without a channel meta", converted)
+	}
+}
+
+// A client tool call id must read back as the nine alphanumerics Mistral
+// accepts, in the call and in the result that answers it.
+func TestConvertClaudeRequestRewritesToolCallIds(t *testing.T) {
+	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[
+			{"role":"user","content":"list files"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"bash","input":{"cmd":"ls"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A09q90qw90lq917835lq9","content":[{"type":"text","text":"a.go"}]}]}
+		],
+		"tools":[{"name":"bash","description":"run a command","input_schema":{"type":"object"}}]
+	}`), claudeRelayInfoForTest("plainMistralKey"))
+
+	var members map[string]json.RawMessage
+	if err := common.Unmarshal(body, &members); err != nil {
+		t.Fatalf("converted body %s: %v", body, err)
+	}
+	var messages []map[string]json.RawMessage
+	if err := common.Unmarshal(members["messages"], &messages); err != nil {
+		t.Fatalf("converted messages %s: %v", members["messages"], err)
+	}
+	var calls []map[string]json.RawMessage
+	if err := common.Unmarshal(messages[1]["tool_calls"], &calls); err != nil {
+		t.Fatalf("converted tool calls %s: %v", messages[1]["tool_calls"], err)
+	}
+	callId := jsonString(calls[0]["id"])
+	if !regexp.MustCompile(`^[a-zA-Z0-9]{9}$`).MatchString(callId) {
+		t.Errorf("tool call id = %q, want nine alphanumerics", callId)
+	}
+	if got := jsonString(messages[2]["tool_call_id"]); got != callId {
+		t.Errorf("tool_call_id = %q, want the rewritten tool call id %q", got, callId)
+	}
+	if got := jsonString(messages[2]["content"]); got != "a.go" {
+		t.Errorf("tool result content = %q, want %q", got, "a.go")
+	}
+}
+
+// The stored body of a /v1/messages request is the Claude document the client
+// sent. The conversion must be built from the parsed request instead, or the
+// Claude document would be forwarded to Mistral as it stands.
+func TestConvertClaudeRequestReadsTheParsedRequestNotTheStoredBody(t *testing.T) {
+	c := clientBodyForTest(t, `{"model":"mistral-large-latest","max_tokens":64,"messages":[{"role":"user","content":"from the stored Claude body"}]}`)
+	info := claudeRelayInfoForTest("plainMistralKey")
+	request := claudeRequestForTest(t, `{"model":"mistral-large-latest","max_tokens":64,"messages":[{"role":"user","content":"from the parsed request"}]}`)
+
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(c, info, request)
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	body := converted.([]byte)
+	if !strings.Contains(string(body), "from the parsed request") {
+		t.Errorf("converted body = %s, want the parsed request's message", body)
+	}
+	if strings.Contains(string(body), "from the stored Claude body") {
+		t.Errorf("converted body = %s, want nothing from the stored Claude body", body)
+	}
+}
+
+func TestConvertClaudeRequestRefusesANilRequest(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(claudeContextForTest(t), claudeRelayInfoForTest("plainMistralKey"), nil)
+
+	if err == nil {
+		t.Fatalf("ConvertClaudeRequest(nil) error = nil, want a refusal")
+	}
+	if converted != nil {
+		t.Errorf("ConvertClaudeRequest(nil) = %v, want nil", converted)
+	}
+	apiError, ok := err.(*types.NewAPIError)
+	if !ok {
+		t.Fatalf("ConvertClaudeRequest(nil) error type = %T, want *types.NewAPIError", err)
+	}
+	if !types.IsSkipRetryError(apiError) {
+		t.Errorf("skip retry = false, want true: another attempt cannot build a body from a nil request")
+	}
+}
+
+// A conversion the converter refuses is reported as an error rather than sent
+// upstream as a half-built body.
+func TestConvertClaudeRequestReportsAConversionFailure(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(claudeContextForTest(t), claudeRelayInfoForTest("plainMistralKey"),
+		claudeRequestForTest(t, `{"model":"mistral-large-latest","max_tokens":64,"messages":[{"role":"user","content":42}]}`))
+
+	if err == nil {
+		t.Fatalf("ConvertClaudeRequest() error = nil, want the converter's refusal")
+	}
+	if converted != nil {
+		t.Errorf("ConvertClaudeRequest() = %v, want nil", converted)
+	}
+}
+
+// A Claude request must reach Mistral's chat endpoint: /v1/messages is not one
+// of the paths the upstream serves.
+func TestGetRequestURLSendsAClaudeRequestToTheChatEndpoint(t *testing.T) {
+	info := claudeRelayInfoForTest("plainMistralKey")
+
+	url, err := (&Adaptor{}).GetRequestURL(info)
+	if err != nil {
+		t.Fatalf("GetRequestURL() error: %v", err)
+	}
+	if want := "https://api.mistral.ai/v1/chat/completions"; url != want {
+		t.Errorf("GetRequestURL() = %q, want %q", url, want)
+	}
+	if strings.HasSuffix(url, "/v1/messages") {
+		t.Errorf("GetRequestURL() = %q, want the chat endpoint rather than the client's path", url)
+	}
+}
+
+func TestGetRequestURLKeepsTheClientPathForChatRequests(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RelayFormat:    types.RelayFormatOpenAI,
+		RequestURLPath: "/v1/chat/completions",
+		ChannelMeta:    &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral, ChannelBaseUrl: "https://api.mistral.ai"},
+	}
+
+	url, err := (&Adaptor{}).GetRequestURL(info)
+	if err != nil {
+		t.Fatalf("GetRequestURL() error: %v", err)
+	}
+	if want := "https://api.mistral.ai/v1/chat/completions"; url != want {
+		t.Errorf("GetRequestURL() = %q, want %q", url, want)
+	}
+}
+
+func TestGetRequestURLKeepsTheClientPathForResponsesRequests(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RelayFormat:    types.RelayFormatOpenAIResponses,
+		RequestURLPath: "/v1/responses",
+		ChannelMeta:    &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral, ChannelBaseUrl: "https://api.mistral.ai"},
+	}
+
+	url, err := (&Adaptor{}).GetRequestURL(info)
+	if err != nil {
+		t.Fatalf("GetRequestURL() error: %v", err)
+	}
+	if want := "https://api.mistral.ai/v1/responses"; url != want {
+		t.Errorf("GetRequestURL() = %q, want %q", url, want)
+	}
+}
+
+// The chat conversion may run on a request with no relay info attached, which
+// the OpenAI channel test does. The attribution then has no key to read and
+// leaves the request alone instead of panicking.
+func TestConvertOpenAIRequestWithoutRelayInfoLeavesTheBodyUntagged(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, nil, &dto.GeneralOpenAIRequest{
+		Model:    "deepseek-v4.1-flash",
+		Messages: []dto.Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error: %v", err)
+	}
+	if strings.Contains(string(converted.([]byte)), `"metadata"`) {
+		t.Errorf("converted body = %s, want no metadata without relay info", converted)
+	}
+}

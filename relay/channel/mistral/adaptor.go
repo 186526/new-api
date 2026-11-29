@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,8 +26,29 @@ func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dt
 	return nil, errors.New("not implemented")
 }
 
-func (a *Adaptor) ConvertClaudeRequest(*gin.Context, *relaycommon.RelayInfo, *dto.ClaudeRequest) (any, error) {
-	return nil, types.NewErrorWithStatusCode(errors.New("Mistral channels do not accept Claude-format requests"), types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+// ConvertClaudeRequest turns a Claude Messages request into the chat body
+// Mistral accepts. The upstream serves the Claude format nowhere, so the request
+// is converted first and the resulting chat request is rewritten the way a chat
+// request is, which keeps one set of rewrites for both entry formats. The stored
+// body holds the Claude document the client sent, so the conversion result is
+// rewritten directly instead of going through requestOpenAI2Mistral.
+func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
+	if request == nil {
+		return nil, types.NewErrorWithStatusCode(errors.New("request is nil"), types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	converted, err := service.ClaudeToOpenAIRequest(*request, info)
+	if err != nil {
+		return nil, err
+	}
+	converted, err = attributedRequest(converted, info)
+	if err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	body, err := requestTypedOpenAI2Mistral(converted)
+	if err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return body, nil
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
@@ -41,7 +64,15 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
+// GetRequestURL is the upstream endpoint for the request format the client
+// used. Mistral serves only the chat and Responses endpoints, so a Claude
+// Messages request is sent to the chat endpoint after ConvertClaudeRequest has
+// turned it into a chat body; the client's own /v1/messages path would be a 404
+// there.
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if info.RelayFormat == types.RelayFormatClaude && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeMistral {
+		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, "/v1/chat/completions", info.ChannelType), nil
+	}
 	return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, info.RequestURLPath, info.ChannelType), nil
 }
 
@@ -56,13 +87,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	if info != nil && info.ChannelMeta != nil &&
-		info.ChannelSetting.UsesMistralVibeAttribution() {
-		converted, err := ApplyVibeAttribution(request, info.ApiKey)
-		if err != nil {
-			return nil, err
-		}
-		request = converted
+	request, err := attributedRequest(request, info)
+	if err != nil {
+		return nil, err
 	}
 	body, err := requestOpenAI2Mistral(c, request)
 	if err != nil {
