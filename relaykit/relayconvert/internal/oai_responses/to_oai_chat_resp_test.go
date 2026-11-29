@@ -455,6 +455,16 @@ func TestResponsesBufferedAccumulatorSupplementsEmptyTerminalOutput(t *testing.T
 	assert.Equal(t, `{"q":"x"}`, toolCalls[0].Function.Arguments)
 }
 
+func TestResponsesBufferedAccumulatorKeepsRefusalDelta(t *testing.T) {
+	acc := NewResponsesBufferedAccumulator()
+	acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventRefusalDelta, Delta: "I cannot help with that."})
+
+	output := acc.BuildOutput()
+	require.Len(t, output, 1)
+	require.Len(t, output[0].Content, 1)
+	assert.Equal(t, "I cannot help with that.", output[0].Content[0].Text)
+}
+
 func TestResponsesBufferedAccumulatorDoesNotDuplicatePendingArgsWithOutputIndexAndItemID(t *testing.T) {
 	acc := NewResponsesBufferedAccumulator()
 	outputIndex := 1
@@ -573,6 +583,109 @@ func interleavedReasoningAndTextOutput() []dto.ResponsesOutput {
 
 func intPointer(value int) *int {
 	return &value
+}
+
+func TestResponsesRefusalContentReachesChatText(t *testing.T) {
+	resp := &dto.OpenAIResponsesResponse{
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Status: []byte(`"completed"`),
+		Output: []dto.ResponsesOutput{
+			{
+				Type: "message",
+				Role: "assistant",
+				Content: []dto.ResponsesOutputContent{
+					{Type: "output_text", Text: "Let me check. "},
+					{Type: "refusal", Refusal: "I cannot help with that."},
+				},
+			},
+		},
+	}
+
+	chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chatcmpl_1")
+	require.NoError(t, err)
+	assert.Equal(t, "Let me check. I cannot help with that.", chat.Choices[0].Message.StringContent())
+}
+
+func TestResponsesFailedStatusKeepsErrorText(t *testing.T) {
+	resp := &dto.OpenAIResponsesResponse{
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Status: []byte(`"failed"`),
+		Error:  map[string]any{"code": "server_error", "message": "upstream exploded"},
+		Output: []dto.ResponsesOutput{},
+	}
+
+	chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chatcmpl_1")
+	require.NoError(t, err)
+
+	// Chat's finish_reason is a closed enum with no "failed" member.
+	assert.Equal(t, "stop", chat.Choices[0].FinishReason)
+	assert.Equal(t, "upstream exploded", chat.Choices[0].Message.StringContent())
+}
+
+func TestResponsesStreamRefusalDeltaReachesChatText(t *testing.T) {
+	state := newTestResponsesStreamState()
+
+	var chunks []dto.ChatCompletionsStreamResponse
+	chunks = append(chunks, mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCreated})...)
+	chunks = append(chunks, mustStreamChunks(t, state, &dto.ResponsesStreamResponse{
+		Type:  responsesEventRefusalDelta,
+		Delta: "I cannot help with that.",
+	})...)
+
+	var text strings.Builder
+	for _, chunk := range chunks {
+		for _, choice := range chunk.Choices {
+			text.WriteString(choice.Delta.GetContentString())
+		}
+	}
+	assert.Equal(t, "I cannot help with that.", text.String())
+}
+
+func TestFinalizeResponsesToChatStreamCallIDIsNotAnInternalKey(t *testing.T) {
+	t.Run("pending arguments flushed at finalize", func(t *testing.T) {
+		state := newTestResponsesStreamState()
+		outputIndex := 3
+		_, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{
+			Type:        responsesEventFunctionArgsDelta,
+			OutputIndex: &outputIndex,
+			Delta:       `{"pending":true}`,
+		}, state)
+		require.NoError(t, err)
+
+		chunks := FinalizeResponsesToChatStream(state)
+		require.Len(t, chunks, 3)
+		tool := chunks[1].Choices[0].Delta.ToolCalls[0]
+		assert.Equal(t, "call_output_3", tool.ID)
+		assert.NotContains(t, tool.ID, "output:")
+	})
+
+	t.Run("tool item without any id", func(t *testing.T) {
+		state := newTestResponsesStreamState()
+		outputIndex := 7
+		chunks, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{
+			Type:        responsesEventOutputItemAdded,
+			OutputIndex: &outputIndex,
+			Item: &dto.ResponsesOutput{
+				Type:      responsesOutputTypeFunctionCall,
+				Name:      "lookup",
+				Arguments: []byte(`{"q":"x"}`),
+			},
+		}, state)
+		require.NoError(t, err)
+
+		var toolIDs []string
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				for _, toolCall := range choice.Delta.ToolCalls {
+					toolIDs = append(toolIDs, toolCall.ID)
+				}
+			}
+		}
+		require.NotEmpty(t, toolIDs)
+		assert.Equal(t, "call_output_7", toolIDs[0])
+	})
 }
 
 func newTestResponsesStreamState() *ResponsesToChatStreamState {

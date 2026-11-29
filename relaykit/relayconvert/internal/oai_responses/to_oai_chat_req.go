@@ -172,65 +172,209 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		if err := kitutil.Unmarshal(req.Input, &items); err != nil {
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
-		// Chat Completions requires the tool messages answering one assistant tool_calls
-		// batch to stay contiguous, so media hoisted out of tool output items is
-		// held back and emitted as a single user message once the batch ends.
-		var pendingMedia []any
+		// Chat Completions keeps one assistant turn as one message carrying both
+		// its text and its tool_calls, with that turn's tool messages directly
+		// after it. Responses splits the same turn into a message item plus
+		// separate function_call items, so the whole tool turn is buffered here
+		// and written in Chat order when the turn ends.
+		var batch chatToolTurn
 		for _, item := range items {
-			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
-			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
-				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
-				pendingMedia = nil
-			}
-			nextMessages, media, err := responsesInputItemToChatMessages(ctx, item, messages)
-			if err != nil {
+			if err := batch.consume(ctx, item, &messages); err != nil {
 				return nil, err
 			}
-			messages = nextMessages
-			pendingMedia = append(pendingMedia, media...)
 		}
-		if len(pendingMedia) > 0 {
-			messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
-		}
+		messages = batch.flush(messages)
 		return messages, nil
 	default:
 		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
 	}
 }
 
-// responsesInputItemToChatMessages appends the Chat messages for one Responses input item.
-// The second result carries media content parts hoisted out of a tool output item,
-// already in Chat shape; the caller decides where that user message lands.
-func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
+// chatToolTurn accumulates one Responses assistant tool turn into the single
+// Chat assistant message that carries its text and all of its tool_calls,
+// followed by the tool messages answering them.
+type chatToolTurn struct {
+	assistant     dto.Message
+	assistantOpen bool
+	outputs       []dto.Message
+	media         []any
+	// pendingText holds assistant text seen before it is known whether a tool
+	// turn follows it.
+	pendingText     dto.Message
+	pendingTextOpen bool
+}
+
+func (t *chatToolTurn) consume(ctx context.Context, item map[string]any, messages *[]dto.Message) error {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	switch itemType {
-	case responsesInputTypeFunctionCall:
-		toolCall, err := responsesFunctionCallItemToChatToolCall(item)
-		if err != nil {
-			return nil, nil, err
+	case responsesInputTypeFunctionCall, responsesInputTypeCustomToolCall:
+		var toolCall dto.ToolCallRequest
+		var err error
+		if itemType == responsesInputTypeCustomToolCall {
+			toolCall, err = responsesCustomToolCallItemToChatToolCall(item)
+		} else {
+			toolCall, err = responsesFunctionCallItemToChatToolCall(item)
 		}
-		return appendToolCallToLastAssistant(messages, toolCall), nil, nil
-	case responsesInputTypeCustomToolCall:
-		toolCall, err := responsesCustomToolCallItemToChatToolCall(item)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
-		return appendToolCallToLastAssistant(messages, toolCall), nil, nil
+		t.openAssistant()
+		toolCalls := t.assistant.ParseToolCalls()
+		toolCalls = append(toolCalls, toolCall)
+		t.assistant.SetToolCalls(toolCalls)
+		return nil
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
 		content, media := responsesToolOutputToChat(ctx, item["output"])
-		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), media, nil
+		t.openAssistant()
+		t.outputs = append(t.outputs, dto.Message{Role: "tool", ToolCallId: callID, Content: content})
+		t.media = append(t.media, media...)
+		return nil
 	}
 
+	turn, ok, err := responsesRequestMessagesToChatTurn(ctx, item)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	if turn.Role == "assistant" {
+		t.consumeAssistantText(turn.Content, messages)
+		return nil
+	}
+
+	*messages = t.flush(*messages)
+	*messages = append(*messages, turn)
+	return nil
+}
+
+// consumeAssistantText holds assistant text until the turn is known. Responses
+// writes the text of a tool turn as a message item that precedes its
+// function_call items, while Chat expects one assistant message carrying both,
+// so the text waits for the next item and moves into the tool message if one
+// follows.
+func (t *chatToolTurn) consumeAssistantText(content any, messages *[]dto.Message) {
+	if t.assistantOpen && len(t.outputs) == 0 {
+		// Text that precedes this turn's function_call items belongs to the
+		// same assistant message.
+		t.appendAssistantContent(content)
+		return
+	}
+	if t.assistantOpen {
+		// The tool turn is already answered; this text starts a new turn.
+		*messages = t.flush(*messages)
+		*messages = append(*messages, dto.Message{Role: "assistant", Content: content})
+		return
+	}
+	if !t.pendingTextOpen {
+		t.pendingText = dto.Message{Role: "assistant"}
+		t.pendingTextOpen = true
+	}
+	t.pendingText.Content = appendChatContent(t.pendingText.Content, content)
+}
+
+func appendChatContent(existing any, content any) any {
+	if existing == nil {
+		return content
+	}
+	parts := make([]any, 0, 2)
+	switch current := existing.(type) {
+	case string:
+		parts = append(parts, map[string]any{"type": dto.ContentTypeText, "text": current})
+	case []any:
+		parts = append(parts, current...)
+	default:
+		parts = append(parts, current)
+	}
+	switch addition := content.(type) {
+	case string:
+		parts = append(parts, map[string]any{"type": dto.ContentTypeText, "text": addition})
+	case []any:
+		parts = append(parts, addition...)
+	default:
+		parts = append(parts, addition)
+	}
+	return parts
+}
+
+func (t *chatToolTurn) openAssistant() {
+	if t.assistantOpen {
+		return
+	}
+	t.assistant = dto.Message{Role: "assistant"}
+	if t.pendingTextOpen {
+		// The held text belongs to this tool turn.
+		t.assistant.Content = t.pendingText.Content
+		t.pendingText = dto.Message{}
+		t.pendingTextOpen = false
+	}
+	t.assistantOpen = true
+}
+
+func (t *chatToolTurn) appendAssistantContent(content any) {
+	t.assistant.Content = appendChatContent(t.assistant.Content, content)
+}
+
+func (t *chatToolTurn) flush(messages []dto.Message) []dto.Message {
+	if t.pendingTextOpen {
+		if !isEmptyChatContent(t.pendingText.Content) {
+			messages = append(messages, t.pendingText)
+		}
+		t.pendingText = dto.Message{}
+		t.pendingTextOpen = false
+	}
+	if t.assistantOpen {
+		if len(t.assistant.ParseToolCalls()) > 0 || !isEmptyChatContent(t.assistant.Content) {
+			messages = append(messages, t.assistant)
+		}
+		messages = append(messages, t.outputs...)
+		if len(t.media) > 0 {
+			messages = append(messages, dto.Message{Role: "user", Content: t.media})
+		}
+	}
+	*t = chatToolTurn{}
+	return messages
+}
+
+func isEmptyChatContent(content any) bool {
+	switch value := content.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(value) == ""
+	case []any:
+		return len(value) == 0
+	default:
+		return false
+	}
+}
+
+// responsesRequestMessagesToChatTurn converts one Responses input message item
+// into the Chat message it stands for. An empty turn reports ok=false: Chat
+// upstreams reject a null or empty content, and the turn carries nothing a
+// model can read.
+func responsesRequestMessagesToChatTurn(ctx context.Context, item map[string]any) (dto.Message, bool, error) {
 	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
 	if role == "" {
 		role = "user"
 	}
 	content, err := responsesInputContentToChatContent(ctx, item["content"])
 	if err != nil {
-		return nil, nil, err
+		return dto.Message{}, false, err
 	}
-	return append(messages, dto.Message{Role: role, Content: content}), nil, nil
+	if isEmptyChatContent(content) {
+		return dto.Message{}, false, nil
+	}
+	// Responses accepts the same "developer" role Chat does for newer OpenAI
+	// models. The Chat-side converter already answers it as "system" (see
+	// oai_chat/to_claude_messages_req.go:126), and this path does the same so an
+	// OpenAI-compatible Chat upstream that predates the role still gets one it
+	// accepts.
+	if role == "developer" {
+		role = "system"
+	}
+	return dto.Message{Role: role, Content: content}, true, nil
 }
 
 func responsesInputContentToChatContent(ctx context.Context, content any) (any, error) {
@@ -362,19 +506,6 @@ func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCal
 			Arguments: string(arguments),
 		},
 	}, nil
-}
-
-func appendToolCallToLastAssistant(messages []dto.Message, toolCall dto.ToolCallRequest) []dto.Message {
-	if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" {
-		messages = append(messages, dto.Message{Role: "assistant"})
-	}
-
-	idx := len(messages) - 1
-	toolCalls := messages[idx].ParseToolCalls()
-	toolCalls = append(toolCalls, toolCall)
-	toolCallsRaw, _ := kitutil.Marshal(toolCalls)
-	messages[idx].ToolCalls = toolCallsRaw
-	return messages
 }
 
 func responsesRequestToolsToChat(raw json.RawMessage) ([]dto.ToolCallRequest, error) {

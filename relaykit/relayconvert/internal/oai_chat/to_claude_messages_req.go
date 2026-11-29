@@ -75,9 +75,12 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	if len(claudeTools) > 0 {
 		claudeRequest.Tools = claudeTools
 	}
-	if textRequest.MaxCompletionTokens != nil && *textRequest.MaxCompletionTokens > 0 {
+	// An explicit zero is forwarded as zero. Anthropic documents max_tokens
+	// minimum 0 for cache pre-warm, so 0 is a request the client can mean;
+	// replacing it with a configured default would silently change the call.
+	if textRequest.MaxCompletionTokens != nil {
 		claudeRequest.MaxTokens = kitutil.GetPointer(*textRequest.MaxCompletionTokens)
-	} else if textRequest.MaxTokens != nil && *textRequest.MaxTokens > 0 {
+	} else if textRequest.MaxTokens != nil {
 		claudeRequest.MaxTokens = kitutil.GetPointer(*textRequest.MaxTokens)
 	}
 	if textRequest.TopP != nil {

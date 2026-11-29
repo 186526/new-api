@@ -41,7 +41,9 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		TopP:        req.TopP,
 		Stream:      req.Stream,
 	}
-	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
+	// An explicit zero is forwarded as zero: Anthropic documents max_tokens
+	// minimum 0 for cache pre-warm, so 0 is a request the client can mean.
+	if req.MaxOutputTokens != nil {
 		claudeRequest.MaxTokens = kitutil.GetPointer(*req.MaxOutputTokens)
 	}
 	functions, err := RequestFunctionDeclarations(req.Tools)

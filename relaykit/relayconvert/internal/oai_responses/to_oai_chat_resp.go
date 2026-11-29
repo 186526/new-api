@@ -10,13 +10,17 @@ import (
 )
 
 const (
-	responsesEventCreated                   = "response.created"
-	responsesEventCompleted                 = "response.completed"
-	responsesEventDone                      = "response.done"
-	responsesEventIncomplete                = "response.incomplete"
-	responsesEventFailed                    = "response.failed"
-	responsesEventError                     = "response.error"
-	responsesEventOutputTextDelta           = "response.output_text.delta"
+	responsesEventCreated         = "response.created"
+	responsesEventCompleted       = "response.completed"
+	responsesEventDone            = "response.done"
+	responsesEventIncomplete      = "response.incomplete"
+	responsesEventFailed          = "response.failed"
+	responsesEventError           = "response.error"
+	responsesEventOutputTextDelta = "response.output_text.delta"
+	// responsesEventRefusalDelta carries the words of a refusal streamed as
+	// its own delta. Billing already counts it as output, so dropping it here
+	// would charge for text the client never receives.
+	responsesEventRefusalDelta              = "response.refusal.delta"
 	responsesEventOutputTextAnnotationAdded = "response.output_text.annotation.added"
 	responsesEventOutputItemAdded           = "response.output_item.added"
 	responsesEventOutputItemDone            = "response.output_item.done"
@@ -56,12 +60,33 @@ func ResponsesFinishReasonFromStatus(resp *dto.OpenAIResponsesResponse) (string,
 	return "length", true
 }
 
+// responsesFailureMessage is the upstream error message of a failed response.
+// Chat's finish_reason is a closed enum that has no "failed" member, so the
+// failure is delivered as the assistant text while finish_reason stays "stop".
+func responsesFailureMessage(resp *dto.OpenAIResponsesResponse) string {
+	if resp == nil || responseStatusString(resp) != "failed" {
+		return ""
+	}
+	if oaiError := resp.GetOpenAIError(); oaiError != nil {
+		if message := strings.TrimSpace(oaiError.Message); message != "" {
+			return message
+		}
+	}
+	return ""
+}
+
 func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesResponse, id string) (*dto.OpenAITextResponse, *dto.Usage, error) {
 	if resp == nil {
 		return nil, nil, errors.New("response is nil")
 	}
 
 	text := ExtractOutputTextFromResponses(resp)
+	if text == "" {
+		// A failed response carries its explanation in `error`, not in output.
+		// Chat has no error field on the message, so the message becomes the
+		// assistant text rather than an answer with no content at all.
+		text = responsesFailureMessage(resp)
+	}
 	reasoning := ExtractReasoningTextFromResponses(resp)
 
 	usage := UsageFromResponsesUsage(resp.Usage)
@@ -251,9 +276,7 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 		}
 		var outputText strings.Builder
 		for _, c := range out.Content {
-			if c.Type == "output_text" && c.Text != "" {
-				outputText.WriteString(c.Text)
-			}
+			outputText.WriteString(responsesContentText(c))
 		}
 		appendSeparatedText(&sb, outputText.String())
 	}
@@ -263,13 +286,29 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	for _, out := range resp.Output {
 		var outputText strings.Builder
 		for _, c := range out.Content {
-			if c.Text != "" {
-				outputText.WriteString(c.Text)
-			}
+			outputText.WriteString(responsesContentText(c))
 		}
 		appendSeparatedText(&sb, outputText.String())
 	}
 	return sb.String()
+}
+
+// responsesContentText is the client-visible text of one Responses content
+// part. A refusal part carries its words in `refusal` rather than `text`, and
+// Chat Completions has no refusal field of its own, so it joins the text in
+// part order; dropping it would answer an upstream refusal with empty content.
+func responsesContentText(content dto.ResponsesOutputContent) string {
+	switch content.Type {
+	case "output_text", "input_text", "text", "":
+		return content.Text
+	case "refusal":
+		if content.Refusal != "" {
+			return content.Refusal
+		}
+		return content.Text
+	default:
+		return content.Text
+	}
 }
 
 func ExtractReasoningTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
@@ -391,4 +430,20 @@ func fallbackCallID(event *dto.ResponsesStreamResponse) string {
 		return fmt.Sprintf("call_output_%d", *event.OutputIndex)
 	}
 	return ""
+}
+
+// fallbackCallIDForKey derives a client-visible call id from the internal
+// stream key of a tool that never carried one. The key itself ("output:3",
+// "item:fc_1", "call:c1") is a dedup marker and must not reach the client.
+func fallbackCallIDForKey(key string) string {
+	if after, ok := strings.CutPrefix(key, "output:"); ok {
+		return "call_output_" + after
+	}
+	if after, ok := strings.CutPrefix(key, "item:"); ok {
+		return after
+	}
+	if after, ok := strings.CutPrefix(key, "call:"); ok {
+		return after
+	}
+	return key
 }

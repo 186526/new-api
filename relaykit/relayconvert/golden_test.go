@@ -373,6 +373,56 @@ func TestGoldenStreamConversionMatrix(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Fixtures: one request and one response per field the parity work added.
+// These are separate from the shared fixtures above so no existing snapshot
+// moves for a reason other than the field under test.
+// ---------------------------------------------------------------------------
+
+// fixtureRequestServiceTier carries the Chat fields that only exist on one side
+// of the Chat/Responses pair: service_tier decides the upstream billing tier,
+// and verbosity has no Responses field of its own and must be nested in `text`.
+func fixtureRequestServiceTier() *dto.GeneralOpenAIRequest {
+	request := &dto.GeneralOpenAIRequest{}
+	mustUnmarshalFixture(`{
+		"model": "gpt-test",
+		"service_tier": "priority",
+		"verbosity": "low",
+		"response_format": {"type": "json_object"},
+		"messages": [{"role": "user", "content": "Summarize."}]
+	}`, request)
+	return request
+}
+
+// fixtureResponseRefusal is a Responses answer whose only content is a refusal
+// part. Chat has no refusal field, so the words must reach the client as text.
+func fixtureResponseRefusal() *dto.OpenAIResponsesResponse {
+	response := &dto.OpenAIResponsesResponse{}
+	mustUnmarshalFixture(`{
+		"id": "resp_fixed",
+		"object": "response",
+		"model": "gpt-test",
+		"status": "completed",
+		"output": [
+			{"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "refusal", "refusal": "I cannot help with that."}]}
+		],
+		"usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+	}`, response)
+	return response
+}
+
+func TestGoldenOpenAIChatServiceTierAndVerbosity(t *testing.T) {
+	result, err := ConvertRequest(nil, goldenInfo(), types.RelayFormatOpenAIResponses, deepCopyFixture(t, fixtureRequestServiceTier()))
+	require.NoError(t, err)
+	checkGolden(t, "request/openai_to_openai_responses_service_tier", marshalGolden(t, result.Value))
+}
+
+func TestGoldenResponsesRefusalToChat(t *testing.T) {
+	result, err := ConvertResponse(nil, goldenInfo(), types.RelayFormatOpenAI, deepCopyFixture(t, fixtureResponseRefusal()))
+	require.NoError(t, err)
+	checkGolden(t, "response/openai_responses_refusal_to_openai", marshalGolden(t, result.Value))
+}
+
+// ---------------------------------------------------------------------------
 // Fixture helpers
 // ---------------------------------------------------------------------------
 

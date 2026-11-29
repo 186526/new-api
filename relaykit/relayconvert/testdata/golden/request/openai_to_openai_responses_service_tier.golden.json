@@ -1,0 +1,16 @@
+{
+  "model": "gpt-test",
+  "input": [
+    {
+      "content": "Summarize.",
+      "role": "user"
+    }
+  ],
+  "service_tier": "priority",
+  "text": {
+    "format": {
+      "type": "json_object"
+    },
+    "verbosity": "low"
+  }
+}

@@ -98,7 +98,7 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 			state.needsReasoningSummaryBreak = true
 		}
 		return nil, nil
-	case responsesEventOutputTextDelta:
+	case responsesEventOutputTextDelta, responsesEventRefusalDelta:
 		return state.textDelta(event.Delta), nil
 	case responsesEventOutputTextAnnotationAdded:
 		return state.annotationRawDelta(event.Annotation)
@@ -487,7 +487,10 @@ func (s *ResponsesToChatStreamState) toolDelta(tool *responsesStreamTool, explic
 	chunks := s.ensureStart()
 	callID := strings.TrimSpace(tool.CallID)
 	if callID == "" {
-		callID = tool.Key
+		// The key is an internal dedup marker ("output:3", "item:fc_1"), not a
+		// call id a client can echo back on the next turn. Use the same
+		// fallback shape the name carries on a non-stream response.
+		callID = fallbackCallIDForKey(tool.Key)
 	}
 	responseTool := dto.ToolCallResponse{
 		ID:   callID,
@@ -575,14 +578,10 @@ func (s *ResponsesToChatStreamState) flushAllPendingTools() []dto.ChatCompletion
 	for _, key := range keys {
 		tool := s.toolByKey[key]
 		if tool == nil {
-			callID := strings.TrimPrefix(key, "item:")
-			if after, ok := strings.CutPrefix(key, "output:"); ok {
-				callID = "call_output_" + after
-			}
 			tool = &responsesStreamTool{
 				Key:    key,
 				Index:  s.nextToolIndex,
-				CallID: callID,
+				CallID: fallbackCallIDForKey(key),
 			}
 			s.nextToolIndex++
 			s.toolByKey[key] = tool
@@ -686,7 +685,7 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 		return
 	}
 	switch event.Type {
-	case responsesEventOutputTextDelta:
+	case responsesEventOutputTextDelta, responsesEventRefusalDelta:
 		item := a.ensureItem(event, responsesOutputTypeMessage)
 		item.Text.WriteString(event.Delta)
 	case responsesEventOutputTextAnnotationAdded:

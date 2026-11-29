@@ -538,6 +538,94 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	})
 }
 
+func TestResponsesRequestToChatCompletionsRequestDeveloperRoleBecomesSystem(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"role": "developer", "content": "be brief"},
+			{"role": "user", "content": "hello"},
+		}),
+	})
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 2)
+	assert.Equal(t, dto.Message{Role: "system", Content: "be brief"}, got.Messages[0])
+	assert.Equal(t, dto.Message{Role: "user", Content: "hello"}, got.Messages[1])
+}
+
+func TestResponsesRequestToChatCompletionsRequestDropsEmptyTurns(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []map[string]any
+	}{
+		{name: "null content", input: []map[string]any{{"role": "user", "content": nil}}},
+		{name: "empty string content", input: []map[string]any{{"role": "user", "content": "   "}}},
+		{name: "empty part array", input: []map[string]any{{"role": "user", "content": []any{}}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+				Model: "gpt-test",
+				Input: mustRawMessage(t, []map[string]any{
+					{"role": "user", "content": "before"},
+					tt.input[0],
+					{"role": "user", "content": "after"},
+				}),
+			})
+			require.NoError(t, err)
+
+			require.Len(t, got.Messages, 2)
+			assert.Equal(t, "before", got.Messages[0].StringContent())
+			assert.Equal(t, "after", got.Messages[1].StringContent())
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestKeepsToolTurnOrder(t *testing.T) {
+	t.Run("assistant text item merges into the tool message", func(t *testing.T) {
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			Model: "gpt-test",
+			Input: mustRawMessage(t, []map[string]any{
+				{"role": "user", "content": "look it up"},
+				{"type": "message", "role": "assistant", "content": []map[string]any{{"type": "output_text", "text": "I will call."}}},
+				{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": `{"q":"x"}`},
+				{"type": "function_call_output", "call_id": "call_1", "output": "result"},
+			}),
+		})
+		require.NoError(t, err)
+
+		require.Len(t, got.Messages, 3)
+		assert.Equal(t, "user", got.Messages[0].Role)
+		assert.Equal(t, "assistant", got.Messages[1].Role)
+		assert.Equal(t, "I will call.", got.Messages[1].StringContent())
+		assert.Len(t, got.Messages[1].ParseToolCalls(), 1)
+		assert.Equal(t, "tool", got.Messages[2].Role)
+		assert.Equal(t, "call_1", got.Messages[2].ToolCallId)
+	})
+
+	t.Run("tool messages stay directly after their assistant", func(t *testing.T) {
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			Model: "gpt-test",
+			Input: mustRawMessage(t, []map[string]any{
+				{"type": "function_call", "call_id": "call_1", "name": "a", "arguments": `{}`},
+				{"type": "function_call", "call_id": "call_2", "name": "b", "arguments": `{}`},
+				{"type": "function_call_output", "call_id": "call_1", "output": "one"},
+				{"type": "function_call_output", "call_id": "call_2", "output": "two"},
+				{"role": "assistant", "content": []map[string]any{{"type": "output_text", "text": "done"}}},
+			}),
+		})
+		require.NoError(t, err)
+
+		require.Len(t, got.Messages, 4)
+		assert.Equal(t, "assistant", got.Messages[0].Role)
+		assert.Len(t, got.Messages[0].ParseToolCalls(), 2)
+		assert.Equal(t, dto.Message{Role: "tool", ToolCallId: "call_1", Content: "one"}, got.Messages[1])
+		assert.Equal(t, dto.Message{Role: "tool", ToolCallId: "call_2", Content: "two"}, got.Messages[2])
+		assert.Equal(t, dto.Message{Role: "assistant", Content: "done"}, got.Messages[3])
+	})
+}
+
 func mustRawMessage(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := kitutil.Marshal(value)
