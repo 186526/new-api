@@ -7900,8 +7900,6 @@
     "Click to view Antigravity usage": "Click to view Antigravity usage",
     "No usage data": "No usage data",
     "Mistral usage": "Mistral usage",
-    "API usage": "API usage",
-    "Vibe Code usage": "Vibe Code usage",
     "Click to view Mistral usage": "Click to view Mistral usage",
     "Command Code usage": "Command Code usage",
     "Click to view Command Code usage": "Click to view Command Code usage",
@@ -8021,7 +8019,6 @@
     "Leave blank to use the built-in model": "Leave blank to use the built-in model",
     "Unknown provider": "Unknown provider",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.",
-    "Bill to the Vibe allowance": "Bill to the Vibe allowance",
     "Delete model \"{{name}}\"? This cannot be undone.": "Delete model \"{{name}}\"? This cannot be undone.",
     "Expand all": "Expand all",
     "Length": "Length",
@@ -8029,9 +8026,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.",
     "Select preset": "Select preset",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.",
     "Upstream Header Timeout": "Upstream Header Timeout",
     "Use the first attempt timeout": "Use the first attempt timeout",
-    "Use the global timeout": "Use the global timeout"
+    "Use the global timeout": "Use the global timeout",
+    "Billing allowance": "Billing allowance",
+    "Vibe allowance": "Vibe allowance",
+    "API allowance": "API allowance",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance."
   }
 }

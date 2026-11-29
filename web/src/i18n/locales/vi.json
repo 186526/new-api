@@ -7896,8 +7896,6 @@
     "Click to view Antigravity usage": "Nhấp để xem mức sử dụng Antigravity",
     "No usage data": "Không có dữ liệu sử dụng",
     "Mistral usage": "Mức sử dụng Mistral",
-    "API usage": "Mức sử dụng API",
-    "Vibe Code usage": "Mức sử dụng Vibe Code",
     "Click to view Mistral usage": "Nhấp để xem mức sử dụng Mistral",
     "Command Code usage": "Mức sử dụng Command Code",
     "Click to view Command Code usage": "Nhấp để xem mức sử dụng Command Code",
@@ -8017,7 +8015,6 @@
     "Leave blank to use the built-in model": "Để trống để dùng mô hình có sẵn",
     "Unknown provider": "Nhà cung cấp không xác định",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "Xóa \"{{name}}\"? Người dùng đã đăng nhập bằng cách này sẽ không thể đăng nhập nữa.",
-    "Bill to the Vibe allowance": "Trừ vào hạn mức Vibe",
     "Delete model \"{{name}}\"? This cannot be undone.": "Xóa mô hình \"{{name}}\"? Không thể hoàn tác thao tác này.",
     "Expand all": "Mở rộng tất cả",
     "Length": "Độ dài",
@@ -8025,9 +8022,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "Số giây chờ upstream trả về header phản hồi trước khi coi yêu cầu thất bại và thử lại trên kênh khác. Để trống để dùng thời gian chờ chung.",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "Số giây chờ upstream trả về header phản hồi khi thử lại. Để trống để dùng thời gian chờ của lần thử đầu tiên.",
     "Select preset": "Chọn mẫu",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "Gắn nhãn yêu cầu để Mistral trừ vào hạn mức Vibe Code thay vì hạn mức API.",
     "Upstream Header Timeout": "Thời gian chờ header upstream",
     "Use the first attempt timeout": "Dùng thời gian chờ của lần thử đầu tiên",
-    "Use the global timeout": "Dùng thời gian chờ chung"
+    "Use the global timeout": "Dùng thời gian chờ chung",
+    "Billing allowance": "Hạn mức tính phí",
+    "Vibe allowance": "Hạn mức Vibe",
+    "API allowance": "Hạn mức API",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Tự động trừ vào hạn mức Vibe và chuyển sang hạn mức API khi hết. Lựa chọn cố định không dùng hạn mức còn lại."
   }
 }

@@ -7902,8 +7902,6 @@
     "Click to view Antigravity usage": "Cliquez pour voir l'utilisation Antigravity",
     "No usage data": "Aucune donnée d'utilisation",
     "Mistral usage": "Utilisation Mistral",
-    "API usage": "Utilisation API",
-    "Vibe Code usage": "Utilisation Vibe Code",
     "Click to view Mistral usage": "Cliquer pour voir l'utilisation Mistral",
     "Command Code usage": "Utilisation Command Code",
     "Click to view Command Code usage": "Cliquer pour voir l'utilisation Command Code",
@@ -8023,7 +8021,6 @@
     "Leave blank to use the built-in model": "Laissez vide pour le modèle intégré",
     "Unknown provider": "Fournisseur inconnu",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "Supprimer « {{name}} » ? Les utilisateurs connectés par ce moyen ne pourront plus se connecter.",
-    "Bill to the Vibe allowance": "Imputer sur le quota Vibe",
     "Delete model \"{{name}}\"? This cannot be undone.": "Supprimer le modèle « {{name}} » ? Cette action est irréversible.",
     "Expand all": "Tout développer",
     "Length": "Longueur",
@@ -8031,9 +8028,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "Nombre de secondes d'attente des en-têtes de réponse de l'amont avant d'échouer la requête pour la réessayer sur un autre canal. Laissez vide pour utiliser le délai global.",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "Nombre de secondes d'attente des en-têtes de réponse de l'amont lors d'une nouvelle tentative. Laissez vide pour reprendre le délai de la première tentative.",
     "Select preset": "Choisir un préréglage",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "Marquer les requêtes pour que Mistral les facture sur le quota Vibe Code au lieu du quota API.",
     "Upstream Header Timeout": "Délai d'en-tête de l'amont",
     "Use the first attempt timeout": "Reprendre le délai de la première tentative",
-    "Use the global timeout": "Utiliser le délai global"
+    "Use the global timeout": "Utiliser le délai global",
+    "Billing allowance": "Quota de facturation",
+    "Vibe allowance": "Quota Vibe",
+    "API allowance": "Quota API",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "Automatique puise d'abord dans le quota Vibe puis bascule sur le quota API quand il est épuisé. Un choix fixe n'utilise jamais l'autre quota."
   }
 }

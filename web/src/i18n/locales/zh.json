@@ -7896,8 +7896,6 @@
     "Click to view Antigravity usage": "点击查看 Antigravity 用量",
     "No usage data": "暂无用量数据",
     "Mistral usage": "Mistral 用量",
-    "API usage": "API 用量",
-    "Vibe Code usage": "Vibe Code 用量",
     "Click to view Mistral usage": "点击查看 Mistral 用量",
     "Command Code usage": "Command Code 用量",
     "Click to view Command Code usage": "点击查看 Command Code 用量",
@@ -8017,7 +8015,6 @@
     "Leave blank to use the built-in model": "留空使用内置模型",
     "Unknown provider": "未知的提供方",
     "Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.": "确定删除「{{name}}」？已用该方式登录的用户之后将无法登录。",
-    "Bill to the Vibe allowance": "计入 Vibe 额度",
     "Delete model \"{{name}}\"? This cannot be undone.": "删除模型「{{name}}」？此操作无法撤销。",
     "Expand all": "全部展开",
     "Length": "长度",
@@ -8025,9 +8022,12 @@
     "Seconds to wait for upstream response headers before failing the request so it can retry on another channel. Leave empty to use the global timeout.": "等待上游返回响应头的秒数，超时后请求失败并可在其它渠道重试。留空则使用全局超时。",
     "Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.": "重试时等待上游返回响应头的秒数。留空则沿用第一次尝试的超时。",
     "Select preset": "选择预设",
-    "Tag requests so Mistral bills them to the Vibe Code allowance instead of the API allowance.": "为请求打标记，让 Mistral 从 Vibe Code 额度扣费，而不是从 API 额度扣费。",
     "Upstream Header Timeout": "上游请求头超时",
     "Use the first attempt timeout": "沿用第一次尝试的超时",
-    "Use the global timeout": "使用全局超时"
+    "Use the global timeout": "使用全局超时",
+    "Billing allowance": "计费额度",
+    "Vibe allowance": "Vibe 额度",
+    "API allowance": "API 额度",
+    "Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.": "自动先计入 Vibe 额度，额度用尽后改用 API 额度。选定其中一项后不再使用另一项额度。"
   }
 }

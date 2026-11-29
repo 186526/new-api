@@ -61,7 +61,7 @@ function formatAmount(value: number): string {
 }
 
 function budgetLabelKey(scope: MistralUsageBudget['scope']): string {
-  return scope === 'api' ? 'API usage' : 'Vibe Code usage'
+  return scope === 'api' ? 'API allowance' : 'Vibe allowance'
 }
 
 function UsageRow(props: { label: string; value: string }) {
