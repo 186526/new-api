@@ -40,6 +40,10 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		return fmt.Sprintf("%s/client/v4/accounts/%s/ai/v1/embeddings", info.ChannelBaseUrl, info.ApiVersion), nil
 	case constant.RelayModeResponses:
 		return fmt.Sprintf("%s/client/v4/accounts/%s/ai/v1/responses", info.ChannelBaseUrl, info.ApiVersion), nil
+	case constant.RelayModeCompletions:
+		// Workers AI has no OpenAI-compatible completions path, so a legacy
+		// completions request goes to the native run endpoint with a prompt body.
+		return fmt.Sprintf("%s/client/v4/accounts/%s/ai/run/%s", info.ChannelBaseUrl, info.ApiVersion, info.UpstreamModelName), nil
 	default:
 		return fmt.Sprintf("%s/client/v4/accounts/%s/ai/run/%s", info.ChannelBaseUrl, info.ApiVersion, info.UpstreamModelName), nil
 	}
@@ -110,6 +114,12 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			err, usage = cfStreamHandler(c, info, resp)
 		} else {
 			err, usage = cfHandler(c, info, resp)
+		}
+	case constant.RelayModeCompletions:
+		if info.IsStream {
+			err, usage = cfCompletionsStreamHandler(c, info, resp)
+		} else {
+			err, usage = cfCompletionsHandler(c, info, resp)
 		}
 	case constant.RelayModeResponses:
 		if info.IsStream {

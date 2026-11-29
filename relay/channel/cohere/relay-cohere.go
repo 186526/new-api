@@ -74,7 +74,9 @@ func stopReasonCohere2OpenAI(reason string) string {
 	case "COMPLETE":
 		return "stop"
 	case "MAX_TOKENS":
-		return "max_tokens"
+		// OpenAI spells a response cut short by its token budget "length";
+		// "max_tokens" is not a finish reason any OpenAI client reads.
+		return "length"
 	default:
 		return reason
 	}
