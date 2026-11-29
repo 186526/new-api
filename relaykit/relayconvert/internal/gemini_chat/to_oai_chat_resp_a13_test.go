@@ -129,26 +129,51 @@ func TestGeminiToChatStreamLeavesUsageOffAFrameWithoutMetadata(t *testing.T) {
 // TestGeminiToChatStreamLeavesUsageOffAZeroCountFrame keeps the stateful lane
 // in step with the stateless one. A frame that carries an explicit
 // usageMetadata object with only zero counts reported no usage, so the
-// caller's prompt estimate must stay out of it too.
+// caller's prompt estimate must stay out of it — and out of the terminal chunk
+// the state publishes afterwards, which records its own copy for that purpose.
 func TestGeminiToChatStreamLeavesUsageOffAZeroCountFrame(t *testing.T) {
-	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
-	estimated := &dto.Usage{PromptTokens: 120, TotalTokens: 120}
-	chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{
-		Candidates:       []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "hi"}}}}},
-		UsageMetadata:    dto.GeminiUsageMetadata{},
-		HasUsageMetadata: true,
-	}, "gemini-test", estimated)
-	require.NoError(t, err)
-	require.Len(t, chunks, 1)
-	assert.Nil(t, chunks[0].Usage)
+	zeroCountFrame := func(finishReason *string) *dto.GeminiChatResponse {
+		return &dto.GeminiChatResponse{
+			Candidates: []dto.GeminiChatCandidate{{
+				Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "hi"}}},
+				FinishReason: finishReason,
+			}},
+			UsageMetadata:    dto.GeminiUsageMetadata{},
+			HasUsageMetadata: true,
+		}
+	}
 
-	// The stateless lane must agree on the same frame.
-	event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{
-		Candidates:       []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "hi"}}}}},
-		UsageMetadata:    dto.GeminiUsageMetadata{},
-		HasUsageMetadata: true,
+	t.Run("content frame only", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		chunks, err := state.ConvertChunk(zeroCountFrame(nil), "gemini-test", &dto.Usage{PromptTokens: 120, TotalTokens: 120})
+		require.NoError(t, err)
+		require.Len(t, chunks, 1)
+		assert.Nil(t, chunks[0].Usage)
+
+		// The stateless lane must agree on the same frame.
+		event, _ := StreamResponseGeminiChat2OpenAI(zeroCountFrame(nil))
+		assert.Nil(t, event.Usage)
 	})
-	assert.Nil(t, event.Usage)
+
+	t.Run("stop frame publishes a terminal chunk", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		chunks, err := state.ConvertChunk(zeroCountFrame(kitutil.GetPointer("STOP")), "gemini-test", &dto.Usage{PromptTokens: 120, TotalTokens: 120})
+		require.NoError(t, err)
+		require.Len(t, chunks, 2, "the content frame, then the terminal chunk")
+		assert.Nil(t, chunks[0].Usage)
+		assert.Nil(t, chunks[1].Usage, "the terminal chunk must not carry the caller's estimate either")
+	})
+
+	t.Run("finalize publishes the terminal chunk", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		_, err := state.ConvertChunk(zeroCountFrame(nil), "gemini-test", &dto.Usage{PromptTokens: 120, TotalTokens: 120})
+		require.NoError(t, err)
+
+		final, err := state.Finalize("gemini-test")
+		require.NoError(t, err)
+		require.Len(t, final, 1)
+		assert.Nil(t, final[0].Usage, "the finalize path must not carry the caller's estimate either")
+	})
 }
 
 // TestGeminiToChatTerminalChunkAnswersEveryCandidate pins the terminal chunk

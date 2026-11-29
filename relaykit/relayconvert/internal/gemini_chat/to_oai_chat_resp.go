@@ -510,7 +510,10 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 			}
 		}
 	}
-	if usage != nil {
+	// Remembered for the terminal chunk under the same condition the frame
+	// used, so a terminal chunk never carries the caller's prompt estimate a
+	// frame without reported counts left out.
+	if usage != nil && dto.HasGeminiUsageMetadataTokens(metadata) {
 		s.latestUsage = usage
 	}
 	for _, choice := range response.Choices {
