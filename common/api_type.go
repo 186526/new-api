@@ -123,8 +123,11 @@ type EndpointSupport struct {
 var allInboundProtocols = EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 
 // EndpointSupportFor reports the inbound protocols a channel type accepts, so a
-// handler can reject an entry the adaptor cannot convert before any quota is
-// held. Every channel type that carries a name has its own arm, because the
+// handler can reject an entry the adaptor cannot convert before the converter
+// runs. The retry loop has already pre-consumed the request's billing when a
+// handler runs, so the rejection is not ahead of that reservation: it is
+// retry-free, which is what lets the attempt be refunded rather than charged.
+// Every channel type that carries a name has its own arm, because the
 // adaptor behind a name is what decides the cells; the default arm covers only
 // the unnamed channel numbers.
 func EndpointSupportFor(channelType int) EndpointSupport {
