@@ -103,6 +103,35 @@ func TestDoResponseRefusesAnUnconvertedMode(t *testing.T) {
 	assert.True(t, types.IsSkipRetryError(apiErr))
 }
 
+// The relay hands the upstream response to the handler and expects the handler
+// to own the body. This refusal returns before any handler runs, so the adaptor
+// closes the body itself; otherwise a retry loop over the channel strands one
+// connection per attempt.
+func TestDoResponseClosesTheBodyOnItsRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{RelayMode: constant.RelayModeChatCompletions}
+	tracked := &mockTrackingBody{Reader: strings.NewReader(`{"choices":[]}`)}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: tracked}
+
+	_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+
+	require.NotNil(t, apiErr)
+	assert.True(t, tracked.closed, "the adaptor's own refusal must close the upstream body")
+}
+
+type mockTrackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *mockTrackingBody) Read(p []byte) (int, error) { return b.Reader.Read(p) }
+
+func (b *mockTrackingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
 // The endpoint follows the relay mode, so an embedding request for a model
 // outside the m3e family is still addressed at the embedding endpoint.
 func TestGetRequestURLFollowsTheRelayMode(t *testing.T) {

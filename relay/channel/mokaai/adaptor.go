@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -99,7 +100,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	default:
 		// The embedding handler is the only answer this adaptor can read. The
 		// relay asserts the returned usage, so an empty return would panic the
-		// caller instead of naming the endpoint that was never converted.
+		// caller instead of naming the endpoint that was never converted. No
+		// handler runs on this path, so the adaptor closes the body itself.
+		service.CloseResponseBodyGracefully(resp)
 		return nil, channel.UnsupportedEndpoint(ChannelName, "/v1/chat/completions")
 	}
 }

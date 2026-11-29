@@ -1,6 +1,7 @@
 package minimax
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,3 +170,82 @@ func newResponse(body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+// trackingBody records whether the adaptor closed the upstream body.
+type trackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) { return b.Reader.Read(p) }
+
+func (b *trackingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+// The relay hands the upstream response to the handler and expects the handler
+// to own the body. A refusal the adaptor answers itself returns before the
+// OpenAI or Claude handler runs, so the adaptor must close the body on those
+// paths; otherwise every refused request on the channel strands a connection.
+func TestDoResponseClosesTheBodyOnItsOwnRefusals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "refusal in a JSON answer", body: `{"base_resp":{"status_code":2013,"status_msg":"invalid params"}}`},
+		{name: "refusal in a stream", body: "data: {\"base_resp\":{\"status_code\":1002,\"status_msg\":\"rate limited\"}}\n\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+			info := &relaycommon.RelayInfo{
+				RelayMode: constant.RelayModeChatCompletions,
+				IsStream:  strings.HasPrefix(tt.body, "data:"),
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType:       rootconstant.ChannelTypeMiniMax,
+					UpstreamModelName: "MiniMax-M3.1-Flash",
+				},
+			}
+			tracked := &trackingBody{Reader: strings.NewReader(tt.body)}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: tracked}
+
+			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+
+			require.NotNil(t, apiErr, "this path must refuse the answer")
+			assert.True(t, tracked.closed, "the adaptor's own refusal must close the upstream body")
+		})
+	}
+}
+
+// A body that fails mid-read is also owned by the adaptor once it decides the
+// answer is unreadable.
+func TestDoResponseClosesTheBodyWhenTheProbeFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	info := &relaycommon.RelayInfo{
+		RelayMode: constant.RelayModeChatCompletions,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       rootconstant.ChannelTypeMiniMax,
+			UpstreamModelName: "MiniMax-M3.1-Flash",
+		},
+	}
+	tracked := &trackingBody{Reader: failingReader{}}
+	resp := &http.Response{StatusCode: http.StatusOK, Body: tracked}
+
+	_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+
+	require.NotNil(t, apiErr)
+	assert.True(t, tracked.closed, "a body the adaptor cannot read is still the adaptor's to close")
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("upstream reset") }

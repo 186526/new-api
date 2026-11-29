@@ -85,13 +85,14 @@ func checkChatBaseResp(resp *http.Response, isStream bool) *types.NewAPIError {
 }
 
 // probeWholeBody reads the answer and replays it. A JSON answer is bounded by
-// the response the handler is about to parse anyway.
+// the response the handler is about to parse anyway. The replayed reader keeps
+// the original closer, so the handler's close still releases the upstream body.
 func probeWholeBody(resp *http.Response) ([]byte, error) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.Body = readCloser{Reader: bytes.NewReader(body), Closer: resp.Body}
 	return body, nil
 }
 
