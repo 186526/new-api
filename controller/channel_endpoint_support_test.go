@@ -171,6 +171,43 @@ func TestCountChatResponsesCoverageFallsBackToTheSavedPolicy(t *testing.T) {
 	assert.Equal(t, 1, coverage.SkippedChannels)
 }
 
+func TestCountChatResponsesCoverageCountsAnEmptyBodyAsTheSavedPolicy(t *testing.T) {
+	setupEndpointSupportTest(t)
+	setCoveragePolicy(t, model_setting.ChatCompletionsToResponsesPolicy{
+		Enabled:       true,
+		AllChannels:   true,
+		ModelPatterns: []string{".*"},
+	})
+	endpointSupportTestChannel(t, constant.ChannelTypeOpenAI, common.ChannelStatusEnabled, "gpt-4o")
+	endpointSupportTestChannel(t, constant.ChannelTypeMistral, common.ChannelStatusEnabled, "mistral-large")
+
+	success, coverage := countCoverage(t, "")
+
+	require.True(t, success)
+	assert.Equal(t, service.ChatResponsesCoverage{
+		TotalChannels:      2,
+		UpgradeChannels:    1,
+		PolicyOnlyChannels: 1,
+		SkippedChannels:    0,
+	}, coverage, "an absent body counts the saved policy")
+}
+
+func TestCountChatResponsesCoveragePutsAdvancedCustomInPolicyOnly(t *testing.T) {
+	setupEndpointSupportTest(t)
+	setCoveragePolicy(t, model_setting.ChatCompletionsToResponsesPolicy{})
+	endpointSupportTestChannel(t, constant.ChannelTypeAdvancedCustom, common.ChannelStatusEnabled, "custom-model")
+
+	success, coverage := countCoverage(t, `{"enabled":true,"all_channels":true,"model_patterns":[".*"]}`)
+
+	require.True(t, success)
+	assert.Equal(t, service.ChatResponsesCoverage{
+		TotalChannels:      1,
+		UpgradeChannels:    0,
+		PolicyOnlyChannels: 1,
+		SkippedChannels:    0,
+	}, coverage, "whether an advancedcustom channel converts depends on the route, so it cannot be counted as upgrading")
+}
+
 func TestCountChatResponsesCoverageRejectsMalformedPolicy(t *testing.T) {
 	setupEndpointSupportTest(t)
 	success, _ := countCoverage(t, `{"enabled":`)
