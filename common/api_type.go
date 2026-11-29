@@ -211,8 +211,15 @@ func EndpointSupportFor(channelType int) EndpointSupport {
 		// from the key shape, which is unknown before dispatch, so only chat is
 		// claimed.
 		return EndpointSupport{Chat: true}
-	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
-		// The channel's configured route converter decides the rest at runtime.
+	case constant.ChannelTypeAdvancedCustom:
+		// The route the request matches names its own converter, and the adaptor's
+		// four Convert*Request methods each dispatch on it, so a channel whose
+		// routes declare the converters it needs serves all four inbound formats.
+		// A request no route matches is refused by the adaptor's own route
+		// resolution, not by this table.
+		return allInboundProtocols
+	case constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+		// The configured routes decide the rest at runtime.
 		return EndpointSupport{Chat: true}
 	case constant.ChannelTypeSiliconFlow:
 		// ConvertClaudeRequest delegates to the OpenAI adaptor, which builds a

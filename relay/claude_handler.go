@@ -117,7 +117,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return newConvertRequestFailedError(c, info, err)
 	}
 
-	adaptor := GetAdaptor(info.ApiType)
+	adaptor := adaptorFor(info.ApiType)
 	if adaptor == nil {
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
@@ -168,6 +168,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
+		if !common.EndpointSupportFor(info.GetChannelType()).Claude {
+			return rejectUnsupportedInbound(info, "/v1/messages")
+		}
 		convertedRequest, err := adaptor.ConvertClaudeRequest(c, info, request)
 		if err != nil {
 			return newConvertRequestFailedError(c, info, err)

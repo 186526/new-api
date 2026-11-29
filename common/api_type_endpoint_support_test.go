@@ -65,7 +65,7 @@ var endpointSupportCases = []struct {
 	{"coze", constant.ChannelTypeCoze, chatOnly},
 	{"submodel", constant.ChannelTypeSubmodel, chatOnly},
 	{"tencent", constant.ChannelTypeTencent, chatOnly},
-	{"advancedcustom", constant.ChannelTypeAdvancedCustom, chatOnly},
+	{"advancedcustom", constant.ChannelTypeAdvancedCustom, allInboundProtocols},
 	{"vllm", constant.ChannelTypeVLLM, chatOnly},
 	{"sglang", constant.ChannelTypeSGLang, chatOnly},
 	{"siliconflow", constant.ChannelTypeSiliconFlow, chatOnly},
