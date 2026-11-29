@@ -108,8 +108,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
-	//TODO implement me
-	return nil, errors.New("not implemented")
+	return nil, channel.UnsupportedEndpoint(ChannelName, "/v1/audio")
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
@@ -318,8 +317,7 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
-	//TODO implement me
-	return nil, errors.New("not implemented")
+	return nil, channel.UnsupportedEndpoint(ChannelName, "/v1/embeddings")
 }
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
@@ -362,7 +360,17 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			return openai.OpenaiHandler(c, info, resp)
 		}
 	}
-	return
+	// Init is called by every relay entry point that builds an adaptor, so an
+	// empty RequestMode here means DoResponse ran on an internal state no
+	// public path produces. Returning nil,nil for it handed the caller a nil
+	// usage its *dto.Usage assertion panicked on, so answer with the error the
+	// missing mode is.
+	return nil, types.NewErrorWithStatusCode(
+		fmt.Errorf("vertex adaptor: no request mode selected for %q", info.UpstreamModelName),
+		types.ErrorCodeInvalidApiType,
+		http.StatusInternalServerError,
+		types.ErrOptionWithSkipRetry(),
+	)
 }
 
 func (a *Adaptor) GetModelList() []string {
