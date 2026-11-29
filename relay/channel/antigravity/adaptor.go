@@ -183,7 +183,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if firstErr := streamFirstError(resp); firstErr != nil {
 			return nil, types.NewOpenAIError(firstErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		unwrapped := newUnwrapStream(resp.Body)
+		unwrapped := newUnwrapReader(resp.Body)
 		resp.Body = unwrapped
 		if usage, apiErr := a.streamResponse(c, resp, info); apiErr != nil || unwrapped.err == nil {
 			return usage, apiErr

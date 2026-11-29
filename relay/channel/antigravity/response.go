@@ -305,11 +305,7 @@ type unwrapReader struct {
 	err error
 }
 
-func newUnwrapReader(source io.ReadCloser) io.ReadCloser {
-	return newUnwrapStream(source)
-}
-
-func newUnwrapStream(source io.ReadCloser) *unwrapReader {
+func newUnwrapReader(source io.ReadCloser) *unwrapReader {
 	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	return &unwrapReader{scanner: scanner, closer: source}

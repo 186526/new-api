@@ -166,7 +166,7 @@ data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUS
 data: [DONE]
 
 `
-	reader := newUnwrapStream(io.NopCloser(strings.NewReader(upstream)))
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
 	output, readErr := io.ReadAll(reader)
 	require.NoError(t, readErr, "an error envelope must not become a Read error")
 	assert.Contains(t, string(output), `"parts":[{"text":"partial"}]`, "the frame before the refusal stays readable")
