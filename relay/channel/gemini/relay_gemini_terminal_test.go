@@ -179,10 +179,11 @@ func TestGeminiChatStreamHandlerEndsWithFinishReason(t *testing.T) {
 }
 
 // TestGeminiChatStreamHandlerTerminalChunkCarriesUsage keeps the usage on the
-// terminal chunk, so the client reads it there and no empty-choices usage block
-// follows.
+// terminal chunk when the client asked for it, so the client reads it there and
+// no empty-choices usage block follows.
 func TestGeminiChatStreamHandlerTerminalChunkCarriesUsage(t *testing.T) {
 	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	info.ShouldIncludeUsage = true
 	info.SetEstimatePromptTokens(12)
 	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
 	require.Nil(t, apiErr)
@@ -219,20 +220,11 @@ func TestGeminiChatStreamHandlerKeepsAssistantText(t *testing.T) {
 	assert.Equal(t, "This request was blocked by Gemini's filters.", text.String())
 }
 
-// TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude pins the format
-// split: a Claude client ends on message_delta.delta.stop_reason, so the handler
-// must not add an OpenAI chat terminal chunk.
-func TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude(t *testing.T) {
-	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatClaude)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
-
-	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
-	require.Nil(t, apiErr)
-
-	var stopReasons []string
-	events := make([]string, 0)
-	for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+// geminiClaudeStreamTail reads an Anthropic SSE recorder body: the event names
+// in order, and every non-empty delta.stop_reason.
+func geminiClaudeStreamTail(t *testing.T, body string) (events []string, stopReasons []string) {
+	t.Helper()
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		if event, ok := strings.CutPrefix(line, "event:"); ok {
 			events = append(events, strings.TrimSpace(event))
@@ -251,9 +243,127 @@ func TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude(t *testing.T) {
 			stopReasons = append(stopReasons, reason.String())
 		}
 	}
+	return events, stopReasons
+}
 
+// TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude pins the format
+// split: a Claude client ends on message_delta.delta.stop_reason, so the handler
+// must not add an OpenAI chat terminal chunk.
+func TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatClaude)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
+
+	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
+	require.Nil(t, apiErr)
+
+	events, stopReasons := geminiClaudeStreamTail(t, recorder.Body.String())
 	require.Contains(t, events, "message_start")
 	require.Contains(t, events, "message_stop")
 	require.Len(t, stopReasons, 1)
 	assert.Equal(t, "end_turn", stopReasons[0])
+}
+
+// TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse keeps the Claude lane
+// reporting a tool turn as tool_use. The STOP frame of a tool turn carries no
+// call part of its own, and its finish reason used to be cleared before the
+// converter saw it; a stop reason on that frame would overwrite the tool_calls
+// the call frame recorded and the Anthropic client would end the agent loop.
+func TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse(t *testing.T) {
+	const toolFrame = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}`
+	const combinedFrame = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2,"totalTokenCount":11}}`
+	const textFrame = `{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial"}]}}]}`
+	const textStopFrame = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2,"totalTokenCount":11}}`
+
+	tests := []struct {
+		name      string
+		frames    []string
+		wantStops string
+	}{
+		{
+			name:      "call frame then empty STOP frame",
+			frames:    []string{toolFrame, geminiNormalStopFrame},
+			wantStops: "tool_use",
+		},
+		{
+			name:      "call and STOP in one frame",
+			frames:    []string{combinedFrame},
+			wantStops: "tool_use",
+		},
+		{
+			name:      "call frame then text STOP frame",
+			frames:    []string{toolFrame, textStopFrame},
+			wantStops: "tool_use",
+		},
+		{
+			name:      "call frame only",
+			frames:    []string{toolFrame},
+			wantStops: "tool_use",
+		},
+		{
+			name:      "text frame then STOP frame",
+			frames:    []string{textFrame, textStopFrame},
+			wantStops: "end_turn",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatClaude)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
+
+			_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(tt.frames...))
+			require.Nil(t, apiErr)
+
+			events, stopReasons := geminiClaudeStreamTail(t, recorder.Body.String())
+			// The tail shape stays one message_delta and one message_stop.
+			assert.Equal(t, 1, strings.Count(strings.Join(events, ","), "message_delta"))
+			assert.Equal(t, 1, strings.Count(strings.Join(events, ","), "message_stop"))
+			require.Len(t, stopReasons, 1)
+			assert.Equal(t, tt.wantStops, stopReasons[0])
+		})
+	}
+}
+
+// TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage keeps
+// stream_options.include_usage deciding whether the client sees a usage object.
+// The fallback terminal chunk is the only chunk that can carry it on a degraded
+// answer, so it has to respect the flag instead of always attaching it.
+func TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage(t *testing.T) {
+	tests := []struct {
+		name         string
+		includeUsage bool
+		wantUsage    int
+	}{
+		{name: "client asked for usage", includeUsage: true, wantUsage: 1},
+		{name: "client did not ask for usage", includeUsage: false, wantUsage: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+			info.ShouldIncludeUsage = tt.includeUsage
+			info.SetEstimatePromptTokens(12)
+			_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
+			require.Nil(t, apiErr)
+
+			frames := geminiChatStreamFrames(t, recorder.Body.String())
+			require.Len(t, frames, 3, "frames: %v", frames)
+
+			withUsage := 0
+			for _, frame := range frames {
+				if usage := gjson.Get(frame, "usage"); usage.Exists() && usage.Type != gjson.Null {
+					withUsage++
+				}
+			}
+			assert.Equal(t, tt.wantUsage, withUsage)
+
+			// Either way the stream still ends on the chunk carrying the reason.
+			finished := geminiChatFinishedFrames(frames)
+			require.Len(t, finished, 1)
+			assert.Equal(t, frames[len(frames)-1], finished[0])
+			assert.Equal(t, types.FinishReasonStop, gjson.Get(finished[0], "choices.0.finish_reason").String())
+		})
+	}
 }

@@ -444,6 +444,8 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 		s.sawToolCall = true
 	}
 	if s.sawToolCall && !hasNonStopFinish {
+		// Runs for every later chunk and every choice, not only the frame that
+		// carried a call: master cleared it inside the IsToolCall branch alone.
 		for i := range response.Choices {
 			if response.Choices[i].FinishReason != nil && *response.Choices[i].FinishReason == types.FinishReasonToolCalls {
 				response.Choices[i].FinishReason = nil
