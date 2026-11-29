@@ -16,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -24,6 +23,19 @@ import (
 
 // https://console.xfyun.cn/services/cbm
 // https://www.xfyun.cn/doc/spark/Web.html
+
+// xunfeiTopK narrows the client's top_k to the range the Spark Web API
+// documents for parameter.chat.top_k. An absent top_k and a top_k of 0 both
+// leave the field unsent, because 0 means "off" on the OpenAI and Anthropic
+// side and the field is an int with omitempty: only 0 falls out of the body.
+// A negative value is a request for the narrowest sampling and is clamped to
+// the low edge.
+func xunfeiTopK(topK *int) int {
+	if topK == nil || *topK == 0 {
+		return 0
+	}
+	return min(max(*topK, xunfeiTopKMin), xunfeiTopKMax)
+}
 
 func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, domain string) *XunfeiChatRequest {
 	messages := make([]XunfeiMessage, 0, len(request.Messages))
@@ -49,7 +61,7 @@ func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, 
 	xunfeiRequest.Header.AppId = xunfeiAppId
 	xunfeiRequest.Parameter.Chat.Domain = domain
 	xunfeiRequest.Parameter.Chat.Temperature = request.Temperature
-	xunfeiRequest.Parameter.Chat.TopK = lo.FromPtrOr(request.N, 0)
+	xunfeiRequest.Parameter.Chat.TopK = xunfeiTopK(request.TopK)
 	xunfeiRequest.Parameter.Chat.MaxTokens = request.GetMaxTokens()
 	xunfeiRequest.Payload.Message.Text = messages
 	return &xunfeiRequest

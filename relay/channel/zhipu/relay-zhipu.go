@@ -41,7 +41,8 @@ func getZhipuToken(apikey string) string {
 
 	split := strings.Split(apikey, ".")
 	if len(split) != 2 {
-		common.SysLog(common.LogText("invalid zhipu key: %s", apikey))
+		// The key itself must never reach the log: it is the channel credential.
+		common.SysLog(common.LogText("invalid zhipu key: expected <id>.<secret>"))
 		return ""
 	}
 
@@ -117,7 +118,7 @@ func responseZhipu2OpenAI(response *ZhipuResponse) *dto.OpenAITextResponse {
 			Index: i,
 			Message: dto.Message{
 				Role:    choice.Role,
-				Content: strings.Trim(choice.Content, "\""),
+				Content: choice.Content,
 			},
 			FinishReason: "",
 		}
