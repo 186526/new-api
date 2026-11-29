@@ -279,11 +279,12 @@ func streamFirstError(resp *http.Response) error {
 }
 
 // readFirstEvent reads up to the first line a decision can be made from and
-// returns those bytes with a reader positioned after them. A blank line or a
-// data line carrying a payload both close it, so a stream framed with a single
-// newline per event is read the same way one framed with the conventional blank
-// line is. The idle deadline is pushed back by every read that returns bytes, so
-// it only ever measures silence.
+// returns those bytes with a reader positioned after them. A data line carrying
+// a payload is what decides, so a stream framed with a single newline per event
+// is read the same way one framed with the conventional blank line is, and a
+// blank line is only an event boundary once a payload line came before it. The
+// idle deadline is pushed back by every read that returns bytes, so it only ever
+// measures silence, and a stream that ends without any payload ends the read.
 func readFirstEvent(body io.ReadCloser, idle time.Duration) (string, *bufio.Reader, error) {
 	// The deadline ends the wait for a stream that went silent. Closing the body
 	// is what releases a blocked read, and the window is measured from the last
@@ -329,12 +330,11 @@ func readFirstEvent(body io.ReadCloser, idle time.Duration) (string, *bufio.Read
 			break
 		}
 		if err == nil {
-			// A blank line closes the event, and a data line that states
-			// something is already enough to decide without it. An empty data
-			// line states nothing, so the event behind it still decides.
-			if strings.TrimSpace(string(line)) == "" {
-				break
-			}
+			// Only a data line that states something decides. A blank line and
+			// a comment carry nothing, so an event made of them is empty and the
+			// event behind it is the one that answers: ending here would leave a
+			// whole-answer error unexamined and the handler would close the
+			// stream with a fabricated stop.
 			if _, ok := eventDataPayload(string(line)); ok {
 				break
 			}

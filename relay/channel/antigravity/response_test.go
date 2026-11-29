@@ -432,6 +432,37 @@ func TestStreamLookAheadSkipsAnEmptyDataLine(t *testing.T) {
 	assert.Empty(t, recorder.Body.String(), "no chunk is written when the error is the whole answer")
 }
 
+// TestStreamLookAheadLooksPastABlankLineForThePayload covers an event that
+// closes before it states anything: a blank line arrives first and the error
+// envelope follows in the next event. A blank line carries no payload, so ending
+// the look-ahead there would leave the envelope unexamined and the handler would
+// close the stream with a fabricated stop.
+func TestStreamLookAheadLooksPastABlankLineForThePayload(t *testing.T) {
+	setStreamingTimeout(t)
+	body := &recordingBody{reader: strings.NewReader("\n\n" + `data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}` + "\n\n")}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr, "the envelope behind the blank line is still an error")
+	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+	assert.Empty(t, recorder.Body.String(), "no chunk is written when the error is the whole answer")
+}
+
+// TestStreamLookAheadLooksPastAnEmptyEventForThePayload covers the same shape
+// written with an empty data line before the blank line. Neither the empty data
+// line nor the blank line states anything, so both must be read past for the
+// envelope in the next event to answer for the stream.
+func TestStreamLookAheadLooksPastAnEmptyEventForThePayload(t *testing.T) {
+	setStreamingTimeout(t)
+	body := &recordingBody{reader: strings.NewReader("data:\n\n" + `data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}` + "\n\n")}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr, "the envelope behind the empty event is still an error")
+	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+	assert.Empty(t, recorder.Body.String(), "no chunk is written when the error is the whole answer")
+}
+
 // setStreamingTimeoutSeconds pins the idle limit a test needs, since the
 // look-ahead bounded by it and the timer behind the read share the value.
 func setStreamingTimeoutSeconds(t *testing.T, seconds int) {
