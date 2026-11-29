@@ -306,11 +306,12 @@ func AntigravitySchemaMisfits(schema any) []string {
 
 // schemaMisfits lists what Gemini's typed Schema cannot hold of a JSON Schema
 // as written: keywords outside its fields, type arrays, non-string enum
-// values, tuple items, boolean schemas, and nesting deeper than
-// CleanFunctionParameters keeps. additionalProperties and $schema are not
-// misfits: agent tools and OpenAI strict schemas carry them on nearly every
-// object, and dropping them as before keeps those requests unchanged for
-// upstreams that do not pass the JSON Schema fields through.
+// values, tuple items, boolean schemas, a closed object (additionalProperties
+// set to something other than true), and nesting deeper than
+// CleanFunctionParameters keeps. additionalProperties is a misfit because the
+// typed Schema has no field for it: dropping it silently would send an open
+// object where the client closed it. $schema carries no constraint and stays
+// out of the list.
 func schemaMisfits(schema any) []string {
 	found := make(map[string]struct{})
 	collectSchemaMisfits(schema, 0, found)
@@ -323,7 +324,7 @@ func schemaMisfits(schema any) []string {
 }
 
 func collectSchemaMisfits(schema any, depth int, found map[string]struct{}) {
-	if depth > geminiFunctionSchemaMaxDepth {
+	if depth >= geminiFunctionSchemaMaxDepth {
 		found[fmt.Sprintf("nesting deeper than %d levels", geminiFunctionSchemaMaxDepth)] = struct{}{}
 		return
 	}
@@ -336,7 +337,15 @@ func collectSchemaMisfits(schema any, depth int, found map[string]struct{}) {
 	}
 	for key, item := range value {
 		if _, allowed := geminiOpenAPISchemaAllowedFields[key]; !allowed {
-			if key != "additionalProperties" && key != "$schema" {
+			switch key {
+			case "$schema":
+			case "additionalProperties":
+				// true is Gemini's own default and needs no field; false and a
+				// schema value constrain the object and cannot be carried.
+				if open, isBool := item.(bool); !isBool || !open {
+					found["additionalProperties"] = struct{}{}
+				}
+			default:
 				found[key] = struct{}{}
 			}
 			continue
@@ -378,8 +387,13 @@ func collectSchemaMisfits(schema any, depth int, found map[string]struct{}) {
 	}
 }
 
+// RemoveAdditionalProperties strips the keywords Gemini's typed Schema has no
+// field for from a response schema. It walks to the same depth as
+// CleanFunctionParameters so a schema that is shallow enough to be sent as a
+// typed Schema never keeps an additionalProperties past the cap: a leftover
+// one would reach the upstream as an unknown field and be rejected.
 func RemoveAdditionalProperties(schema interface{}, depth int) interface{} {
-	if depth >= 5 {
+	if depth >= geminiFunctionSchemaMaxDepth {
 		return schema
 	}
 

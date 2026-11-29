@@ -120,9 +120,26 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				toolCalls = append(toolCalls, toolCall)
 			} else if part.FunctionResponse != nil {
+				callID, matched := callHistory.match(part.FunctionResponse)
+				if !matched {
+					// Chat requires every tool message's tool_call_id to name a
+					// call in a preceding assistant message. A result with no
+					// such call would 400, so it goes out as user text and the
+					// loss is reported.
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "function_response_without_call",
+						Path:     fmt.Sprintf("contents[%d].parts[%d].functionResponse", contentIndex, partIndex),
+						Message:  fmt.Sprintf("function response %q has no matching function call; it was sent as user text", part.FunctionResponse.Name),
+						Severity: types.ConversionDiagnosticWarning,
+					})
+					orphan := dto.Message{Role: "user"}
+					orphan.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
+					messages = append(messages, orphan)
+					continue
+				}
 				toolMessage := dto.Message{
 					Role:       "tool",
-					ToolCallId: callHistory.match(part.FunctionResponse),
+					ToolCallId: callID,
 				}
 				toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
 				messages = append(messages, toolMessage)
@@ -162,11 +179,24 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		openaiRequest.MaxTokens = kitutil.GetPointer(*geminiRequest.GenerationConfig.MaxOutputTokens)
 	}
 	if len(geminiRequest.GenerationConfig.StopSequences) > 0 {
-		openaiRequest.Stop = geminiRequest.GenerationConfig.StopSequences[:min(len(geminiRequest.GenerationConfig.StopSequences), 4)]
+		stopSequences := geminiRequest.GenerationConfig.StopSequences
+		if len(stopSequences) > openAIChatStopLimit {
+			stopSequences = stopSequences[:openAIChatStopLimit]
+		}
+		openaiRequest.Stop = stopSequences
+		if dropped := len(geminiRequest.GenerationConfig.StopSequences) - len(stopSequences); dropped > 0 {
+			convdiag.Add(ctx, types.ConversionDiagnostic{
+				Code:     "stop_sequences_truncated",
+				Path:     "generationConfig.stopSequences",
+				Message:  fmt.Sprintf("Chat Completions carries at most %d stop sequences; %d were dropped", openAIChatStopLimit, dropped),
+				Severity: types.ConversionDiagnosticWarning,
+			})
+		}
 	}
 	if geminiRequest.GenerationConfig.CandidateCount != nil {
 		openaiRequest.N = kitutil.GetPointer(*geminiRequest.GenerationConfig.CandidateCount)
 	}
+	applyStructuredOutput(ctx, geminiRequest, openaiRequest)
 
 	if len(geminiRequest.GetTools()) > 0 {
 		var tools []dto.ToolCallRequest
@@ -205,6 +235,82 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	}
 
 	return openaiRequest, nil
+}
+
+// openAIChatStopLimit is the most stop sequences Chat Completions defines.
+const openAIChatStopLimit = 4
+
+// applyStructuredOutput carries Gemini's structured-output configuration onto
+// the Chat request. An application/json mime type with a schema becomes
+// json_schema; without one it becomes json_object, which is as much as Gemini
+// said. responseJsonSchema wins over responseSchema when both are present: it
+// carries the client's exact JSON Schema, and the model fills the properties
+// in that order, so the bytes are not re-encoded. The fields Chat Completions
+// has no equivalent for are reported rather than dropped silently.
+func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) {
+	config := geminiRequest.GenerationConfig
+	// Checked before the mime-type gate: responseModalities narrows what the
+	// model may return whether or not the client also asked for JSON, so a
+	// non-text request must be reported either way.
+	if len(config.ResponseModalities) > 0 {
+		modalities := make([]string, 0, len(config.ResponseModalities))
+		onlyText := true
+		for _, modality := range config.ResponseModalities {
+			trimmed := strings.ToUpper(strings.TrimSpace(modality))
+			if trimmed == "" {
+				continue
+			}
+			modalities = append(modalities, trimmed)
+			if trimmed != "TEXT" {
+				onlyText = false
+			}
+		}
+		if !onlyText {
+			convdiag.Add(ctx, types.ConversionDiagnostic{
+				Code:     "unsupported_response_modalities",
+				Path:     "generationConfig.responseModalities",
+				Message:  fmt.Sprintf("Chat Completions cannot request response modalities %s; the request stays text-only", strings.Join(modalities, ", ")),
+				Severity: types.ConversionDiagnosticWarning,
+			})
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(config.ResponseMimeType), "application/json") {
+		return
+	}
+	rawSchema := config.ResponseJsonSchema
+	if len(rawSchema) == 0 {
+		rawSchema = config.RawResponseSchema
+	}
+	if len(rawSchema) == 0 {
+		encoded, err := kitutil.Marshal(config.ResponseSchema)
+		if err != nil {
+			convdiag.Add(ctx, types.ConversionDiagnostic{
+				Code:     "unsupported_response_schema",
+				Path:     "generationConfig.responseSchema",
+				Message:  fmt.Sprintf("the response schema could not be re-encoded: %s", err.Error()),
+				Severity: types.ConversionDiagnosticWarning,
+			})
+			openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+			return
+		}
+		rawSchema = encoded
+	}
+	if len(rawSchema) == 0 || string(rawSchema) == "null" {
+		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+		return
+	}
+	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: rawSchema})
+	if err != nil {
+		convdiag.Add(ctx, types.ConversionDiagnostic{
+			Code:     "unsupported_response_schema",
+			Path:     "generationConfig.responseSchema",
+			Message:  fmt.Sprintf("the response schema could not be wrapped for json_schema: %s", err.Error()),
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+		return
+	}
+	openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: jsonSchema}
 }
 
 // chatImageMediaTypes are the image formats Chat Completions accepts.
@@ -282,6 +388,8 @@ type geminiPendingFunctionCall struct {
 // different parallel functions to arrive out of order; same-name calls use
 // their original call order because old payloads contain no stronger identity.
 type geminiFunctionCallHistory struct {
+	// reservedIDs holds the IDs of function calls already written out, so a
+	// generated fallback ID never repeats one the client labelled.
 	reservedIDs map[string]struct{}
 	pending     []geminiPendingFunctionCall
 	nextID      int
@@ -294,13 +402,11 @@ func newGeminiFunctionCallHistory(contents []dto.GeminiChatContent) *geminiFunct
 	}
 	for _, content := range contents {
 		for _, part := range content.Parts {
+			// A function response's own ID stays out: reserving it would let
+			// an orphan response match itself and produce a tool message that
+			// names no call.
 			if part.FunctionCall != nil && part.FunctionCall.ID != "" {
 				history.reservedIDs[part.FunctionCall.ID] = struct{}{}
-			}
-			if part.FunctionResponse != nil {
-				if id := kitutil.JsonRawMessageToString(part.FunctionResponse.ID); id != "" {
-					history.reservedIDs[id] = struct{}{}
-				}
 			}
 		}
 	}
@@ -316,10 +422,18 @@ func (h *geminiFunctionCallHistory) add(call *dto.FunctionCall) string {
 	return id
 }
 
-func (h *geminiFunctionCallHistory) match(response *dto.GeminiFunctionResponse) string {
+// match returns the call ID a function response answers, and whether any call
+// answers it. Only a call this history actually emitted and has not consumed
+// yet can answer: a response naming an ID no emitted call carries, naming no
+// remaining call, or naming a call that appears later in contents is
+// unmatched, and the caller has to avoid a tool message whose tool_call_id
+// points at nothing.
+func (h *geminiFunctionCallHistory) match(response *dto.GeminiFunctionResponse) (id string, matched bool) {
 	if id := kitutil.JsonRawMessageToString(response.ID); id != "" {
-		h.removePendingByID(id)
-		return id
+		if h.removePendingByID(id) {
+			return id, true
+		}
+		return "", false
 	}
 
 	for i, call := range h.pending {
@@ -327,19 +441,20 @@ func (h *geminiFunctionCallHistory) match(response *dto.GeminiFunctionResponse) 
 			continue
 		}
 		h.pending = append(h.pending[:i], h.pending[i+1:]...)
-		return call.id
+		return call.id, true
 	}
-	return h.newFallbackID()
+	return "", false
 }
 
-func (h *geminiFunctionCallHistory) removePendingByID(id string) {
+func (h *geminiFunctionCallHistory) removePendingByID(id string) bool {
 	for i, call := range h.pending {
 		if call.id != id {
 			continue
 		}
 		h.pending = append(h.pending[:i], h.pending[i+1:]...)
-		return
+		return true
 	}
+	return false
 }
 
 func (h *geminiFunctionCallHistory) newFallbackID() string {
