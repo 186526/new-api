@@ -47,12 +47,13 @@ func channelName(channelType int) string {
 }
 
 // A reasoning model name alone does not prove the selected upstream refuses
-// sampling parameters, but on every channel type that resolves to this adaptor
-// except Xinference the name denotes an OpenAI model: the resellers below are
-// proxies of api.openai.com, and 360, FastGPT and LingYiWanWu forward to the
-// provider their operator configured. Sending temperature to gpt-6-astra or
-// o3-mini through them gets the same 400 from the same model, which the client
-// reads as an upstream fault and retries against a degraded channel.
+// sampling parameters, but on these channel types the name denotes an OpenAI
+// model: OpenAI and Azure serve one, the resellers below are proxies of
+// api.openai.com, OpenRouter forwards to OpenAI, and 360, FastGPT and
+// LingYiWanWu forward to the provider their operator configured. Sending
+// temperature to gpt-6-astra or o3-mini through them gets the same 400 from the
+// same model, which the client reads as an upstream fault and retries against a
+// degraded channel.
 func TestSamplingNarrowingIsScopedToTheChannelsThatRejectIt(t *testing.T) {
 	for _, channelType := range []int{
 		constant.ChannelTypeOpenAI,

@@ -360,10 +360,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			return openai.OpenaiHandler(c, info, resp)
 		}
 	}
-	// Init always resolves one of the three modes from the upstream model name,
-	// so this is reachable only when DoResponse runs on an adaptor that was
-	// never initialised. Answering nil,nil there handed the caller a nil usage
-	// that its *dto.Usage assertion panicked on.
+	// Init is called by every relay entry point that builds an adaptor, so an
+	// empty RequestMode here means DoResponse ran on an internal state no
+	// public path produces. Returning nil,nil for it handed the caller a nil
+	// usage its *dto.Usage assertion panicked on, so answer with the error the
+	// missing mode is.
 	return nil, types.NewErrorWithStatusCode(
 		fmt.Errorf("vertex adaptor: no request mode selected for %q", info.UpstreamModelName),
 		types.ErrorCodeInvalidApiType,

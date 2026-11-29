@@ -8,24 +8,25 @@ import (
 
 // samplingNarrowingChannels holds the channel types whose gpt-5 and o-series
 // model names reach an OpenAI model, so the capability rules in
-// dto.GetOpenAIChatCapabilities describe the upstream: the pruning only fires
-// on those two name families, and on these channels such a name is either an
-// OpenAI model behind an OpenAI-compatible upstream (OpenAI and Azure serve it,
-// OpenAIMax/OhMyGPT/AILS/AIProxy/API2GPT/AIGC2D proxy api.openai.com per
-// constant.ChannelBaseURLs, OpenRouter forwards it) or a model that refuses the
-// parameters anyway.
+// dto.GetOpenAIChatCapabilities describe the upstream. The pruning only fires on
+// those two name families, so a type belongs here exactly when such a name on it
+// denotes an OpenAI model: OpenAI and Azure serve one, OpenAIMax, OhMyGPT, AILS,
+// AIProxy, API2GPT and AIGC2D default to proxies of api.openai.com
+// (constant.ChannelBaseURLs), and OpenRouter forwards to OpenAI.
 //
-// The list is common/api_type.go's EndpointSupportFor arm for this adaptor
-// minus Xinference and Custom, and the two lists move together: every type
-// there reaches this function. Keeping a type off the list leaves the client's
-// request intact, which is the right default for a channel whose model names do
-// not mean OpenAI.
+// The list mirrors common/api_type.go's EndpointSupportFor arm for this adaptor,
+// which carries the same twelve types plus Xinference. The two lists move
+// together because every type in that arm reaches this function. 360, FastGPT
+// and LingYiWanWu are carried along with the resellers: a gpt-5 or o-series name
+// through one of them is a request for an OpenAI model, and the sampling
+// parameters are what that model refuses.
 //
-// Xinference is off deliberately: it has no default base URL and serves whatever
-// model the operator loaded, so a local model called gpt-5 there takes
-// temperature. Custom is off for the same reason — it points at an address the
-// operator chose. The unnamed channel numbers fall through to this adaptor by
-// common.ChannelType2APIType's default arm and are the Custom case.
+// Xinference is the one type in that arm left out: it has no default base URL and
+// serves whatever model the operator loaded, so a local model called gpt-5 there
+// takes temperature. Custom is off the list and outside the arm for the same
+// reason — it points at an address the operator chose. The unnamed channel
+// numbers fall through to this adaptor by common.ChannelType2APIType's default
+// arm and are the Custom case.
 var samplingNarrowingChannels = map[int]bool{
 	constant.ChannelTypeOpenAI:      true,
 	constant.ChannelTypeAzure:       true,
