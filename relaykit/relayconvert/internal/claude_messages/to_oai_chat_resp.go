@@ -128,10 +128,14 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 // ClaudeToChatStreamState translates Anthropic content block indexes into the
 // independent, dense index space used by Chat Completions tool_calls. Text and
 // thinking blocks therefore do not create holes in the downstream tool array.
+// It also accumulates usage, because an Anthropic stream reports input tokens on
+// message_start and only output tokens on message_delta: a chunk converted in
+// isolation would carry prompt_tokens 0 on the terminal chunk.
 type ClaudeToChatStreamState struct {
 	toolIndexByContentBlock map[int]int
 	blockTypeByContentBlock map[int]string
 	nextToolIndex           int
+	usage                   *dto.Usage
 }
 
 func NewClaudeToChatStreamState() *ClaudeToChatStreamState {
@@ -139,6 +143,23 @@ func NewClaudeToChatStreamState() *ClaudeToChatStreamState {
 		toolIndexByContentBlock: make(map[int]int),
 		blockTypeByContentBlock: make(map[int]string),
 	}
+}
+
+// StreamUsage returns the usage accumulated from every chunk so far, or nil
+// when no chunk carried usage.
+func (s *ClaudeToChatStreamState) StreamUsage() *dto.Usage {
+	if s == nil {
+		return nil
+	}
+	return s.usage
+}
+
+// SetStreamUsage replaces the accumulated usage; nil clears it.
+func (s *ClaudeToChatStreamState) SetStreamUsage(usage *dto.Usage) {
+	if s == nil {
+		return
+	}
+	s.usage = usage
 }
 
 func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeResponse) (*dto.ChatCompletionsStreamResponse, error) {
@@ -351,6 +372,9 @@ func buildOpenAIStyleUsageFromClaudeUsage(usage *dto.Usage) dto.Usage {
 	totalInputTokens := usage.PromptTokens + usage.PromptTokensDetails.CachedTokens + cacheCreationTokens
 	clone.PromptTokens = totalInputTokens
 	clone.InputTokens = totalInputTokens
+	// ClaudeUsage fills CompletionTokens but leaves the OpenAI-style
+	// OutputTokens at zero; a client reading either field must see the same count.
+	clone.OutputTokens = usage.CompletionTokens
 	clone.TotalTokens = totalInputTokens + usage.CompletionTokens
 	clone.UsageSemantic = "openai"
 	clone.UsageSource = "anthropic"

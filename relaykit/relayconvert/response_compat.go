@@ -19,6 +19,16 @@ type ChatToResponsesStreamState = oaichat.ChatToResponsesStreamState
 type ResponsesToChatStreamState = oairesponses.ResponsesToChatStreamState
 type ResponsesBufferedAccumulator = oairesponses.ResponsesBufferedAccumulator
 
+// ClaudeHostedStreamOutcome reports what the caller must do with a frame the
+// Claude hosted-tool bridge consumed.
+type ClaudeHostedStreamOutcome = claudemessages.ClaudeHostedStreamOutcome
+
+const (
+	ClaudeHostedStreamContinue   = claudemessages.ClaudeHostedStreamContinue
+	ClaudeHostedStreamDropped    = claudemessages.ClaudeHostedStreamDropped
+	ClaudeHostedStreamTerminated = claudemessages.ClaudeHostedStreamTerminated
+)
+
 // ClaudeHostedStreamBridge owns Anthropic server-tool input deltas while a
 // Claude stream is being converted to the Responses protocol.
 type ClaudeHostedStreamBridge struct {
@@ -55,8 +65,10 @@ func NewClaudeToChatStreamState() *ClaudeToChatStreamState {
 	return claudemessages.NewClaudeToChatStreamState()
 }
 
-func NewClaudeHostedStreamBridge() *ClaudeHostedStreamBridge {
-	return &ClaudeHostedStreamBridge{bridge: claudemessages.NewClaudeHostedStreamBridge()}
+// NewClaudeHostedStreamBridge builds a bridge that lets the request's tool loss
+// policy end the stream on a hosted-tool block with no Responses mapping.
+func NewClaudeHostedStreamBridge(options *convmeta.Options) *ClaudeHostedStreamBridge {
+	return &ClaudeHostedStreamBridge{bridge: claudemessages.NewClaudeHostedStreamBridge(options)}
 }
 
 func NewGeminiHostedStreamBridge() *GeminiHostedStreamBridge {
@@ -82,19 +94,19 @@ func (b *GeminiHostedStreamBridge) Finalize(state *ResponseStreamState) ([]ChatT
 	return nil, fmt.Errorf("Gemini hosted stream bridge requires a Chat-to-Responses stream state")
 }
 
-func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *ResponseStreamState) ([]ChatToResponsesStreamEvent, bool, error) {
+func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *ResponseStreamState) ([]ChatToResponsesStreamEvent, ClaudeHostedStreamOutcome, error) {
 	if state == nil {
-		return nil, false, nil
+		return nil, ClaudeHostedStreamContinue, nil
 	}
 	if b == nil || b.bridge == nil {
-		return nil, false, nil
+		return nil, ClaudeHostedStreamContinue, nil
 	}
 	for _, stepState := range state.stepStates {
 		if streamState, ok := stepState.(*ChatToResponsesStreamState); ok {
 			return b.bridge.Convert(response, streamState)
 		}
 	}
-	return nil, false, nil
+	return nil, ClaudeHostedStreamContinue, nil
 }
 
 func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextResponse {

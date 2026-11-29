@@ -14,6 +14,12 @@ func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 		return "stop"
 	case "max_tokens":
 		return "length"
+	case "model_context_window_exceeded":
+		// Anthropic documents this as a truncation: generation stopped because
+		// the context window filled, not because the turn completed. The
+		// Responses mapping turns "length" into an incomplete response, which is
+		// the truthful signal for a client that must retry with more room.
+		return "length"
 	case "tool_use":
 		return "tool_calls"
 	case "pause_turn":
@@ -24,7 +30,10 @@ func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 	case "refusal":
 		return types.FinishReasonContentFilter
 	default:
-		return stopReason
+		// Chat Completions has no finish_reason for a Claude reason it does not
+		// know, and forwarding the raw Anthropic token would leak a value no
+		// OpenAI client understands. A terminal stop with no error is "stop".
+		return "stop"
 	}
 }
 

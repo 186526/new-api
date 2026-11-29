@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -28,7 +29,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	hostedBridge := relayconvert.NewClaudeHostedStreamBridge()
+	hostedBridge := relayconvert.NewClaudeHostedStreamBridge(info.ConvOptions())
 
 	claudeInfo := &ClaudeResponseInfo{
 		ResponseId:   responseID,
@@ -121,7 +122,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		hostedEvents, consumed, err := hostedBridge.Convert(&claudeResponse, state)
+		hostedEvents, outcome, err := hostedBridge.Convert(&claudeResponse, state)
 		if err != nil {
 			if failResponsesStream(err) {
 				sr.Stop(streamErr)
@@ -137,7 +138,26 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return
 			}
 		}
-		if consumed {
+		if outcome == relayconvert.ClaudeHostedStreamTerminated {
+			// The bridge already sent error and response.failed and marked the
+			// state finalized. Continuing the scan would emit content after the
+			// terminal failure and no finalize could close it a second time.
+			// The stop error must be a real one: StreamResult.Error returns at
+			// once for nil, so the failed stream would reach the request log,
+			// the request policy, the upstream health samples and the model
+			// rate limiter as a success. A typed nil *NewAPIError is the other
+			// trap: it survives `err == nil` and panics in errors.As →
+			// ToOpenAIError, so this is an ordinary *NewAPIError carrying the
+			// policy rejection.
+			streamFailed = true
+			sr.Stop(types.NewOpenAIError(
+				errors.New("hosted tool block is not representable in Responses"),
+				types.ErrorCodeBadResponse,
+				http.StatusInternalServerError,
+			))
+			return
+		}
+		if outcome == relayconvert.ClaudeHostedStreamDropped {
 			return
 		}
 

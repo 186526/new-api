@@ -5,8 +5,10 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 // ClaudeHostedStreamBridge keeps Anthropic server-executed tool blocks out of
@@ -15,6 +17,7 @@ import (
 // until content_block_stop and only then starts the Responses output item.
 type ClaudeHostedStreamBridge struct {
 	pending map[int]*claudeHostedStreamCall
+	options *convmeta.Options
 }
 
 type claudeHostedStreamCall struct {
@@ -27,18 +30,73 @@ type claudeHostedStreamCall struct {
 	input      strings.Builder
 }
 
-func NewClaudeHostedStreamBridge() *ClaudeHostedStreamBridge {
-	return &ClaudeHostedStreamBridge{pending: make(map[int]*claudeHostedStreamCall)}
+// NewClaudeHostedStreamBridge builds a bridge that consults options when a
+// hosted block has no Responses mapping. Under the safe and strict tool loss
+// policies the stream ends with a protocol-native failure event through
+// state.Fail; under the default allow policy the block is reported as an
+// ordinary error so the caller decides.
+func NewClaudeHostedStreamBridge(options *convmeta.Options) *ClaudeHostedStreamBridge {
+	return &ClaudeHostedStreamBridge{
+		pending: make(map[int]*claudeHostedStreamCall),
+		options: options,
+	}
 }
 
-// Convert consumes provider-hosted stream frames and reports whether the frame
-// must be skipped by the ordinary Claude-to-Chat converter.
-func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, bool, error) {
+// ClaudeHostedStreamOutcome tells the caller what to do with the frame after the
+// bridge consumed it. Dropping a frame and ending the stream are different
+// decisions: a dropped frame leaves the scan running, while a terminated one
+// must stop it, because state.Fail has already queued error and
+// response.failed and every later event would contradict them.
+type ClaudeHostedStreamOutcome int
+
+const (
+	// ClaudeHostedStreamContinue means the frame is unrelated to hosted tools.
+	ClaudeHostedStreamContinue ClaudeHostedStreamOutcome = iota
+	// ClaudeHostedStreamDropped means the bridge owns the frame and the caller
+	// must skip it, but the scan continues.
+	ClaudeHostedStreamDropped
+	// ClaudeHostedStreamTerminated means the bridge already emitted the
+	// protocol-native terminal failure for this stream; the caller must stop
+	// scanning and send nothing further.
+	ClaudeHostedStreamTerminated
+)
+
+// refuseUnsupportedHostedBlock ends the stream when the tool loss policy
+// demands a hard failure: it returns the terminal events and true when it did
+// so. state.Fail marks the state finalized, so a later converter emits nothing
+// and a second Fail is a no-op; the caller must stop the scan itself.
+func (b *ClaudeHostedStreamBridge) refuseUnsupportedHostedBlock(err error, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, bool) {
+	policy := types.ConversionLossPolicyAllow
+	if b != nil && b.options != nil {
+		policy = b.options.EffectiveToolLossPolicy()
+	}
+	if policy != types.ConversionLossPolicySafe && policy != types.ConversionLossPolicyStrict {
+		return nil, false
+	}
+	if state == nil {
+		return nil, false
+	}
+	return state.Fail("unsupported_tool", err.Error(), "content_block"), true
+}
+
+// unusableHostedBlock suppresses a hosted block that cannot be represented at
+// all. Under safe and strict it terminates the stream; under allow it drops the
+// block and reports the error so the caller decides how to surface it.
+func (b *ClaudeHostedStreamBridge) unusableHostedBlock(err error, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, ClaudeHostedStreamOutcome, error) {
+	if events, ended := b.refuseUnsupportedHostedBlock(err, state); ended {
+		return events, ClaudeHostedStreamTerminated, nil
+	}
+	return nil, ClaudeHostedStreamDropped, err
+}
+
+// Convert consumes provider-hosted stream frames and reports what the caller
+// must do with the frame.
+func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *oaichat.ChatToResponsesStreamState) ([]oaichat.ChatToResponsesStreamEvent, ClaudeHostedStreamOutcome, error) {
 	if response == nil || state == nil {
-		return nil, false, nil
+		return nil, ClaudeHostedStreamContinue, nil
 	}
 	if b == nil {
-		return nil, false, fmt.Errorf("Claude hosted stream bridge is required")
+		return nil, ClaudeHostedStreamContinue, fmt.Errorf("Claude hosted stream bridge is required")
 	}
 	if b.pending == nil {
 		b.pending = make(map[int]*claudeHostedStreamCall)
@@ -48,20 +106,21 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 	switch response.Type {
 	case "content_block_start":
 		if response.ContentBlock == nil {
-			return nil, false, nil
+			return nil, ClaudeHostedStreamContinue, nil
 		}
 		block := response.ContentBlock
 		blockType := strings.TrimSpace(block.Type)
 		switch blockType {
 		case "server_tool_use", "mcp_tool_use":
 			if _, exists := b.pending[index]; exists {
-				return nil, true, fmt.Errorf("duplicate Claude hosted-tool content block index %d", index)
+				return nil, ClaudeHostedStreamDropped, fmt.Errorf("duplicate Claude hosted-tool content block index %d", index)
 			}
 			if blockType == "mcp_tool_use" && (strings.TrimSpace(block.Name) == "" || strings.TrimSpace(block.ServerName) == "") {
-				return nil, true, fmt.Errorf("Claude MCP tool use must include name and server_name")
+				return nil, ClaudeHostedStreamDropped, fmt.Errorf("Claude MCP tool use must include name and server_name")
 			}
 			if _, err := claudeHostedCallOutputType(blockType, block.Name); err != nil {
-				return nil, true, err
+				events, outcome, policyErr := b.unusableHostedBlock(err, state)
+				return events, outcome, policyErr
 			}
 			pending := &claudeHostedStreamCall{
 				blockType:  blockType,
@@ -76,24 +135,25 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 			if block.Input != nil {
 				input, err := kitutil.Marshal(block.Input)
 				if err != nil {
-					return nil, true, fmt.Errorf("marshal Claude hosted-tool input: %w", err)
+					return nil, ClaudeHostedStreamDropped, fmt.Errorf("marshal Claude hosted-tool input: %w", err)
 				}
 				if string(input) != "{}" && string(input) != "null" {
 					pending.startInput = input
 				}
 			}
 			b.pending[index] = pending
-			return nil, true, nil
+			return nil, ClaudeHostedStreamDropped, nil
 		case "web_search_tool_result", "mcp_tool_result":
 			outputType, err := claudeHostedResultOutputType(blockType)
 			if err != nil {
-				return nil, true, err
+				events, outcome, policyErr := b.unusableHostedBlock(err, state)
+				return events, outcome, policyErr
 			}
 			var result []byte
 			if outputType != "web_search_call" {
 				result, err = kitutil.Marshal(block.Content)
 				if err != nil {
-					return nil, true, fmt.Errorf("marshal Claude hosted-tool result: %w", err)
+					return nil, ClaudeHostedStreamDropped, fmt.Errorf("marshal Claude hosted-tool result: %w", err)
 				}
 			}
 			events, err := state.CompleteHostedTool(oaichat.HostedToolStreamResult{
@@ -103,23 +163,23 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 				ErrorCode: claudeHostedResultErrorCode(block.Content, block.ErrorCode),
 				IsError:   block.IsError != nil && *block.IsError,
 			})
-			return events, true, err
+			return events, ClaudeHostedStreamDropped, err
 		default:
-			return nil, false, nil
+			return nil, ClaudeHostedStreamContinue, nil
 		}
 	case "content_block_delta":
 		pending := b.pending[index]
 		if pending == nil {
-			return nil, false, nil
+			return nil, ClaudeHostedStreamContinue, nil
 		}
 		if response.Delta != nil && response.Delta.Type == "input_json_delta" && response.Delta.PartialJson != nil {
 			pending.input.WriteString(*response.Delta.PartialJson)
 		}
-		return nil, true, nil
+		return nil, ClaudeHostedStreamDropped, nil
 	case "content_block_stop":
 		pending := b.pending[index]
 		if pending == nil {
-			return nil, false, nil
+			return nil, ClaudeHostedStreamContinue, nil
 		}
 		delete(b.pending, index)
 		action := []byte(pending.input.String())
@@ -131,7 +191,8 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 		}
 		outputType, err := claudeHostedCallOutputType(pending.blockType, pending.name)
 		if err != nil {
-			return nil, true, err
+			events, outcome, policyErr := b.unusableHostedBlock(err, state)
+			return events, outcome, policyErr
 		}
 		events, err := state.StartHostedTool(oaichat.HostedToolStreamStart{
 			Type:        outputType,
@@ -141,9 +202,9 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 			Caller:      pending.caller,
 			ServerLabel: pending.serverName,
 		})
-		return events, true, err
+		return events, ClaudeHostedStreamDropped, err
 	default:
-		return nil, false, nil
+		return nil, ClaudeHostedStreamContinue, nil
 	}
 }
 

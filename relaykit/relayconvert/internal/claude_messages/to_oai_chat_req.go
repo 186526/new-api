@@ -2,6 +2,7 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -24,6 +25,16 @@ type openRouterRequestReasoning struct {
 	Effort    string `json:"effort,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
 	Exclude   bool   `json:"exclude,omitempty"`
+}
+
+// claudeCacheControlOrNil reports the cache_control marker to copy onto the Chat
+// part built from a Claude block. Only OpenRouter's Claude surface accepts it;
+// every other upstream rejects or ignores unknown content-part fields.
+func claudeCacheControlOrNil(openRouterClaude bool, cacheControl json.RawMessage) json.RawMessage {
+	if !openRouterClaude || len(cacheControl) == 0 {
+		return nil
+	}
+	return cacheControl
 }
 
 func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
@@ -101,6 +112,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		openAIRequest.Stop = claudeRequest.StopSequences
 	}
 
+	// OpenRouter's Claude surface is the only Chat upstream that accepts
+	// cache_control on content parts; every other one rejects unknown fields.
+	isOpenRouterClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
+	openAIRequest.ResponseFormat = claudeOutputFormatToChatResponseFormat(ctx, claudeRequest.OutputFormat)
+
 	tools, _ := kitutil.Any2Type[[]dto.Tool](claudeRequest.Tools)
 	openAITools := make([]dto.ToolCallRequest, 0)
 	for _, claudeTool := range tools {
@@ -130,26 +146,28 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				openAIMessage := dto.Message{
 					Role: "system",
 				}
-				isOpenRouterClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
 				if isOpenRouterClaude {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						message := dto.MediaContent{
 							Type:         "text",
 							Text:         system.GetText(),
-							CacheControl: system.CacheControl,
+							CacheControl: claudeCacheControlOrNil(isOpenRouterClaude, system.CacheControl),
 						}
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
 					openAIMessage.SetMediaContent(systemMediaMessages)
 				} else {
-					var systemStr strings.Builder
+					// System blocks are separate instructions, not fragments of one
+					// sentence: joining them without a separator would fuse the last
+					// word of one block into the first word of the next.
+					texts := make([]string, 0, len(systems))
 					for _, system := range systems {
 						if system.Text != nil {
-							systemStr.WriteString(*system.Text)
+							texts = append(texts, *system.Text)
 						}
 					}
-					openAIMessage.SetStringContent(systemStr.String())
+					openAIMessage.SetStringContent(strings.Join(texts, "\n\n"))
 				}
 				openAIMessages = append(openAIMessages, openAIMessage)
 			}
@@ -185,7 +203,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					message := dto.MediaContent{
 						Type:         "text",
 						Text:         mediaMsg.GetText(),
-						CacheControl: mediaMsg.CacheControl,
+						CacheControl: claudeCacheControlOrNil(isOpenRouterClaude, mediaMsg.CacheControl),
 					}
 					mediaMessages = append(mediaMessages, message)
 				case "image":
@@ -256,7 +274,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					if mediaMsg.IsStringContent() {
 						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
 					} else {
-						content, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
+						content, media := claudeToolResultToChat(ctx, mediaMsg.ParseMediaContent(), fmt.Sprintf("messages[%d].content[%d].content", messageIndex, blockIndex))
 						oaiToolMessage.SetStringContent(content)
 						// A Chat tool message only carries text. Images from the tool result
 						// join the user message this Claude message becomes, which lands right
@@ -264,6 +282,32 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						mediaMessages = append(mediaMessages, media...)
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
+				case "redacted_thinking":
+					// Encrypted thinking state is protocol-native continuation
+					// data with no Chat input form. Report it with the same code
+					// and severity the Responses conversion uses, so both
+					// targets describe the same loss to the caller and the
+					// diagnostic reaches the consume log identically.
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "continuation_state_lost",
+						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+						Message:  "Claude encrypted thinking state has no OpenAI Chat Completions input representation; the block was omitted",
+						Severity: types.ConversionDiagnosticError,
+					})
+				default:
+					// Chat has no part that can carry this block: a provider-hosted
+					// tool block belongs to a Responses-only surface. Dropping it
+					// silently would lose tool semantics without telling the caller.
+					// Plain "thinking" also lands here on purpose. Carrying it in
+					// message.reasoning_content is possible, but a thinking block
+					// is signed state, and replaying it as ordinary reasoning text
+					// loses the signature, so the loss is reported instead.
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "unsupported_content_block",
+						Path:     fmt.Sprintf("messages[%d].content[%d]", messageIndex, blockIndex),
+						Message:  fmt.Sprintf("OpenAI Chat Completions input carries no Claude content block of type %q; the block was omitted", strings.TrimSpace(mediaMsg.Type)),
+						Severity: types.ConversionDiagnosticWarning,
+					})
 				}
 			}
 
@@ -290,10 +334,22 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 // where a tool message may only carry text. Text blocks stay on the tool message and image
 // blocks come back in Chat shape for the caller to place on the following user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer.
-// Arrays holding any other block type keep the historical stringified form so nothing is lost.
-func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.MediaContent) {
+// An image whose source has no Chat equivalent is dropped from those parts rather than
+// aborting the whole array, so the readable text of the result survives. What happens to
+// that image depends on the rest of the array, and the diagnostic says which: when some
+// text or image survives, the bad image is omitted and reported as such; when nothing
+// survives, the original blocks are stringified, so the image stays inside the JSON text
+// and the diagnostic says the whole result was sent that way. Arrays holding any other
+// block type keep the historical stringified form, which also carries the image inside
+// the JSON text, and are reported the same way.
+func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage, path string) (string, []dto.MediaContent) {
 	texts := make([]string, 0, len(blocks))
 	media := make([]dto.MediaContent, 0, len(blocks))
+	var omitted []string
+	// A block type outside this mapping stringifies the whole result. The scan
+	// still visits the remaining blocks so every image without a Chat part is
+	// collected, wherever it sits relative to that block.
+	var unsupported bool
 	for _, block := range blocks {
 		switch {
 		case block.Type == "text" || block.Type == "input_text":
@@ -303,22 +359,50 @@ func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.Medi
 		case block.Type == "image":
 			url := claudeImageSourceURL(block.Source)
 			if url == "" {
-				return requestToJSONString(blocks), nil
+				omitted = append(omitted, fmt.Sprintf("image with source type %q", claudeSourceType(block.Source)))
+				continue
 			}
 			media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
 		default:
-			return requestToJSONString(blocks), nil
+			unsupported = true
 		}
+	}
+	if unsupported {
+		// Text may or may not be present here, so the reason names only what
+		// happened: the blocks travel as JSON text and carry the images inside it.
+		reportChatToolResultImages(ctx, path, omitted, "no part represents it; the whole result was sent as JSON text, which keeps the original blocks")
+		return requestToJSONString(blocks), nil
 	}
 	switch {
 	case len(texts) == 0 && len(media) == 0:
+		// Nothing usable survived, so the original blocks travel as JSON text. The
+		// images without a Chat part are still inside that text, not omitted.
+		reportChatToolResultImages(ctx, path, omitted, "no text survived; the whole result was sent as JSON text, which keeps the original blocks")
 		return requestToJSONString(blocks), nil
 	case len(texts) == 0:
 		// Upstreams reject empty tool content; the images ride on the following user message.
+		reportChatToolResultImages(ctx, path, omitted, "the image was omitted")
 		return "[image]", media
 	default:
+		reportChatToolResultImages(ctx, path, omitted, "the image was omitted")
 		return strings.Join(texts, "\n"), media
 	}
+}
+
+// reportChatToolResultImages records which tool_result images had no Chat image
+// part, and what became of them. The reason differs by outcome: an array with a
+// surviving text or image part drops them, while an array with nothing left
+// stringifies every block, so the images are still inside the JSON text.
+func reportChatToolResultImages(ctx context.Context, path string, omitted []string, reason string) {
+	if len(omitted) == 0 {
+		return
+	}
+	convdiag.Add(ctx, types.ConversionDiagnostic{
+		Code:     "unsupported_media_source",
+		Path:     path + ".source",
+		Message:  fmt.Sprintf("OpenAI Chat Completions cannot reference %s as an image part; %s", strings.Join(omitted, ", "), reason),
+		Severity: types.ConversionDiagnosticError,
+	})
 }
 
 // claudeImageSourceURL is the Chat image_url for a Claude image source: a data
@@ -336,6 +420,111 @@ func claudeImageSourceURL(source *dto.ClaudeMessageSource) string {
 		return ""
 	}
 	return fmt.Sprintf("data:%s;base64,%s", source.MediaType, data)
+}
+
+// claudeOutputFormatToChatResponseFormat maps the deprecated Claude
+// output_format field onto Chat Completions response_format. Claude carries
+// {"type":"json_schema","schema":{...}} and optionally "name"/"strict";
+// Chat expects the json_schema object to hold those nested under
+// json_schema. A shape that cannot be read is reported and dropped rather
+// than forwarded as a field the upstream would reject.
+func claudeOutputFormatToChatResponseFormat(ctx context.Context, raw json.RawMessage) *dto.ResponseFormat {
+	if len(raw) == 0 || kitutil.GetJsonType(raw) != "object" {
+		return nil
+	}
+	var outputFormat map[string]json.RawMessage
+	if err := kitutil.Unmarshal(raw, &outputFormat); err != nil {
+		convdiag.Add(ctx, types.ConversionDiagnostic{
+			Code:     "output_format_unreadable",
+			Path:     "output_format",
+			Message:  fmt.Sprintf("Claude output_format cannot be decoded and was dropped: %v", err),
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return nil
+	}
+	formatType := strings.TrimSpace(kitutil.JsonRawMessageToString(outputFormat["type"]))
+	if formatType == "" {
+		return nil
+	}
+	if formatType != "json_schema" {
+		// Only json_schema has a Chat equivalent; other formats, such as
+		// Claude's grammar-based ones, are dropped with a diagnostic.
+		convdiag.Add(ctx, types.ConversionDiagnostic{
+			Code:     "output_format_unrepresentable",
+			Path:     "output_format",
+			Message:  fmt.Sprintf("OpenAI Chat Completions has no response_format equivalent for Claude output_format type %q; it was dropped", formatType),
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return nil
+	}
+
+	jsonSchema := make(map[string]json.RawMessage, len(outputFormat))
+	for key, value := range outputFormat {
+		if key == "type" {
+			continue
+		}
+		jsonSchema[key] = value
+	}
+	// Claude's output_config.format carries no name, but Chat's
+	// response_format.json_schema requires one; an unnamed schema is rejected
+	// by the upstream with "missing required parameter".
+	if _, ok := jsonSchema["name"]; !ok {
+		if name, err := kitutil.Marshal("output"); err == nil {
+			jsonSchema["name"] = name
+		}
+	}
+	schema, err := kitutil.Marshal(jsonSchema)
+	if err != nil {
+		return nil
+	}
+	return &dto.ResponseFormat{Type: "json_schema", JsonSchema: schema}
+}
+
+// claudeOutputFormatToResponsesText maps Claude output_format onto the Responses
+// text.format object. Responses names the schema field "schema" inside format
+// and takes an optional "name" and "strict", which matches Claude's own shape
+// apart from dropping the deprecated envelope.
+func claudeOutputFormatToResponsesText(ctx context.Context, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || kitutil.GetJsonType(raw) != "object" {
+		return nil
+	}
+	var outputFormat map[string]json.RawMessage
+	if err := kitutil.Unmarshal(raw, &outputFormat); err != nil {
+		convdiag.Add(ctx, types.ConversionDiagnostic{
+			Code:     "output_format_unreadable",
+			Path:     "output_format",
+			Message:  fmt.Sprintf("Claude output_format cannot be decoded and was dropped: %v", err),
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return nil
+	}
+	formatType := strings.TrimSpace(kitutil.JsonRawMessageToString(outputFormat["type"]))
+	if formatType == "" {
+		return nil
+	}
+	if formatType != "json_schema" {
+		convdiag.Add(ctx, types.ConversionDiagnostic{
+			Code:     "output_format_unrepresentable",
+			Path:     "output_format",
+			Message:  fmt.Sprintf("OpenAI Responses text.format has no equivalent for Claude output_format type %q; it was dropped", formatType),
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return nil
+	}
+	format := make(map[string]json.RawMessage, len(outputFormat))
+	for key, value := range outputFormat {
+		format[key] = value
+	}
+	if _, ok := format["name"]; !ok {
+		if name, err := kitutil.Marshal("output"); err == nil {
+			format["name"] = name
+		}
+	}
+	text, err := kitutil.Marshal(map[string]any{"format": format})
+	if err != nil {
+		return nil
+	}
+	return text
 }
 
 func requestToJSONString(v any) string {
