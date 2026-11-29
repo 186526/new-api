@@ -79,6 +79,14 @@ func requestBodyLedger(info *relaycommon.RelayInfo) bodyLedger {
 	return bodyLedgerAPI
 }
 
+// ForgetBillingLedger drops a channel's ledger window. The process state outlives
+// a test, so a test that reads it clears the channel it uses first.
+func ForgetBillingLedger(channelID int) {
+	mistralLedgerStates.mu.Lock()
+	defer mistralLedgerStates.mu.Unlock()
+	delete(mistralLedgerStates.states, channelID)
+}
+
 // LedgerDrawnFrom is the ledger a request of this channel draws from. A channel
 // pinned to one ledger answers it directly; an auto channel answers the ledger
 // it failed over to while the window holds and its first choice otherwise. The

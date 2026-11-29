@@ -50,6 +50,11 @@ func retryLedgerAnswer(
 	if info == nil || info.GetChannelType() != constant.ChannelTypeMistral {
 		return nil, false, nil
 	}
+	// A pass-through request is the client's own body, so there is no ledger
+	// metadata to rewrite: sending it again would repeat the same request.
+	if mistral.PassThroughRequest(info) {
+		return nil, false, nil
+	}
 	failed := mistral.LedgerDrawnFrom(info)
 	next, switched := mistral.FailOverLedger(info)
 	if !switched {
