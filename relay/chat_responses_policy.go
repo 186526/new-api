@@ -5,11 +5,38 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 )
 
+// chatResponsesUpgradeChannelTypes names the channels whose upstream serves the
+// Responses protocol, so a Chat Completions request can be converted into one.
+// A channel outside this set keeps its Chat format even when the global policy
+// selects it: Mistral forwards the client body itself, and the other channels
+// read their answer in the Chat shape only.
+//
+// Codex belongs here although its adaptor refuses Chat Completions: this set is
+// about the Responses endpoint the converted request is sent to.
+var chatResponsesUpgradeChannelTypes = map[int]bool{
+	constant.ChannelTypeOpenAI:     true,
+	constant.ChannelTypeAzure:      true,
+	constant.ChannelTypeCodex:      true,
+	constant.ChannelTypeNewAPI:     true,
+	constant.ChannelTypeSub2API:    true,
+	constant.ChannelTypeMoonshot:   true,
+	constant.ChannelTypeDeepSeek:   true,
+	constant.ChannelTypeXai:        true,
+	constant.ChannelTypeVolcEngine: true,
+	constant.ChannelCloudflare:     true,
+}
+
 // ShouldUpgradeChatToResponses decides whether a Chat Completions request is
 // converted to the Responses protocol before it is sent upstream.
+//
+// The channel type must be one the conversion serves, and the global policy must
+// select the channel and the model. A request that asks for more than one choice
+// stays on the Chat path: the Responses converter refuses it, because Responses
+// has no way to return several choices from one request.
 //
 // An advancedcustom channel converts the request itself as soon as its matched
 // route declares a converter: the route's converter names the format the upstream
@@ -17,16 +44,31 @@ import (
 // dispatches on it. The global policy would insert the Responses protocol ahead
 // of that converter — a second conversion on a request that already has one, and
 // for a route whose converter targets another protocol, a body the adaptor's
-// Responses entry refuses. Such a route is therefore never upgraded. Every other
-// channel follows the global policy.
-func ShouldUpgradeChatToResponses(info *relaycommon.RelayInfo) bool {
+// Responses entry refuses. Such a route is therefore never upgraded. A route
+// without a converter follows the global policy.
+//
+// request may be nil when the caller holds no OpenAI Chat body, as the Claude
+// relay does; the choice count is then not read.
+func ShouldUpgradeChatToResponses(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) bool {
 	if info == nil {
 		return false
 	}
-	if info.GetChannelType() == constant.ChannelTypeAdvancedCustom && advancedCustomRouteConvertsBetweenProtocols(info) {
+	if !chatResponsesUpgradeServesChannel(info) {
+		return false
+	}
+	if request != nil && request.N != nil && *request.N > 1 {
 		return false
 	}
 	return service.ShouldChatCompletionsUseResponsesGlobal(info.GetChannelID(), info.GetChannelType(), info.OriginModelName)
+}
+
+// chatResponsesUpgradeServesChannel reports whether this channel takes the
+// upgrade at all, apart from what the global policy selects.
+func chatResponsesUpgradeServesChannel(info *relaycommon.RelayInfo) bool {
+	if info.GetChannelType() == constant.ChannelTypeAdvancedCustom {
+		return !advancedCustomRouteConvertsBetweenProtocols(info)
+	}
+	return chatResponsesUpgradeChannelTypes[info.GetChannelType()]
 }
 
 // advancedCustomRouteConvertsBetweenProtocols reports whether the route this

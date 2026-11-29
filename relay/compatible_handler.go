@@ -98,7 +98,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
 	round := textRound{adaptor: adaptor, passThrough: passThrough, viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThrough && (info.ChannelType == constant.ChannelTypeCodex ||
-		ShouldUpgradeChatToResponses(info))}
+		ShouldUpgradeChatToResponses(info, request))}
 	if shouldUseServerSearch(info, request) {
 		return runServerSearch(c, info, request, round)
 	}
