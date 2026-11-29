@@ -117,21 +117,26 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 	return nil, errors.New("not implemented")
 }
 
-// ConvertOpenAIResponsesRequest forwards the request to Mistral's own
-// Responses endpoint, which keeps every response field the client expects;
-// only the model name and the developer role differ from what Mistral accepts.
+// ConvertOpenAIResponsesRequest refuses the Responses protocol: Mistral
+// channels serve chat completions only, and every inbound format is converted
+// to a chat body before it is sent. Refusing here keeps a Responses request
+// from reaching the upstream with a body the channel never sanitized, which is
+// what the deleted passthrough did.
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
-	if info.ChannelMeta != nil && info.UpstreamModelName != "" {
-		request.Model = info.UpstreamModelName
-	}
-	request.Input = mistralResponsesInput(request.Input)
-	return request, nil
+	return nil, types.NewErrorWithStatusCode(errors.New("Mistral channels accept only chat completions requests"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	return channel.DoApiRequest(a, c, info, requestBody)
 }
 
+// DoResponse reads the answer in the format the attempt was sent in. A request
+// converted to a chat body reaches the chat handlers below; a Responses request
+// only reaches here when the channel forwards the body unchanged, because
+// PrepareResponsesRequest returns before ConvertOpenAIResponsesRequest runs and
+// the relay has already sent it to /v1/responses. That body needs the Responses
+// readers, or the chat ones drop every event of a stream and read a Responses
+// document as a chat answer with no completion tokens.
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	if info.RelayFormat == types.RelayFormatOpenAIResponses {
 		if info.IsStream {
