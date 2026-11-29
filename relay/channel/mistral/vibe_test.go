@@ -2,10 +2,13 @@ package mistral
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func TestConvertOpenAIRequestAttributesRequestToVibeAllowance(t *testing.T) {
@@ -36,14 +39,53 @@ func TestConvertOpenAIRequestKeepsClientMetadata(t *testing.T) {
 	}
 }
 
+// A metadata that is not a JSON object is a client error and must answer 400
+// with SkipRetry, as it did before the sanitizer existed: a bare type error
+// would fall through to the 500 default and let a client drag the relay into its
+// 5xx retry path. A null metadata is not an object either but is legal, and is
+// dropped.
 func TestConvertOpenAIRequestRejectsMalformedMetadata(t *testing.T) {
-	_, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+	for name, metadata := range map[string]string{
+		"array":   `[1]`,
+		"string":  `"not an object"`,
+		"number":  `42`,
+		"boolean": `true`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+				Model:    "deepseek-v4.1-flash",
+				Messages: []dto.Message{{Role: "user", Content: "hello"}},
+				Metadata: json.RawMessage(metadata),
+			})
+			if err == nil {
+				t.Fatalf("ConvertOpenAIRequest() accepted metadata that is not an object: %s", metadata)
+			}
+			var apiErr *types.NewAPIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("error = %v (%T), want the API error the relay answers with", err, err)
+			}
+			if apiErr.StatusCode != http.StatusBadRequest {
+				t.Errorf("StatusCode = %d, want %d for metadata %s", apiErr.StatusCode, http.StatusBadRequest, metadata)
+			}
+			if !types.IsSkipRetryError(apiErr) {
+				t.Errorf("SkipRetry = false, want true for metadata %s", metadata)
+			}
+		})
+	}
+}
+
+func TestConvertOpenAIRequestDropsANullMetadata(t *testing.T) {
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
 		Model:    "deepseek-v4.1-flash",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
-		Metadata: json.RawMessage(`"not an object"`),
+		Metadata: json.RawMessage(`null`),
 	})
-	if err == nil {
-		t.Fatal("ConvertOpenAIRequest() accepted metadata that is not an object")
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error: %v, want a null metadata to be dropped", err)
+	}
+	metadata := requestMetadata(t, converted)
+	if len(metadata) != 2 || metadata["call_source"] != "vibe_code" || metadata["call_type"] != "main_call" {
+		t.Errorf("metadata = %v, want only the two tags", metadata)
 	}
 }
 

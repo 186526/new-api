@@ -99,7 +99,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	request, err := attributedRequest(request, info)
 	if err != nil {
-		return nil, err
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	body, err := requestOpenAI2Mistral(c, request)
 	if err != nil {
