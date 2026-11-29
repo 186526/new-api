@@ -118,56 +118,142 @@ type EndpointSupport struct {
 	Gemini    bool // /v1beta/models/*:generateContent
 }
 
+// allInboundProtocols is the cell set of a channel whose adaptor converts or
+// forwards all four inbound formats.
+var allInboundProtocols = EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+
 // EndpointSupportFor reports the inbound protocols a channel type accepts, so a
 // handler can reject an entry the adaptor cannot convert before any quota is
-// held. The table is keyed by channel type because ChannelType2APIType folds
-// every unregistered channel into APITypeOpenAI, which would claim a Responses
-// endpoint those channels do not have.
+// held. Every channel type that carries a name has its own arm, because the
+// adaptor behind a name is what decides the cells; the default arm covers only
+// the unnamed channel numbers.
 func EndpointSupportFor(channelType int) EndpointSupport {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
-		constant.ChannelTypeOpenRouter, constant.ChannelTypeXinference:
-		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+		constant.ChannelTypeOpenAIMax, constant.ChannelTypeOhMyGPT,
+		constant.ChannelTypeAILS, constant.ChannelTypeAIProxy,
+		constant.ChannelTypeAPI2GPT, constant.ChannelTypeAIGC2D,
+		constant.ChannelType360, constant.ChannelTypeFastGPT,
+		constant.ChannelTypeLingYiWanWu, constant.ChannelTypeOpenRouter,
+		constant.ChannelTypeXinference:
+		// These resolve to relay/channel/openai, whose converters turn Claude
+		// and Gemini into chat and forward Responses.
+		return allInboundProtocols
+	case constant.ChannelTypeCustom:
+		// GetRequestURL returns the configured base URL unchanged for every
+		// entry, so only the formats the OpenAI adaptor rewrites into a chat body
+		// reach it as the address expects: Chat, Claude and Gemini. A Responses
+		// body is forwarded as it is, and the configured address is a chat one.
+		return EndpointSupport{Chat: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API:
+		return allInboundProtocols
+	case constant.ChannelTypeAnthropic, constant.ChannelTypeGemini:
+		return allInboundProtocols
+	case constant.ChannelTypeAntigravity:
+		return allInboundProtocols
+	case constant.ChannelTypeZhipu_v4:
+		// Gemini is converted to chat, Claude is delegated to the Claude adaptor
+		// on the channel's Anthropic entry, and Responses forwards.
+		return allInboundProtocols
 	case constant.ChannelTypeCodex:
 		// The Codex adaptor rejects /v1/chat/completions, so only Responses is
 		// served natively.
 		return EndpointSupport{Responses: true}
-	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API:
-		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 	case constant.ChannelTypeMoonshot:
 		// The Moonshot adaptor forwards Responses and delegates Claude to the
 		// Claude adaptor, but its Gemini entry is unimplemented.
 		return EndpointSupport{Chat: true, Responses: true, Claude: true}
-	case constant.ChannelTypeXai:
-		return EndpointSupport{Chat: true, Responses: true}
 	case constant.ChannelTypeDeepSeek, constant.ChannelTypeVolcEngine:
 		// Responses forwards natively; Claude is converted first.
 		return EndpointSupport{Chat: true, Responses: true, Claude: true}
-	case constant.ChannelTypeAnthropic, constant.ChannelTypeGemini:
-		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
+	case constant.ChannelTypeOllama:
+		// Chat is served: the adaptor converts the OpenAI body to the native
+		// /api/chat one, or forwards it when the channel opts into the OpenAI
+		// endpoint. Responses is forwarded to /v1/responses and Claude is
+		// delegated to the Claude adaptor. Gemini is unimplemented.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
+	case constant.ChannelTypeAli:
+		// Claude is served natively for the Anthropic-compatible models and
+		// converted to chat for the rest; Responses forwards and Gemini is
+		// unimplemented.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
+	case constant.ChannelTypePerplexity:
+		// Claude is converted by the OpenAI adaptor and Responses forwards to
+		// /v1/responses; Gemini is unimplemented.
+		return EndpointSupport{Chat: true, Responses: true, Claude: true}
 	case constant.ChannelTypeVertexAi:
 		return EndpointSupport{Chat: true, Claude: true, Gemini: true}
-	case constant.ChannelTypeAntigravity:
-		return EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 	case constant.ChannelTypeAws:
 		// Bedrock serves Anthropic natively; a chat request is converted to an
 		// Anthropic body, or to a Nova one, before it is sent.
 		return EndpointSupport{Chat: true, Claude: true}
-	case constant.ChannelCloudflare:
-		return EndpointSupport{Chat: true, Responses: true}
-	case constant.ChannelTypeMistral:
-		// Claude is converted to chat. Responses is refused here even though the
-		// adaptor still forwards it: that passthrough is scheduled for deletion.
+	case constant.ChannelTypeMiniMax:
+		// Claude is delegated to the Claude adaptor on /anthropic/v1/messages;
+		// every other entry is chat, TTS or images, and Responses is unimplemented.
 		return EndpointSupport{Chat: true, Claude: true}
+	case constant.ChannelTypeMistral:
+		// Claude is converted to chat by ConvertClaudeRequest, added by M15.
+		// Responses is refused here even though the adaptor still forwards it at
+		// relay/channel/mistral/adaptor.go:120-129: M22 deletes that
+		// passthrough, after which inbound Responses is converted to chat too.
+		return EndpointSupport{Chat: true, Claude: true}
+	case constant.ChannelTypeXai, constant.ChannelCloudflare:
+		return EndpointSupport{Chat: true, Responses: true}
+	case constant.ChannelTypePaLM, constant.ChannelTypeBaidu,
+		constant.ChannelTypeZhipu, constant.ChannelTypeXunfei,
+		constant.ChannelTypeCohere, constant.ChannelTypeDify,
+		constant.ChannelTypeMokaAI, constant.ChannelTypeCoze,
+		constant.ChannelTypeSubmodel:
+		// Each of these adaptors implements ConvertOpenAIRequest only; Claude,
+		// Gemini and Responses all report "not implemented".
+		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeTencent:
+		// The dispatch adaptor picks between the Tencent and OpenAI adaptors
+		// from the key shape, which is unknown before dispatch, so only chat is
+		// claimed.
+		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+		// The channel's configured route converter decides the rest at runtime.
+		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeSiliconFlow:
+		// ConvertClaudeRequest delegates to the OpenAI adaptor, which builds a
+		// chat body, while GetRequestURL forwards the client's /v1/messages path
+		// unchanged: body and upstream entry do not match, so the entry cannot be
+		// served. Gemini and Responses are unimplemented.
+		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeBaiduV2:
+		// GetRequestURL serves chat, embeddings, images and rerank only and
+		// returns an error for every other relay mode, so a Claude or Responses
+		// request fails before it is sent even though ConvertClaudeRequest builds
+		// a chat body.
+		return EndpointSupport{Chat: true}
 	case constant.ChannelTypeJina:
 		// Serves rerank and embeddings only; GetRequestURL refuses every other
 		// relay mode.
 		return EndpointSupport{}
-	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
-		// The channel's configured route converter decides the rest at runtime.
-		return EndpointSupport{Chat: true}
+	case constant.ChannelTypeReplicate:
+		// Serves image predictions only; ConvertOpenAIRequest and the three text
+		// converters all report "not implemented".
+		return EndpointSupport{}
+	case constant.ChannelTypeAIProxyLibrary:
+		// ChannelType2APIType maps it to APITypeAIProxyLibrary, for which
+		// GetAdaptor returns nil.
+		return EndpointSupport{}
+	case constant.ChannelTypeMidjourney, constant.ChannelTypeMidjourneyPlus,
+		constant.ChannelTypeSunoAPI, constant.ChannelTypeKling,
+		constant.ChannelTypeJimeng, constant.ChannelTypeVidu,
+		constant.ChannelTypeDoubaoVideo, constant.ChannelTypeSora,
+		constant.ChannelTypeTaskPlugin:
+		// These are served by the task relay (relay/relay_adaptor.go:144-157),
+		// not by a text adaptor. TaskPlugin is the one channel type
+		// ChannelType2APIType refuses to fold into APITypeOpenAI; Jimeng has an
+		// adaptor whose SetupRequestHeader refuses every request.
+		return EndpointSupport{}
 	default:
-		// Channels not listed above accept chat only.
-		return EndpointSupport{Chat: true}
+		// A channel type without a name resolves to APITypeOpenAI
+		// (ChannelType2APIType), whose adaptor converts every format, so the
+		// unused channel numbers keep the OpenAI cells. Every named channel has
+		// its own row, so this arm is not a claim about channels added later.
+		return allInboundProtocols
 	}
 }
