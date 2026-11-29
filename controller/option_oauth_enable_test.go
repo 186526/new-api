@@ -123,6 +123,7 @@ func preserveOAuthSettings(t *testing.T) {
 	previousGitHubID, previousGitHubSecret := common.GitHubClientId, common.GitHubClientSecret
 	previousLinuxDOID, previousLinuxDOSecret := common.LinuxDOClientId, common.LinuxDOClientSecret
 	previousTelegramEnabled := common.TelegramOAuthEnabled
+	previousGitHubEnabled, previousLinuxDOEnabled := common.GitHubOAuthEnabled, common.LinuxDOOAuthEnabled
 	t.Cleanup(func() {
 		*system_setting.GetOIDCSettings() = previousOIDC
 		*system_setting.GetDiscordSettings() = previousDiscord
@@ -130,6 +131,7 @@ func preserveOAuthSettings(t *testing.T) {
 		common.GitHubClientId, common.GitHubClientSecret = previousGitHubID, previousGitHubSecret
 		common.LinuxDOClientId, common.LinuxDOClientSecret = previousLinuxDOID, previousLinuxDOSecret
 		common.TelegramOAuthEnabled = previousTelegramEnabled
+		common.GitHubOAuthEnabled, common.LinuxDOOAuthEnabled = previousGitHubEnabled, previousLinuxDOEnabled
 	})
 }
 
