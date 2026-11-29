@@ -417,6 +417,21 @@ func TestStreamLookAheadDecidesOnADataLineWithoutABlankLine(t *testing.T) {
 	assert.Less(t, elapsed, time.Second, "the look-ahead must not wait for a blank line that never comes")
 }
 
+// TestStreamLookAheadSkipsAnEmptyDataLine covers an event whose first data line
+// is empty and whose next carries the error. The empty line states nothing, so
+// the envelope behind it is still the whole answer and still must not be
+// delivered after a fabricated stop.
+func TestStreamLookAheadSkipsAnEmptyDataLine(t *testing.T) {
+	setStreamingTimeout(t)
+	body := &recordingBody{reader: strings.NewReader("data:\n" + `data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}` + "\n\n")}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr, "the envelope behind the empty data line is still an error")
+	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+	assert.Empty(t, recorder.Body.String(), "no chunk is written when the error is the whole answer")
+}
+
 // setStreamingTimeoutSeconds pins the idle limit a test needs, since the
 // look-ahead bounded by it and the timer behind the read share the value.
 func setStreamingTimeoutSeconds(t *testing.T, seconds int) {

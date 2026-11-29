@@ -368,14 +368,14 @@ func readFirstEvent(body io.ReadCloser, idle time.Duration) (string, *bufio.Read
 	return lookAhead.String(), reader, nil
 }
 
-// firstEventData returns the payload of the first data line in an event.
+// firstEventData returns the payload of the first data line that carries one. A
+// data line with nothing after the colon states nothing and is skipped, the way
+// the inline read this replaced skipped it.
 func firstEventData(event string) (string, bool) {
 	for line := range strings.SplitSeq(event, "\n") {
-		data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
-		if !ok {
-			continue
+		if payload, ok := eventDataPayload(line); ok {
+			return payload, true
 		}
-		return strings.TrimSpace(data), true
 	}
 	return "", false
 }
