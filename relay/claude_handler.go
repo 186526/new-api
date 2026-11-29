@@ -183,47 +183,24 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
-	requestBody, closer, apiErr := buildBody()
+	httpResp, apiErr := sendWithLedgerRetry(c, info, adaptor, buildBody)
 	if apiErr != nil {
 		return apiErr
 	}
-	if closer != nil {
-		defer closer.Close()
-	}
-	var httpResp *http.Response
-	resp, err := adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
 
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
-			info.IsStream = true
+	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		// A refusal written as the image-ceiling envelope of the Messages
+		// API is read here, with the status the upstream answered with,
+		// which is what the retry loop recognizes the ceiling by; every
+		// other failed answer, an envelope of another kind included, is
+		// read the way it always was.
+		newAPIError = claudeErrorEnvelopeRefusal(httpResp, info)
+		if newAPIError == nil {
+			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 		}
-		if httpResp.StatusCode != http.StatusOK {
-			replacement, switched, retryErr := retryLedgerAnswer(c, info, adaptor, buildBody, httpResp)
-			if retryErr != nil {
-				return retryErr
-			}
-			if switched {
-				httpResp = replacement
-			}
-		}
-		if httpResp.StatusCode != http.StatusOK {
-			// A refusal written as the image-ceiling envelope of the Messages
-			// API is read here, with the status the upstream answered with,
-			// which is what the retry loop recognizes the ceiling by; every
-			// other failed answer, an envelope of another kind included, is
-			// read the way it always was.
-			newAPIError = claudeErrorEnvelopeRefusal(httpResp, info)
-			if newAPIError == nil {
-				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			}
-			// reset status code 重置状态码
-			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return newAPIError
-		}
+		// reset status code 重置状态码
+		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+		return newAPIError
 	}
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)

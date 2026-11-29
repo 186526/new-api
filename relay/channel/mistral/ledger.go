@@ -52,6 +52,17 @@ func PassThroughRequest(info *relaycommon.RelayInfo) bool {
 		channelLedgerSettings(info).PassThroughBodyEnabled
 }
 
+// GovernsBillingLedger reports whether the relay decides which allowance this
+// request draws from. It is the one condition a ledger switch needs: a 402 can
+// only be answered by asking again when the request body carries the ledger
+// metadata the retry rewrites. A pass-through request, a key from another
+// issuer and a channel saved with the older switch turned off all keep the
+// client's own metadata, so asking again would resend the same body and get the
+// same refusal.
+func GovernsBillingLedger(info *relaycommon.RelayInfo) bool {
+	return requestBodyLedger(info) != bodyLedgerUnchanged
+}
+
 // requestBodyLedger is the ledger the request's metadata is written for. A
 // request the relay does not govern keeps the client's own metadata: a
 // pass-through request is forwarded as written, a key from another issuer is not
@@ -69,7 +80,7 @@ func requestBodyLedger(info *relaycommon.RelayInfo) bodyLedger {
 	}
 	// A channel saved before mistral_billing_ledger existed keeps the older
 	// switch: turned off, it stays on the API allowance and its metadata is not
-	// rewritten.
+	// rewritten. An explicit auto value is the new setting and is written.
 	if strings.TrimSpace(info.ChannelSetting.MistralBillingLedger) == "" && !info.ChannelSetting.UsesMistralVibeAttribution() {
 		return bodyLedgerUnchanged
 	}
@@ -107,7 +118,7 @@ func LedgerDrawnFrom(info *relaycommon.RelayInfo) dto.Ledger {
 // the window and a second one cannot extend it. Nil and false mean the request
 // keeps the ledger it used.
 func FailOverLedger(info *relaycommon.RelayInfo) (dto.Ledger, bool) {
-	if _, pinned := channelLedgerSettings(info).PinsLedger(); pinned {
+	if !channelLedgerSettings(info).IsMistralBillingLedgerAuto() {
 		return "", false
 	}
 	return mistralLedgerStates.failOver(channelIDOf(info))

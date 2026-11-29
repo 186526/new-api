@@ -27,8 +27,9 @@ import (
 // request from depending on the queue's length.
 type ledgerAdaptor struct {
 	*countingAdaptor
-	statuses []int
-	bodies   []string
+	statuses     []int
+	contentTypes []string
+	bodies       []string
 }
 
 func newLedgerAdaptor(t *testing.T, statuses ...int) *ledgerAdaptor {
@@ -58,9 +59,13 @@ func (adaptor *ledgerAdaptor) DoRequest(_ *gin.Context, _ *relaycommon.RelayInfo
 			status = adaptor.statuses[index]
 		}
 	}
+	contentType := "application/json"
+	if index < len(adaptor.contentTypes) {
+		contentType = adaptor.contentTypes[index]
+	}
 	return &http.Response{
 		StatusCode: status,
-		Header:     http.Header{"Content-Type": {"application/json"}},
+		Header:     http.Header{"Content-Type": {contentType}},
 		Body:       io.NopCloser(strings.NewReader(`{}`)),
 	}, nil
 }
@@ -226,4 +231,48 @@ func TestAPassThroughRequestDoesNotSwitchTheLedger(t *testing.T) {
 
 	require.NotNil(t, apiErr)
 	assert.Len(t, adaptor.bodies, 1, "a pass-through request must not be sent again with a rewritten body")
+}
+
+// A key from another issuer is not a plan key, so the conversion never writes
+// the ledger metadata and a second request would be byte for byte the first one.
+// The refusal reaches the client without a second upstream request.
+func TestANonPlanKeyDoesNotSwitchTheLedger(t *testing.T) {
+	adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired)
+	c, info := ledgerRequest(t, "chat", 5106, dto.ChannelSettings{MistralBillingLedger: "auto"}, "sk_not_a_plan_key")
+
+	_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusPaymentRequired, apiErr.StatusCode)
+	assert.Len(t, adaptor.bodies, 1, "a request whose metadata the ledger does not write must not be sent again")
+}
+
+// A channel saved before mistral_billing_ledger existed keeps the older switch.
+// Turned off, it stays on the API allowance, so the ledger writes nothing and
+// the refusal is not retried on a body that would be identical.
+func TestAChannelWithTheOlderSwitchOffDoesNotSwitchTheLedger(t *testing.T) {
+	off := false
+	adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired)
+	c, info := ledgerRequest(t, "chat", 5107, dto.ChannelSettings{MistralVibeAttribution: &off}, "mstrl_plan_key")
+
+	_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusPaymentRequired, apiErr.StatusCode)
+	assert.Len(t, adaptor.bodies, 1, "a channel with the older switch off must not be sent again")
+}
+
+// The retry's answer is read the way the first one is. An upstream that answers
+// the second request with an event stream to a request that asked for JSON is
+// read as a stream, exactly as it would have been on the first attempt.
+func TestTheRetriedAnswerRaisesTheStreamFlag(t *testing.T) {
+	adaptor := newLedgerAdaptor(t, http.StatusPaymentRequired, http.StatusOK)
+	adaptor.contentTypes = []string{"application/json", "text/event-stream"}
+	c, info := ledgerRequest(t, "chat", 5108, dto.ChannelSettings{MistralBillingLedger: "auto"}, "mstrl_plan_key")
+
+	_, apiErr := textRound{adaptor: adaptor}.run(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+
+	require.Nil(t, apiErr)
+	require.Len(t, adaptor.bodies, 2, "want the retry on the other ledger")
+	assert.True(t, info.IsStream, "the retried answer is an event stream, want the stream flag raised")
 }
