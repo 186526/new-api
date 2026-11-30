@@ -197,13 +197,18 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			continue
 		}
 		if message.Role == "tool" || message.Role == "function" {
-			// Every tool result is its own user entry. Folding several results
-			// into one entry told the model the calls happened in one turn and
-			// hid which call each result answered; the functionResponse id
-			// below carries that back-reference.
-			geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
-				Role: "user",
-			})
+			// Gemini requires every functionResponse of one function-call turn
+			// to arrive together in a single Content: splitting them across
+			// turns is a 400 ("the number of function response parts is equal
+			// to the number of function call parts"). So the first result
+			// opens one user entry after the model turn and the rest of the
+			// batch accumulates in its parts; the functionResponse id below
+			// ties each result to its call.
+			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
+				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
+					Role: "user",
+				})
+			}
 			parts := &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
 			name := ""
 			if message.Name != nil {
@@ -247,11 +252,13 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 		shouldAttachThoughtSignature := (message.Role == "assistant" || message.Role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
 		signatureAttached := false
-		// Replayed reasoning text is the model's own thought stream, so it
-		// goes back as a thought part rather than as visible answer text. No
-		// thoughtSignature is written: the gateway has no signature from the
-		// original turn, and a fabricated one is worse than the missing field.
-		if message.Role == "assistant" || message.Role == "model" {
+		// Replayed reasoning text goes back as a thought part only where the
+		// upstream stores model reasoning that way (Antigravity). Public
+		// Gemini and Vertex bill such a part as input without using it, so
+		// the host keeps this off for them. No thoughtSignature is written:
+		// the gateway has no signature from the original turn, and a
+		// fabricated one is worse than the missing field.
+		if opts.Gemini.ReplayReasoningAsThought && (message.Role == "assistant" || message.Role == "model") {
 			if reasoning := message.GetReasoningContent(); reasoning != "" {
 				parts = append(parts, dto.GeminiPart{
 					Text:    reasoning,

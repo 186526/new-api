@@ -24,25 +24,21 @@ func functionToolCall(id, name, arguments string) dto.ToolCallRequest {
 	}
 }
 
-// A replayed tool round trip keeps the three entry shapes apart: the model
-// entry carries the functionCall with the client's call id, every tool result
-// is its own entry back-referencing that id, and the reasoning text is a
-// thought part rather than visible answer text.
+// A replayed tool round trip keeps the entry shapes apart: the model entry
+// carries the functionCall with the client's call id, the tool result is a
+// separate user entry whose functionResponse back-references that id, and the
+// reasoning text comes back as a thought part on the Antigravity path.
 func TestOpenAIChatToGeminiReplaysToolRoundTrip(t *testing.T) {
 	reasoning := "I should look up the weather."
+	maxTokens := uint(64)
 	request := dto.GeneralOpenAIRequest{
-		Model: "gemini-test",
-		MaxTokens: func() *uint {
-			value := uint(64)
-			return &value
-		}(),
+		Model:     "gemini-test",
+		MaxTokens: &maxTokens,
 		Messages: []dto.Message{
 			{Role: "user", Content: "What is the weather in Paris?"},
 			{
-				Role:             "assistant",
-				Content:          "Checking.",
-				ReasoningContent: &reasoning,
-				ToolCalls:        nil,
+				Role:    "assistant",
+				Content: "Checking.",
 			},
 			{Role: "tool", ToolCallId: "call_weather", Content: `{"degrees":15}`},
 			{Role: "assistant", Content: "It is 15 degrees."},
@@ -50,8 +46,9 @@ func TestOpenAIChatToGeminiReplaysToolRoundTrip(t *testing.T) {
 	}
 	request.Messages[1] = toolCallMessage(request.Messages[1].Content, functionToolCall("call_weather", "get_weather", `{"city":"Paris"}`))
 	request.Messages[1].ReasoningContent = &reasoning
+	info := &convmeta.Values{Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{ReplayReasoningAsThought: true}}}
 
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, &convmeta.Values{})
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, info)
 	require.NoError(t, err)
 
 	require.Len(t, got.Contents, 4)
@@ -82,9 +79,9 @@ func TestOpenAIChatToGeminiReplaysToolRoundTrip(t *testing.T) {
 	assert.Equal(t, "It is 15 degrees.", got.Contents[3].Parts[0].Text)
 }
 
-// Parallel results become one entry each, so the entry count follows the tool
-// messages rather than collapsing into a single user turn.
-func TestOpenAIChatToGeminiGivesEachToolResultItsOwnEntry(t *testing.T) {
+// Parallel results land in one Content, as Gemini requires, and each part keeps
+// its own call id.
+func TestOpenAIChatToGeminiKeepsParallelToolResultsInOneContent(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "gemini-test",
 		Messages: []dto.Message{
@@ -101,28 +98,48 @@ func TestOpenAIChatToGeminiGivesEachToolResultItsOwnEntry(t *testing.T) {
 	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, &convmeta.Values{})
 	require.NoError(t, err)
 
-	require.Len(t, got.Contents, 4)
+	require.Len(t, got.Contents, 3)
 	assert.Equal(t, "user", got.Contents[0].Role)
 
 	require.Len(t, got.Contents[1].Parts, 2)
 	assert.Equal(t, "call_a", got.Contents[1].Parts[0].FunctionCall.ID)
 	assert.Equal(t, "call_b", got.Contents[1].Parts[1].FunctionCall.ID)
 
+	results := got.Contents[2]
+	assert.Equal(t, "user", results.Role)
+	require.Len(t, results.Parts, 2)
 	for index, want := range []struct{ id, name string }{
 		{"call_a", "lookup_a"},
 		{"call_b", "lookup_b"},
 	} {
-		content := got.Contents[index+2]
-		assert.Equal(t, "user", content.Role)
-		require.Len(t, content.Parts, 1)
-		require.NotNil(t, content.Parts[0].FunctionResponse)
-		assert.Equal(t, want.name, content.Parts[0].FunctionResponse.Name)
-		assert.JSONEq(t, `"`+want.id+`"`, string(content.Parts[0].FunctionResponse.ID))
+		require.NotNil(t, results.Parts[index].FunctionResponse)
+		assert.Equal(t, want.name, results.Parts[index].FunctionResponse.Name)
+		assert.JSONEq(t, `"`+want.id+`"`, string(results.Parts[index].FunctionResponse.ID))
 	}
 }
 
+// A tool result without a preceding model turn still opens its own user entry,
+// and every result after it joins that entry rather than starting a new turn.
+func TestOpenAIChatToGeminiGroupsToolResultsWithoutAModelTurn(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model: "gemini-test",
+		Messages: []dto.Message{
+			{Role: "tool", ToolCallId: "call_a", Content: "a"},
+			{Role: "tool", ToolCallId: "call_b", Content: "b"},
+		},
+	}
+
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, &convmeta.Values{})
+	require.NoError(t, err)
+
+	require.Len(t, got.Contents, 1)
+	assert.Equal(t, "user", got.Contents[0].Role)
+	require.Len(t, got.Contents[0].Parts, 2)
+}
+
 // The gateway has no signature from the original turn, so a replayed assistant
-// entry never gains one, even when the bypass option is on.
+// entry never gains one on the thought part, even when the bypass option is on;
+// the visible text part keeps the bypass signature as before.
 func TestOpenAIChatToGeminiDoesNotFabricateThoughtSignatureForHistory(t *testing.T) {
 	reasoning := "consider it"
 	request := dto.GeneralOpenAIRequest{
@@ -132,7 +149,10 @@ func TestOpenAIChatToGeminiDoesNotFabricateThoughtSignatureForHistory(t *testing
 			{Role: "assistant", Content: "hi", ReasoningContent: &reasoning},
 		},
 	}
-	info := &convmeta.Values{Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{FunctionCallThoughtSignatureEnabled: true}}}
+	info := &convmeta.Values{Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{
+		FunctionCallThoughtSignatureEnabled: true,
+		ReplayReasoningAsThought:            true,
+	}}}
 
 	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, info)
 	require.NoError(t, err)
@@ -143,4 +163,27 @@ func TestOpenAIChatToGeminiDoesNotFabricateThoughtSignatureForHistory(t *testing
 	assert.True(t, parts[0].Thought)
 	assert.Empty(t, parts[0].ThoughtSignature, "the replayed thought part never carries a signature")
 	assert.Equal(t, "hi", parts[1].Text)
+	assert.NotEmpty(t, parts[1].ThoughtSignature, "the visible text part keeps the bypass signature")
+}
+
+// Public Gemini and Vertex do not set ReplayReasoningAsThought, because they
+// bill a thought part as input tokens without using it, so replayed reasoning
+// stays out of their request.
+func TestOpenAIChatToGeminiDropsReplayedReasoningByDefault(t *testing.T) {
+	reasoning := "consider it"
+	request := dto.GeneralOpenAIRequest{
+		Model: "gemini-test",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hello"},
+			{Role: "assistant", Content: "hi", ReasoningContent: &reasoning},
+		},
+	}
+
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, &convmeta.Values{})
+	require.NoError(t, err)
+
+	require.Len(t, got.Contents, 2)
+	require.Len(t, got.Contents[1].Parts, 1)
+	assert.Equal(t, "hi", got.Contents[1].Parts[0].Text)
+	assert.False(t, got.Contents[1].Parts[0].Thought)
 }

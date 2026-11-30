@@ -82,6 +82,12 @@ type GeminiOptions struct {
 	// FunctionCallThoughtSignatureEnabled attaches thoughtSignature bypass
 	// values to function-call parts.
 	FunctionCallThoughtSignatureEnabled bool
+	// ReplayReasoningAsThought re-emits a replayed assistant turn's
+	// reasoning_content as a Gemini thought part. Only the Antigravity channel
+	// sets it: agy records model reasoning as thought text and replays it, but
+	// public Gemini and Vertex count such a part as input tokens without using
+	// it for inference, so the rest of the fleet leaves it off.
+	ReplayReasoningAsThought bool
 	// SupportsImagine reports whether the model supports image generation
 	// (switches response modalities). Nil means "never".
 	SupportsImagine func(modelName string) bool
