@@ -66,7 +66,7 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	for key, value := range metadata.identity.labels(modelName) {
 		labels.Set(protoreflect.ValueOfString(key).MapKey(), protoreflect.ValueOfString(value))
 	}
-	setString(inner, "session_id", sessionID(request))
+	setString(inner, "session_id", sessionID(metadata.identity.cascadeID))
 	encoded, err := (protojson.MarshalOptions{}).Marshal(envelope)
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: encode generateContent: %w", err)
