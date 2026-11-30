@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -297,5 +298,36 @@ func TestUnwrapReaderRewritesEnvelope(t *testing.T) {
 	}
 	if err := reader.Close(); err != nil {
 		t.Errorf("Close returned error: %v", err)
+	}
+}
+
+// An evicted image can become the first text part of an image-only opening turn.
+// Request preprocessing carries the opening text it read from the body the
+// client sent, and the seed must use that value: deriving it from the rewritten
+// request would move the conversation to a new cascade, which the upstream reads
+// as a new session and loses its prompt cache over.
+func TestCarriedFingerprintKeepsTheCascadeAcrossEviction(t *testing.T) {
+	original := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "aW1hZ2U="}}}},
+	}}
+	evicted := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{
+			{Text: "（这里的图片已被压缩，请重新读取）"},
+			{Text: "follow up"},
+		}},
+	}}
+	carried := ""
+	info := &relaycommon.RelayInfo{ConversationFingerprint: &carried}
+
+	if got := carriedFingerprint(info, evicted); got != "" {
+		t.Fatalf("carried fingerprint = %q, want the empty opening text of the client's body", got)
+	}
+	if got := carriedFingerprint(&relaycommon.RelayInfo{}, evicted); got != "（这里的图片已被压缩，请重新读取）" {
+		t.Fatalf("without a carried value the rewritten body reads %q, which is why it must be carried", got)
+	}
+
+	seed := requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(original)}
+	if got := (requestSeed{channelID: 7, clientTokenID: 11, fingerprint: carriedFingerprint(info, evicted)}).cascadeID(); got != seed.cascadeID() {
+		t.Fatalf("cascade after eviction = %q, want the conversation's %q", got, seed.cascadeID())
 	}
 }

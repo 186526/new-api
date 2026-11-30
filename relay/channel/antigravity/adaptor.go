@@ -155,7 +155,7 @@ func (a *Adaptor) wrapGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo,
 		seed: requestSeed{
 			channelID:     info.GetChannelID(),
 			clientTokenID: info.TokenId,
-			fingerprint:   conversationFingerprint(geminiRequest),
+			fingerprint:   carriedFingerprint(info, geminiRequest),
 		},
 	})
 }

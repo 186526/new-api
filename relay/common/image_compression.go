@@ -19,6 +19,11 @@ type ImageCompressionMeta struct {
 	OutboundCompressed *int                  `json:"outbound_compressed,omitempty"`
 	OutboundSavedBytes *int                  `json:"outbound_saved_bytes,omitempty"`
 	Preprocessing      *ImageCompressionWork `json:"preprocessing,omitempty"`
+	// Evicted counts the images a request preprocessing pass replaced with a
+	// text placeholder to stay under the upstream image limit. Processed counts
+	// only images whose payload was rewritten, so a body that was evicted but
+	// not compressed reports Processed 0 with Evicted above 0.
+	Evicted int `json:"evicted"`
 
 	evidence *image_compress.OutboundEvidence
 }

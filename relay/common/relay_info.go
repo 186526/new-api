@@ -200,6 +200,15 @@ type RelayInfo struct {
 	ImageQuotaBeforeGroup float64
 
 	Request dto.Request
+	// ConversationFingerprint is the opening user text of the request as the
+	// client sent it, read before request preprocessing rewrites the body. The
+	// Antigravity adaptor derives the conversation's cascade from it, so reading
+	// the rewritten body would let an evicted image that became the first text
+	// part — or a compressed payload — move a conversation onto a new cascade.
+	// A nil pointer means preprocessing did not change the request text and the
+	// adaptor derives the fingerprint from the request it receives; a pointer to
+	// the empty string means the opening turn carried no text at all.
+	ConversationFingerprint *string
 
 	// RequestConversionChain records request format conversions in order, e.g.
 	// ["openai", "openai_responses"] or ["openai", "claude"].

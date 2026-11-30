@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/image_compress"
@@ -52,42 +54,98 @@ func ResetRequestAttemptObservations(info *relaycommon.RelayInfo) {
 
 // ApplyForAttempt checks the selected channel's ceiling on the baseline before
 // installing the outbound representation. Restore before selecting another channel.
+//
+// Image eviction runs before the ceiling, because it is what lowers the count
+// the ceiling reads. The evicted body is installed once, together with the
+// compressed body, and the ceiling then re-counts exactly what the upstream
+// receives; a body the pass could not fit keeps the refusal it would have had.
 func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *relaycommon.RelayInfo) (func(), *types.NewAPIError) {
 	restore := func() {}
 	settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 	mapping := common.GetContextKeyString(c, constant.ContextKeyChannelModelMapping)
 	channelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	channelName := common.GetContextKeyString(c, constant.ContextKeyChannelName)
-	if err := CheckRequestImageLimitForModels(info.Request, info.RelayFormat, settings, mapping, channelID, channelName, info.OriginModelName); err != nil {
-		return restore, err
+	checkCeiling := func() *types.NewAPIError {
+		return CheckRequestImageLimitForModels(info.Request, info.RelayFormat, settings, mapping, channelID, channelName, info.OriginModelName)
 	}
-	if !processing.settings.Enabled {
-		return restore, nil
+	if !processing.settings.Enabled && !processing.settings.EvictEnabled {
+		return restore, checkCeiling()
+	}
+	reason, evictLimit := processing.plan(c, info, settings, mapping, channelID)
+	if reason != "" {
+		if processing.settings.Enabled {
+			info.ImageCompression = &relaycommon.ImageCompressionMeta{Preprocessing: processing.meta.Preprocessing, Reason: reason}
+		}
+		return restore, checkCeiling()
+	}
+	evicts := evictLimit > 0 && relaycommon.RequestImageCount(info.RelayFormat, info.Request) > evictLimit
+	if !processing.settings.Enabled && !evicts {
+		return restore, checkCeiling()
 	}
 	attempt := &relaycommon.ImageCompressionMeta{Preprocessing: processing.meta.Preprocessing}
 	info.ImageCompression = attempt
-	switch {
-	case !supportsImageCompression(info), !common.IsJSONMediaType(common.MediaTypeOf(c.GetHeader("Content-Type"))):
-		attempt.Reason = "unsupported"
-	case helper.RequestPassesThrough(c, info, settings):
-		attempt.Reason = "passthrough"
-	default:
-		names, err := UpstreamModelNames(settings, mapping, info.OriginModelName)
-		if err != nil || !processing.settings.Applies(channelID, names...) {
-			attempt.Reason = "excluded"
-			return restore, nil
+	if !evicts {
+		if err := checkCeiling(); err != nil {
+			return restore, err
 		}
-		if !processing.prepared {
-			processing.prepared = true
-			processing.prepare(c, info.RelayFormat)
-		}
-		if processing.failure == nil && processing.storage != nil {
-			restore = processing.install(c, info)
-		}
-		*attempt = processing.meta
-		return restore, processing.failure
 	}
-	return restore, nil
+	previousFingerprint := info.ConversationFingerprint
+	installRestore := func() {}
+	if !processing.prepared {
+		processing.prepared = true
+		processing.prepare(c, info, evictLimit)
+	}
+	if processing.failure == nil && processing.storage != nil {
+		installRestore = processing.install(c, info)
+	}
+	restore = func() {
+		installRestore()
+		info.ConversationFingerprint = previousFingerprint
+	}
+	*attempt = processing.meta
+	// The ceiling counts the body the upstream will receive. After an install
+	// that is the evicted and compressed body; a pass that produced nothing to
+	// install leaves the baseline, which keeps its refusal.
+	if evicts && processing.failure == nil {
+		if err := checkCeiling(); err != nil {
+			restore()
+			return func() {}, err
+		}
+	}
+	return restore, processing.failure
+}
+
+// plan names why a request keeps its body untouched, or returns an empty reason
+// and the image limit eviction works towards when the body may be rewritten. A
+// channel image limit wins over the global eviction ceiling, so an operator who
+// measured one model's limit does not have to raise the global one to match.
+func (processing *RequestPreprocessing) plan(c *gin.Context, info *relaycommon.RelayInfo, settings dto.ChannelSettings, mapping string, channelID int) (string, int) {
+	if !supportsImageCompression(info) || !common.IsJSONMediaType(common.MediaTypeOf(c.GetHeader("Content-Type"))) {
+		return "unsupported", 0
+	}
+	if helper.RequestPassesThrough(c, info, settings) {
+		return "passthrough", 0
+	}
+	names, err := UpstreamModelNames(settings, mapping, info.OriginModelName)
+	if err != nil || !processing.appliesTo(channelID, names...) {
+		return "excluded", 0
+	}
+	if !processing.settings.EvictEnabled {
+		return "", 0
+	}
+	if limit := settings.ImageLimitForModel(names...); limit > 0 {
+		return "", limit
+	}
+	return "", processing.settings.EvictMaxImages
+}
+
+// appliesTo reports whether the request-policy scope covers this channel and
+// model. Eviction runs with compression switched off, so the scope is read as if
+// the feature were on: the channel and model filters decide, not the switch.
+func (processing *RequestPreprocessing) appliesTo(channelID int, names ...string) bool {
+	scoped := processing.settings
+	scoped.Enabled = true
+	return scoped.Applies(channelID, names...)
 }
 
 func supportsImageCompression(info *relaycommon.RelayInfo) bool {
@@ -101,7 +159,13 @@ func supportsImageCompression(info *relaycommon.RelayInfo) bool {
 	}
 }
 
-func (processing *RequestPreprocessing) prepare(c *gin.Context, format types.RelayFormat) {
+// prepare produces the body one attempt sends: the baseline with the earliest
+// images replaced by placeholders when evictLimit is positive and the request
+// carries more images than that, then the compression pass over the result.
+// Everything derived from the baseline — the conversation fingerprint the
+// Antigravity adaptor keys its cascade on and the evidence the outbound
+// observer matches against — is read from raw, before either rewrite.
+func (processing *RequestPreprocessing) prepare(c *gin.Context, info *relaycommon.RelayInfo, evictLimit int) {
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		processing.fail(err)
@@ -112,16 +176,45 @@ func (processing *RequestPreprocessing) prepare(c *gin.Context, format types.Rel
 		processing.fail(err)
 		return
 	}
-	body, stats, err := image_compress.Rewrite(c.Request.Context(), processing.settings, format, raw, service.DownloadCompressionImage)
+	format := info.RelayFormat
+	original, evicted := raw, 0
+	if evictLimit > 0 {
+		evictedBody, stats, err := image_compress.Evict(c.Request.Context(), processing.evictSettings(evictLimit), format, raw)
+		switch {
+		case err == nil:
+			evicted = stats.Retired
+		case errors.Is(err, image_compress.ErrEvictData), errors.Is(err, image_compress.ErrEvictFormat):
+			// The body cannot be read as this format. Leave it whole and let the
+			// ceiling refuse it, which is what happened before eviction existed.
+		default:
+			processing.fail(err)
+			return
+		}
+		if len(evictedBody) != 0 {
+			original = evictedBody
+		}
+	}
+	body, stats, err := image_compress.Rewrite(c.Request.Context(), processing.settings, format, original, service.DownloadCompressionImage)
 	processing.meta = relaycommon.ImageCompressionMeta{
-		Processed: stats.Processed, SavedBytes: stats.Saved, ElapsedMS: stats.Elapsed, Skipped: stats.Skipped, Failed: stats.Failed,
-		Preprocessing: &relaycommon.ImageCompressionWork{
+		Processed: stats.Processed, SavedBytes: stats.Saved, ElapsedMS: stats.Elapsed, Skipped: stats.Skipped, Failed: stats.Failed, Evicted: evicted,
+	}
+	// The work record is what the dashboard reads for compression runs; an
+	// eviction-only pass must not count as one, or it would report a run whose
+	// processed count is zero.
+	if processing.settings.Enabled {
+		processing.meta.Preprocessing = &relaycommon.ImageCompressionWork{
 			Processed: stats.Processed, SavedBytes: stats.Saved, ElapsedMS: stats.Elapsed, Skipped: stats.Skipped, Failed: stats.Failed,
-		},
+		}
 	}
 	if err != nil {
 		processing.fail(err)
 		return
+	}
+	if evicted > 0 {
+		// An evicted image that opened the conversation is no longer text the
+		// adaptor can read, so the fingerprint is carried from the baseline.
+		fingerprint := conversationFingerprint(format, info.Request)
+		info.ConversationFingerprint = &fingerprint
 	}
 	switch {
 	case len(body) != 0:
@@ -132,11 +225,38 @@ func (processing *RequestPreprocessing) prepare(c *gin.Context, format types.Rel
 		}
 		processing.meta.Reason = "compressed"
 		processing.meta.TrackOutboundImages(raw, body, format)
+	case evicted > 0:
+		processing.storage, err = common.CreateBodyStorage(original)
+		if err != nil {
+			processing.fail(err)
+			return
+		}
+		processing.meta.Reason = "compressed"
 	case stats.Failed > 0:
 		processing.meta.Reason = "failed"
 	default:
 		processing.meta.Reason = "retained"
 	}
+}
+
+// evictSettings shapes one eviction pass. KeepNewest above the limit would ask
+// for more images to stay than the upstream accepts and make the pass retire
+// nothing, so the target is clamped to the limit: the pass then keeps the
+// newest images up to the limit instead of sending the refusal unchanged.
+func (processing *RequestPreprocessing) evictSettings(limit int) image_compress.EvictSettings {
+	return image_compress.EvictSettings{
+		Limit:        limit,
+		KeepNewest:   min(processing.settings.EvictKeepNewest, limit),
+		LowWatermark: processing.settings.EvictLowWatermarkPercent,
+		Placeholder:  processing.evictPlaceholder(),
+	}
+}
+
+func (processing *RequestPreprocessing) evictPlaceholder() string {
+	if processing.settings.EvictPlaceholder != "" {
+		return processing.settings.EvictPlaceholder
+	}
+	return image_compress.DefaultEvictPlaceholder
 }
 
 func (processing *RequestPreprocessing) fail(err error) {
@@ -190,4 +310,137 @@ func (processing *RequestPreprocessing) install(c *gin.Context, info *relaycommo
 	}
 	info.Request = rewritten
 	return restore
+}
+
+// conversationFingerprint is the opening user text of a request as the client
+// sent it, which is what the Antigravity adaptor keys a conversation's cascade
+// on. Each client format is read where it declares its first user turn. An
+// opening turn that carries only images, and a format that carries no
+// conversation, read as the empty string — the fingerprint the adaptor derives
+// from such a request anyway.
+func conversationFingerprint(format types.RelayFormat, request dto.Request) string {
+	switch typed := request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		if format != types.RelayFormatOpenAI {
+			return ""
+		}
+		return firstChatUserText(typed)
+	case *dto.OpenAIResponsesRequest:
+		if format != types.RelayFormatOpenAIResponses {
+			return ""
+		}
+		return firstResponsesUserText(typed)
+	case *dto.ClaudeRequest:
+		if format != types.RelayFormatClaude {
+			return ""
+		}
+		return firstClaudeUserText(typed)
+	case *dto.GeminiChatRequest:
+		if format != types.RelayFormatGemini {
+			return ""
+		}
+		return firstGeminiUserText(typed)
+	}
+	return ""
+}
+
+func firstChatUserText(request *dto.GeneralOpenAIRequest) string {
+	for _, message := range request.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		for _, part := range message.ParseContent() {
+			if part.Type == dto.ContentTypeText && part.Text != "" {
+				return part.Text
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// firstResponsesUserText walks the input items rather than ParseInput, which
+// flattens every item and drops the role that tells a user turn from the tool
+// output that follows it.
+func firstResponsesUserText(request *dto.OpenAIResponsesRequest) string {
+	if request.Input == nil {
+		return ""
+	}
+	if kitutil.GetJsonType(request.Input) == "string" {
+		var text string
+		_ = kitutil.Unmarshal(request.Input, &text)
+		return text
+	}
+	var inputs []dto.Input
+	if err := kitutil.Unmarshal(request.Input, &inputs); err != nil {
+		return ""
+	}
+	for _, input := range inputs {
+		if input.Role != "user" {
+			continue
+		}
+		for _, text := range responsesUserText(input.Content) {
+			if text != "" {
+				return text
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+func responsesUserText(content json.RawMessage) []string {
+	if len(content) == 0 {
+		return nil
+	}
+	if kitutil.GetJsonType(content) == "string" {
+		var text string
+		_ = kitutil.Unmarshal(content, &text)
+		return []string{text}
+	}
+	var parts []dto.MediaInput
+	if err := kitutil.Unmarshal(content, &parts); err != nil {
+		return nil
+	}
+	texts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.Type == "input_text" || part.Type == "output_text" {
+			texts = append(texts, part.Text)
+		}
+	}
+	return texts
+}
+
+func firstClaudeUserText(request *dto.ClaudeRequest) string {
+	for _, message := range request.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		blocks, err := message.ParseContent()
+		if err != nil {
+			return ""
+		}
+		for _, block := range blocks {
+			if block.Type == dto.ContentTypeText && block.Text != nil && *block.Text != "" {
+				return *block.Text
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+func firstGeminiUserText(request *dto.GeminiChatRequest) string {
+	for _, content := range request.Contents {
+		if content.Role != "user" && content.Role != "" {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part.Text != "" {
+				return part.Text
+			}
+		}
+		return ""
+	}
+	return ""
 }
