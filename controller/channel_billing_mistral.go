@@ -84,6 +84,16 @@ func quotaAccountForChannel(channel *model.Channel) service.MistralQuotaAccount 
 // side that still has any. The allowance is read with the channel's own key, which
 // is the credential the channel is billed on.
 func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
+	// The balance sweep and the five-minute allowance loop both land here, and
+	// UpdateBalance writes the two balance columns without a version check, so
+	// only one of them may write a channel at a time. The other skips the
+	// channel for this round rather than waiting: the winner stores the same
+	// allowance.
+	unlock, locked := tryLockMistralBalance(channel.Id)
+	if !locked {
+		return 0, errMistralBalanceRefreshInFlight
+	}
+	defer unlock()
 	account := quotaAccountForChannel(channel)
 	if account.ChannelKey == "" {
 		common.SysError(common.LogText(

@@ -139,6 +139,13 @@ func main() {
 		go controller.StartAntigravityQuotaRefresh(controller.AntigravityQuotaRefreshInterval)
 	}
 
+	// The balance sweep reads an enabled channel and one it disabled itself, so a
+	// Mistral channel an admin disabled by hand keeps its old balance there. This
+	// loop visits every Mistral channel and refreshes its allowance.
+	if common.RunsAdmin() {
+		go controller.StartMistralBalanceRefresh(controller.MistralBalanceRefreshInterval)
+	}
+
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
 	if common.RunsAdmin() {
 		service.StartCodexCredentialAutoRefreshTask()
