@@ -1032,6 +1032,10 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 				return channelType == constant.ChannelTypeVertexAi || channelType == constant.ChannelTypeAntigravity ||
 					model_setting.GetGeminiVersionSetting(modelName) != "v1"
 			},
+			// Only Antigravity stores model reasoning as thought text. Public
+			// Gemini and Vertex bill a replayed thought part as input without
+			// using it for reasoning, so they keep the default off.
+			ReplayReasoningAsThought: channelType == constant.ChannelTypeAntigravity,
 		},
 		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
 		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,

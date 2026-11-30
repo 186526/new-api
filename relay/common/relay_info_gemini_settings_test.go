@@ -25,6 +25,26 @@ func TestRelayInfoConvOptionsUsesNormalizedGeminiSafetySettings(t *testing.T) {
 	assert.Equal(t, "BLOCK_ONLY_HIGH", options.Gemini.SafetySetting("HARM_CATEGORY_DANGEROUS_CONTENT"))
 }
 
+func TestRelayInfoConvOptionsReplaysReasoningAsThoughtOnlyForAntigravity(t *testing.T) {
+	tests := []struct {
+		name        string
+		channelType int
+		want        bool
+	}{
+		{name: "Antigravity", channelType: constant.ChannelTypeAntigravity, want: true},
+		{name: "Gemini", channelType: constant.ChannelTypeGemini, want: false},
+		{name: "Vertex AI", channelType: constant.ChannelTypeVertexAi, want: false},
+		{name: "other channel", channelType: constant.ChannelTypeAdvancedCustom, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &RelayInfo{ChannelMeta: &ChannelMeta{ChannelType: tt.channelType}}
+
+			assert.Equal(t, tt.want, info.ConvOptions().Gemini.ReplayReasoningAsThought)
+		})
+	}
+}
+
 func TestRelayInfoConvOptionsGeminiJSONSchemaSupport(t *testing.T) {
 	settings := model_setting.GetGeminiSettings()
 	original := settings.VersionSettings
