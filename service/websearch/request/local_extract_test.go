@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -365,6 +366,33 @@ func TestLocalFetchWritesACardAnchorAsBlocks(t *testing.T) {
 	}
 	if !strings.Contains(got, "[First post title](http://") {
 		t.Errorf("the entry's title lost its link:\n%s", got)
+	}
+}
+
+// A listing card may link its whole self: the anchor holds the thumbnail, the
+// title and the summary. Every character of the card is then link text, so the
+// link-density rule read it as a navigation strip and took the summary with it.
+// www.liaoxuefeng.com's course list is nine such cards, and the extraction kept
+// the titles while dropping every summary.
+func TestLocalFetchKeepsAListingCardThatLinksItsWholeSelf(t *testing.T) {
+	var cards strings.Builder
+	for i := 1; i <= 9; i++ {
+		n := strconv.Itoa(i)
+		cards.WriteString(`<div class="course-card"><a href="/course/` + n + `/"><div><img src="/` + n + `.png">` +
+			`<div class="title">Course number ` + n + `</div>` +
+			`<div class="desc">Course ` + n + ` explains one part of the language in order.</div></div></a></div>`)
+	}
+	page := `<html><body><div id="content">
+<div class="intro">These original courses cover one language from the first line of code to a working program.</div>` + cards.String() + `</div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 9; i++ {
+		n := strconv.Itoa(i)
+		for _, wanted := range []string{"Course number " + n, "Course " + n + " explains one part of the language in order."} {
+			if !strings.Contains(got, wanted) {
+				t.Errorf("a listing card was pruned as navigation: %q missing\n%s", wanted, got)
+			}
+		}
 	}
 }
 

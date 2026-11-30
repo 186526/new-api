@@ -333,10 +333,41 @@ func localPrunableChrome(node *html.Node, pageDensity int) bool {
 	if localChromeWeight(node) < 0 && linkDensity > 0.5 {
 		return true
 	}
+	// A card that links its whole self is a listing entry, not a navigation
+	// strip: the anchor wraps the entry's blocks, so the block's whole text is
+	// link text even though it reads as a sentence.
+	if localWrapsACard(node) {
+		return false
+	}
 	// A block that is almost nothing but links is a navigation strip even when
 	// the page gave it no telling name: linux.org's secondary section links are
 	// div.p-sectionLinks-inner, which scores zero against both word lists.
 	return linkDensity > 0.85
+}
+
+// localWrapsACard reports whether a node's only element child is an anchor that
+// holds a block. A listing entry that links its own title and summary renders
+// that way, and pruning it would leave the page with its titles alone.
+func localWrapsACard(node *html.Node) bool {
+	var anchor *html.Node
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		if child.Data != "a" || anchor != nil {
+			return false
+		}
+		anchor = child
+	}
+	if anchor == nil {
+		return false
+	}
+	for child := anchor.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && localContentCandidate(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // localChromeContainer reports whether a node is a block that can hold a
