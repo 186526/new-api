@@ -177,8 +177,19 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if !common.EndpointSupportFor(info.GetChannelType()).Claude {
 			return rejectUnsupportedInbound(info, "/v1/messages")
 		}
+		bridged := bridgeApplies(info, types.RelayFormatClaude)
 		buildBody = func() (io.Reader, io.Closer, *types.NewAPIError) {
-			return claudeLedgerBody(c, info, adaptor, request)
+			return claudeLedgerBody(c, info, adaptor, request, bridged)
+		}
+		// The direction the adaptor does not serve is converted into the
+		// channel's native format by claudeLedgerBody, and the writer converts
+		// the answer back into the Messages protocol.
+		if bridged {
+			restore := enterProtocolBridge(c, info, types.RelayFormatClaude)
+			if restore == nil {
+				return bridgeUnavailableError()
+			}
+			defer restore()
 		}
 	}
 
@@ -219,10 +230,26 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 // The retry of a ledger switch builds it again so the conversion reads the
 // renewed ledger and writes that ledger's metadata. The conversion chain is
 // recorded once, so a retry does not append the same format twice.
-func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request *dto.ClaudeRequest) (io.Reader, io.Closer, *types.NewAPIError) {
-	convertedRequest, err := adaptor.ConvertClaudeRequest(c, info, request)
-	if err != nil {
-		return nil, nil, newConvertRequestFailedError(c, info, err)
+//
+// When bridged is true the channel's adaptor does not serve the Messages
+// protocol itself, so the request is first converted into the channel's native
+// format and the adaptor's native converter builds the body.
+func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request *dto.ClaudeRequest, bridged bool) (io.Reader, io.Closer, *types.NewAPIError) {
+	var (
+		convertedRequest any
+		err              error
+	)
+	if bridged {
+		bridgedRequest, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatClaude, request)
+		if apiErr != nil {
+			return nil, nil, apiErr
+		}
+		convertedRequest = bridgedRequest
+	} else {
+		convertedRequest, err = adaptor.ConvertClaudeRequest(c, info, request)
+		if err != nil {
+			return nil, nil, newConvertRequestFailedError(c, info, err)
+		}
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 	jsonData, isRaw := convertedRequest.([]byte)

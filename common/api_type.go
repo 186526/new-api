@@ -109,8 +109,9 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 }
 
 // EndpointSupport describes which inbound protocols a channel type accepts. A
-// true cell means the channel's adaptor has a working request conversion for
-// that entry, whether it forwards the body natively or converts it first.
+// true cell means the relay serves that entry, whether the adaptor converts the
+// body itself, forwards it natively, or the writer bridge in
+// relay/protocol_bridge.go converts it to and from the channel's native format.
 type EndpointSupport struct {
 	Chat      bool // /v1/chat/completions
 	Responses bool // /v1/responses
@@ -118,19 +119,59 @@ type EndpointSupport struct {
 	Gemini    bool // /v1beta/models/*:generateContent
 }
 
-// allInboundProtocols is the cell set of a channel whose adaptor converts or
-// forwards all four inbound formats.
+// allInboundProtocols is the cell set of a channel the relay serves all four
+// inbound formats for, natively or through the writer bridge.
 var allInboundProtocols = EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 
+// protocolBridgeEnabled is the switch that decides whether a channel type with
+// a native relay format serves all four inbound protocols. The setting lives in
+// setting/model_setting, which imports this package and therefore cannot be
+// imported back; that package registers its getter through
+// SetProtocolBridgeEnabledSource at init. Without a registered source the
+// bridge is on, which is the default the setting carries.
+var protocolBridgeEnabled = func() bool { return true }
+
+// SetProtocolBridgeEnabledSource installs the getter the capability table reads.
+// It returns the previous getter so tests can restore it.
+func SetProtocolBridgeEnabledSource(source func() bool) func() bool {
+	previous := protocolBridgeEnabled
+	if source != nil {
+		protocolBridgeEnabled = source
+	}
+	return previous
+}
+
 // EndpointSupportFor reports the inbound protocols a channel type accepts, so a
-// handler can reject an entry the adaptor cannot convert before the converter
+// handler can reject an entry the channel cannot serve before the converter
 // runs. The retry loop has already pre-consumed the request's billing when a
 // handler runs, so the rejection is not ahead of that reservation: it is
 // retry-free, which is what lets the attempt be refunded rather than charged.
-// Every channel type that carries a name has its own arm, because the
-// adaptor behind a name is what decides the cells; the default arm covers only
-// the unnamed channel numbers.
+//
+// A channel with a native relay format serves every inbound protocol: the
+// adaptor converts or forwards the one it speaks natively, and
+// relay/protocol_bridge.go converts the other three to and from that native
+// format. A channel without one (the task relay, and the adaptors that answer
+// only embeddings, rerank or image predictions) serves none of them. With the
+// bridge switched off the table falls back to the adaptor's own converters,
+// which is what LegacyEndpointSupportFor records.
 func EndpointSupportFor(channelType int) EndpointSupport {
+	if !protocolBridgeEnabled() {
+		return LegacyEndpointSupportFor(channelType)
+	}
+	if _, ok := NativeRelayFormatFor(channelType); ok {
+		return allInboundProtocols
+	}
+	return EndpointSupport{}
+}
+
+// LegacyEndpointSupportFor reports the inbound protocols a channel type serves
+// through its adaptor's own request converters, without the protocol bridge.
+// Every channel type that carries a name has its own arm, because the adaptor
+// behind a name is what decides the cells; the default arm covers only the
+// unnamed channel numbers. The relay reads it to keep a direction the adaptor
+// already serves on its existing path and to bridge only the directions it does
+// not.
+func LegacyEndpointSupportFor(channelType int) EndpointSupport {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
 		constant.ChannelTypeOpenAIMax, constant.ChannelTypeOhMyGPT,

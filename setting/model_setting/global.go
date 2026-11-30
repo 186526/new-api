@@ -38,8 +38,12 @@ func (p ChatCompletionsToResponsesPolicy) IsChannelEnabled(channelID int, channe
 type GlobalSettings struct {
 	PassThroughRequestEnabled bool     `json:"pass_through_request_enabled"`
 	ThinkingModelBlacklist    []string `json:"thinking_model_blacklist"`
-	// EffortTailModelIDs lists real model IDs that sit inside the GPT/o-series
-	// family whitelist but whose names already end in an effort word.
+	// ProtocolBridgeEnabled makes every channel type with a native relay format
+	// serve all four inbound text protocols: relay/protocol_bridge.go converts
+	// the three the adaptor does not speak itself. Switching it off restores
+	// common.LegacyEndpointSupportFor, which lists only the directions each
+	// adaptor's own converters serve.
+	ProtocolBridgeEnabled            bool                             `json:"protocol_bridge_enabled"`
 	EffortTailModelIDs               []string                         `json:"effort_tail_model_ids"`
 	ChatCompletionsToResponsesPolicy ChatCompletionsToResponsesPolicy `json:"chat_completions_to_responses_policy"`
 }
@@ -47,6 +51,7 @@ type GlobalSettings struct {
 // 默认配置
 var defaultOpenaiSettings = GlobalSettings{
 	PassThroughRequestEnabled: false,
+	ProtocolBridgeEnabled:     true,
 	ThinkingModelBlacklist: []string{
 		"moonshotai/kimi-k2-thinking",
 		"kimi-k2-thinking",
@@ -70,6 +75,9 @@ var globalSettings = defaultOpenaiSettings
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("global", &globalSettings)
+	// common cannot import this package (this package imports common), so the
+	// capability table reads the switch through the getter it exposes.
+	common.SetProtocolBridgeEnabledSource(func() bool { return globalSettings.ProtocolBridgeEnabled })
 }
 
 func GetGlobalSettings() *GlobalSettings {

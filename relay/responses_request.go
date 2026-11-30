@@ -61,9 +61,22 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if !common.EndpointSupportFor(info.GetChannelType()).Responses {
 		return nil, nil, nil, rejectUnsupportedInbound(info, "/v1/responses")
 	}
-	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
-	if err != nil {
-		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+	// A channel whose adaptor serves the chat or Messages protocol natively
+	// gets the request converted into that format here; responsesHandler installs
+	// the writer bridge that converts the answer back.
+	var convertedRequest any
+	if bridgeApplies(info, types.RelayFormatOpenAIResponses) {
+		bridgedRequest, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatOpenAIResponses, request)
+		if apiErr != nil {
+			return nil, nil, nil, apiErr
+		}
+		convertedRequest = bridgedRequest
+	} else {
+		nativeRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
+		if err != nil {
+			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+		convertedRequest = nativeRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 	jsonData, isRaw := convertedRequest.([]byte)

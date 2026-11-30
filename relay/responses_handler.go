@@ -80,6 +80,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
+	// A Responses request that was converted into the channel's native format is
+	// answered in that format, so the writer converts it back to Responses.
+	if restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses); restore != nil {
+		defer restore()
+	}
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
 		// reset status code 重置状态码

@@ -89,6 +89,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
+	bridged := false
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -99,14 +100,28 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if !common.EndpointSupportFor(info.GetChannelType()).Gemini {
 			return rejectUnsupportedInbound(info, "/v1beta/models")
 		}
-		// 使用 ConvertGeminiRequest 转换请求格式
-		convertedRequest, err := adaptor.ConvertGeminiRequest(c, info, request)
-		if err != nil {
-			return newConvertRequestFailedError(c, info, err)
+		// A channel whose adaptor does not serve Gemini natively gets the
+		// request converted into its native format here, and the writer
+		// converts the answer back into generateContent frames.
+		bridged = bridgeApplies(info, types.RelayFormatGemini)
+		var convertedRequest any
+		if bridged {
+			bridgedRequest, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatGemini, request)
+			if apiErr != nil {
+				return apiErr
+			}
+			convertedRequest = bridgedRequest
+		} else {
+			nativeRequest, err := adaptor.ConvertGeminiRequest(c, info, request)
+			if err != nil {
+				return newConvertRequestFailedError(c, info, err)
+			}
+			convertedRequest = nativeRequest
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 		jsonData, isRaw := convertedRequest.([]byte)
 		if !isRaw {
+			var err error
 			jsonData, err = common.Marshal(convertedRequest)
 			if err != nil {
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -115,6 +130,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 		// apply param override
 		if len(info.ParamOverride) > 0 {
+			var err error
 			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 			if err != nil {
 				return newAPIErrorFromParamOverride(err)
@@ -154,6 +170,15 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
+	// A Gemini request that was converted into the channel's native format is
+	// answered in that format, so the writer converts it back to generateContent.
+	if bridged {
+		restore := enterProtocolBridge(c, info, types.RelayFormatGemini)
+		if restore == nil {
+			return bridgeUnavailableError()
+		}
+		defer restore()
+	}
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)

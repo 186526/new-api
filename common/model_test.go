@@ -45,16 +45,21 @@ func TestSearchAndFetchCapabilityNamesReportTheirEndpoints(t *testing.T) {
 		constant.EndpointTypeOpenAI,
 		constant.EndpointTypeOpenAIResponse,
 		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
 	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeDeepSeek, "deepseek-flash"))
 }
 
-// The Mistral adaptor converts Claude to chat and refuses Responses, so a
-// Mistral channel advertises exactly those two protocols, whatever the model.
-func TestMistralChannelAdvertisesChatAndClaude(t *testing.T) {
+// The Mistral adaptor converts Claude to chat and refuses Responses, but the
+// protocol bridge serves both the Claude and the Responses direction by
+// converting them into the chat body the adaptor builds, so a Mistral channel
+// advertises all four text protocols, whatever the model.
+func TestMistralChannelAdvertisesEveryTextEndpoint(t *testing.T) {
 	for _, modelName := range []string{"", "deepseek-v4.1-flash", "mistral-large-latest"} {
 		assert.Equal(t, []constant.EndpointType{
 			constant.EndpointTypeOpenAI,
+			constant.EndpointTypeOpenAIResponse,
 			constant.EndpointTypeAnthropic,
+			constant.EndpointTypeGemini,
 		}, common.GetEndpointTypesByChannelType(constant.ChannelTypeMistral, modelName))
 	}
 }

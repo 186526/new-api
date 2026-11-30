@@ -22,10 +22,25 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
 	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
-		// The preset replaces this channel's routes wholesale, and it derives the
-		// list from those routes, so it lists both the text and the non-text
-		// entries the operator can reach.
-		return preset.SupportedEndpointTypesForModel(modelName)
+		// The preset replaces this channel's routes wholesale, so it lists the
+		// entries those routes name. A text protocol the routes do not declare is
+		// still served while the protocol bridge is on, because the bridge
+		// converts it into the channel's native format and the adaptor then sends
+		// it to the native route, so the text cells come from the capability
+		// table and only the non-text entries stay as the preset declares them.
+		if !protocolBridgeEnabled() {
+			return preset.SupportedEndpointTypesForModel(modelName)
+		}
+		endpointTypes := textEndpointTypes(channelType, EndpointSupportFor(channelType))
+		for _, endpointType := range preset.SupportedEndpointTypesForModel(modelName) {
+			switch endpointType {
+			case constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse,
+				constant.EndpointTypeAnthropic, constant.EndpointTypeGemini:
+				continue
+			}
+			endpointTypes = append(endpointTypes, endpointType)
+		}
+		return endpointTypes
 	}
 	endpointTypes := textEndpointTypes(channelType, EndpointSupportFor(channelType))
 	endpointTypes = append(endpointTypes, nonTextEndpointTypes(channelType)...)
