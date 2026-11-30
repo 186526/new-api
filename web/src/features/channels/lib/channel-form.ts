@@ -162,6 +162,14 @@ export function readOptionalAmount(value: unknown): number | undefined {
   return value
 }
 
+/** Reads a stored image limit; an absent, non-numeric or negative value means unlimited. */
+export function readChannelImageLimit(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    return undefined
+  }
+  return value
+}
+
 export type AntigravityImpersonationLevel = 0 | 1 | 2 | 3
 
 /** Reads the stored impersonation level; anything outside 0-3 reads as 0. */
@@ -364,6 +372,7 @@ const baseChannelFormSchema = z
     http2_connection_shards: z.number().int().optional(),
     response_header_timeout_seconds: z.number().int().optional(),
     response_header_timeout_retry_seconds: z.number().int().optional(),
+    max_images_per_request: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
@@ -572,6 +581,17 @@ const baseChannelFormSchema = z
         ERROR_MESSAGES.INVALID_RESPONSE_HEADER_TIMEOUT
       )
     }
+    const maxImages = data.max_images_per_request
+    if (
+      maxImages !== undefined &&
+      (!Number.isInteger(maxImages) || maxImages < 0)
+    ) {
+      addRequiredIssue(
+        ctx,
+        'max_images_per_request',
+        ERROR_MESSAGES.INVALID_MAX_IMAGES_PER_REQUEST
+      )
+    }
   })
 
 export const createChannelFormSchema = (catalog?: ChannelToolCatalog) =>
@@ -640,6 +660,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
+  max_images_per_request: undefined,
   tls_insecure_skip_verify: false,
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
@@ -695,6 +716,7 @@ export function transformChannelToFormDefaults(
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
+    max_images_per_request: undefined as number | undefined,
     tls_insecure_skip_verify: false,
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
@@ -737,6 +759,9 @@ export function transformChannelToFormDefaults(
         proxy: parsed.proxy || '',
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
+        max_images_per_request: readChannelImageLimit(
+          parsed.max_images_per_request
+        ),
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
@@ -932,6 +957,10 @@ export function buildSettingJSON(
   }
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  }
+  const imageLimit = readChannelImageLimit(formData.max_images_per_request)
+  if (imageLimit !== undefined) {
+    settingObj.max_images_per_request = imageLimit
   }
 
   // Only a Mistral channel decides which allowance its plan key draws from.

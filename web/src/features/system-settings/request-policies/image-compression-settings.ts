@@ -2,6 +2,9 @@ import { z } from 'zod'
 
 export const imageCompressionPrefix = 'image_compression_setting.'
 
+// Mirrors DefaultEvictPlaceholder in setting/image_compression_setting.
+export const defaultEvictPlaceholder = '（这里的图片已被压缩，请重新读取）'
+
 export function splitCompressionScope(value: string): string[] {
   return value.split(/[ ,\r\n]+/).filter(Boolean)
 }
@@ -50,6 +53,11 @@ const modelScope = z.string().refine(
   { message: 'Enter valid model globs within 4096 bytes.' }
 )
 
+const evictPlaceholder = z.string().refine(
+  (value) => new TextEncoder().encode(value).length <= 512,
+  { message: 'Keep the placeholder within 512 bytes.' }
+)
+
 export const imageCompressionSchema = z
   .object({
     enabled: z.boolean(),
@@ -71,6 +79,11 @@ export const imageCompressionSchema = z
     exclude_channel_ids: channelScope,
     exclude_model_patterns: modelScope,
     threshold_enabled: z.boolean(),
+    evict_enabled: z.boolean(),
+    evict_max_images: z.number().int().min(0).max(256),
+    evict_keep_newest: z.number().int().min(0).max(64),
+    evict_low_watermark_percent: z.number().int().min(10).max(90),
+    evict_placeholder: evictPlaceholder,
   })
   .refine((settings) => !settings.threshold_enabled || settings.max_dimension <= settings.min_dimension, {
     path: ['max_dimension'],
@@ -99,6 +112,11 @@ export const imageCompressionDefaults: ImageCompressionSettings = {
   exclude_channel_ids: '',
   exclude_model_patterns: '',
   threshold_enabled: true,
+  evict_enabled: false,
+  evict_max_images: 0,
+  evict_keep_newest: 2,
+  evict_low_watermark_percent: 60,
+  evict_placeholder: '',
 }
 
 export function readImageCompressionSettings(

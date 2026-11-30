@@ -94,6 +94,7 @@ const CONFIGURATION_BLOCKS = {
       'http2_connection_shards',
       'response_header_timeout_seconds',
       'response_header_timeout_retry_seconds',
+      'max_images_per_request',
       'tls_insecure_skip_verify',
       'mistral_billing_ledger',
       'mistral_monthly_limit_usd',
@@ -202,6 +203,7 @@ export function getChannelConfigurationState(
       (values.http2_connection_shards ?? 1) > 1 ||
       Boolean(values.response_header_timeout_seconds) ||
       Boolean(values.response_header_timeout_retry_seconds) ||
+      Boolean(values.max_images_per_request) ||
       values.tls_insecure_skip_verify ||
       (values.mistral_billing_ledger != null &&
         values.mistral_billing_ledger !== 'auto') ||

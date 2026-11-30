@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 
 import {
   SettingsControlGroup,
@@ -31,6 +32,7 @@ import { SettingsSection } from '../components/settings-section'
 import { ImageCompressionPreview } from './image-compression-preview'
 import { ImageCompressionScope } from './image-compression-scope'
 import {
+  defaultEvictPlaceholder,
   imageCompressionDefaults,
   imageCompressionPrefix,
   imageCompressionSchema,
@@ -55,6 +57,7 @@ export function ImageCompressionSection(props: Props) {
     name: 'compress_remote_urls',
   })
   const format = useWatch({ control: form.control, name: 'target_format' })
+  const evictEnabled = useWatch({ control: form.control, name: 'evict_enabled' })
   const { dirtyFields } = form.formState
   useEffect(() => {
     form.reset(props.defaultValues, { keepDirtyValues: true })
@@ -547,6 +550,105 @@ export function ImageCompressionSection(props: Props) {
             <div className='grid gap-4 border-t pt-4 sm:grid-cols-2'>
               <ImageCompressionScope disabled={!enabled} />
             </div>
+          </SettingsControlGroup>
+          <SettingsControlGroup className='space-y-4'>
+            <h3 className='text-sm font-medium'>
+              {t('Evict old images when the image count is over the limit')}
+            </h3>
+            <FormField
+              control={form.control}
+              name='evict_enabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Enable image eviction')}</FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <div className='grid gap-4 sm:grid-cols-3'>
+              {(
+                [
+                  [
+                    'evict_max_images',
+                    t('Image limit'),
+                    t(
+                      'Applied when the channel sets no limit of its own. 0 follows the channel limit.'
+                    ),
+                  ],
+                  [
+                    'evict_keep_newest',
+                    t('Keep newest images'),
+                    t('The newest images are never evicted.'),
+                  ],
+                  [
+                    'evict_low_watermark_percent',
+                    t('Low watermark (%)'),
+                    t(
+                      'Evict down to this percentage of the limit, so the next images do not all evict again.'
+                    ),
+                  ],
+                ] as const
+              ).map(([name, label, description]) => (
+                <FormField
+                  key={name}
+                  control={form.control}
+                  name={name}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{label}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          type='number'
+                          value={Number.isNaN(field.value) ? '' : field.value}
+                          onChange={(event) =>
+                            field.onChange(event.target.valueAsNumber)
+                          }
+                          disabled={!evictEnabled}
+                        />
+                      </FormControl>
+                      <FormDescription>{description}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ))}
+            </div>
+            <FormField
+              control={form.control}
+              name='evict_placeholder'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Placeholder text')}</FormLabel>
+                  <FormControl>
+                    <Textarea
+                      {...field}
+                      rows={2}
+                      disabled={!evictEnabled}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Leave empty to use the default placeholder.')}{' '}
+                    <span className='text-foreground font-mono'>
+                      {defaultEvictPlaceholder}
+                    </span>
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
           </SettingsControlGroup>
           <ImageCompressionPreview
             withDraft={(run) => form.handleSubmit(run)()}

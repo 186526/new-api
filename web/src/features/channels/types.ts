@@ -92,6 +92,7 @@ export interface ChannelSettings {
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
   http2_connection_shards?: number
+  max_images_per_request?: number
   tls_insecure_skip_verify?: boolean
   mistral_billing_ledger?: 'auto' | 'vibe' | 'api'
   mistral_monthly_limit_usd?: number

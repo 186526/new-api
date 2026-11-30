@@ -54,4 +54,50 @@ describe('image compression settings', () => {
       ).toBe(false)
     }
   })
+
+  it('hydrates the eviction fields and keeps eviction disabled by default', () => {
+    expect(
+      readImageCompressionSettings({
+        'image_compression_setting.evict_enabled': 'true',
+        'image_compression_setting.evict_max_images': '20',
+        'image_compression_setting.evict_keep_newest': '2',
+        'image_compression_setting.evict_low_watermark_percent': '60',
+        'image_compression_setting.evict_placeholder': 'gone',
+      })
+    ).toMatchObject({
+      evict_enabled: true,
+      evict_max_images: 20,
+      evict_keep_newest: 2,
+      evict_low_watermark_percent: 60,
+      evict_placeholder: 'gone',
+    })
+    expect(imageCompressionDefaults.evict_enabled).toBe(false)
+    expect(imageCompressionDefaults.evict_keep_newest).toBe(2)
+    expect(imageCompressionDefaults.evict_low_watermark_percent).toBe(60)
+  })
+
+  it('rejects eviction values outside their ranges', () => {
+    for (const overrides of [
+      { evict_max_images: 257 },
+      { evict_keep_newest: 65 },
+      { evict_low_watermark_percent: 9 },
+      { evict_low_watermark_percent: 91 },
+    ]) {
+      expect(
+        imageCompressionSchema.safeParse({
+          ...imageCompressionDefaults,
+          ...overrides,
+        }).success
+      ).toBe(false)
+    }
+  })
+
+  it('rejects a placeholder over 512 bytes', () => {
+    expect(
+      imageCompressionSchema.safeParse({
+        ...imageCompressionDefaults,
+        evict_placeholder: 'a'.repeat(513),
+      }).success
+    ).toBe(false)
+  })
 })

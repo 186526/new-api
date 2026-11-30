@@ -44,6 +44,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'http2_connection_shards',
   'response_header_timeout_seconds',
   'response_header_timeout_retry_seconds',
+  'max_images_per_request',
   'tls_insecure_skip_verify',
   'mistral_monthly_limit_usd',
   'antigravity_client_impersonation',

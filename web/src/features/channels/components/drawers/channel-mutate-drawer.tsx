@@ -322,6 +322,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http2_connection_shards',
   'response_header_timeout_seconds',
   'response_header_timeout_retry_seconds',
+  'max_images_per_request',
   'tls_insecure_skip_verify',
   'mistral_billing_ledger',
   'mistral_monthly_limit_usd',
@@ -2285,6 +2286,38 @@ export function ChannelMutateDrawer({
           <FormDescription>
             {t(
               'Seconds to wait for upstream response headers on a retry. Leave empty to reuse the first attempt timeout.'
+            )}
+          </FormDescription>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
+
+  const maxImagesPerRequestFields = (
+    <FormField
+      control={form.control}
+      name='max_images_per_request'
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>{t('Max images per request')}</FormLabel>
+          <FormControl>
+            <Input
+              type='number'
+              min={0}
+              step={1}
+              placeholder={t('No limit')}
+              disabled={sensitiveLocked}
+              value={field.value ?? ''}
+              onChange={(event) => {
+                const raw = event.target.value
+                field.onChange(raw === '' ? undefined : Number(raw))
+              }}
+            />
+          </FormControl>
+          <FormDescription>
+            {t(
+              'How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.'
             )}
           </FormDescription>
           <FormMessage />
@@ -5016,6 +5049,7 @@ export function ChannelMutateDrawer({
                 {httpShardsFields}
                 {responseHeaderTimeoutFields}
                 {responseHeaderTimeoutRetryFields}
+                {maxImagesPerRequestFields}
                 {tlsInsecureSkipVerifyFields}
                 {mistralBillingLedgerFields}
                 {antigravityImpersonationFields}
