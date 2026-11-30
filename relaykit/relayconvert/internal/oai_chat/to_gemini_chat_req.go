@@ -197,11 +197,13 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			continue
 		}
 		if message.Role == "tool" || message.Role == "function" {
-			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
-				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
-					Role: "user",
-				})
-			}
+			// Every tool result is its own user entry. Folding several results
+			// into one entry told the model the calls happened in one turn and
+			// hid which call each result answered; the functionResponse id
+			// below carries that back-reference.
+			geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
+				Role: "user",
+			})
 			parts := &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
 			name := ""
 			if message.Name != nil {
@@ -245,6 +247,18 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 		shouldAttachThoughtSignature := (message.Role == "assistant" || message.Role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
 		signatureAttached := false
+		// Replayed reasoning text is the model's own thought stream, so it
+		// goes back as a thought part rather than as visible answer text. No
+		// thoughtSignature is written: the gateway has no signature from the
+		// original turn, and a fabricated one is worse than the missing field.
+		if message.Role == "assistant" || message.Role == "model" {
+			if reasoning := message.GetReasoningContent(); reasoning != "" {
+				parts = append(parts, dto.GeminiPart{
+					Text:    reasoning,
+					Thought: true,
+				})
+			}
+		}
 		if message.ToolCalls != nil {
 			for _, call := range message.ParseToolCalls() {
 				args := map[string]any{}
