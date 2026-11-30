@@ -387,6 +387,8 @@ export const ERROR_MESSAGES = {
     'HTTP/2 connection shards must be 1 when HTTP/1.1 is selected',
   INVALID_RESPONSE_HEADER_TIMEOUT:
     'Upstream header timeout must be between 0 and 3600 seconds',
+  INVALID_MAX_IMAGES_PER_REQUEST:
+    'The image limit must be a whole number, 0 or more',
   CREATE_FAILED: 'Failed to create channel',
   UPDATE_FAILED: 'Failed to update channel',
   DELETE_FAILED: 'Failed to delete channel',

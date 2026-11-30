@@ -395,6 +395,42 @@ describe('request policy settings', () => {
     }
   )
 
+  it('disables the eviction controls until eviction is on', async () => {
+    await renderPolicies('/system-settings/request-policies/image-compression')
+    const evictionSwitch = await screen.findByRole('switch', {
+      name: 'Enable image eviction',
+    })
+    const imageLimit = screen.getByRole('spinbutton', { name: 'Image limit' })
+    expect(evictionSwitch).not.toHaveAttribute('aria-disabled', 'true')
+    expect(imageLimit).toBeDisabled()
+
+    await userEvent.click(evictionSwitch)
+    expect(imageLimit).toBeEnabled()
+    expect(
+      screen.getByRole('spinbutton', { name: 'Keep newest images' })
+    ).toBeEnabled()
+    expect(
+      screen.getByRole('spinbutton', { name: 'Low watermark (%)' })
+    ).toBeEnabled()
+    expect(screen.getByRole('textbox', { name: 'Placeholder text' })).toBeEnabled()
+
+    await userEvent.click(evictionSwitch)
+    expect(imageLimit).toBeDisabled()
+  })
+
+  it('keeps the eviction switch usable while image compression is off', async () => {
+    settings['image_compression_setting.enabled'] = false
+    await renderPolicies('/system-settings/request-policies/image-compression')
+    const evictionSwitch = await screen.findByRole('switch', {
+      name: 'Enable image eviction',
+    })
+    expect(evictionSwitch).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(evictionSwitch)
+    expect(
+      screen.getByRole('switch', { name: 'Enable image eviction' })
+    ).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('keeps the JPEG quality slider and number input in sync and disables both for PNG', async () => {
     settings['image_compression_setting.enabled'] = true
     await renderPolicies('/system-settings/request-policies/image-compression')
