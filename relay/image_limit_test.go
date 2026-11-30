@@ -465,8 +465,9 @@ var imageLimitWordingCases = []struct {
 
 // TestTranslateUpstreamImageLimitErrorRewritesTheUpstreamRefusal covers the
 // replies measured on the upstreams: each names the ceiling of its own model,
-// per request on api.mistral.ai and per turn on Command Code, and the client
-// reads all of them as a context overflow it can compact away.
+// per request on api.mistral.ai and per turn on Command Code, and each reaches
+// the client as the image count refusal, in the image count code and with the
+// images to delete named.
 func TestTranslateUpstreamImageLimitErrorRewritesTheUpstreamRefusal(t *testing.T) {
 	for _, tc := range imageLimitWordingCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,8 +520,8 @@ func TestTranslateUpstreamImageLimitErrorReadsAClaudeEnvelope(t *testing.T) {
 // TestTranslateUpstreamImageLimitErrorReadsTheUpstreamJSONBody covers the body
 // measured on Command Code behind channels 3 and 4: a 400 whose error object is
 // the per-turn ceiling. The body is read the way the relay reads every upstream
-// error, and the client gets the context overflow with the ceiling the upstream
-// named.
+// error, and the client gets the image count refusal with the ceiling the
+// upstream named and the images to delete.
 func TestTranslateUpstreamImageLimitErrorReadsTheUpstreamJSONBody(t *testing.T) {
 	body, err := json.Marshal(map[string]any{
 		"error": map[string]any{

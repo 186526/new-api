@@ -330,8 +330,8 @@ func TranslateUpstreamImageLimitError(err *types.NewAPIError) *types.NewAPIError
 	// The translation is reached more than once for a refusal an adaptor
 	// already rewrote, the retry loop translating every error that leaves a
 	// handler. A translated refusal still names the ceiling, so it is told
-	// apart by the closing hint it ends with and returned as it is; translating
-	// it again would append both hints a second time.
+	// apart by the closing action it ends with and returned as it is;
+	// translating it again would append the action a second time.
 	if IsTranslatedImageLimitError(err) {
 		return err
 	}
