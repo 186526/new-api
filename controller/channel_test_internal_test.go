@@ -148,12 +148,14 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 }
 
 func TestMultiprotocolGatewayEndpointTypes(t *testing.T) {
+	// The four text protocols come first, in the capability table's order, and
+	// the two entries that table has no cell for follow.
 	want := []constant.EndpointType{
 		constant.EndpointTypeOpenAI,
 		constant.EndpointTypeOpenAIResponse,
-		constant.EndpointTypeOpenAIResponseCompact,
 		constant.EndpointTypeAnthropic,
 		constant.EndpointTypeGemini,
+		constant.EndpointTypeOpenAIResponseCompact,
 		constant.EndpointTypeOpenAIAlphaSearch,
 	}
 
