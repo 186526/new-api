@@ -89,7 +89,7 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 
 `GET /api/channel/:id/mistral/usage` and `GET /api/channel/:id/commandcode/usage` (`controller/channel_usage_mistral.go`, `controller/channel_usage_commandcode.go`) back the two dialogs.
 
-- The first returns the account's allowances as one `budgets` row per plan side the account reports, each labelled by scope `vibe` or `api`, without touching the database and read with the channel's own key (the row is loaded with `GetChannelById(id, true)`, because `false` omits the `key` column). A plan that reports both sides shows two rows; one whose API side carries no plan amount shows the Vibe row alone.
+- The first returns the account's allowances as one `budgets` row per plan side the account reports, each labelled by scope `vibe` or `api`; the row is read from the database with the channel's own key (`GetChannelById(id, true)`, a `DB.First`, because `false` omits the `key` column) and nothing is written. A plan that reports both sides shows two rows; one whose API side carries no plan amount shows the Vibe row alone.
 - The second lists every key of a Command Code channel with its remaining credits and rolling windows, and never returns the key.
 
 ## Channel settings transport fields
