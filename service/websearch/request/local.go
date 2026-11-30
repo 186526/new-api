@@ -767,12 +767,20 @@ func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollecte
 }
 
 func localLinkSkipped(href string) bool {
+	lowered := strings.ToLower(href)
 	for _, prefix := range localSkippedLinkPrefixes {
-		if strings.HasPrefix(href, prefix) {
+		if strings.HasPrefix(lowered, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+// localImageSource reports whether an image's src is a usable address. A lazy
+// loader parks an inline placeholder there and keeps the real address in
+// srcset or data-lazy-src, so the inline source is no address at all.
+func localImageSource(src string) bool {
+	return src != "" && !strings.HasPrefix(strings.ToLower(src), "data:")
 }
 
 // localImageAlt is the label of an anchor that holds an image and no text.
@@ -1051,7 +1059,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 			if image := findFirstLocalNode(node, "img"); image != nil && !localNodeHidden(image) {
 				alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
 				raw := strings.TrimSpace(localAttrValue(image, "src"))
-				if raw != "" {
+				if localImageSource(raw) {
 					out.WriteString(localLinkText("!["+alt+"]("+resolveLocalHref(raw, base)+")", target))
 				}
 			}
@@ -1074,9 +1082,9 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(node, "alt")))
 		// The attribute is checked before it is resolved: an empty href resolves
 		// to the page itself, which would turn a placeholder image into a link to
-		// the page it sits on.
+		// the page it sits on. An inline data: URI is the same placeholder.
 		raw := strings.TrimSpace(localAttrValue(node, "src"))
-		if raw == "" {
+		if !localImageSource(raw) {
 			if alt == "" {
 				return
 			}

@@ -633,6 +633,39 @@ func TestLocalFetchKeepsAnArticleInsideAnAside(t *testing.T) {
 	}
 }
 
+// A lazy loader parks an inline SVG or GIF in src and keeps the real address in
+// srcset. Writing the placeholder as the address replaced master's usable
+// ![alt] with base64 junk on wpbeginner.com/blog.
+func TestLocalFetchDoesNotWriteAnInlineImagePlaceholder(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="lazy" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+<a href="/post"><img alt="A card" src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E"></a>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "data:image") {
+		t.Errorf("an inline placeholder was written as an image address:\n%s", got)
+	}
+	if !strings.Contains(got, "![lazy]") {
+		t.Errorf("the labelled image lost its label:\n%s", got)
+	}
+}
+
+// A scheme is case-insensitive, so an uppercase JavaScript: href is a script
+// call too and must not reach the appendix.
+func TestLocalFetchSkipsAnUppercaseScriptHref(t *testing.T) {
+	page := `<!DOCTYPE html><html><body><main><article><h1>A post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></main>
+<aside class="sidebar"><ul><li><a href="JavaScript:void(0)">Upper js</a></li></ul></aside>
+</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if strings.Contains(got, "javascript:") || strings.Contains(got, "Upper js") {
+		t.Errorf("an uppercase script call reached the appendix:\n%s", got)
+	}
+}
+
 // An aside that wraps the page's article is layout, but only outside an article:
 // a related-posts widget nests its own article snippets inside the post, and
 // rendering it appends the teasers to the body. Master dropped it, so this keeps
