@@ -72,6 +72,28 @@ func TestLocalFetchTakesTheArticleHoldingTheBody(t *testing.T) {
 	}
 }
 
+// Several short sibling containers are blocks of the page, not the page: a
+// 130-character sponsor banner beside the real text must not win. The bare-<p>
+// case above covers the body sitting outside any container; this one covers the
+// page split into containers that are all small.
+func TestLocalFetchRendersTheWholePageWhenEveryContainerIsABlock(t *testing.T) {
+	section := func(id, name, sentence string) string {
+		return `<div id="` + id + `"><h2>` + name + `</h2><p>` + strings.Repeat(sentence, 4) + `</p></div>`
+	}
+	page := `<html><body>` +
+		section("summary", "summary", "Summary sentence about the change. ") +
+		section("details", "details", "Detail sentence explaining the change. ") +
+		section("upgrade", "upgrade", "Upgrade note for operators. ") +
+		`</body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"summary", "details", "upgrade", "Detail sentence explaining the change."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q was dropped: one block was taken for the whole page\n%s", want, got)
+		}
+	}
+}
+
 // Every marked container coming up short means the page marked its chrome rather
 // than its body, so the whole page is rendered instead of one heading.
 func TestLocalFetchFallsBackToTheWholePageWhenEveryContainerIsShort(t *testing.T) {

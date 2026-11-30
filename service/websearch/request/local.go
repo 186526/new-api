@@ -31,6 +31,11 @@ const (
 	// localExtractMinChars is the floor a chosen container must hold. It keeps a
 	// headline or a teaser from being taken for the page.
 	localExtractMinChars = 120
+	// localExtractMinStandalone is the size at which a container is the page on
+	// its own, whatever share of the document it holds. Below it the container
+	// must also carry most of the page: on a short page a sponsor banner of 162
+	// characters would otherwise win over the 404 text beside it.
+	localExtractMinStandalone = 400
 	// localExtractMinPageShare divides the page's text to give the share a
 	// container must hold. A container that carries less is a block of the page
 	// rather than the page, and the whole body is rendered instead.
@@ -866,12 +871,20 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 	if pageBody != nil {
 		pageDensity = localContentDensity(pageBody)
 	}
-	if bestArticle != nil && bestDensity > 0 && articleDensity >= localExtractMinChars &&
-		articleDensity*10 >= bestDensity*4 &&
-		articleDensity*localExtractMinPageShare >= pageDensity {
+	// A container is the page when it carries most of the document, or when it is
+	// large enough to stand on its own. The second reading keeps a short page
+	// whole: a sponsor banner of 162 characters beside a 404 message is a block,
+	// and taking it would answer with advertising.
+	enough := func(density int) bool {
+		if density < localExtractMinChars || density*localExtractMinPageShare < pageDensity {
+			return false
+		}
+		return density >= localExtractMinStandalone || density*10 >= pageDensity*6
+	}
+	if bestArticle != nil && bestDensity > 0 && articleDensity*10 >= bestDensity*4 && enough(articleDensity) {
 		return bestArticle
 	}
-	if best != nil && bestDensity >= localExtractMinChars && bestDensity*localExtractMinPageShare >= pageDensity {
+	if best != nil && enough(bestDensity) {
 		return best
 	}
 	if pageBody != nil {
