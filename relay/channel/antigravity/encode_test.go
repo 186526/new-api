@@ -73,7 +73,7 @@ func TestWireOptionsAndNumericTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"text":"<>,&"`, `"thinkingLevel":7`, `"temperature":0.7`, `"topP":0`, `"seed":7`, `"minItems":"1"`, `"safetySettings":[{"category":"HARM_CATEGORY_HATE_SPEECH", "threshold":"BLOCK_NONE"}]`, `"enabledCreditTypes":["GOOGLE_ONE_AI"]`} {
+	for _, want := range []string{`"text":"<>,&"`, `"thinkingLevel":"XHIGH"`, `"temperature":0.7`, `"topP":0`, `"seed":7`, `"minItems":"1"`, `"safetySettings":[{"category":"HARM_CATEGORY_HATE_SPEECH", "threshold":"BLOCK_NONE"}]`, `"enabledCreditTypes":["GOOGLE_ONE_AI"]`} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("want %s in %s", want, body)
 		}

@@ -120,6 +120,85 @@ func keepsSchemaZeros(schema any) bool {
 	return true
 }
 
+// quoteSchemaIntegerBounds rewrites the int64 bounds of a Schema as JSON
+// strings, matching what protojson writes for the typed fields. Everything
+// else in the client's bytes is kept verbatim, in order, because a client
+// schema can carry values the typed Schema cannot express.
+func quoteSchemaIntegerBounds(raw []byte) []byte {
+	output := make([]byte, 0, len(raw)+16)
+	for index := 0; index < len(raw); index++ {
+		output = append(output, raw[index])
+		if raw[index] != '"' {
+			continue
+		}
+		keyStart := index + 1
+		end := keyStart
+		for end < len(raw) {
+			if raw[end] == '\\' {
+				end += 2
+				continue
+			}
+			if raw[end] == '"' {
+				break
+			}
+			end++
+		}
+		if end >= len(raw) {
+			return append(output, raw[keyStart:]...)
+		}
+		key := raw[keyStart:end]
+		output = append(output, raw[keyStart:end+1]...)
+		index = end
+		cursor := skipJSONSpace(raw, index+1)
+		if _, ok := schemaIntegerBounds[string(key)]; !ok || cursor >= len(raw) || raw[cursor] != ':' {
+			continue
+		}
+		output = append(output, ':')
+		cursor = skipJSONSpace(raw, cursor+1)
+		numberEnd := cursor
+		if numberEnd < len(raw) && (raw[numberEnd] == '-' || raw[numberEnd] >= '0' && raw[numberEnd] <= '9') {
+			for numberEnd < len(raw) && isJSONNumberByte(raw[numberEnd]) {
+				numberEnd++
+			}
+			output = append(output, '"')
+			output = append(output, raw[cursor:numberEnd]...)
+			output = append(output, '"')
+			cursor = numberEnd
+		}
+		index = cursor - 1
+	}
+	return output
+}
+
+func skipJSONSpace(raw []byte, index int) int {
+	for index < len(raw) {
+		switch raw[index] {
+		case ' ', '\t', '\n', '\r':
+			index++
+		default:
+			return index
+		}
+	}
+	return index
+}
+
+func isJSONNumberByte(char byte) bool {
+	switch char {
+	case '-', '+', '.', 'e', 'E':
+		return true
+	}
+	return char >= '0' && char <= '9'
+}
+
+var schemaIntegerBounds = map[string]struct{}{
+	"minItems":      {},
+	"maxItems":      {},
+	"minLength":     {},
+	"maxLength":     {},
+	"minProperties": {},
+	"maxProperties": {},
+}
+
 func decimalParts(number string) (string, int) {
 	mantissa, exponent, _ := strings.Cut(strings.ToLower(number), "e")
 	whole, fraction, _ := strings.Cut(mantissa, ".")
