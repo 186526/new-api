@@ -2,89 +2,185 @@ package common
 
 import "github.com/QuantumNous/new-api/constant"
 
-// GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
+// GetEndpointTypesByChannelType lists the endpoint types a channel offers for a
+// model, in the order the model square shows them. The four text protocols come
+// from EndpointSupportFor, the same table the relay handlers use to reject an
+// entry before its converter runs, so the badge a user sees and the entry the
+// gateway forwards cannot name different protocols. The entries that table has
+// no cell for (rerank, embeddings, video, image, compaction, alpha search) stay
+// declared per channel in nonTextEndpointTypes.
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
-	// The search and fetch routing names are capabilities, not protocols: one
-	// name serves every route that reaches the pipeline, so the model square
-	// lists every contract those routes speak.
+	if endpointTypes, ok := capabilityNameEndpointTypes(modelName); ok {
+		return endpointTypes
+	}
+	// A decision model is served only through the System One contract, and only
+	// the channels SystemOneHelper accepts serve that contract, so the model
+	// square must name that endpoint instead of the chat ones. On any other
+	// channel the model keeps the channel's own entries, because the handler
+	// rejects the entry outright.
+	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
+		return []constant.EndpointType{constant.EndpointTypeSystemOne}
+	}
+	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
+		// The preset replaces this channel's routes wholesale, and it derives the
+		// list from those routes, so it lists both the text and the non-text
+		// entries the operator can reach.
+		return preset.SupportedEndpointTypesForModel(modelName)
+	}
+	endpointTypes := textEndpointTypes(channelType, EndpointSupportFor(channelType))
+	endpointTypes = append(endpointTypes, nonTextEndpointTypes(channelType)...)
+	if IsImageGenerationModel(modelName) && !refusesImageGeneration(channelType) {
+		endpointTypes = prependImageEndpoint(endpointTypes)
+	}
+	return endpointTypes
+}
+
+// servesSystemOne reports whether the channel type accepts the System One
+// contract. SystemOneHelper refuses every other channel type with a 400 before
+// the request is converted, so a decision model on one of those channels must
+// not carry the badge. The list mirrors relay/systemone_handler.go:40-44; it is
+// an allow list because that handler lists the channels it accepts.
+func servesSystemOne(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom:
+		return true
+	}
+	return false
+}
+
+// refusesImageGeneration names the channel types whose adaptor answers the
+// image entry with "not implemented" or an unsupported-endpoint error, plus the
+// video-only task channels, so an image model on such a channel must not carry
+// the image badge. It is a deny list rather than an allow list because the task
+// relay serves images for channel types that have no text adaptor at all (Ali's
+// Bailian models, the Jimeng and Midjourney task plugins), and those keep the
+// badge.
+func refusesImageGeneration(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOllama, constant.ChannelTypePaLM,
+		constant.ChannelTypeAnthropic, constant.ChannelTypeBaidu,
+		constant.ChannelTypeZhipu, constant.ChannelTypeXunfei,
+		constant.ChannelTypeAIProxyLibrary, constant.ChannelTypeTencent,
+		constant.ChannelTypePerplexity, constant.ChannelTypeAws,
+		constant.ChannelTypeCohere, constant.ChannelTypeDify,
+		constant.ChannelTypeJina, constant.ChannelCloudflare,
+		constant.ChannelTypeMistral, constant.ChannelTypeDeepSeek,
+		constant.ChannelTypeMokaAI, constant.ChannelTypeBaiduV2,
+		constant.ChannelTypeCoze, constant.ChannelTypeSubmodel,
+		constant.ChannelTypeCodex, constant.ChannelTypeAntigravity,
+		// These four task channels serve video, not images.
+		constant.ChannelTypeSora, constant.ChannelTypeKling,
+		constant.ChannelTypeVidu, constant.ChannelTypeDoubaoVideo:
+		return true
+	}
+	return false
+}
+
+// capabilityNameEndpointTypes answers for the two virtual capability names,
+// which stand for search and fetch rather than for a protocol: one name serves
+// every route that reaches the pipeline, so the model square lists the
+// contracts those routes speak, on every channel type. Three paths supply a
+// provider. A fetch route is served by the in-process local fetcher on any
+// channel (service/websearch/abstract/candidates.go adds ProviderLocal for every
+// non-search contract). A search route reaches the globally configured Exa
+// credential on any channel (the same file adds it whenever the Exa key is set).
+// An AdvancedCustom channel can carry its own per-operation Exa endpoint, which
+// it validates itself (docs/third-party-web-tools.md). Only the last of the
+// three is bound to a channel type, and pkg/toolcatalog registers exactly those
+// bindings, so it describes part of the supply and cannot be used as the gate
+// here: doing so would drop the badge for a model carried only by a channel it
+// does not list.
+func capabilityNameEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
 	switch modelName {
 	case constant.ToolsSearchModel:
 		return []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsSearch,
 			constant.EndpointTypeMoonshotServiceSearch,
-		}
+		}, true
 	case constant.ToolsFetchModel:
 		return []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsFetch,
 			constant.EndpointTypeMoonshotServiceFetch,
-		}
+		}, true
 	}
-	// A decision model is served only through the System One contract, so the
-	// model square must name that endpoint instead of the chat ones.
-	if IsSystemOneModel(modelName) {
-		return []constant.EndpointType{constant.EndpointTypeSystemOne}
+	return nil, false
+}
+
+// textEndpointTypes projects the capability cells onto the endpoint types the
+// channel advertises. Chat leads, because the first entry is the one the model
+// square presents as the model's default; a channel whose own API speaks Claude
+// or Gemini keeps that protocol first instead.
+func textEndpointTypes(channelType int, support EndpointSupport) []constant.EndpointType {
+	native := nativeTextEndpointType(channelType)
+	ordered := []struct {
+		endpointType constant.EndpointType
+		accepted     bool
+	}{
+		{constant.EndpointTypeOpenAI, support.Chat},
+		{constant.EndpointTypeOpenAIResponse, support.Responses},
+		{constant.EndpointTypeAnthropic, support.Claude},
+		{constant.EndpointTypeGemini, support.Gemini},
 	}
-	var endpointTypes []constant.EndpointType
-	switch channelType {
-	case constant.ChannelTypeJina:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeJinaRerank}
-	//case constant.ChannelTypeMidjourney, constant.ChannelTypeMidjourneyPlus:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeMidjourney}
-	//case constant.ChannelTypeSunoAPI:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeSuno}
-	//case constant.ChannelTypeKling:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeKling}
-	//case constant.ChannelTypeJimeng:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeJimeng}
-	case constant.ChannelTypeAws:
-		fallthrough
-	case constant.ChannelTypeAnthropic:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeAnthropic, constant.EndpointTypeOpenAI}
-	case constant.ChannelTypeVertexAi:
-		fallthrough
-	case constant.ChannelTypeGemini:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeGemini, constant.EndpointTypeOpenAI}
-	case constant.ChannelTypeOpenRouter: // OpenRouter 只支持 OpenAI 端点
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
-	case constant.ChannelTypeXai:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse}
-	case constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
-		endpointTypes = GetAdvancedCustomPreset(channelType).SupportedEndpointTypesForModel(modelName)
-	case constant.ChannelTypeSora:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
-	case constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI:
-		endpointTypes = []constant.EndpointType{
-			constant.EndpointTypeOpenAI,
-			constant.EndpointTypeOpenAIResponse,
-			constant.EndpointTypeOpenAIResponseCompact,
-			constant.EndpointTypeAnthropic,
-			constant.EndpointTypeGemini,
-			constant.EndpointTypeOpenAIAlphaSearch,
+	endpointTypes := make([]constant.EndpointType, 0, len(ordered))
+	// The first pass takes the channel's own protocol, the second every other
+	// accepted one, so the native entry leads without a second ordering list.
+	for _, isNative := range []bool{true, false} {
+		for _, cell := range ordered {
+			if !cell.accepted || (cell.endpointType == native) != isNative {
+				continue
+			}
+			endpointTypes = append(endpointTypes, cell.endpointType)
 		}
-	case constant.ChannelTypeCodex:
-		endpointTypes = []constant.EndpointType{
-			constant.EndpointTypeOpenAIResponse,
-			constant.EndpointTypeOpenAIResponseCompact,
-			constant.EndpointTypeOpenAIAlphaSearch,
-			constant.EndpointTypeOpenAI,
-		}
-	case constant.ChannelTypeAntigravity:
-		endpointTypes = []constant.EndpointType{
-			constant.EndpointTypeOpenAI,
-			constant.EndpointTypeOpenAIResponse,
-			constant.EndpointTypeAnthropic,
-			constant.EndpointTypeGemini,
-		}
-	default:
-		if IsOpenAIResponseOnlyModel(modelName) {
-			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIResponse}
-		} else {
-			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
-		}
-	}
-	if IsImageGenerationModel(modelName) {
-		// add to first
-		endpointTypes = append([]constant.EndpointType{constant.EndpointTypeImageGeneration}, endpointTypes...)
 	}
 	return endpointTypes
+}
+
+// nativeTextEndpointType is the protocol the channel's own API speaks.
+func nativeTextEndpointType(channelType int) constant.EndpointType {
+	switch channelType {
+	case constant.ChannelTypeAnthropic, constant.ChannelTypeAws:
+		return constant.EndpointTypeAnthropic
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi:
+		return constant.EndpointTypeGemini
+	}
+	return ""
+}
+
+// nonTextEndpointTypes lists the endpoint types a channel serves that
+// EndpointSupportFor has no cell for. Each entry is taken from the adaptor that
+// serves it, named in the comment, and a channel without one serves none.
+func nonTextEndpointTypes(channelType int) []constant.EndpointType {
+	switch channelType {
+	case constant.ChannelTypeJina:
+		// GetRequestURL serves /v1/rerank and /v1/embeddings and refuses every
+		// other relay mode.
+		return []constant.EndpointType{constant.EndpointTypeJinaRerank, constant.EndpointTypeEmbeddings}
+	case constant.ChannelTypeMokaAI:
+		// ConvertOpenAIRequest handles RelayModeEmbeddings only.
+		return []constant.EndpointType{constant.EndpointTypeEmbeddings}
+	case constant.ChannelTypeReplicate:
+		// ConvertImageRequest builds the prediction body; the four text
+		// converters report "not implemented".
+		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+	case constant.ChannelTypeSora:
+		// The task relay serves the video routes for this channel.
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	case constant.ChannelTypeCodex, constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API:
+		// SupportsResponsesCompact covers these three channel types, and
+		// pkg/toolcatalog registers the alpha search route for them.
+		return []constant.EndpointType{constant.EndpointTypeOpenAIResponseCompact, constant.EndpointTypeOpenAIAlphaSearch}
+	}
+	return nil
+}
+
+// prependImageEndpoint puts the image endpoint first for an image model, which
+// is the entry the model square treats as the model's default.
+func prependImageEndpoint(endpointTypes []constant.EndpointType) []constant.EndpointType {
+	ordered := []constant.EndpointType{constant.EndpointTypeImageGeneration}
+	for _, endpointType := range endpointTypes {
+		if endpointType != constant.EndpointTypeImageGeneration {
+			ordered = append(ordered, endpointType)
+		}
+	}
+	return ordered
 }

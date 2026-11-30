@@ -28,7 +28,8 @@ func TestWanEndpointsDistinguishImagesFromVideos(t *testing.T) {
 }
 
 // /v1/models reports the search and fetch capability names with every endpoint
-// that speaks them, on any channel type; chat models keep their list.
+// that speaks them, on any channel type; chat models keep their list, which is
+// the DeepSeek adaptor's three text protocols in display order.
 func TestSearchAndFetchCapabilityNamesReportTheirEndpoints(t *testing.T) {
 	for _, channelType := range []int{constant.ChannelTypeDeepSeek, constant.ChannelTypeAntigravity, constant.ChannelTypeNewAPI} {
 		assert.Equal(t, []constant.EndpointType{
@@ -40,5 +41,64 @@ func TestSearchAndFetchCapabilityNamesReportTheirEndpoints(t *testing.T) {
 			constant.EndpointTypeMoonshotServiceFetch,
 		}, common.GetEndpointTypesByChannelType(channelType, constant.ToolsFetchModel))
 	}
-	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, common.GetEndpointTypesByChannelType(constant.ChannelTypeDeepSeek, "deepseek-flash"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeDeepSeek, "deepseek-flash"))
+}
+
+// The Mistral adaptor converts Claude to chat and refuses Responses, so a
+// Mistral channel advertises exactly those two protocols, whatever the model.
+func TestMistralChannelAdvertisesChatAndClaude(t *testing.T) {
+	for _, modelName := range []string{"", "deepseek-v4.1-flash", "mistral-large-latest"} {
+		assert.Equal(t, []constant.EndpointType{
+			constant.EndpointTypeOpenAI,
+			constant.EndpointTypeAnthropic,
+		}, common.GetEndpointTypesByChannelType(constant.ChannelTypeMistral, modelName))
+	}
+}
+
+// An OpenAI channel converts every inbound format, so it advertises all four
+// text protocols, chat first.
+func TestOpenAIChannelAdvertisesFourTextEndpoints(t *testing.T) {
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, "gpt-4o"))
+}
+
+// A channel whose own API speaks Claude or Gemini keeps that protocol first, so
+// the default example the model square renders points at the native entry.
+func TestNativeChannelKeepsItsOwnProtocolFirst(t *testing.T) {
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeGemini,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeAnthropic, "claude-3-5-sonnet"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeGemini,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeGemini, "gemini-2.5-flash"))
+}
+
+// The adaptors that answer the image entry with "not implemented" must not carry
+// the image badge, while the OpenAI adaptor does serve it.
+func TestImageEndpointFollowsTheAdaptor(t *testing.T) {
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeImageGeneration,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, "dall-e-3"))
+	for _, channelType := range []int{constant.ChannelTypeMistral, constant.ChannelTypeJina} {
+		assert.NotContains(t, common.GetEndpointTypesByChannelType(channelType, "dall-e-3"),
+			constant.EndpointTypeImageGeneration)
+	}
 }
