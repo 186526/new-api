@@ -845,15 +845,27 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 	bestDensity := 0
 	var bestArticle *html.Node
 	articleDensity := 0
+	// hidden is the densest candidate sitting inside a dropped wrapper. Some
+	// pages wrap their whole body in one — an ASP.NET <form runat="server">, an
+	// <aside> used as the main column — and the wrapper is all walkLocalMarkdown
+	// would need to descend through if nothing better qualifies.
+	var hidden *html.Node
+	hiddenDensity := 0
 	var walk func(*html.Node)
 	walk = func(node *html.Node) {
-		if node.Type == html.ElementNode && localContentContainer(node) {
+		if node.Type == html.ElementNode && localContentCandidate(node) {
 			density := localContentDensity(node)
-			if density > bestDensity {
-				best, bestDensity = node, density
-			}
-			if node.Data == "article" && density > articleDensity {
-				bestArticle, articleDensity = node, density
+			if localInsideDropped(node) {
+				if density > hiddenDensity {
+					hidden, hiddenDensity = node, density
+				}
+			} else {
+				if density > bestDensity {
+					best, bestDensity = node, density
+				}
+				if node.Data == "article" && density > articleDensity {
+					bestArticle, articleDensity = node, density
+				}
 			}
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -887,6 +899,12 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 	if best != nil && enough(bestDensity) {
 		return best
 	}
+	// Nothing outside a dropped wrapper holds the page, which means the wrapper
+	// is the page's layout rather than its chrome. Rendering the body would stop
+	// at the same wrapper and answer with nothing.
+	if hidden != nil && enough(hiddenDensity) {
+		return hidden
+	}
 	if pageBody != nil {
 		return pageBody
 	}
@@ -917,20 +935,17 @@ func localInsideDropped(node *html.Node) bool {
 	return false
 }
 
-// localContentContainer reports whether a node can be the page's container. Any
-// element that holds blocks qualifies: a page is free to name its wrapper
-// anything, and 186526.xyz does — its body sits in <app><contents><group><card>.
-// What is excluded is the elements that never hold a body, the elements the
-// extractor drops, and the leaves that hold a phrase.
-func localContentContainer(node *html.Node) bool {
+// localContentCandidate reports whether a node could hold the page's body at
+// all. Any element that holds blocks qualifies: a page is free to name its
+// wrapper anything, and 186526.xyz does — its body sits in
+// <app><contents><group><card>. What is excluded is the elements that never hold
+// a body, the elements the extractor drops, and the leaves that hold a phrase.
+func localContentCandidate(node *html.Node) bool {
 	switch node.Data {
 	case "html", "head", "body", "title", "meta", "link":
 		return false
 	}
 	if droppedElements[node.Data] || localContentLeafElements[node.Data] {
-		return false
-	}
-	if localInsideDropped(node) {
 		return false
 	}
 	for _, attr := range node.Attr {
@@ -942,6 +957,14 @@ func localContentContainer(node *html.Node) bool {
 		}
 	}
 	return true
+}
+
+// localContentContainer reports whether a node can be the page's container. A
+// candidate inside a dropped wrapper is not one: the sidebars and menus those
+// wrappers hold would compete with the article. findLocalContentRoot keeps such
+// a candidate as a last resort, since some pages wrap their whole body in one.
+func localContentContainer(node *html.Node) bool {
+	return localContentCandidate(node) && !localInsideDropped(node)
 }
 
 // localContentDensity counts the characters a container contributes, ignoring

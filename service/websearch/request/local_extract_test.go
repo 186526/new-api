@@ -94,6 +94,30 @@ func TestLocalFetchRendersTheWholePageWhenEveryContainerIsABlock(t *testing.T) {
 	}
 }
 
+// A page may wrap its whole body in an element the extractor drops: ASP.NET
+// WebForms puts everything inside <form runat="server">, and some sites use an
+// <aside> as the main column. The wrapper holds no navigation of its own, so
+// the container inside it is the page and must still be rendered.
+func TestLocalFetchKeepsTheBodyInsideADroppedWrapper(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	for name, page := range map[string]string{
+		"form_div": `<html><body><form id="aspnetForm"><div id="post"><h1>A post</h1><p>` + long + `</p></div></form></body></html>`,
+		"aside_div": `<html><body><div id="wrap"><aside class="col"><div id="post"><h1>A post</h1><p>` + long +
+			`</p></div></aside></div></body></html>`,
+		"form_main": `<html><body><form id="aspnetForm"><main><h1>A post</h1><p>` + long + `</p></main></form></body></html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := fetchLocalPage(t, page)
+			if !strings.Contains(got, "This is the body of the page.") {
+				t.Fatalf("the body inside the dropped wrapper was lost:\n%s", got)
+			}
+			if !strings.Contains(got, "A post") {
+				t.Errorf("the body lost its heading:\n%s", got)
+			}
+		})
+	}
+}
+
 // Every marked container coming up short means the page marked its chrome rather
 // than its body, so the whole page is rendered instead of one heading.
 func TestLocalFetchFallsBackToTheWholePageWhenEveryContainerIsShort(t *testing.T) {
