@@ -47,10 +47,11 @@ Two cases sit outside the flush guarantee, and in both a delta queued after the 
 
 An ordinary failed request, the case that used to leave a debit written and its credit dropped, is no longer in that set.
 
-## Mistral quota loop
+## Mistral balance loop
 
-`main` also waits for the Mistral quota loop before it returns: the deferred stop cancels that loop and waits for it to exit, so a tick still inside the pause between two accounts is joined rather than left running past the process.
+`main` starts the loop with `go controller.StartMistralBalanceRefresh(controller.MistralBalanceRefreshInterval)` under `common.RunsAdmin()`, and does not wait for it at shutdown: the same shape as the Command Code and Antigravity loops, with no context and no join. A tick still running when the process exits is dropped, which costs at most that tick's balance writes; the next process refreshes every Mistral channel as soon as it starts.
 
-- The pause is a `time.NewTimer(common.RequestInterval)` selected against `ctx.Done()`, so a cancellation ends it where it stands instead of after the interval.
-- That wait is one `RequestInterval` at most, not one per account, because the loop checks `ctx.Err()` at the top of every account and `Fetch` takes the context.
-- The deferred stop runs after the flush, which drops no delta: the loop writes a channel balance directly instead of queueing into the batch accumulator.
+- `StartMistralBalanceRefresh` refreshes once before starting its ticker, so a restarted pod does not publish an old balance until the first tick, and a non-positive interval returns without starting anything.
+- `refreshMistralChannelBalances` reads every `type=42` channel from `model.GetAllChannels(0, 0, true, false)` and sleeps `common.RequestInterval` between channels. Neither that sleep nor an in-flight request observes a shutdown, so the process can exit in the middle of a tick.
+- The loop writes each channel balance directly through `updateChannelMistralBalance`, not through the batch accumulator the shutdown flush drains, so dropping a tick loses no queued delta.
+- The interval is `5 * time.Minute` and `mistralQuotaTimeout` is `30 * time.Second`, so the worst lag is 330 seconds, inside the 600-second `NewAPIUpstreamQuotaStale` threshold in the parent repository's `monitoring/new-api-alerts.yml`.
