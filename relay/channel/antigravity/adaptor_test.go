@@ -56,6 +56,77 @@ func TestBuildRequestBodySplitsCascadeAndTrajectory(t *testing.T) {
 	}
 }
 
+// A retry of one turn re-sends the same conversation: the cascade and the step
+// number are the retry-stable parts of the identity, the trajectory is what
+// changes between two transmissions. The encoder derives all of them from the
+// inbound request, so no stored state participates.
+func TestRetryReusesCascadeAndRenewsTrajectory(t *testing.T) {
+	conversation := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "open the pod bay doors"}}},
+		{Role: "model", Parts: []dto.GeminiPart{{Text: "I cannot do that"}}},
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "retry please"}}},
+	}}
+	seed := requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(conversation)}
+	first, err := buildRequestBody("gemini-4-neon-medium", "project", conversation, requestOptions{seed: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := buildRequestBody("gemini-4-neon-medium", "project", conversation, requestOptions{seed: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstID := identityFromBody(t, first)
+	retryID := identityFromBody(t, retry)
+	if firstID.cascade != retryID.cascade {
+		t.Errorf("retry cascade = %q, want the first transmission's %q", retryID.cascade, firstID.cascade)
+	}
+	if firstID.rootCascade != firstID.cascade {
+		t.Errorf("root_cascade_id = %q, want the cascade %q", firstID.rootCascade, firstID.cascade)
+	}
+	if retryID.cascade != retryID.rootCascade {
+		t.Errorf("retry root_cascade_id = %q, want the cascade %q", retryID.rootCascade, retryID.cascade)
+	}
+	if firstID.trajectory == retryID.trajectory {
+		t.Errorf("retry reused the trajectory %q", firstID.trajectory)
+	}
+	if retryID.requestID != retryID.trajectory+"-0" {
+		t.Errorf("retry request_id = %q, want %q", retryID.requestID, retryID.trajectory+"-0")
+	}
+	if firstID.stepIndex != "2" || retryID.stepIndex != "2" {
+		t.Errorf("last_step_index = %q/%q, want 2 for three contents", firstID.stepIndex, retryID.stepIndex)
+	}
+	if retryID.sessionID != sessionID(retryID.cascade) || firstID.sessionID != retryID.sessionID {
+		t.Errorf("sessionId = %q/%q, want FNV1a64(%q) = %q", firstID.sessionID, retryID.sessionID, firstID.cascade, sessionID(firstID.cascade))
+	}
+}
+
+type bodyIdentity struct {
+	cascade, rootCascade, trajectory, requestID, stepIndex, sessionID string
+}
+
+func identityFromBody(t *testing.T, body []byte) bodyIdentity {
+	t.Helper()
+	var envelope struct {
+		Request struct {
+			SessionID string            `json:"sessionId"`
+			Labels    map[string]string `json:"labels"`
+		} `json:"request"`
+	}
+	if err := common.Unmarshal(body, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	labels := envelope.Request.Labels
+	return bodyIdentity{
+		cascade:     labels["cascade_id"],
+		rootCascade: labels["root_cascade_id"],
+		trajectory:  labels["trajectory_id"],
+		requestID:   labels["request_id"],
+		stepIndex:   labels["last_step_index"],
+		sessionID:   envelope.Request.SessionID,
+	}
+}
+
 // The cascade is a pure function of the inbound conversation: two turns of the
 // same conversation derive the same value, and a different client API key
 // derives a different one.
