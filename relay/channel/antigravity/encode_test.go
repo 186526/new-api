@@ -207,7 +207,6 @@ func TestCaptureCarriesTheFourteenBaselineFacts(t *testing.T) {
 // channel with no cached catalog must carry no model_enum member at all rather
 // than the MODEL_UNSPECIFIED sentinel.
 func TestModelEnumIsOmittedWithoutDiscoveryCache(t *testing.T) {
-	t.Skip("blocked on M41: the discovery cache replaces the static model_enum table; remove after the rebase")
 	capture, _ := readCapture(t)
 	body, err := buildRequestBody(capture.Model, capture.Project, &capture.Request, requestOptions{
 		seed: requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(&capture.Request)},
@@ -228,27 +227,11 @@ func TestModelEnumIsOmittedWithoutDiscoveryCache(t *testing.T) {
 	}
 }
 
-// tierWiring drives the ladder through the real renderer: only the channel
-// setting lookup is substituted, because its accessor arrives with the settings
-// branch. Everything below asserts the corpus the renderer actually produces.
-func tierWiring(t *testing.T) {
-	t.Helper()
-	previous := impersonationLevel
-	t.Cleanup(func() { impersonationLevel = previous })
-	impersonationLevel = func(dto.ChannelSettings) int {
-		return testImpersonationLevel
-	}
-}
-
-// testImpersonationLevel stands in for the channel setting the settings branch
-// adds; tierMaterial reads it so the wiring can be driven before that field exists.
-var testImpersonationLevel int
-
 func encodeTier(t *testing.T, level int, request *dto.GeminiChatRequest) []byte {
 	t.Helper()
-	testImpersonationLevel = level
 	body, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{
-		seed: requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(request)},
+		settings: dto.ChannelSettings{AntigravityClientImpersonation: level},
+		seed:     requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(request)},
 	})
 	if err != nil {
 		t.Fatalf("level %d: %v", level, err)
@@ -258,7 +241,6 @@ func encodeTier(t *testing.T, level int, request *dto.GeminiChatRequest) []byte 
 
 // Tier 0 is a pass-through: nothing of the client's request is rewritten.
 func TestImpersonationTier0LeavesTheRequestAlone(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "Say <hello>, & goodbye."}}},
 	}}
@@ -275,7 +257,6 @@ func TestImpersonationTier0LeavesTheRequestAlone(t *testing.T) {
 
 // Tier 1 wraps contents[0] and leaves the system instruction and tools alone.
 func TestImpersonationTier1WrapsOnlyContents(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
 	}}
@@ -292,7 +273,6 @@ func TestImpersonationTier1WrapsOnlyContents(t *testing.T) {
 // Tier 2 adds the four-section instruction, the 18 captured tools, and keeps
 // the cascade in the user information block.
 func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
 	}}
@@ -343,7 +323,6 @@ func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {
 // Tier 3 is the whole captured document: all eleven sections in the order the
 // corpus carries them, and the same tools as tier 2.
 func TestImpersonationTier3RendersEverySectionInOrder(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
 	}}
@@ -414,7 +393,6 @@ func decodeTierEnvelope(t *testing.T, body []byte) tierEnvelope {
 // The client's own system instruction wins: the impersonated document must not
 // displace a caller that supplies one.
 func TestImpersonationKeepsTheClientSystemInstruction(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{
 		Contents:           []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}}},
 		SystemInstructions: &dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "be brief"}}},
@@ -428,7 +406,6 @@ func TestImpersonationKeepsTheClientSystemInstruction(t *testing.T) {
 // An injecting tier reproduces the three-key generationConfig even when the
 // client sends the members agy never writes.
 func TestImpersonationStripsExtraGenerationConfig(t *testing.T) {
-	tierWiring(t)
 	var request dto.GeminiChatRequest
 	if err := json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"temperature":0.7,"topP":0.9,"seed":7,"thinkingConfig":{"thinkingBudget":128}}}`), &request); err != nil {
 		t.Fatal(err)
@@ -446,10 +423,10 @@ func TestImpersonationStripsExtraGenerationConfig(t *testing.T) {
 
 // A tier outside the ladder fails the encode rather than silently passing through.
 func TestImpersonationRejectsOutOfRangeTier(t *testing.T) {
-	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}}}}
-	testImpersonationLevel = 4
-	_, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{})
+	_, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{
+		settings: dto.ChannelSettings{AntigravityClientImpersonation: 4},
+	})
 	if err == nil || !strings.Contains(err.Error(), "impersonation level") {
 		t.Fatalf("want a level error, got %v", err)
 	}

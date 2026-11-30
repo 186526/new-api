@@ -34,7 +34,7 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	envelope := dynamicpb.NewMessage(envelopeDescriptor)
 	inner := envelope.Mutable(field(envelope, "request")).Message()
 	wireRequest := *request
-	level := impersonationLevel(metadata.settings)
+	level := metadata.settings.AntigravityImpersonationLevel()
 	material, err := impersonationMaterialFor(level, metadata.identity.cascadeID, modelName, &wireRequest)
 	if err != nil {
 		return nil, err
@@ -214,14 +214,6 @@ type impersonationMaterial struct {
 	systemInstruction string
 	tools             json.RawMessage
 	userTurn          string
-}
-
-// impersonationLevel answers the channel's antigravity_client_impersonation
-// tier. It is isolated behind a function variable because the channel setting
-// field and its accessor arrive with the settings branch; the body is replaced
-// by settings.AntigravityImpersonationLevel() in the follow-up commit.
-var impersonationLevel = func(settings dto.ChannelSettings) int {
-	return 0
 }
 
 // renderImpersonation builds a tier's material from the embedded corpus. The
