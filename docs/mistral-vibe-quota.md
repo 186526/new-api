@@ -77,4 +77,4 @@ Vibe Key 本身不决定归属，服务端只看请求体是否带归因。请�
 
 ## 查询弹窗
 
-管理端渠道列表的「额度」按钮请求 `GET /api/channel/:id/mistral/usage`，读取渠道行（含 Key）后用这把 Key 读一次额度，按套餐侧逐条返回 `vibe` 与 `api` 两行，不写数据库。渠道行必须带 Key 加载（`GetChannelById(id, true)`），否则读不到 `key` 列。
+管理端渠道列表的「额度」按钮请求 `GET /api/channel/:id/mistral/usage`：读取渠道行（含 Key）后用这把 Key 读一次额度，按套餐侧逐条返回，通常是 `vibe` 与 `api` 两条，只读不写。渠道行必须带 Key 加载（`GetChannelById(id, true)`），否则读不到 `key` 列。

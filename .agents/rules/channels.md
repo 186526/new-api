@@ -32,6 +32,7 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 - Model discovery folds a declared suffix back to the base name and drops models the payload marks `disabled`, such as `gemini-4-carbon-disabled`, which only Ultra subscribers can use.
 - Two channel settings change what the envelope carries: `AntigravityForwardSafetySettings` decides whether the client's `safetySettings` are forwarded, and `AntigravityEnableCreditTypes` decides whether `enabledCreditTypes: ["GOOGLE_ONE_AI"]` is written.
 - Refresh that table from a `fetchAvailableModels` response when the upstream adds or retires models.
+- The OpenAI-chat conversion that feeds this envelope follows a Gemini-wide rule the adaptor does not own: every `functionResponse` of one function-call turn MUST travel in the `parts` of the same `Content`, and splitting them across several `Content` entries is a `400 INVALID_ARGUMENT` from Gemini and Vertex ("the number of function response parts is equal to the number of function call parts of the function call turn"). `relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go` opens one user entry after the model turn and accumulates the batch in its parts, each part keeping its own `functionResponse` id; the same converter serves the public Gemini channel and Vertex.
 
 ## Mistral monthly allowance
 
@@ -48,7 +49,7 @@ Channel type 64 and its four endpoints, the credential refresh route and the usa
 - Each tick publishes `newapi_upstream_quota_remaining_ratio` with one window per budget — scope `vibe` or `api`, window `monthly`, the labels the dashboard panels and the quota alert group by — through `mistralQuotaWindows` and `ObserveUpstreamQuota`. A plan that reports both sides publishes two series, and the series a later tick stops reporting are deleted rather than left at their last figure.
 - The channel balance is the largest headroom any side still has: the maximum of `initial_budget * (1 - usage_percentage/100)` over the budgets that carry a plan amount (`applyMistralChannelBalance`). A plan whose API side is spent therefore does not zero the balance of a channel whose Vibe side still has headroom, which matters because the sweep disables a channel at a balance of zero. The same refresh stores the balance and publishes `newapi_channel_balance_usd`.
 - `controller.StartMistralBalanceRefresh`, started from `main.go` under `common.RunsAdmin()`, refreshes once immediately and then on its ticker, so a restarted pod does not publish an old balance until the first tick.
-- The `/api/channel/:id/mistral/usage` dialog reads the same endpoint with the channel's key and does not touch the database.
+- The `/api/channel/:id/mistral/usage` dialog reads the channel row with its key (`model.GetChannelById(id, true)`, a `DB.First`) and writes nothing: the allowance comes from the same billing endpoint, read with that key, and is never stored.
 
 ## Mistral billing ledger and request conversion
 
