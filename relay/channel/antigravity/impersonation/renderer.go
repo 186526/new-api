@@ -65,9 +65,6 @@ type Options struct {
 	CascadeID string
 	// AppDataDir is the directory the client keeps its data in.
 	AppDataDir string
-	// ModelDisplayName is the model name the settings-change layer reports. README-style
-	// human-readable names are what the client writes, such as "Gemini 4 Neon (High)".
-	ModelDisplayName string
 	// Workspaces is the open workspace list. A relayed request has none.
 	Workspaces []string
 	// OSVersion defaults to the platform this binary was built for.
