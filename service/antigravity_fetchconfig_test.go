@@ -138,3 +138,36 @@ func TestAntigravityFetchConfigURLFollowsTheChannelHost(t *testing.T) {
 		}
 	}
 }
+
+// agySurfaceConfig 是同一批 experience name 的反向索引，不引入新的键，也不能当
+// 可用性过滤器用：抓包里 agentExperiences 列出已 disabled 的 gemini-4-carbon-disabled，
+// audioTranscriptionExperiences 指向 availableExperiences 里不存在的
+// models/proactive-observer-v10，而 5 条真实 experience（gemini-3.1-flash-lite、
+// gemini-2.5-flash、gemini-2.5-flash-lite、gemini-3-flash、gemini-2.5-flash-thinking）
+// 不出现在任何 surface 列表里。因此按 availableExperiences 建表，本用例记录该结论。
+func TestParseAntigravityFetchConfigSurfaceListsAreOnlyAReverseIndex(t *testing.T) {
+	body := []byte(`{
+	  "availableExperiences": [
+	    {"name": "gemini-3.8-flash-high", "surfaceConfig": {"clientModelEnumName": "MODEL_PLACEHOLDER_M318"}},
+	    {"name": "gemini-3.1-flash-lite", "surfaceConfig": {"clientModelEnumName": "MODEL_PLACEHOLDER_M50"}},
+	    {"name": "gemini-4-carbon-disabled", "surfaceConfig": {"clientModelEnumName": "MODEL_PLACEHOLDER_M670", "disabled": true}}
+	  ],
+	  "agySurfaceConfig": {
+	    "agentExperiences": {"experienceNames": ["gemini-3.8-flash-high", "gemini-4-carbon-disabled"]},
+	    "audioTranscriptionExperiences": {"experienceNames": ["models/proactive-observer-v10"]}
+	  }
+	}`)
+
+	entries := parseAntigravityFetchConfig(body)
+	if _, ok := entries["gemini-3.8-flash-high"]; !ok {
+		t.Errorf("agent experience missing: %v", entries)
+	}
+	// 只被 audioTranscription 引用、不在 availableExperiences 里的名字不产生条目。
+	if _, ok := entries["models/proactive-observer-v10"]; ok {
+		t.Errorf("dangling surface name produced an entry: %v", entries)
+	}
+	// 未被任何 surface 引用的 experience 仍然是有效键。
+	if _, ok := entries["gemini-3.1-flash-lite"]; !ok {
+		t.Errorf("unreferenced experience dropped: %v", entries)
+	}
+}
