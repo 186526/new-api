@@ -43,6 +43,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
 import {
+  CHANNEL_TYPE_ANTIGRAVITY,
+  CHANNEL_TYPE_MISTRAL,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_VLLM,
@@ -3303,4 +3305,106 @@ test('AWS interface selection is disabled without sensitive channel write permis
   expect(
     await screen.findByRole('combobox', { name: 'AWS API' })
   ).toBeDisabled()
+})
+
+test('a saved client impersonation level shows only on Antigravity channels and saves the chosen level', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: CHANNEL_TYPE_ANTIGRAVITY,
+    setting: '{"antigravity_client_impersonation":2}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const otherTab = screen.getByRole('tab', { name: /Other Settings/ })
+  expect(otherTab).toHaveAccessibleName(/Configured/)
+  await user.click(otherTab)
+  expect(
+    screen.getByRole('combobox', { name: 'Client impersonation' })
+  ).toHaveTextContent('System instruction')
+  await user.click(
+    screen.getByRole('combobox', { name: 'Client impersonation' })
+  )
+  await user.click(screen.getByRole('option', { name: 'Full client context' }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { setting: string }
+  expect(JSON.parse(payload.setting)).toMatchObject({
+    antigravity_client_impersonation: 3,
+  })
+})
+
+test('a channel of another type hides the client impersonation field', async () => {
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await userEvent
+    .setup()
+    .click(screen.getByRole('tab', { name: /Other Settings/ }))
+  expect(
+    screen.queryByRole('combobox', { name: 'Client impersonation' })
+  ).not.toBeInTheDocument()
+})
+
+test('a saved monthly plan amount shows only on Mistral channels and saves the entered amount', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: CHANNEL_TYPE_MISTRAL,
+    setting: '{"mistral_monthly_limit_usd":150}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const otherTab = screen.getByRole('tab', { name: /Other Settings/ })
+  expect(otherTab).toHaveAccessibleName(/Configured/)
+  await user.click(otherTab)
+  const amount = screen.getByLabelText('Monthly plan amount (USD)')
+  expect(amount).toHaveValue(150)
+  fireEvent.change(amount, { target: { value: '255' } })
+  expect(amount).toHaveValue(255)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { setting: string }
+  expect(JSON.parse(payload.setting)).toMatchObject({
+    mistral_monthly_limit_usd: 255,
+  })
+})
+
+test('clearing the monthly plan amount drops it from the channel setting', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: CHANNEL_TYPE_MISTRAL,
+    setting: '{"mistral_monthly_limit_usd":150}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  fireEvent.change(screen.getByLabelText('Monthly plan amount (USD)'), {
+    target: { value: '' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { setting: string }
+  expect(JSON.parse(payload.setting)).not.toHaveProperty(
+    'mistral_monthly_limit_usd'
+  )
+})
+
+test('a channel of another type hides the monthly plan amount field', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  expect(
+    screen.queryByLabelText('Monthly plan amount (USD)')
+  ).not.toBeInTheDocument()
 })

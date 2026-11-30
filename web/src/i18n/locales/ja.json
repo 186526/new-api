@@ -8037,6 +8037,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "ポリシーで有効化されていないか、モデルがどのパターンにも一致しないチャネル",
     "Upgrade coverage across {{count}} enabled channels": "有効な {{count}} チャネルのアップグレード適用範囲",
     "Counting...": "集計中…",
-    "Failed to count channels.": "チャネルの集計に失敗しました。"
+    "Failed to count channels.": "チャネルの集計に失敗しました。",
+    "Client impersonation": "クライアント偽装",
+    "Off": "オフ",
+    "Request wrapping": "リクエストのラップ",
+    "System instruction": "システム指示",
+    "Full client context": "クライアント全体のコンテキスト",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "レベルが高いほど Antigravity CLI クライアントのリクエストに近づきます。オフではそのまま送信します。",
+    "Monthly plan amount (USD)": "月額プラン金額（USD）",
+    "Read from the plan": "プランから読み取る",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "上流がプラン金額を返さない場合にのみ使用します。空欄では返された金額を保持します。"
   }
 }

@@ -8045,6 +8045,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "Каналы, не включённые политикой, или чьи модели не совпали ни с одним шаблоном",
     "Upgrade coverage across {{count}} enabled channels": "Охват обновления по {{count}} включённым каналам",
     "Counting...": "Подсчёт…",
-    "Failed to count channels.": "Не удалось подсчитать каналы."
+    "Failed to count channels.": "Не удалось подсчитать каналы.",
+    "Client impersonation": "Имитация клиента",
+    "Off": "Выкл.",
+    "Request wrapping": "Обёртка запроса",
+    "System instruction": "Системная инструкция",
+    "Full client context": "Полный контекст клиента",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Чем выше уровень, тем ближе запрос к клиенту Antigravity CLI. При выключении запрос отправляется без изменений.",
+    "Monthly plan amount (USD)": "Месячная сумма тарифа (USD)",
+    "Read from the plan": "Взять из тарифа",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Используется только если вышестоящий сервис не вернул сумму тарифа. Пустое значение сохраняет возвращённую сумму."
   }
 }

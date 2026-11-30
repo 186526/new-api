@@ -45,6 +45,8 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'response_header_timeout_seconds',
   'response_header_timeout_retry_seconds',
   'tls_insecure_skip_verify',
+  'mistral_monthly_limit_usd',
+  'antigravity_client_impersonation',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',

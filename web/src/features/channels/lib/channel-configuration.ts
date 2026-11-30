@@ -96,6 +96,8 @@ const CONFIGURATION_BLOCKS = {
       'response_header_timeout_retry_seconds',
       'tls_insecure_skip_verify',
       'mistral_billing_ledger',
+      'mistral_monthly_limit_usd',
+      'antigravity_client_impersonation',
       'disable_task_polling_sleep',
     ],
   },
@@ -203,6 +205,8 @@ export function getChannelConfigurationState(
       values.tls_insecure_skip_verify ||
       (values.mistral_billing_ledger != null &&
         values.mistral_billing_ledger !== 'auto') ||
+      Boolean(values.mistral_monthly_limit_usd) ||
+      Boolean(values.antigravity_client_impersonation) ||
       values.disable_task_polling_sleep
     ),
     upstreamModelDetection:

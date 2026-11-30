@@ -838,3 +838,39 @@ func TestChannelSettingsMistralBillingLedgerReads(t *testing.T) {
 		}
 	}
 }
+
+// The two per-channel settings behind the Antigravity impersonation switch and
+// the Mistral plan amount are read back from the setting column; an omitted key
+// means the default, and only an explicit value is written back.
+func TestChannelSettingsAntigravityImpersonationAndMistralMonthlyLimit(t *testing.T) {
+	var settings ChannelSettings
+	require.NoError(t, json.Unmarshal([]byte(`{"mistral_billing_ledger":"vibe"}`), &settings))
+	assert.Zero(t, settings.AntigravityImpersonationLevel())
+	assert.Zero(t, settings.MistralMonthlyLimit())
+
+	explicit := ChannelSettings{
+		AntigravityClientImpersonation: 2,
+		MistralMonthlyLimitUSD:         150,
+	}
+	encoded, err := json.Marshal(explicit)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"antigravity_client_impersonation":2`)
+	assert.Contains(t, string(encoded), `"mistral_monthly_limit_usd":150`)
+
+	var decoded ChannelSettings
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	assert.Equal(t, 2, decoded.AntigravityImpersonationLevel())
+	assert.InDelta(t, 150.0, decoded.MistralMonthlyLimit(), 0.001)
+
+	omitted, err := json.Marshal(ChannelSettings{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(omitted), "antigravity_client_impersonation")
+	assert.NotContains(t, string(omitted), "mistral_monthly_limit_usd")
+}
+
+func TestChannelSettingsRejectsOutOfRangeImpersonationAndNegativeAmount(t *testing.T) {
+	require.NoError(t, (&ChannelSettings{AntigravityClientImpersonation: 3, MistralMonthlyLimitUSD: 9.99}).ValidateHTTPTransport())
+	require.Error(t, (&ChannelSettings{AntigravityClientImpersonation: 4}).ValidateHTTPTransport())
+	require.Error(t, (&ChannelSettings{AntigravityClientImpersonation: -1}).ValidateHTTPTransport())
+	require.Error(t, (&ChannelSettings{MistralMonthlyLimitUSD: -1}).ValidateHTTPTransport())
+}

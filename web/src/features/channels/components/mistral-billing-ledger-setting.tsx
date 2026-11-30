@@ -27,6 +27,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -54,41 +55,72 @@ export function MistralBillingLedgerSetting(props: {
   ]
 
   return (
-    <FormField
-      control={form.control}
-      name='mistral_billing_ledger'
-      render={({ field }) => (
-        <FormItem>
-          <FormLabel>{t('Billing allowance')}</FormLabel>
-          <Select
-            disabled={props.disabled}
-            items={items}
-            value={field.value ?? 'auto'}
-            onValueChange={field.onChange}
-          >
+    <>
+      <FormField
+        control={form.control}
+        name='mistral_billing_ledger'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Billing allowance')}</FormLabel>
+            <Select
+              disabled={props.disabled}
+              items={items}
+              value={field.value ?? 'auto'}
+              onValueChange={field.onChange}
+            >
+              <FormControl>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+              </FormControl>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {items.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <FormDescription>
+              {t(
+                'Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='mistral_monthly_limit_usd'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Monthly plan amount (USD)')}</FormLabel>
             <FormControl>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
+              <Input
+                type='number'
+                min={0}
+                step='0.01'
+                placeholder={t('Read from the plan')}
+                disabled={props.disabled}
+                value={field.value ?? ''}
+                onChange={(event) => {
+                  const raw = event.target.value
+                  field.onChange(raw === '' ? undefined : Number(raw))
+                }}
+              />
             </FormControl>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectGroup>
-                {items.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <FormDescription>
-            {t(
-              'Auto draws from the Vibe allowance and moves to the API allowance when it runs out. A fixed choice never uses the other allowance.'
-            )}
-          </FormDescription>
-          <FormMessage />
-        </FormItem>
-      )}
-    />
+            <FormDescription>
+              {t(
+                'Used only when the upstream reports no plan amount. Leave empty to keep the reported one.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+    </>
   )
 }

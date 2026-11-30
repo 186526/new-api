@@ -8041,6 +8041,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "Channels the policy does not enable, or whose models match no pattern",
     "Upgrade coverage across {{count}} enabled channels": "Upgrade coverage across {{count}} enabled channels",
     "Counting...": "Counting...",
-    "Failed to count channels.": "Failed to count channels."
+    "Failed to count channels.": "Failed to count channels.",
+    "Client impersonation": "Client impersonation",
+    "Off": "Off",
+    "Request wrapping": "Request wrapping",
+    "System instruction": "System instruction",
+    "Full client context": "Full client context",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.",
+    "Monthly plan amount (USD)": "Monthly plan amount (USD)",
+    "Read from the plan": "Read from the plan",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Used only when the upstream reports no plan amount. Leave empty to keep the reported one."
   }
 }
