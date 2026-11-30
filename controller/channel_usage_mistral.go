@@ -105,25 +105,27 @@ func GetMistralChannelUsage(c *gin.Context) {
 		return
 	}
 
-	account, err := findMistralQuotaAccount(ch.Name)
-	if err != nil {
-		common.SysError(common.LogText("failed to find mistral quota account: channel_id=%d, error=%s", ch.Id, err.Error()))
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": fmt.Sprintf("no Mistral quota account is configured for channel %q", ch.Name)})
+	account := quotaAccountForChannel(ch)
+	if account.ChannelKey == "" {
+		common.SysError(common.LogText(
+			"Mistral channel #%d %q carries no key, so its usage cannot be read", ch.Id, ch.Name))
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "This channel has no key, so its Mistral usage cannot be read"})
 		return
 	}
-	account.ChannelKey = mistralChannelKey(ch)
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), channelUsageFetchTimeout)
 	defer cancel()
 
 	quota, err := service.FetchMistralQuota(ctx, account)
 	if err != nil {
-		common.SysError(common.LogText("failed to fetch mistral usage: channel_id=%d, error=%s", ch.Id, err.Error()))
 		var authErr *service.MistralQuotaAuthError
 		if errors.As(err, &authErr) {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "Mistral rejected the credential of this channel; update the key or the cookie in the quota account configuration"})
+			common.SysError(common.LogText(
+				"Mistral rejected the key of channel #%d %q: %s", ch.Id, ch.Name, err.Error()))
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "Mistral rejected this channel's key; update the channel key"})
 			return
 		}
+		common.SysError(common.LogText("failed to fetch mistral usage: channel_id=%d, error=%s", ch.Id, err.Error()))
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Failed to fetch usage. Please try again later"})
 		return
 	}

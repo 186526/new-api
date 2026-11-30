@@ -51,17 +51,18 @@ func TestMistralSweepKeepsAChannelWhoseAPIledgerIsExhausted(t *testing.T) {
 }
 
 // TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets drives the
-// whole dead end end to end: an exhausted merged allowance takes the channel out,
-// and the same allowance coming back brings it in again. The sweep used to visit
+// whole dead end end to end: an exhausted allowance takes the channel out, and
+// the same allowance coming back brings it in again. The sweep used to visit
 // enabled channels only, so the channel it disabled was never read again and
-// stayed out of service until an admin re-enabled it by hand.
+// stayed out of service until an admin re-enabled it by hand. The allowance is
+// read from the channel's own key, which is the only source the sweep uses.
 func TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets(t *testing.T) {
 	setupMistralBalanceTest(t)
 	captureMistralSweepLog(t)
 
 	exhausted := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/trpc/billing.budget" {
+		if r.URL.Path != "/v1/billing/budget" {
 			http.NotFound(w, r)
 			return
 		}
@@ -70,12 +71,11 @@ func TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets(t *testing
 			percentage = 65.79
 		}
 		_, _ = fmt.Fprintf(w,
-			`{"result":{"data":{"json":{"usage_percentage":%v,"initial_budget":%v,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"}}}}`,
-			percentage, limit)
+			`{"vibe_budget":{"usage_percentage":%v,"initial_budget":%v,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"},"api_budget":{"usage_percentage":%v,"initial_budget":15,"currency":"USD","reset_at":"2026-12-15T00:00:00Z"}}`,
+			percentage, limit, percentage)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL,
-		`[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","vibeKey":"mstrl_vibe","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
 	channel := &model.Channel{
 		Type: constant.ChannelTypeMistral, Key: "mstrl_vibe", Name: "Mistral (pro)",
