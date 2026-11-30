@@ -6,6 +6,11 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	// Embed the zone database so the envelope's named zone resolves even in a distroless
+	// host image, instead of silently falling back when /usr/share/zoneinfo is absent.
+	_ "time/tzdata"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 // Level is the impersonation tier. Each tier is a superset of the one below it.
@@ -24,6 +29,14 @@ const (
 
 // TimeLayout is the layout the client writes the local time with.
 const TimeLayout = "2006-01-02T15:04:05Z07:00"
+
+// DefaultEnvelopeTimeZone is the zone the captured client reported its local time in. Every
+// envelope is rendered in this zone, so the output is `2026-11-29T02:07:18+08:00` whatever the
+// pod's TZ is set to.
+const DefaultEnvelopeTimeZone = "Asia/Shanghai"
+
+// EnvelopeTimeZoneEnv names the environment variable that overrides DefaultEnvelopeTimeZone.
+const EnvelopeTimeZoneEnv = "ANTIGRAVITY_IMPERSONATION_TIMEZONE"
 
 // DefaultCommandWorkingDirectory stands in for the workspace directory the client reports.
 const DefaultCommandWorkingDirectory = "/workspace"
@@ -181,9 +194,14 @@ func artifactDirectory(appDataDir, cascadeID string) string {
 
 // RenderContentsEnvelope wraps a user turn in the three layers the client sends:
 // <USER_REQUEST>, <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE>.
+//
+// The metadata timestamp is rendered in the configured envelope zone rather than the zone
+// `now` was taken in: `time.Now()` carries the process zone, and a relayed gateway runs under
+// TZ: UTC, so formatting it in place would emit `...Z` where the captured client wrote
+// `+08:00`. A caller that pinned an explicit zone other than UTC or Local keeps that zone.
 func RenderContentsEnvelope(userText, modelDisplayName string, now time.Time) string {
 	metadata := strings.Join([]string{
-		fmt.Sprintf("The current local time is: %s.", now.Format(TimeLayout)),
+		fmt.Sprintf("The current local time is: %s.", envelopeTimestamp(now).Format(TimeLayout)),
 	}, "\n")
 	settingsChange := fmt.Sprintf(
 		"The user changed setting `%s` from None to %s. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.",
@@ -194,4 +212,31 @@ func RenderContentsEnvelope(userText, modelDisplayName string, now time.Time) st
 		wrapSection("ADDITIONAL_METADATA", metadata),
 		wrapSection("USER_SETTINGS_CHANGE", settingsChange),
 	}, "\n")
+}
+
+// envelopeTimestamp maps `now` onto the zone its timestamp is written in. A UTC or process-local
+// zone is the caller's unspecified default and is replaced by the configured envelope zone; any
+// other zone the caller set explicitly is kept, so an explicit offset still renders as itself.
+func envelopeTimestamp(now time.Time) time.Time {
+	zone := now.Location()
+	if zone == time.UTC || zone == time.Local {
+		return now.In(envelopeTimeZone())
+	}
+	return now
+}
+
+// envelopeTimeZone resolves the zone the metadata timestamp falls back to. The override is read
+// on every call so a test or a redeploy can change it without restarting; a name that does not
+// resolve falls back to the default rather than failing the request.
+func envelopeTimeZone() *time.Location {
+	name := common.GetEnvOrDefaultString(EnvelopeTimeZoneEnv, DefaultEnvelopeTimeZone)
+	if location, err := time.LoadLocation(name); err == nil {
+		return location
+	}
+	if location, err := time.LoadLocation(DefaultEnvelopeTimeZone); err == nil {
+		return location
+	}
+	// The named database failed even with time/tzdata embedded; keep the captured +08:00
+	// offset rather than silently emitting a trailing Z.
+	return time.FixedZone(DefaultEnvelopeTimeZone, 8*60*60)
 }

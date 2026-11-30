@@ -180,6 +180,70 @@ func TestRenderContentsEnvelope(t *testing.T) {
 	}
 }
 
+// metadataLine returns the ADDITIONAL_METADATA line the envelope wrote the timestamp on.
+func metadataLine(t *testing.T, envelope string) string {
+	t.Helper()
+	return sectionOf(t, envelope, "ADDITIONAL_METADATA")
+}
+
+// A UTC instant, which is what time.Now carries under the pod's TZ: UTC, must render in the
+// configured +08:00 zone rather than as a trailing Z.
+func TestEnvelopeRendersUTCInTheConfiguredZone(t *testing.T) {
+	now := time.Date(2026, 11, 28, 18, 7, 18, 0, time.UTC)
+	line := metadataLine(t, RenderContentsEnvelope("reply with the single word: pong", "Gemini 4 Neon (Medium)", now))
+	want := "The current local time is: 2026-11-29T02:07:18+08:00."
+	if line != want {
+		t.Fatalf("metadata line = %q, want %q", line, want)
+	}
+}
+
+// A process-local time is the same unspecified default as UTC: it is replaced by the
+// configured zone, so the output does not depend on the pod's TZ.
+func TestEnvelopeRendersLocalInTheConfiguredZone(t *testing.T) {
+	now := time.Date(2026, 11, 28, 18, 7, 18, 0, time.UTC).In(time.Local)
+	line := metadataLine(t, RenderContentsEnvelope("x", "Gemini 4 Neon (Medium)", now))
+	want := "The current local time is: 2026-11-29T02:07:18+08:00."
+	if line != want {
+		t.Fatalf("metadata line = %q, want %q", line, want)
+	}
+}
+
+// An explicit non-UTC, non-local zone the caller pinned is kept and rendered with its own
+// offset: only an unspecified zone falls back to the configured one.
+func TestEnvelopeKeepsExplicitZone(t *testing.T) {
+	tokyo := time.FixedZone("JST", 9*3600)
+	now := time.Date(2026, 11, 29, 10, 7, 18, 0, tokyo)
+	line := metadataLine(t, RenderContentsEnvelope("x", "Gemini 4 Neon (Medium)", now))
+	want := "The current local time is: 2026-11-29T10:07:18+09:00."
+	if line != want {
+		t.Fatalf("metadata line = %q, want %q", line, want)
+	}
+}
+
+// The environment variable renames the fallback zone, so a UTC instant renders with the
+// override's offset.
+func TestEnvelopeTimeZoneEnvOverride(t *testing.T) {
+	t.Setenv(EnvelopeTimeZoneEnv, "America/New_York")
+	now := time.Date(2026, 11, 28, 18, 7, 18, 0, time.UTC)
+	line := metadataLine(t, RenderContentsEnvelope("x", "Gemini 4 Neon (Medium)", now))
+	want := "The current local time is: 2026-11-28T13:07:18-05:00."
+	if line != want {
+		t.Fatalf("metadata line with override = %q, want %q", line, want)
+	}
+}
+
+// A name the zone database cannot resolve must not break the request: it falls back to the
+// default +08:00 zone.
+func TestEnvelopeTimeZoneUnknownNameFallsBack(t *testing.T) {
+	t.Setenv(EnvelopeTimeZoneEnv, "Nowhere/Atlantis")
+	now := time.Date(2026, 11, 28, 18, 7, 18, 0, time.UTC)
+	line := metadataLine(t, RenderContentsEnvelope("x", "Gemini 4 Neon (Medium)", now))
+	want := "The current local time is: 2026-11-29T02:07:18+08:00."
+	if line != want {
+		t.Fatalf("metadata line with unknown zone = %q, want %q", line, want)
+	}
+}
+
 func sectionOf(t *testing.T, document, name string) string {
 	t.Helper()
 	open := "<" + name + ">\n"
