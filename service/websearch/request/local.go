@@ -346,8 +346,13 @@ func localPrunableChrome(node *html.Node, pageDensity int) bool {
 }
 
 // localWrapsACard reports whether a node's only element child is an anchor that
-// holds a block. A listing entry that links its own title and summary renders
-// that way, and pruning it would leave the page with its titles alone.
+// holds a card. A listing entry that links its own thumbnail, title and summary
+// renders that way, and pruning it would leave the page with its titles alone.
+//
+// A card carries more than one label, so the anchor must show a shape a menu
+// label never has: a thumbnail, a heading, a block that itself holds blocks, or
+// at least two element children. A wrapped menu label is one <div> of text, and
+// it stays a link strip.
 func localWrapsACard(node *html.Node) bool {
 	var anchor *html.Node
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -362,8 +367,31 @@ func localWrapsACard(node *html.Node) bool {
 	if anchor == nil {
 		return false
 	}
+	elements := 0
 	for child := anchor.FirstChild; child != nil; child = child.NextSibling {
-		if child.Type == html.ElementNode && localContentCandidate(child) {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		elements++
+		if child.Data == "img" || child.Data == "picture" {
+			continue
+		}
+		if len(child.Data) == 2 && child.Data[0] == 'h' && child.Data[1] >= '1' && child.Data[1] <= '6' {
+			return true
+		}
+		if localContentCandidate(child) && localHoldsBlock(child) {
+			return true
+		}
+	}
+	return elements >= 2
+}
+
+// localHoldsBlock reports whether a node's own element children include a block
+// rather than only phrasing content. <div>Label</div> holds none; the <div> that
+// wraps a card's title and summary holds two.
+func localHoldsBlock(node *html.Node) bool {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && !localContentLeafElements[child.Data] {
 			return true
 		}
 	}

@@ -397,7 +397,8 @@ func TestLocalFetchKeepsAListingCardThatLinksItsWholeSelf(t *testing.T) {
 }
 
 // The card rule is structural, so it must not cover a navigation strip: neither
-// a row of bare anchors nor one anchor holding only a phrase is a card.
+// a row of bare anchors, one anchor holding only a phrase, nor a menu entry whose
+// anchor wraps a single label block is a card.
 func TestLocalFetchStillPrunesALinkStripOfBareAnchors(t *testing.T) {
 	long := strings.Repeat("This is the body of the page. ", 40)
 	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
@@ -410,6 +411,31 @@ func TestLocalFetchStillPrunesALinkStripOfBareAnchors(t *testing.T) {
 	for _, unwanted := range []string{"Alpha", "Epsilon", "Read the rest of this entry"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("a link strip survived as a card: %q found\n%s", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
+// A menu entry often wraps its label in a block, which gives the anchor a single
+// element child. That is still one label, not a card: a card shows a thumbnail, a
+// heading or several blocks, and the wrapped strip is pruned as navigation.
+func TestLocalFetchPrunesAMenuStripWhoseAnchorWrapsItsLabel(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	var strip strings.Builder
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		strip.WriteString(`<div class="navcol"><a href="/m` + n + `"><div>Naventry ` + n + ` of the site menu</div></a></div>`)
+	}
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		strip.String() + `</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		if strings.Contains(got, "Naventry "+n+" of the site menu") {
+			t.Errorf("a wrapped menu entry survived as a card: Naventry %s found\n%s", n, got)
 		}
 	}
 	if !strings.Contains(got, "This is the body of the page.") {
