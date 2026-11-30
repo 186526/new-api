@@ -37,8 +37,7 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 		return nil, err
 	}
 	wireRequest.Tools = tools
-	thinkingLevel, err := mapGeminiRequest(inner, modelName, &wireRequest, metadata.settings)
-	if err != nil {
+	if err := mapGeminiRequest(inner, modelName, &wireRequest, metadata.settings); err != nil {
 		return nil, err
 	}
 	rawSchema, err := setResponseSchema(inner, request.GenerationConfig)
@@ -72,13 +71,8 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: encode generateContent: %w", err)
 	}
-	// UseEnumNumbers would also turn Schema.type and other unrelated enums into numbers.
-	if thinkingLevel > 4 {
-		encoded, err = sjson.SetBytes(encoded, "request.generationConfig.thinkingConfig.thinkingLevel", int32(thinkingLevel))
-		if err != nil {
-			return nil, fmt.Errorf("antigravity: encode numeric thinkingLevel: %w", err)
-		}
-	}
+	// thinkingLevel is left to protojson's default enum name output. Asking for
+	// UseEnumNumbers would also turn Schema.type into numbers.
 	if metadata.configuredThoughtSignature {
 		encoded, err = restoreConfiguredThoughtSignatures(encoded, request.Contents)
 		if err != nil {
@@ -86,20 +80,34 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 		}
 	}
 	if len(rawSchema) > 0 {
-		toolSchemas = append(toolSchemas, rawWireField{"request.generationConfig.responseJsonSchema", string(rawSchema)})
+		toolSchemas = append(toolSchemas, rawWireField{path: "request.generationConfig.responseJsonSchema", raw: string(rawSchema)})
 	}
-	return restoreRawWireFields(spaceAfterCommas(encoded), toolSchemas)
+	// Restore first so the client's schema bytes are part of the body before the
+	// separator whitespace is normalized.
+	restored, err := restoreRawWireFields(encoded, toolSchemas)
+	if err != nil {
+		return nil, err
+	}
+	return spaceAfterCommas(restored), nil
 }
 
+// rawWireField carries a JSON value that must reach the wire untouched. schema
+// marks a value that the descriptor declares as a Schema message: its int64
+// bounds have to match the quoted form protojson gives the typed fields.
 type rawWireField struct {
-	path string
-	raw  string
+	path   string
+	raw    string
+	schema bool
 }
 
 func restoreRawWireFields(encoded []byte, fields []rawWireField) ([]byte, error) {
 	for _, field := range fields {
+		raw := field.raw
+		if field.schema {
+			raw = string(quoteSchemaIntegerBounds([]byte(raw)))
+		}
 		var err error
-		encoded, err = sjson.SetRawBytes(encoded, field.path, []byte(field.raw))
+		encoded, err = sjson.SetRawBytes(encoded, field.path, []byte(raw))
 		if err != nil {
 			return nil, fmt.Errorf("antigravity: preserve %s: %w", field.path, err)
 		}
@@ -125,20 +133,20 @@ func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSch
 	reserved := make(map[string]struct{}, len(rawSchemas))
 	var fields []rawWireField
 	var reserveErr error
-	reserve := func(inputPath, wirePath, raw, placeholder string) {
+	reserve := func(inputPath, wirePath, raw, placeholder string, schema bool) {
 		next, err := sjson.SetRawBytes(tools, inputPath, []byte(placeholder))
 		if err != nil {
 			reserveErr = fmt.Errorf("antigravity: reserve tool schema: %w", err)
 			return
 		}
 		tools = next
-		fields = append(fields, rawWireField{wirePath, raw})
+		fields = append(fields, rawWireField{path: wirePath, raw: raw, schema: schema})
 	}
 	for _, schema := range rawSchemas {
 		inputPath := fmt.Sprintf("%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
 		wirePath := fmt.Sprintf("request.tools.%d.functionDeclarations.%d.parametersJsonSchema", schema.ToolIndex, schema.DeclarationIndex)
 		reserved[wirePath] = struct{}{}
-		reserve(inputPath, wirePath, string(schema.Parameters), "true")
+		reserve(inputPath, wirePath, string(schema.Parameters), "true", false)
 		if reserveErr != nil {
 			return nil, nil, reserveErr
 		}
@@ -162,7 +170,7 @@ func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSch
 					if _, done := reserved[wirePath]; done {
 						return true
 					}
-					reserve(inputPath, wirePath, value.Raw, spec.placeholder)
+					reserve(inputPath, wirePath, value.Raw, spec.placeholder, spec.schema)
 					return reserveErr == nil
 				})
 				if reserveErr != nil {
@@ -177,65 +185,100 @@ func reserveToolSchemas(tools json.RawMessage, rawSchemas []dto.GeminiRawToolSch
 // reservedSchemaMembers names the declaration members that carry a client
 // schema. parameters is a Schema message, so a JSON literal placeholder would
 // fail to parse; parametersJsonSchema is a Value and accepts any JSON value.
+// Only parameters needs its int64 bounds quoted: the Value path is spliced
+// verbatim, and the response schema goes through the same quoted form.
 var reservedSchemaMembers = map[string]struct {
 	wireMember  string
 	placeholder string
+	schema      bool
 }{
-	"parameters":             {"parameters", "{}"},
-	"parametersJsonSchema":   {"parametersJsonSchema", "true"},
-	"parameters_json_schema": {"parametersJsonSchema", "true"},
+	"parameters":             {"parameters", "{}", true},
+	"parametersJsonSchema":   {"parametersJsonSchema", "true", false},
+	"parameters_json_schema": {"parametersJsonSchema", "true", false},
 }
 
-func mapGeminiRequest(inner protoreflect.Message, modelName string, wireRequest *dto.GeminiChatRequest, settings dto.ChannelSettings) (protoreflect.EnumNumber, error) {
+// stripExtraGenerationConfig removes the generationConfig members agy never
+// sends, leaving maxOutputTokens and thinkingConfig. The caller decides whether
+// to strip: the default tier forwards the client's values untouched.
+func stripExtraGenerationConfig(config *dto.GeminiChatGenerationConfig, strip bool) {
+	if !strip {
+		return
+	}
+	config.Temperature = nil
+	config.TopP = nil
+	config.TopK = nil
+	config.CandidateCount = nil
+	config.StopSequences = nil
+	config.ResponseMimeType = ""
+	config.Seed = nil
+	if config.ThinkingConfig != nil {
+		thinking := *config.ThinkingConfig
+		thinking.ThinkingBudget = nil
+		config.ThinkingConfig = &thinking
+	}
+}
+
+// defaultMaxOutputTokens is the output limit agy sends on every request.
+const defaultMaxOutputTokens = 262144
+
+func mapGeminiRequest(inner protoreflect.Message, modelName string, wireRequest *dto.GeminiChatRequest, settings dto.ChannelSettings) error {
 	if !settings.AntigravityForwardSafetySettings {
 		wireRequest.SafetySettings = nil
+	}
+	if wireRequest.SystemInstructions != nil {
+		// agy always roles the system instruction as a user turn. The DTO keeps
+		// role optional because contents entries need that freedom.
+		instructions := *wireRequest.SystemInstructions
+		instructions.Role = "user"
+		wireRequest.SystemInstructions = &instructions
 	}
 	config := &wireRequest.GenerationConfig
 	config.ResponseSchema = nil
 	config.ResponseJsonSchema = nil
+	if config.MaxOutputTokens == nil {
+		maxOutputTokens := uint(defaultMaxOutputTokens)
+		config.MaxOutputTokens = &maxOutputTokens
+	}
+	base, level := modelname.SplitLevel(modelName)
+	gemini := strings.HasPrefix(base, "gemini-")
 	if config.ThinkingConfig != nil {
 		thinking := *config.ThinkingConfig
 		thinking.ThinkingLevel = strings.ToUpper(strings.TrimSpace(thinking.ThinkingLevel))
 		config.ThinkingConfig = &thinking
 	}
-	if base, level := modelname.SplitLevel(modelName); level != "" && strings.HasPrefix(base, "gemini-") {
-		if config.ThinkingConfig == nil {
-			config.ThinkingConfig = &dto.GeminiThinkingConfig{}
-		}
+	if gemini || level != "" {
 		thinking := config.ThinkingConfig
-		thinking.ThinkingLevel = strings.ToUpper(level)
-		thinking.ThinkingBudget = nil
-		if thinking.IncludeThoughts == nil {
-			include := true
-			thinking.IncludeThoughts = &include
+		if thinking == nil {
+			thinking = &dto.GeminiThinkingConfig{}
 		}
+		include := true
+		thinking.IncludeThoughts = &include
+		// The level suffix only applies to Gemini models; a Claude model name
+		// carries one too, but its wire level stays unset.
+		if gemini && level != "" {
+			thinking.ThinkingLevel = strings.ToUpper(level)
+			thinking.ThinkingBudget = nil
+		}
+		config.ThinkingConfig = thinking
 	}
 	input, err := json.Marshal(wireRequest)
 	if err != nil {
-		return 0, fmt.Errorf("antigravity: map Gemini request: %w", err)
+		return fmt.Errorf("antigravity: map Gemini request: %w", err)
 	}
 	// Public Gemini and Antigravity share JSON field names, but a few public
 	// fields have no counterpart. The protobuf parser applies the wire types
 	// (float32 rounding, int32 range validation, int64 strings and enums).
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(input, inner.Interface()); err != nil {
-		return 0, fmt.Errorf("antigravity: map Gemini request to wire types: %w", err)
+		return fmt.Errorf("antigravity: map Gemini request to wire types: %w", err)
 	}
 	generationField := field(inner, "generation_config")
 	generation := inner.Get(generationField).Message()
 	thinkingField := field(generation, "thinking_config")
 	if !generation.Has(thinkingField) {
-		empty := true
-		generation.Range(func(protoreflect.FieldDescriptor, protoreflect.Value) bool { empty = false; return false })
-		if empty {
-			inner.Clear(generationField)
-		}
-		return 0, nil
+		return nil
 	}
 	thinking := generation.Mutable(thinkingField).Message()
-	if err := setThinkingExtensions(thinking, config.ThinkingConfig); err != nil {
-		return 0, err
-	}
-	return thinking.Get(field(thinking, "thinking_level")).Enum(), nil
+	return setThinkingExtensions(thinking, config.ThinkingConfig)
 }
 
 func setThinkingExtensions(thinking protoreflect.Message, config *dto.GeminiThinkingConfig) error {
