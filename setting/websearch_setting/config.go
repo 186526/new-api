@@ -45,6 +45,10 @@ type WebSearchSetting struct {
 	BuiltinFallbackEnabled bool `json:"builtin_fallback_enabled"`
 	FallbackEnabled        bool `json:"fallback_enabled"`
 	LocalFetchMaxBytes     int  `json:"local_fetch_max_bytes"`
+	// LocalFetchUserAgent replaces the browser user agent a local fetch sends.
+	// Some sites refuse a tool's own name, and the value is the only way to reach
+	// one that refuses the default. Empty keeps the built-in browser string.
+	LocalFetchUserAgent string `json:"local_fetch_user_agent"`
 
 	SearchCacheTTLSeconds        int `json:"search_cache_ttl_seconds"`
 	FetchCacheTTLSeconds         int `json:"fetch_cache_ttl_seconds"`
@@ -199,7 +203,7 @@ func ValidateOption(key, value string) error {
 				return fmt.Errorf("%s must be an absolute HTTP or HTTPS base URL without credentials, query, or fragment", field)
 			}
 		}
-	case "exa_api_key", "antigravity_search_model":
+	case "exa_api_key", "antigravity_search_model", "local_fetch_user_agent":
 		if strings.ContainsAny(value, "\r\n\x00") {
 			return fmt.Errorf("%s must not contain line breaks or NUL bytes", field)
 		}

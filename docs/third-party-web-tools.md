@@ -51,6 +51,17 @@ MCP 客户端可以连接网关的 `/mcp`，调用 `web_search` 和 `web_fetch`�
 - **验证和转发限制。** 两者共用独立 HTTP 客户端，只直连通过地址检查的公网 HTTPS 443，连接到已经检查过的 DNS 解析地址，不走环境代理、不跟随重定向、不共享响应缓存。请求限时 10 秒，响应头上限 32 KiB，成功响应体最多 1 MiB，只接受未压缩的正文。Search 的固定样例需返回至少一条可解析的结构化 URL；常规 Search 允许空结果。Fetch 的样例需返回属于 `https://example.com/` 的非空正文，普通请求同样按指定目标匹配正文。验证失败不会用生成回答、引用或其他页面正文补齐。[出站和响应检查](../service/websearch/request/custom_tools.go)
 - **验收证据。** 本地合成用例覆盖独立请求头、验证结果绑定、全局凭据隔离、出站地址判定、响应大小和目标正文匹配；前端用例覆盖单独保存、主动验证及冲突回读。未以真实账号验证实际端点兼容性、权限、额度或生产转发，不据此宣称所有 AdvancedCustom 渠道可用。[后端传输用例](../service/websearch/request/custom_tools_test.go) · [资格用例](../service/websearch/abstract/custom_tools_test.go) · [前端用例](../web/src/features/channels/components/__tests__/custom-tools-dialog.test.tsx)
 
+## 本地抓取（Local Fetch）的适用范围
+
+Local Fetch 直接读取目标站点返回的 HTML，再用内置的提取器转成 Markdown。它发送与桌面 Chrome 相同的请求头（`Accept`、`Accept-Language`、`Accept-Encoding`、`Upgrade-Insecure-Requests` 与浏览器 User-Agent），并按 `Content-Encoding` 自行解压 `gzip`、`deflate` 与 `br`；字符集优先取 HTTP 头声明的编码，头里没有时才嗅探页面 `<meta>`。需要替换 User-Agent 时设置 `websearch_setting.local_fetch_user_agent`。
+
+以下情况不在支持范围：
+
+- **需要浏览器指纹的站点**：`www.npmjs.com`、`www.zhihu.com`、`www.sohu.com`、`www.tumblr.com`。带完整浏览器请求头仍返回 403，属于来源站点的反爬拦截；改请求头无法解决，也不引入无头浏览器。
+- **正文由 JavaScript 生成的站点**：`gitlab.com` 的项目页服务端只渲染约 400 字符的壳，正文在浏览器里生成。提取器返回空内容或只返回壳里的项目信息，这是正确行为，不编造正文。
+
+文档站的结构会保留：`<nav>` 中名字命中目录或分页（`toc`、`contents`、`pagination`、`pager` 等）的导航作为正文块输出，其中的链接写成 Markdown 链接；正文之外的归档、分类、标签云等入口在正文之后以 `## Links` 附录列出，最多 40 条。
+
 ## 响应解析须区分外层完成状态、工具结果和正文
 
 - **Gemini Developer API / Vertex AI。** GenerateContent 按 `candidates[]` 分开处理：`groundingMetadata.groundingChunks[].web.{uri,title}` 提供来源；`groundingSupports[].groundingChunkIndices` 指向同一候选项的原始 chunks 数组，应先解析索引，再过滤或去重。`segment.partIndex` 指向 `content.parts[]`；`startIndex` 和 `endIndex` 是该 part 内的字节偏移，分别包含和不包含边界。`segment.text` 是回答片段，不是网页摘录。没有候选项时检查 `promptFeedback.blockReason`；有候选项时区分 `finishReason`（例如 `SAFETY`、`RECITATION`、`MAX_TOKENS`）和是否存在可用来源。`urlContextMetadata.urlMetadata[]` 按 `retrievedUrl` 读取 `urlRetrievalStatus`：两份 REST 参考均列出 `URL_RETRIEVAL_STATUS_{UNSPECIFIED,SUCCESS,ERROR}`，Developer API 另列 `URL_RETRIEVAL_STATUS_PAYWALL`、`URL_RETRIEVAL_STATUS_UNSAFE`。缺失、未知或非 `SUCCESS` 的状态不得当作检索成功；`SUCCESS` 只确认模型取到了内容，没有正文响应字段。[Gemini REST](https://ai.google.dev/api/generate-content) · [Vertex REST](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/GenerateContentResponse)

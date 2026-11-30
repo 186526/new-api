@@ -1,23 +1,37 @@
 package request
 
 import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
+
+	"github.com/andybalholm/brotli"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // fetchLocalPage runs the in-process extractor over one page body and returns
 // its markdown, which is the same path a live fetch takes.
 func fetchLocalPage(t *testing.T, page string) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return fetchLocalPageFrom(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(page))
-	}))
+	})
+}
+
+// fetchLocalPageFrom is fetchLocalPage for a test that has to answer with its
+// own headers, which is what a compressed or non-UTF-8 page needs.
+func fetchLocalPageFrom(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
 	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
@@ -25,6 +39,19 @@ func fetchLocalPage(t *testing.T, page string) string {
 		t.Fatalf("fetch: %v", err)
 	}
 	return string(upstream.Body)
+}
+
+// fetchLocalBody runs the in-process extractor over one page body and returns
+// its markdown without the link appendix, which is where a page's footer and
+// sidebar entries are listed. A test about what the body carries asks this; a
+// test about the appendix asks fetchLocalPage.
+func fetchLocalBody(t *testing.T, page string) string {
+	t.Helper()
+	body, _, ok := strings.Cut(fetchLocalPage(t, page), "\n## Links\n")
+	if !ok {
+		return body
+	}
+	return body
 }
 
 // A page that marks several articles keeps the one that holds the body, not the
@@ -37,7 +64,7 @@ func TestLocalFetchTakesTheArticleHoldingTheBody(t *testing.T) {
 	<article><h2>New Debian release</h2><p>` + long + `</p></article>
 	</body></html>`
 
-	got := fetchLocalPage(t, page)
+	got := fetchLocalBody(t, page)
 	if !strings.Contains(got, "This is the body of the page.") {
 		t.Fatalf("the article holding the body was not chosen: %q", got)
 	}
@@ -46,16 +73,61 @@ func TestLocalFetchTakesTheArticleHoldingTheBody(t *testing.T) {
 	}
 }
 
+// Several short sibling containers are blocks of the page, not the page: a
+// 130-character sponsor banner beside the real text must not win. The bare-<p>
+// case above covers the body sitting outside any container; this one covers the
+// page split into containers that are all small.
+func TestLocalFetchRendersTheWholePageWhenEveryContainerIsABlock(t *testing.T) {
+	section := func(id, name, sentence string) string {
+		return `<div id="` + id + `"><h2>` + name + `</h2><p>` + strings.Repeat(sentence, 4) + `</p></div>`
+	}
+	page := `<html><body>` +
+		section("summary", "summary", "Summary sentence about the change. ") +
+		section("details", "details", "Detail sentence explaining the change. ") +
+		section("upgrade", "upgrade", "Upgrade note for operators. ") +
+		`</body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"summary", "details", "upgrade", "Detail sentence explaining the change."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q was dropped: one block was taken for the whole page\n%s", want, got)
+		}
+	}
+}
+
+// A page may wrap its whole body in an element the extractor drops: ASP.NET
+// WebForms puts everything inside <form runat="server">, and some sites use an
+// <aside> as the main column. The wrapper holds no navigation of its own, so
+// the container inside it is the page and must still be rendered.
+func TestLocalFetchKeepsTheBodyInsideADroppedWrapper(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	for name, page := range map[string]string{
+		"form_div": `<html><body><form id="aspnetForm"><div id="post"><h1>A post</h1><p>` + long + `</p></div></form></body></html>`,
+		"aside_div": `<html><body><div id="wrap"><aside class="col"><div id="post"><h1>A post</h1><p>` + long +
+			`</p></div></aside></div></body></html>`,
+		"form_main": `<html><body><form id="aspnetForm"><main><h1>A post</h1><p>` + long + `</p></main></form></body></html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := fetchLocalPage(t, page)
+			if !strings.Contains(got, "This is the body of the page.") {
+				t.Fatalf("the body inside the dropped wrapper was lost:\n%s", got)
+			}
+			if !strings.Contains(got, "A post") {
+				t.Errorf("the body lost its heading:\n%s", got)
+			}
+		})
+	}
+}
+
 // Every marked container coming up short means the page marked its chrome rather
 // than its body, so the whole page is rendered instead of one heading.
 func TestLocalFetchFallsBackToTheWholePageWhenEveryContainerIsShort(t *testing.T) {
 	body := strings.Repeat("The actual article text lives outside any marked container. ", 20)
-	// The body sits in a <section>, which is not one of the containers a page
-	// marks its article with, so every candidate stays under the threshold.
+	// The body sits in bare paragraphs, which hold a phrase rather than a
+	// container, so the only candidate is the short teaser below the floor.
 	page := `<html><body>
 	<article><h2>Short headline</h2></article>
-	<main><p>Another teaser.</p></main>
-	<section><p>` + body + `</p></section>
+	<p>` + body + `</p>
 	</body></html>`
 
 	got := fetchLocalPage(t, page)
@@ -179,7 +251,7 @@ func TestLocalFetchKeepsAnArticlesOwnHeader(t *testing.T) {
 <footer class="site-footer">Copyright notice</footer>
 </body></html>`
 
-	got := fetchLocalPage(t, page)
+	got := fetchLocalBody(t, page)
 	for _, wanted := range []string{"First post title", "Second post title", "10月 27, 2026"} {
 		if !strings.Contains(got, wanted) {
 			t.Errorf("an article's own header was dropped with the site banner: %q missing\n%s", wanted, got)
@@ -205,7 +277,7 @@ func TestLocalFetchDropsANamedSidebar(t *testing.T) {
 </ul></div></aside>
 </article></main></body></html>`
 
-	got := fetchLocalPage(t, page)
+	got := fetchLocalBody(t, page)
 	if strings.Contains(got, "Archive") || strings.Contains(got, "Subscribe") {
 		t.Errorf("the named sidebar reached the text:\n%s", got)
 	}
@@ -294,6 +366,128 @@ func TestLocalFetchWritesACardAnchorAsBlocks(t *testing.T) {
 	}
 	if !strings.Contains(got, "[First post title](http://") {
 		t.Errorf("the entry's title lost its link:\n%s", got)
+	}
+}
+
+// A listing card may link its whole self: the anchor holds the thumbnail, the
+// title and the summary. Every character of the card is then link text, so the
+// link-density rule read it as a navigation strip and took the summary with it.
+// www.liaoxuefeng.com's course list is nine such cards, and the extraction kept
+// the titles while dropping every summary.
+func TestLocalFetchKeepsAListingCardThatLinksItsWholeSelf(t *testing.T) {
+	var cards strings.Builder
+	for i := 1; i <= 9; i++ {
+		n := strconv.Itoa(i)
+		cards.WriteString(`<div class="course-card"><a href="/course/` + n + `/"><div><img src="/` + n + `.png">` +
+			`<div class="title">Course number ` + n + `</div>` +
+			`<div class="desc">Course ` + n + ` explains one part of the language in order.</div></div></a></div>`)
+	}
+	page := `<html><body><div id="content">
+<div class="intro">These original courses cover one language from the first line of code to a working program.</div>` + cards.String() + `</div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 9; i++ {
+		n := strconv.Itoa(i)
+		for _, wanted := range []string{"Course number " + n, "Course " + n + " explains one part of the language in order."} {
+			if !strings.Contains(got, wanted) {
+				t.Errorf("a listing card was pruned as navigation: %q missing\n%s", wanted, got)
+			}
+		}
+	}
+}
+
+// The card rule is structural, so it must not cover a navigation strip: neither
+// a row of bare anchors, one anchor holding only a phrase, nor a menu entry whose
+// anchor wraps a single label block is a card.
+func TestLocalFetchStillPrunesALinkStripOfBareAnchors(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		`<div class="section-links"><a href="/one/">Alpha</a><a href="/two/">Beta</a>` +
+		`<a href="/three/">Gamma</a><a href="/four/">Delta</a><a href="/five/">Epsilon</a></div>` +
+		`<div class="read-more"><a href="/more/">Read the rest of this entry</a></div>` +
+		`</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, unwanted := range []string{"Alpha", "Epsilon", "Read the rest of this entry"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a link strip survived as a card: %q found\n%s", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
+// A menu entry often wraps its label in a block, which gives the anchor a single
+// element child. That is still one label, not a card: a card shows a thumbnail, a
+// heading or several blocks, and the wrapped strip is pruned as navigation.
+func TestLocalFetchPrunesAMenuStripWhoseAnchorWrapsItsLabel(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	var strip strings.Builder
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		strip.WriteString(`<div class="navcol"><a href="/m` + n + `"><div>Naventry ` + n + ` of the site menu</div></a></div>`)
+	}
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		strip.String() + `</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		if strings.Contains(got, "Naventry "+n+" of the site menu") {
+			t.Errorf("a wrapped menu entry survived as a card: Naventry %s found\n%s", n, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
+// An icon beside a label is decoration, not a second label. Counting element
+// children instead of labels spared this strip: the icon font and the span made
+// two elements. The icon counts for nothing, so the entry stays a link strip.
+func TestLocalFetchPrunesAMenuStripOfAnIconAndALabel(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	var strip strings.Builder
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		strip.WriteString(`<div class="navcol"><a href="/m` + n + `"><i class="ico"></i><span>Naventry ` + n + ` of the site menu</span></a></div>`)
+	}
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		strip.String() + `</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		if strings.Contains(got, "Naventry "+n+" of the site menu") {
+			t.Errorf("an icon-and-label menu entry survived as a card: Naventry %s found\n%s", n, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
+// A card's thumbnail may sit inside its own block rather than directly in the
+// anchor, which is how openresty.org and css-tricks.com write one. The thumbnail
+// block is still a label, so a card of a thumbnail block and a text block keeps
+// its description.
+func TestLocalFetchKeepsACardWhoseThumbnailSitsInABlock(t *testing.T) {
+	var cards strings.Builder
+	for i := 1; i <= 3; i++ {
+		n := strconv.Itoa(i)
+		cards.WriteString(`<div class="swiper-slide"><a class="article-item" href="/c` + n + `">` +
+			`<div class="article-image"><img src="/` + n + `.png" alt="thumbnail"></div>` +
+			`<div class="article-text"><p>Card ` + n + ` title</p><p>Card description ` + n + ` here.</p></div></a></div>`)
+	}
+	page := `<html><body><div id="content"><div class="intro">A short line of prose that is not a link.</div>` + cards.String() + `</div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 3; i++ {
+		n := strconv.Itoa(i)
+		if !strings.Contains(got, "Card description "+n+" here.") {
+			t.Errorf("a listing card with a block-wrapped thumbnail was pruned: description %s missing\n%s", n, got)
+		}
 	}
 }
 
@@ -410,5 +604,391 @@ func TestLocalFetchKeepsADataTable(t *testing.T) {
 	}
 	if !strings.Contains(got, "| HTTP | https://www.kernel.org/pub/ |") {
 		t.Errorf("a data row lost its columns:\n%s", got)
+	}
+}
+
+// encodeGBK writes the text as a GBK page body, the encoding people.com.cn and
+// most older Chinese sites serve.
+func encodeGBK(t *testing.T, text string) []byte {
+	t.Helper()
+	encoded, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(text))
+	if err != nil {
+		t.Fatalf("encode gbk: %v", err)
+	}
+	return encoded
+}
+
+func serveLocalPage(body []byte, contentType string, headers map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		for key, value := range headers {
+			w.Header().Set(key, value)
+		}
+		_, _ = w.Write(body)
+	}
+}
+
+// A GBK page read as UTF-8 comes out as mojibake. The header names the encoding,
+// and the decoder has to follow it.
+func TestLocalFetchDecodesAGBKPage(t *testing.T) {
+	long := strings.Repeat("这是页面的正文。", 60)
+	page := `<html><body><article><h1>中文标题</h1><p>` + long + `</p></article></body></html>`
+
+	got := fetchLocalPageFrom(t, serveLocalPage(encodeGBK(t, page), "text/html; charset=gbk", nil))
+	if !strings.Contains(got, "这是页面的正文") {
+		t.Fatalf("a GBK page was read as mojibake:\n%s", got)
+	}
+	if !strings.Contains(got, "中文标题") {
+		t.Errorf("the heading was not decoded:\n%s", got)
+	}
+}
+
+// people.com.cn answers with charset=gbk in the header while its markup says
+// utf-8. The header describes the bytes, so it wins.
+func TestLocalFetchPrefersTheHeaderCharsetOverTheMetaTag(t *testing.T) {
+	long := strings.Repeat("这是页面的正文。", 60)
+	page := `<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head>
+<body><article><p>` + long + `</p></article></body></html>`
+
+	got := fetchLocalPageFrom(t, serveLocalPage(encodeGBK(t, page), "text/html; charset=gbk", nil))
+	if !strings.Contains(got, "这是页面的正文") {
+		t.Fatalf("the meta tag won over the header:\n%s", got)
+	}
+	if strings.Contains(got, "\ufffd") {
+		t.Errorf("the body came back with replacement characters:\n%s", got)
+	}
+}
+
+// The header may name no charset at all; a page declaring it in a meta tag is
+// still decodable.
+func TestLocalFetchSniffsTheMetaCharsetWhenTheHeaderHasNone(t *testing.T) {
+	page := `<html><head><meta charset="gbk"></head><body><article><p>` +
+		strings.Repeat("这是页面的正文。", 60) + `</p></article></body></html>`
+
+	got := fetchLocalPageFrom(t, serveLocalPage(encodeGBK(t, page), "text/html", nil))
+	if !strings.Contains(got, "这是页面的正文") {
+		t.Fatalf("the meta charset was not applied:\n%s", got)
+	}
+}
+
+// A blog's pagination and its archive links are the only route to the older
+// pages. Both used to disappear with the nav they sit in.
+func TestLocalFetchKeepsPaginationAndArchiveLinks(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A post</h1><p>` + long + `</p>
+<nav class="pagination"><a href="/page/2/">下一页</a><a href="/archives/">归档</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"[下一页](http://", "/page/2/", "[归档](http://", "/archives/"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("pagination link %q missing:\n%s", want, got)
+		}
+	}
+}
+
+// The page's own structure is kept while the site menu is dropped, both named
+// by their attributes: kubernetes.io uses id=TableOfContents, others aria-label.
+func TestLocalFetchClassifiesNavsByName(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body>
+<nav class="site-menu"><a href="/about">About the site</a><a href="/login">Sign in</a></nav>
+<main><article><h1>A document</h1><p>` + long + `</p>
+<nav id="TableOfContents"><a href="#first">First section</a><a href="#second">Second section</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"[First section](#first)", "[Second section](#second)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a contents entry was dropped: %q missing\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "About the site") || strings.Contains(got, "Sign in") {
+		t.Errorf("the site menu reached the text:\n%s", got)
+	}
+}
+
+// 186526.xyz puts its cards in custom elements rather than divs. A container scan
+// that only knew div, main and article fell back to the whole body and answered
+// with the page template's text instead of the cards.
+func TestLocalFetchTakesAContainerOfCustomElements(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><app><contents><group><card><p>` + long + `</p></card></contents></app>
+<aside class="sidebar"><ul><li><a href="/x">A sidebar entry</a></li><li><a href="/y">Another entry</a></li></ul></aside>
+</body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Fatalf("the custom container was not chosen:\n%s", got)
+	}
+	if strings.Contains(got, "A sidebar entry") {
+		t.Errorf("the sidebar reached the text:\n%s", got)
+	}
+}
+
+// github.com keeps the repository chrome in <main> and the README in <article>.
+// The chrome holds more text, so density alone picked it and the answer held
+// "Latest commit" and "Folders and files" instead of the README.
+func TestLocalFetchPrefersTheArticleOverADenserMain(t *testing.T) {
+	chrome := strings.Repeat(`<div class="file-row"><a href="/tree/main/a">Folder a</a> <span>Latest commit</span></div>`, 40)
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body><main><div id="repo-chrome">` + chrome + `</div>
+<article class="markdown-body"><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "The README") {
+		t.Fatalf("the article was not chosen:\n%s", got)
+	}
+	if strings.Contains(got, "Latest commit") || strings.Contains(got, "Folders and files") {
+		t.Errorf("the repository chrome reached the text:\n%s", got)
+	}
+}
+
+// A card's only label is its image's alt and its only address the image's src.
+// Writing the alt alone left every card on 186526.xyz without a target.
+func TestLocalFetchWritesAnImagesAddress(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="图" src="/a.png">
+<img src="/b.png">
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"![图](http://", "/a.png)", "![](http://", "/b.png)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("image link %q missing:\n%s", want, got)
+		}
+	}
+}
+
+// An image with no src is a placeholder, not a picture. Resolving the empty
+// attribute against the page turned every one of sspai.com's fourteen lazy-load
+// images into a link to the page itself.
+func TestLocalFetchWritesNoAddressForAnImageWithoutSrc(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="派早报">
+<a href="/post"><img alt="A card"></a>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "![派早报](") {
+		t.Errorf("an image without src was given the page's own address:\n%s", got)
+	}
+	if strings.Contains(got, "![A card](") {
+		t.Errorf("a card image without src was given the page's own address:\n%s", got)
+	}
+	if !strings.Contains(got, "![派早报]") {
+		t.Errorf("the image lost its label:\n%s", got)
+	}
+}
+
+// An aside wrapping the page's article is layout, not chrome: kernel.org keeps
+// its whole front page in <aside id="featured">, and dropping the wrapper took
+// the release matrix with it.
+func TestLocalFetchKeepsAnArticleInsideAnAside(t *testing.T) {
+	long := strings.Repeat("This is the release body of the page. ", 40)
+	page := `<html><body>
+<aside id="featured" class="body"><article><h1>Releases</h1><p>` + long + `</p></article></aside>
+<section id="extras"><h2>Other resources</h2><ul><li><a href="/x">Git Trees</a></li></ul></section>
+</body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "This is the release body of the page.") {
+		t.Fatalf("the article inside the aside was dropped:\n%s", got)
+	}
+	if !strings.Contains(got, "Releases") {
+		t.Errorf("the article lost its heading:\n%s", got)
+	}
+}
+
+// A lazy loader parks an inline SVG or GIF in src and keeps the real address in
+// srcset. Writing the placeholder as the address replaced master's usable
+// ![alt] with base64 junk on wpbeginner.com/blog.
+func TestLocalFetchDoesNotWriteAnInlineImagePlaceholder(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="lazy" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+<a href="/post"><img alt="A card" src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E"></a>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "data:image") {
+		t.Errorf("an inline placeholder was written as an image address:\n%s", got)
+	}
+	if !strings.Contains(got, "![lazy]") {
+		t.Errorf("the labelled image lost its label:\n%s", got)
+	}
+}
+
+// A scheme is case-insensitive, so an uppercase JavaScript: href is a script
+// call too and must not reach the appendix.
+func TestLocalFetchSkipsAnUppercaseScriptHref(t *testing.T) {
+	page := `<!DOCTYPE html><html><body><main><article><h1>A post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></main>
+<aside class="sidebar"><ul><li><a href="JavaScript:void(0)">Upper js</a></li></ul></aside>
+</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if strings.Contains(got, "javascript:") || strings.Contains(got, "Upper js") {
+		t.Errorf("an uppercase script call reached the appendix:\n%s", got)
+	}
+}
+
+// An aside that wraps the page's article is layout, but only outside an article:
+// a related-posts widget nests its own article snippets inside the post, and
+// rendering it appends the teasers to the body. Master dropped it, so this keeps
+// that.
+func TestLocalFetchDropsARelatedPostsAsideInsideTheArticle(t *testing.T) {
+	page := `<html><body><main><article><h1>The post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<aside class="sidebar"><article><p>RELATED_TEASER A related post title.</p></article></aside>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "RELATED_TEASER") {
+		t.Errorf("a related-posts aside inside the article reached the body:\n%s", got)
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped along with the aside:\n%s", got)
+	}
+}
+
+// A nav is the page's structure only when a whole name token says so. A menu
+// whose class merely contains the letters of "toc" is still a menu.
+func TestLocalFetchDoesNotReadANavNameFromASubstring(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A document</h1><p>` + long + `</p>
+<nav class="stock-ticker"><a href="/quotes">Stock quotes</a></nav>
+<nav class="protocol-links"><a href="/protocol">A protocol</a></nav>
+<nav class="contentstack"><a href="/stack">Content stack</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, unwanted := range []string{"Stock quotes", "A protocol", "Content stack"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a menu named by a substring reached the text: %q\n%s", unwanted, got)
+		}
+	}
+}
+
+// A protocol-relative address names no scheme; it has to take the page's.
+func TestLocalFetchResolvesAProtocolRelativeAddress(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="x" src="//cdn.example/x.png">
+<a href="//cdn.example/page">A protocol-relative link</a>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"![x](http://cdn.example/x.png)", "[A protocol-relative link](http://cdn.example/page)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q missing:\n%s", want, got)
+		}
+	}
+}
+
+// The fetch asks for compressed bodies, so the transport hands them over still
+// compressed: the extractor has to undo the encoding itself.
+func TestLocalFetchDecodesACompressedBody(t *testing.T) {
+	page := []byte(`<html><body><article><h1>Compressed</h1><p>` +
+		strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`)
+
+	var gzipped bytes.Buffer
+	gzipWriter := gzip.NewWriter(&gzipped)
+	if _, err := gzipWriter.Write(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var brotlied bytes.Buffer
+	brotliWriter := brotli.NewWriter(&brotlied)
+	if _, err := brotliWriter.Write(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := brotliWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var rawDeflated bytes.Buffer
+	flateWriter, err := flate.NewWriter(&rawDeflated, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flateWriter.Write(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := flateWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, body := range map[string]struct {
+		encoding string
+		body     []byte
+	}{
+		"gzip":    {"gzip", gzipped.Bytes()},
+		"br":      {"br", brotlied.Bytes()},
+		"deflate": {"deflate", rawDeflated.Bytes()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := fetchLocalPageFrom(t, serveLocalPage(body.body, "text/html; charset=utf-8",
+				map[string]string{"Content-Encoding": body.encoding}))
+			if !strings.Contains(got, "Compressed") || !strings.Contains(got, "This is the body of the page.") {
+				t.Errorf("a %s body was not decoded:\n%s", body.encoding, got)
+			}
+		})
+	}
+}
+
+// The appendix exists to carry the links the body leaves out, and it must not
+// repeat one: the same address three times is still one entry, and a fragment or
+// a script call is no entry at all.
+func TestLocalFetchCollectsEachLinkOnce(t *testing.T) {
+	page := `<html><body><main><article><h1>A post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></main>
+<aside class="sidebar"><ul>
+<li><a href="/archives/">归档</a></li>
+<li><a href="/archives/">归档 again</a></li>
+<li><a href="/archives/">归档 a third time</a></li>
+<li><a href="#top">Back to top</a></li>
+<li><a href="javascript:void(0)">A script call</a></li>
+</ul></aside></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if count := strings.Count(got, "/archives/"); count != 1 {
+		t.Errorf("the archive link was written %d times, want once:\n%s", count, got)
+	}
+	if strings.Contains(got, "javascript:") || strings.Contains(got, "Back to top") {
+		t.Errorf("a link that points at no page reached the appendix:\n%s", got)
+	}
+}
+
+// The appendix exists to carry what the body leaves out, and its dedupe has to
+// read the whole address: a body link to /ab must not stand in for a sidebar
+// link to /a.
+func TestLocalFetchDoesNotSwallowAShorterHref(t *testing.T) {
+	page := `<html><body><main><article><h1>A post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<p><a href="/ab">A body link</a></p></article></main>
+<aside class="sidebar"><ul><li><a href="/a">A sidebar link</a></li></ul></aside>
+</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "- [A sidebar link](http://") {
+		t.Errorf("the shorter address was swallowed by the longer one:\n%s", got)
+	}
+}
+
+// A page whose body links everything it has needs no appendix; the body is the
+// whole answer.
+func TestLocalFetchAppendsNoAppendixWhenTheBodyHasTheLinks(t *testing.T) {
+	page := `<html><body><article><h1>Only prose</h1>
+<p>` + strings.Repeat("This is the body of the page with no links at all. ", 40) + `</p></article></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if strings.Contains(got, "## Links") {
+		t.Errorf("a page without extra links got an appendix:\n%s", got)
 	}
 }
