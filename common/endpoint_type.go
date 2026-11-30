@@ -1,6 +1,9 @@
 package common
 
-import "github.com/QuantumNous/new-api/constant"
+import (
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+)
 
 // GetEndpointTypesByChannelType lists the endpoint types a channel offers for a
 // model, in the order the model square shows them. The four text protocols come
@@ -10,12 +13,12 @@ import "github.com/QuantumNous/new-api/constant"
 // no cell for (rerank, embeddings, video, image, compaction, alpha search) stay
 // declared per channel in nonTextEndpointTypes.
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
-	if endpointTypes, ok := capabilityNameEndpointTypes(modelName); ok {
+	if endpointTypes, ok := capabilityNameEndpointTypes(channelType, modelName); ok {
 		return endpointTypes
 	}
 	// A decision model is served only through the System One contract, so the
 	// model square must name that endpoint instead of the chat ones.
-	if IsSystemOneModel(modelName) {
+	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
 	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
@@ -30,6 +33,19 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		endpointTypes = prependImageEndpoint(endpointTypes)
 	}
 	return endpointTypes
+}
+
+// servesSystemOne reports whether the channel type accepts the System One
+// contract. SystemOneHelper refuses every other channel type with a 400 before
+// the request is converted, so a decision model on one of those channels must
+// not carry the badge. The list mirrors relay/systemone_handler.go:40-44; it is
+// an allow list because that handler lists the channels it accepts.
+func servesSystemOne(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom:
+		return true
+	}
+	return false
 }
 
 // refusesImageGeneration names the channel types whose adaptor answers the
@@ -63,21 +79,32 @@ func refusesImageGeneration(channelType int) bool {
 // capabilityNameEndpointTypes answers for the two virtual capability names,
 // which stand for search and fetch rather than for a protocol: one name serves
 // every route that reaches the pipeline, so the model square lists every
-// contract those routes speak.
-func capabilityNameEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
+// contract those routes speak. A channel no provider is registered on has no
+// route to serve the name with, so it gets an empty list rather than the
+// channel's text or non-text entries, which that name would never reach.
+func capabilityNameEndpointTypes(channelType int, modelName string) ([]constant.EndpointType, bool) {
+	var searchEndpointTypes, fetchEndpointTypes []constant.EndpointType
 	switch modelName {
 	case constant.ToolsSearchModel:
-		return []constant.EndpointType{
+		searchEndpointTypes = []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsSearch,
 			constant.EndpointTypeMoonshotServiceSearch,
-		}, true
+		}
 	case constant.ToolsFetchModel:
-		return []constant.EndpointType{
+		fetchEndpointTypes = []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsFetch,
 			constant.EndpointTypeMoonshotServiceFetch,
-		}, true
+		}
+	default:
+		return nil, false
 	}
-	return nil, false
+	if toolcatalog.ForChannel(channelType).Provider == "" {
+		return []constant.EndpointType{}, true
+	}
+	if searchEndpointTypes != nil {
+		return searchEndpointTypes, true
+	}
+	return fetchEndpointTypes, true
 }
 
 // textEndpointTypes projects the capability cells onto the endpoint types the

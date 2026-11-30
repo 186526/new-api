@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -308,11 +309,48 @@ func TestCapabilityNamesReplaceTheTextEndpoints(t *testing.T) {
 	}, GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.ToolsFetchModel))
 }
 
-// A decision model is served only by the System One contract, so it names that
-// endpoint alone rather than a text protocol.
-func TestSystemOneModelNamesOnlyTheSystemOneEndpoint(t *testing.T) {
-	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeSystemOne},
-		GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.SystemOneModelPrefix+"decide"))
+// The capability names are routed by pkg/toolcatalog, which registers a provider
+// per channel type; a channel without one has no route to serve the name with,
+// so it advertises nothing for it rather than a foreign endpoint list.
+func TestCapabilityNamesAreGatedOnTheRegisteredProvider(t *testing.T) {
+	registered := toolcatalog.ChannelTypes()
+	names := []string{constant.ToolsSearchModel, constant.ToolsFetchModel}
+	for _, modelName := range names {
+		for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
+			_, hasProvider := registered[channelType]
+			advertised := GetEndpointTypesByChannelType(channelType, modelName)
+			if hasProvider {
+				assert.NotEmptyf(t, advertised, "channel type %d registers a provider but advertises no endpoint for %q",
+					channelType, modelName)
+				continue
+			}
+			assert.Emptyf(t, advertised, "channel type %d registers no provider but advertises %v for %q",
+				channelType, advertised, modelName)
+		}
+	}
+}
+
+// A decision model is served only by the System One contract on the channels
+// SystemOneHelper accepts, so those name that endpoint alone rather than a text
+// protocol. The remaining channels reject the contract with a 400 before the
+// request is converted, so a decision model there keeps the channel's own text
+// entries and gains no systemone badge.
+func TestSystemOneEndpointIsGatedOnTheServingChannel(t *testing.T) {
+	systemOneModel := constant.SystemOneModelPrefix + "decide"
+	for _, channelType := range []int{
+		constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom,
+	} {
+		assert.Equalf(t, []constant.EndpointType{constant.EndpointTypeSystemOne},
+			GetEndpointTypesByChannelType(channelType, systemOneModel),
+			"channel type %d serves System One", channelType)
+	}
+	for _, channelType := range []int{
+		constant.ChannelTypeJina, constant.ChannelTypeMokaAI,
+		constant.ChannelTypeReplicate, constant.ChannelTypeSora, constant.ChannelTypeMistral,
+	} {
+		assert.NotContainsf(t, GetEndpointTypesByChannelType(channelType, systemOneModel),
+			constant.EndpointTypeSystemOne, "channel type %d refuses System One", channelType)
+	}
 }
 
 // The non-text entries come from the adaptor that serves them, not from the
