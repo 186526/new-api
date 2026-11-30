@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,8 +23,8 @@ func TestAntigravityRelayWire(t *testing.T) {
 	const modelName = "gemini-4-neon-medium"
 	const prompt = "Say <hello>, & goodbye."
 	const wireContents = `"contents":[{"role":"user", "parts":[{"text":"Say <hello>, & goodbye."}]}]`
-	const defaultUA = "antigravity/cli/1.5.19 (aidev_client; os_type=linux; arch=amd64; cl=1031513713; auth_method=consumer)"
-	const overriddenUA = "antigravity/cli/1.5.19 (aidev_client; os_type=linux; arch=amd64; cl=42; auth_method=consumer)"
+	const defaultUA = "antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64; cl=1031873201; auth_method=consumer)"
+	const overriddenUA = "antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64; cl=42; auth_method=consumer)"
 	for _, route := range []struct {
 		name, path, extraThinking, changeList, userAgent string
 	}{
@@ -496,6 +497,68 @@ func TestAntigravityGeminiTypedParametersWire(t *testing.T) {
 	require.Equal(t, "lookup", declarations[0].Name)
 	require.Equal(t, `{"type":"object", "properties":{"q":{"type":"string"}, "n":{"type":"integer", "minimum":0}}}`, string(declarations[0].Parameters))
 	require.Equal(t, `{"type":"object", "properties":{"q":{"type":"string"}}}`, string(declarations[1].Parameters))
+}
+
+func TestAntigravityStepAndRetryIdentity(t *testing.T) {
+	const modelName = "gemini-4-neon-medium"
+	// Two sends of the same conversation through the real adaptor. The first
+	// carries one content (step 0), the second carries three (step 2); the
+	// cascade must be identical across both and the trajectory fresh each time.
+	sends := []struct {
+		contents string
+		step     string
+		slot     string
+	}{
+		{`[{"role":"user","parts":[{"text":"open"}]}]`, "0", "1"},
+		{`[{"role":"user","parts":[{"text":"open"}]},{"role":"model","parts":[{"text":"hi"}]},{"role":"user","parts":[{"text":"again"}]}]`, "2", "3"},
+	}
+	var responses []struct {
+		requestID string
+		labels    map[string]string
+		sessionID string
+	}
+	for _, send := range sends {
+		wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
+			var request dto.GeminiChatRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"contents":`+send.contents+`}`), &request))
+			apiErr := GeminiHelper(ctx, relaycommon.GenRelayInfoGemini(ctx, &request))
+			require.NotNil(t, apiErr)
+			require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
+		})
+		var envelope struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				SessionID string            `json:"sessionId"`
+				Labels    map[string]string `json:"labels"`
+			} `json:"request"`
+		}
+		require.NoError(t, json.Unmarshal(wire.body, &envelope))
+		responses = append(responses, struct {
+			requestID string
+			labels    map[string]string
+			sessionID string
+		}{envelope.RequestID, envelope.Request.Labels, envelope.Request.SessionID})
+	}
+	for index, send := range sends {
+		got := responses[index]
+		parts := strings.Split(got.requestID, "/")
+		require.Len(t, parts, 5)
+		require.Equal(t, "agent", parts[0])
+		require.Equal(t, send.slot, parts[4], "requestId step segment")
+		require.Equal(t, send.step, got.labels["last_step_index"])
+	}
+	first, second := responses[0], responses[1]
+	require.Equal(t, first.labels["cascade_id"], second.labels["cascade_id"], "cascade must survive a turn")
+	require.Equal(t, first.labels["root_cascade_id"], second.labels["root_cascade_id"])
+	require.Equal(t, first.labels["cascade_id"], first.labels["root_cascade_id"])
+	require.NotEqual(t, first.labels["trajectory_id"], second.labels["trajectory_id"], "trajectory must be fresh per request")
+	require.Equal(t, first.labels["trajectory_id"]+"-0", first.labels["request_id"])
+	require.Equal(t, first.labels["cascade_id"], strings.Split(first.requestID, "/")[1])
+	require.Equal(t, first.labels["trajectory_id"], strings.Split(first.requestID, "/")[3])
+
+	// The sessionId follows the cascade, so it is identical for both turns.
+	require.Equal(t, first.sessionID, second.sessionID)
+	require.NotEmpty(t, first.sessionID)
 }
 
 func captureAntigravityResponses(t *testing.T, request *dto.OpenAIResponsesRequest) []byte {

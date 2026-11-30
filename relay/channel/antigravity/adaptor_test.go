@@ -9,11 +9,12 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
-func TestBuildRequestBodyUsesOneUUIDAndSignedSessionID(t *testing.T) {
+func TestBuildRequestBodySplitsCascadeAndTrajectory(t *testing.T) {
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}},
 	}}
-	body, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", request, requestOptions{})
+	seed := requestSeed{channelID: 7, clientTokenID: 11, fingerprint: "hello"}
+	body, err := buildRequestBody("claude-sonnet-5-5-high", "project-123", request, requestOptions{seed: seed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,19 +29,92 @@ func TestBuildRequestBodyUsesOneUUIDAndSignedSessionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts := strings.Split(envelope.RequestID, "/")
-	if len(parts) != 5 || parts[0] != "agent" || parts[4] != "1" || len(parts[1]) != 36 || len(parts[2]) != 13 || parts[1] != parts[3] {
+	if len(parts) != 5 || parts[0] != "agent" || parts[4] != "1" || len(parts[1]) != 36 || len(parts[2]) != 13 || len(parts[3]) != 36 {
 		t.Fatalf("unexpected requestId: %q", envelope.RequestID)
 	}
-	for _, key := range []string{"cascade_id", "root_cascade_id", "trajectory_id"} {
-		if got := envelope.Request.Labels[key]; got != parts[1] {
-			t.Errorf("%s = %q, want %q", key, got, parts[1])
-		}
+	if parts[1] == parts[3] {
+		t.Errorf("cascade and trajectory share one UUID: %q", envelope.RequestID)
 	}
-	if envelope.Request.Labels["request_id"] != parts[1]+"-0" || envelope.Request.Labels["used_claude"] != "true" || envelope.Request.Labels["used_non_gemini_model"] != "true" {
-		t.Errorf("unexpected agent labels: %+v", envelope.Request.Labels)
+	labels := envelope.Request.Labels
+	if labels["cascade_id"] != parts[1] || labels["root_cascade_id"] != parts[1] {
+		t.Errorf("cascade labels = %q/%q, want %q", labels["cascade_id"], labels["root_cascade_id"], parts[1])
 	}
-	if got := envelope.Request.SessionID; got != "-6615550055289275125" {
-		t.Errorf("sessionId = %q, want FNV-1a('hello') interpreted as int64", got)
+	if labels["trajectory_id"] != parts[3] {
+		t.Errorf("trajectory_id = %q, want %q", labels["trajectory_id"], parts[3])
+	}
+	if labels["request_id"] != parts[3]+"-0" {
+		t.Errorf("request_id = %q, want %q", labels["request_id"], parts[3]+"-0")
+	}
+	if labels["last_step_index"] != "0" {
+		t.Errorf("last_step_index = %q, want 0", labels["last_step_index"])
+	}
+	if labels["used_claude"] != "true" || labels["used_non_gemini_model"] != "true" {
+		t.Errorf("unexpected agent labels: %+v", labels)
+	}
+	if envelope.Request.SessionID != sessionID(parts[1]) {
+		t.Errorf("sessionId = %q, want FNV1a64(cascade_id) = %q", envelope.Request.SessionID, sessionID(parts[1]))
+	}
+}
+
+// The cascade is a pure function of the inbound conversation: two turns of the
+// same conversation derive the same value, and a different client API key
+// derives a different one.
+func TestCascadeDerivationIsStableAndScoped(t *testing.T) {
+	turn := func(text string) *dto.GeminiChatRequest {
+		return &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+			{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}},
+			{Role: "model", Parts: []dto.GeminiPart{{Text: text}}},
+			{Role: "user", Parts: []dto.GeminiPart{{Text: "again"}}},
+		}}
+	}
+	seed := requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(turn("first"))}
+	first := newRequestIdentity(turn("first"), seed)
+	second := newRequestIdentity(turn("second"), requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(turn("second"))})
+
+	if first.cascadeID != second.cascadeID {
+		t.Errorf("cascade changed across turns: %q != %q", first.cascadeID, second.cascadeID)
+	}
+	if first.trajectoryID == second.trajectoryID {
+		t.Errorf("trajectory reused across turns: %q", first.trajectoryID)
+	}
+	if first.stepCount != 2 || second.stepCount != 2 {
+		t.Errorf("stepCount = %d/%d, want 2 (three contents minus one)", first.stepCount, second.stepCount)
+	}
+	otherKey := seed
+	otherKey.clientTokenID = 12
+	if otherKey.cascadeID() == seed.cascadeID() {
+		t.Errorf("different client token ids share a cascade: %q", seed.cascadeID())
+	}
+	otherChannel := seed
+	otherChannel.channelID = 8
+	if otherChannel.cascadeID() == seed.cascadeID() {
+		t.Errorf("different channel ids share a cascade: %q", seed.cascadeID())
+	}
+}
+
+func TestInboundStepCountFloorsAtZero(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		contents []dto.GeminiChatContent
+		want     int
+	}{
+		{"nil request", nil, 0},
+		{"empty contents", []dto.GeminiChatContent{}, 0},
+		{"single turn", []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}}}, 0},
+		{"three turns", []dto.GeminiChatContent{{}, {}, {}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.contents == nil {
+				if got := inboundStepCount(nil); got != tc.want {
+					t.Fatalf("inboundStepCount(nil) = %d, want %d", got, tc.want)
+				}
+				return
+			}
+			request := &dto.GeminiChatRequest{Contents: tc.contents}
+			if got := inboundStepCount(request); got != tc.want {
+				t.Fatalf("inboundStepCount = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

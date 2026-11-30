@@ -22,8 +22,8 @@ const (
 	antigravityOAuthClientSecret = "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"
 	antigravityOAuthTokenURL     = "https://oauth2.googleapis.com/token"
 	antigravityDefaultBaseURL    = "https://daily-cloudcode-pa.googleapis.com"
-	antigravityUserAgent         = "antigravity/cli/1.5.19 (aidev_client; os_type=linux; arch=amd64; cl=%d; auth_method=consumer)"
-	antigravityDefaultChangelist = 1031513713 // Changelist observed in the agy 1.5.19 User-Agent.
+	antigravityUserAgent         = "antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64; cl=%d; auth_method=consumer)"
+	antigravityDefaultChangelist = 1031873201 // Changelist observed in the agy 1.5.20 User-Agent.
 	antigravityTokenSafetyWindow = 5 * time.Minute
 	antigravityRefreshTimeout    = 30 * time.Second
 	antigravityDefaultTierID     = "free-tier"

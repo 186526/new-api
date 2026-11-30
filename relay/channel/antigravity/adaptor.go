@@ -152,6 +152,11 @@ func (a *Adaptor) wrapGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo,
 		settings: info.ChannelSetting,
 		configuredThoughtSignature: info.RelayFormat != types.RelayFormatGemini &&
 			relayconvert.AntigravityConfiguredThoughtSignature(info.ConvOptions()),
+		seed: requestSeed{
+			channelID:     info.GetChannelID(),
+			clientTokenID: info.TokenId,
+			fingerprint:   conversationFingerprint(geminiRequest),
+		},
 	})
 }
 
