@@ -7,13 +7,19 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
+	s "github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/tidwall/gjson"
 )
 
-// DefaultEvictPlaceholder stands in for an image the relay dropped to stay
-// under the upstream image count. It tells the model to read the image again
-// rather than trusting a stale description of it.
-const DefaultEvictPlaceholder = "（这里的图片已被压缩，请重新读取）"
+// DefaultEvictPlaceholder is the template substituted for an image the relay
+// dropped to stay under the upstream image count. Its placeholders name the
+// file the tool wrote, so the model can read the image again rather than
+// trusting a stale description of it.
+const DefaultEvictPlaceholder = s.DefaultEvictPlaceholder
+
+// DefaultEvictPlaceholderWithoutPath is the built-in wording used when the
+// request carried no path for the evicted image.
+const DefaultEvictPlaceholderWithoutPath = s.DefaultEvictPlaceholderWithoutPath
 
 var (
 	ErrEvictFormat   = errors.New("image eviction does not support this relay format")
@@ -25,7 +31,8 @@ var (
 // occurrences per request; LowWatermark is the percentage of that cap kept after
 // a pass, so the boundary does not move on every new image and invalidate the
 // upstream prompt cache prefix. KeepNewest protects the newest images even when
-// it exceeds the low watermark target.
+// it exceeds the low watermark target. Placeholder is the replacement template;
+// empty selects the built-in wording.
 type EvictSettings struct {
 	Limit        int
 	KeepNewest   int
@@ -86,7 +93,7 @@ func Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat
 		if slot.node.Index < 0 || slot.node.Raw == "" {
 			return nil, EvictStats{}, ErrEvictData
 		}
-		value, err := evictReplacement(format, settings.Placeholder)
+		value, err := evictReplacement(format, placeholderText(settings.Placeholder, slot.imageSlot))
 		if err != nil {
 			return nil, EvictStats{}, err
 		}
@@ -110,9 +117,6 @@ func (settings EvictSettings) validate() error {
 	}
 	if settings.LowWatermark <= 0 || settings.LowWatermark > 100 {
 		return fmt.Errorf("%w: low_watermark must be between 1 and 100", ErrEvictSettings)
-	}
-	if settings.Placeholder == "" {
-		return fmt.Errorf("%w: placeholder must not be empty", ErrEvictSettings)
 	}
 	return nil
 }

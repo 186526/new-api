@@ -29,6 +29,7 @@ type Stats struct {
 type imageSlot struct {
 	value, media, source gjson.Result
 	style                string
+	origin               imageOrigin
 }
 
 type replacement struct {
