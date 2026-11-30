@@ -139,8 +139,8 @@ func TestCascadeDerivationIsStableAndScoped(t *testing.T) {
 		}}
 	}
 	seed := requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(turn("first"))}
-	first := newRequestIdentity(turn("first"), seed)
-	second := newRequestIdentity(turn("second"), requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(turn("second"))})
+	first := newRequestIdentity("gemini-4-neon-high", turn("first"), seed)
+	second := newRequestIdentity("gemini-4-neon-high", turn("second"), requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(turn("second"))})
 
 	if first.cascadeID != second.cascadeID {
 		t.Errorf("cascade changed across turns: %q != %q", first.cascadeID, second.cascadeID)
