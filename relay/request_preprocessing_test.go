@@ -15,8 +15,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/image_compress"
 	"github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/gin-gonic/gin"
@@ -326,12 +326,13 @@ func TestEvictionCarriesTheFingerprintAcrossARetry(t *testing.T) {
 	}
 }
 
-// TestConversationFingerprintMatchesTheAdaptor pins the client-side reader to
-// the shape the Antigravity adaptor reads after conversion. Each case is
-// converted with the real converter, and the carried fingerprint must equal what
-// the adaptor would derive from the converted Gemini request. The multi-turn
-// cases are the ones the first version got wrong: an opening user turn with no
-// text must not end the search.
+// TestConversationFingerprintMatchesTheAdaptor pins the carried value to the one
+// the Antigravity adaptor derives, by construction: deriveFingerprint converts
+// the request with the real converter and walks the result with the adaptor's
+// own function, so the two must agree for every inbound shape. The trailing
+// cases are the shapes inspection got wrong — a markdown data URL, a roleless
+// Responses item — and they are fixed here by construction rather than by
+// teaching the fallback reader a new shape.
 func responsesInput(t *testing.T, items []any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(items)
@@ -437,27 +438,85 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 				{Role: "user", Parts: []dto.GeminiPart{{Text: "follow up"}}},
 			}},
 		},
+		{
+			// A data URL inside markdown text becomes inlineData with no text, so
+			// the opening turn carries nothing to read and the walk continues to
+			// the next user turn. The fallback reader would return the markdown.
+			name:   "chat markdown data url opening turn",
+			format: types.RelayFormatOpenAI,
+			want:   "follow up",
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+				{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+				{Role: "user", Content: []any{texted("follow up")}},
+			}},
+		},
+		{
+			name:   "claude markdown data url opening turn",
+			format: types.RelayFormatClaude,
+			want:   "follow up",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+				{Role: "assistant", Content: "seen"},
+				{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
+			}},
+		},
+		{
+			// A roleless item without a type is sent upstream as a user turn by
+			// the converter, so the adaptor reads its text. The fallback reader
+			// only treats a roleless item as user when it is a message.
+			name:   "responses roleless item without a type",
+			format: types.RelayFormatOpenAIResponses,
+			want:   "roleless words",
+			request: &dto.OpenAIResponsesRequest{Model: "gemini-4-neon-medium", Input: responsesInput(t, []any{
+				map[string]any{"content": []any{
+					map[string]any{"type": "input_text", "text": "roleless words"},
+				}},
+				map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_text", "text": "follow up"},
+				}},
+			})},
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			info := evictionInfo(testCase.request)
-			info.RelayFormat = testCase.format
-			require.Equal(t, testCase.want, conversationFingerprint(testCase.format, testCase.request),
-				"the client-side reader takes the first non-empty text of any user turn")
-			if testCase.format != types.RelayFormatGemini {
-				result, err := service.ConvertRequest(ctx, info, types.RelayFormatGemini, testCase.request)
-				require.NoError(t, err)
-				converted, ok := result.Value.(*dto.GeminiChatRequest)
-				require.True(t, ok)
-				require.Equal(t, antigravity.ConversationFingerprint(converted),
-					conversationFingerprint(testCase.format, testCase.request),
-					"the client-side reader must walk the same shape the adaptor reads")
-				return
-			}
-			require.Equal(t, antigravity.ConversationFingerprint(testCase.request.(*dto.GeminiChatRequest)),
-				conversationFingerprint(testCase.format, testCase.request))
+			info := antigravityEvictionInfo(testCase.request, testCase.format)
+			carried := deriveFingerprint(ctx, info, testCase.format)
+			require.NotNil(t, carried)
+			require.Equal(t, testCase.want, *carried, "the carried value is what the adaptor reads")
+			require.Equal(t, adaptorFingerprint(t, ctx, info, testCase.request, testCase.format), *carried,
+				"the carried value must equal the value the adaptor derives from the converted request")
 		})
 	}
+}
+
+// antigravityEvictionInfo is the session an eviction pass sees on an Antigravity
+// channel, which is what makes deriveFingerprint convert.
+func antigravityEvictionInfo(request dto.Request, format types.RelayFormat) *relaycommon.RelayInfo {
+	info := evictionInfo(request)
+	info.RelayFormat = format
+	info.ChannelMeta = &relaycommon.ChannelMeta{
+		ChannelType:       constant.ChannelTypeAntigravity,
+		ChannelId:         1,
+		UpstreamModelName: imageLimitTestModel,
+	}
+	return info
+}
+
+// adaptorFingerprint is the value the Antigravity adaptor derives from the
+// request: the real converter's output, walked by the adaptor's own function.
+func adaptorFingerprint(t *testing.T, ctx *gin.Context, info *relaycommon.RelayInfo, request dto.Request, format types.RelayFormat) string {
+	t.Helper()
+	if format == types.RelayFormatGemini {
+		return antigravity.ConversationFingerprint(request.(*dto.GeminiChatRequest))
+	}
+	// The adaptor converts with the session's own RelayInfo, so the reference
+	// value is computed the same way rather than through the derivation's
+	// standalone copy of it.
+	result, err := relayconvert.ConvertRequest(ctx, info, types.RelayFormatGemini, request)
+	require.NoError(t, err)
+	converted, ok := result.Value.(*dto.GeminiChatRequest)
+	require.True(t, ok)
+	return antigravity.ConversationFingerprint(converted)
 }

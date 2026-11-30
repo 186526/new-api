@@ -10,10 +10,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/channel/antigravity"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -225,8 +228,7 @@ func (processing *RequestPreprocessing) prepare(c *gin.Context, info *relaycommo
 		// adaptor can read, so the fingerprint is carried from the baseline. It
 		// is stored on the pass, not on this attempt, so a retry that reinstalls
 		// the same body re-attaches it.
-		fingerprint := conversationFingerprint(format, info.Request)
-		processing.fingerprint = &fingerprint
+		processing.fingerprint = deriveFingerprint(c, info, format)
 	}
 	switch {
 	case len(body) != 0:
@@ -324,15 +326,115 @@ func (processing *RequestPreprocessing) install(c *gin.Context, info *relaycommo
 	return restore
 }
 
-// conversationFingerprint is the opening user text of a request as the client
-// sent it, which is what the Antigravity adaptor keys a conversation's cascade
-// on. It walks exactly the shape the adaptor reads after conversion
+// deriveFingerprint reads the conversation's opening text the way the
+// Antigravity adaptor will read it, by construction: it converts the
+// pre-eviction request with the converter the adaptor runs and walks the result
+// with the adaptor's own function. Reading the inbound shape by inspection kept
+// disagreeing with the converter — an image-only turn, a Claude string content,
+// a markdown data URL, a roleless Responses item — so the carried value is
+// taken from the converted request rather than re-derived from the wire shape.
+//
+// The conversion runs on a copy of the request through a standalone convmeta.Meta,
+// so it cannot mutate the request this attempt sends or record conversion
+// diagnostics against the real session. It only runs on a pass that retired
+// images and only for an Antigravity channel, so an ordinary request pays
+// nothing. A converter failure falls back to the by-shape readers below.
+//
+// A remote image URL is fetched here through the gin context's file cache, so
+// the conversion that actually sends the request reuses that download instead of
+// fetching it twice.
+func deriveFingerprint(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat) *string {
+	fingerprint := conversationFingerprint(format, info.Request)
+	// Only an Antigravity attempt reads the carried value, so only there is the
+	// extra conversion worth its cost. A later attempt on an Antigravity
+	// channel after a first attempt on another type still gets the by-shape
+	// value, which is what that attempt would otherwise read from the evicted
+	// body.
+	if info.GetChannelType() == constant.ChannelTypeAntigravity {
+		if derived, ok := convertedFingerprint(c, info, format); ok {
+			fingerprint = derived
+		}
+	}
+	return &fingerprint
+}
+
+// convertedFingerprint converts a copy of the request to Gemini and reads it
+// with the adaptor's walk. It reports false when the request cannot be
+// converted, leaving the caller on the by-shape reader.
+func convertedFingerprint(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat) (string, bool) {
+	if format == types.RelayFormatGemini {
+		request, ok := info.Request.(*dto.GeminiChatRequest)
+		if !ok {
+			return "", false
+		}
+		return antigravity.ConversationFingerprint(request), true
+	}
+	source := requestCopy(info.Request)
+	if source == nil {
+		return "", false
+	}
+	result, err := relayconvert.ConvertRequest(c, standaloneMeta(info), types.RelayFormatGemini, source)
+	if err != nil {
+		return "", false
+	}
+	converted, ok := result.Value.(*dto.GeminiChatRequest)
+	if !ok {
+		return "", false
+	}
+	return antigravity.ConversationFingerprint(converted), true
+}
+
+// requestCopy returns an independent copy of the parsed request for the
+// derivation to convert, because a converter rewrites the request it is given.
+func requestCopy(request dto.Request) any {
+	switch typed := request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		copied, err := common.DeepCopy(typed)
+		if err != nil {
+			return nil
+		}
+		return copied
+	case *dto.OpenAIResponsesRequest:
+		copied, err := common.DeepCopy(typed)
+		if err != nil {
+			return nil
+		}
+		return copied
+	case *dto.ClaudeRequest:
+		copied, err := common.DeepCopy(typed)
+		if err != nil {
+			return nil
+		}
+		return copied
+	}
+	return nil
+}
+
+// standaloneMeta is the converter's view of this session for the derivation:
+// the channel facts it reads, without the mutable session state a real
+// conversion writes back (Responses tool state, conversion chain, reasoning
+// effort).
+func standaloneMeta(info *relaycommon.RelayInfo) *convmeta.Values {
+	return &convmeta.Values{
+		OriginModelName:      info.GetOriginModelName(),
+		UpstreamModelName:    info.GetUpstreamModelName(),
+		ChannelMetaAttached:  info.HasChannelMeta(),
+		ChannelID:            info.GetChannelID(),
+		ChannelType:          info.GetChannelType(),
+		IsStream:             info.GetIsStream(),
+		ReasoningEffort:      info.GetReasoningEffort(),
+		ReasoningConversion:  info.ReasoningState(),
+		EstimatePromptTokens: info.GetEstimatePromptTokens(),
+		Options:              info.ConvOptions(),
+	}
+}
+
+// conversationFingerprint is the best-effort fallback for deriveFingerprint
+// when the request cannot be converted. It walks the inbound shape directly
 // (relay/channel/antigravity/request.go conversationFingerprint): every
 // user-role turn in order, skipped when it carries no text, and the first
-// non-empty text of any user turn. A user turn holding only images therefore
-// does not stop the search, and a request whose user turns all lack text reads
-// as the empty string. The parity test in request_preprocessing_test.go keeps
-// the two walks identical.
+// non-empty text of any user turn. It is not extended to cover shapes the
+// converter handles differently; the derivation above is the source of truth.
 func conversationFingerprint(format types.RelayFormat, request dto.Request) string {
 	switch typed := request.(type) {
 	case *dto.GeneralOpenAIRequest:
