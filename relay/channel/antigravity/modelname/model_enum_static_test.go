@@ -49,7 +49,10 @@ func TestStaticModelEnumCatalogStaysInItsOwnNamespace(t *testing.T) {
 	if got := staticModelEnumCatalog["gemini-4-neon"]["high"]; got != 467 {
 		t.Fatalf("static table changed: neon high = M%d, want M467", got)
 	}
-	if got := staticModelEnumCatalog["gemini-4-neon"]; got == nil {
-		t.Fatal("static table lost the neon family")
+	// 同族其它档位不能借用抓包里的线上编号，否则静态表就被当成了线上真值。
+	for level, number := range staticModelEnumCatalog["gemini-4-neon"] {
+		if number == 532 || number == 533 {
+			t.Errorf("gemini-4-neon %s holds the online M%d; the static table is a different namespace", level, number)
+		}
 	}
 }

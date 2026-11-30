@@ -51,7 +51,9 @@ var (
 	antigravityModelCatalogByChannel = map[int]*antigravityModelCatalog{}
 )
 
-// ResetAntigravityModelCatalog 清掉某个渠道的枚举缓存，渠道凭据或模型列表变化后调用。
+// ResetAntigravityModelCatalog 丢弃某个渠道的枚举缓存。它目前只供测试和进程内的
+// 显式失效使用：FetchAntigravityChannelModels 每次成功拉取都会整表替换该渠道的条目，
+// 生产路径上还没有其它调用点。
 func ResetAntigravityModelCatalog(channelID int) {
 	antigravityModelCatalogMu.Lock()
 	delete(antigravityModelCatalogByChannel, channelID)

@@ -71,20 +71,20 @@ func TestRequestBodyPassesThroughHandwrittenModelEnum(t *testing.T) {
 	}
 }
 
-// 缓存与手写值同时存在时缓存优先。
+// 请求模型名本身就是合法 M 编号、缓存里也有该名对应的值时，取缓存值而不是透传手写值。
 func TestRequestBodyPrefersCacheOverHandwritten(t *testing.T) {
 	channelID := 41004
 	service.StoreAntigravityModelEnums(channelID, map[string]string{
-		"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532",
+		"M532": "MODEL_PLACEHOLDER_M999",
 	})
 	t.Cleanup(func() { service.ResetAntigravityModelCatalog(channelID) })
 
-	body, err := buildRequestBody("gemini-4-neon-high", "project", modelEnumTestRequest(), requestOptions{seed: requestSeed{channelID: channelID}})
+	body, err := buildRequestBody("M532", "project", modelEnumTestRequest(), requestOptions{seed: requestSeed{channelID: channelID}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := decodeLabels(t, body)["model_enum"]; got != "MODEL_PLACEHOLDER_M532" {
-		t.Errorf("model_enum = %q, want the cached MODEL_PLACEHOLDER_M532", got)
+	if got := decodeLabels(t, body)["model_enum"]; got != "MODEL_PLACEHOLDER_M999" {
+		t.Errorf("model_enum = %q, want the cached MODEL_PLACEHOLDER_M999 rather than the handwritten M532", got)
 	}
 }
 
