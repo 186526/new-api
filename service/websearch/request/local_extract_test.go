@@ -396,6 +396,27 @@ func TestLocalFetchKeepsAListingCardThatLinksItsWholeSelf(t *testing.T) {
 	}
 }
 
+// The card rule is structural, so it must not cover a navigation strip: neither
+// a row of bare anchors nor one anchor holding only a phrase is a card.
+func TestLocalFetchStillPrunesALinkStripOfBareAnchors(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		`<div class="section-links"><a href="/one/">Alpha</a><a href="/two/">Beta</a>` +
+		`<a href="/three/">Gamma</a><a href="/four/">Delta</a><a href="/five/">Epsilon</a></div>` +
+		`<div class="read-more"><a href="/more/">Read the rest of this entry</a></div>` +
+		`</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, unwanted := range []string{"Alpha", "Epsilon", "Read the rest of this entry"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a link strip survived as a card: %q found\n%s", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
 // A block container separates what it holds into its own paragraphs.
 func TestLocalFetchSeparatesTheBlocksOfAContainer(t *testing.T) {
 	page := `<html><body><div class="container"><main><article>
