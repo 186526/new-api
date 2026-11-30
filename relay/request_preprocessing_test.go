@@ -405,6 +405,29 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 			}},
 		},
 		{
+			name:   "claude string content opening turn",
+			format: types.RelayFormatClaude,
+			want:   "opening words",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "user", Content: "opening words"},
+				{Role: "assistant", Content: "ok"},
+				{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
+			}},
+		},
+		{
+			name:   "responses roleless message item",
+			format: types.RelayFormatOpenAIResponses,
+			want:   "roleless words",
+			request: &dto.OpenAIResponsesRequest{Model: "gemini-4-neon-medium", Input: responsesInput(t, []any{
+				map[string]any{"type": "message", "content": []any{
+					map[string]any{"type": "input_text", "text": "roleless words"},
+				}},
+				map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_text", "text": "follow up"},
+				}},
+			})},
+		},
+		{
 			name:   "gemini image turn then text turn",
 			format: types.RelayFormatGemini,
 			want:   "follow up",

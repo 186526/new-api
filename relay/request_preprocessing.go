@@ -375,7 +375,10 @@ func firstChatUserText(request *dto.GeneralOpenAIRequest) string {
 
 // firstResponsesUserText walks the input items rather than ParseInput, which
 // flattens every item and drops the role that tells a user turn from the tool
-// output that follows it.
+// output that follows it. An item without a role is read as user when it is a
+// message, because that is the role the converter gives it: the field is
+// required by the Responses API, but the gateway accepts and converts a message
+// that omits it, and the carried value has to match what the adaptor reads.
 func firstResponsesUserText(request *dto.OpenAIResponsesRequest) string {
 	if request.Input == nil {
 		return ""
@@ -390,7 +393,7 @@ func firstResponsesUserText(request *dto.OpenAIResponsesRequest) string {
 		return ""
 	}
 	for _, input := range inputs {
-		if input.Role != "user" {
+		if !responsesItemIsUser(input) {
 			continue
 		}
 		for _, text := range responsesUserText(input.Content) {
@@ -400,6 +403,15 @@ func firstResponsesUserText(request *dto.OpenAIResponsesRequest) string {
 		}
 	}
 	return ""
+}
+
+// responsesItemIsUser reports whether one Responses input item is a turn the
+// converter sends as a user content. A roleless message defaults to user there.
+func responsesItemIsUser(input dto.Input) bool {
+	if input.Role == "user" {
+		return true
+	}
+	return input.Role == "" && input.Type == "message"
 }
 
 func responsesUserText(content json.RawMessage) []string {
@@ -424,9 +436,18 @@ func responsesUserText(content json.RawMessage) []string {
 	return texts
 }
 
+// firstClaudeUserText reads a Claude user turn written as a plain string as well
+// as one written as content blocks; the converter turns a string into a text
+// part, so it is text the adaptor reads and the walk cannot skip it.
 func firstClaudeUserText(request *dto.ClaudeRequest) string {
 	for _, message := range request.Messages {
 		if message.Role != "user" {
+			continue
+		}
+		if message.IsStringContent() {
+			if text := message.GetStringContent(); text != "" {
+				return text
+			}
 			continue
 		}
 		blocks, err := message.ParseContent()
