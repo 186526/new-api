@@ -340,6 +340,11 @@ func (processing *RequestPreprocessing) install(c *gin.Context, info *relaycommo
 // images and only for an Antigravity channel, so an ordinary request pays
 // nothing. A converter failure falls back to the by-shape readers below.
 //
+// The channel this pass targets is read from the gin context: the distributor
+// publishes it before the attempt loop, while RelayInfo.ChannelMeta is attached
+// later by the handler's InitChannelMeta. Reading ChannelMeta here would find nil
+// on every production path and never convert.
+//
 // A remote image URL is fetched here through the gin context's file cache, so
 // the conversion that actually sends the request reuses that download instead of
 // fetching it twice.
@@ -350,12 +355,23 @@ func deriveFingerprint(c *gin.Context, info *relaycommon.RelayInfo, format types
 	// channel after a first attempt on another type still gets the by-shape
 	// value, which is what that attempt would otherwise read from the evicted
 	// body.
-	if info.GetChannelType() == constant.ChannelTypeAntigravity {
+	if channelTypeForAttempt(c, info) == constant.ChannelTypeAntigravity {
 		if derived, ok := convertedFingerprint(c, info, format); ok {
 			fingerprint = derived
 		}
 	}
 	return &fingerprint
+}
+
+// channelTypeForAttempt is the type of the channel this attempt was routed to.
+// The distributor fills the context key before the attempt loop, and the
+// handler copies it into ChannelMeta afterwards, so the context answers for
+// both the prepass and the adaptor.
+func channelTypeForAttempt(c *gin.Context, info *relaycommon.RelayInfo) int {
+	if info.HasChannelMeta() {
+		return info.GetChannelType()
+	}
+	return common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 }
 
 // convertedFingerprint converts a copy of the request to Gemini and reads it
@@ -373,7 +389,7 @@ func convertedFingerprint(c *gin.Context, info *relaycommon.RelayInfo, format ty
 	if source == nil {
 		return "", false
 	}
-	result, err := relayconvert.ConvertRequest(c, standaloneMeta(info), types.RelayFormatGemini, source)
+	result, err := relayconvert.ConvertRequest(c, standaloneMeta(c, info), types.RelayFormatGemini, source)
 	if err != nil {
 		return "", false
 	}
@@ -413,20 +429,47 @@ func requestCopy(request dto.Request) any {
 // standaloneMeta is the converter's view of this session for the derivation:
 // the channel facts it reads, without the mutable session state a real
 // conversion writes back (Responses tool state, conversion chain, reasoning
-// effort).
-func standaloneMeta(info *relaycommon.RelayInfo) *convmeta.Values {
+// effort). Channel identity comes from the gin context on the prepass path,
+// where ChannelMeta is not attached yet, so the derivation sees the same
+// channel the adaptor will convert for.
+func standaloneMeta(c *gin.Context, info *relaycommon.RelayInfo) *convmeta.Values {
+	channelType := channelTypeForAttempt(c, info)
+	var otherSettings dto.ChannelOtherSettings
+	hasOtherSettings := false
+	if info.HasChannelMeta() {
+		otherSettings, hasOtherSettings = info.ChannelOtherSettings, true
+	} else {
+		otherSettings, hasOtherSettings = common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	}
+	upstreamModel := info.GetUpstreamModelName()
+	if upstreamModel == "" {
+		upstreamModel = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	}
 	return &convmeta.Values{
 		OriginModelName:      info.GetOriginModelName(),
-		UpstreamModelName:    info.GetUpstreamModelName(),
-		ChannelMetaAttached:  info.HasChannelMeta(),
-		ChannelID:            info.GetChannelID(),
-		ChannelType:          info.GetChannelType(),
+		UpstreamModelName:    upstreamModel,
+		ChannelMetaAttached:  channelType != 0,
+		ChannelID:            channelIDForAttempt(c, info),
+		ChannelType:          channelType,
 		IsStream:             info.GetIsStream(),
 		ReasoningEffort:      info.GetReasoningEffort(),
 		ReasoningConversion:  info.ReasoningState(),
 		EstimatePromptTokens: info.GetEstimatePromptTokens(),
-		Options:              info.ConvOptions(),
+		// Built here rather than through info.ConvOptions(): that caches its
+		// snapshot on the session, and at prepass time it would cache one
+		// rendered for the zero channel type, which the real conversion would
+		// then reuse.
+		Options: relaycommon.ConvOptionsFor(channelType, otherSettings, hasOtherSettings),
 	}
+}
+
+// channelIDForAttempt is the selected channel's id, from ChannelMeta when the
+// handler has attached it and from the context key before that.
+func channelIDForAttempt(c *gin.Context, info *relaycommon.RelayInfo) int {
+	if info.HasChannelMeta() {
+		return info.GetChannelID()
+	}
+	return common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 }
 
 // conversationFingerprint is the best-effort fallback for deriveFingerprint

@@ -1019,10 +1019,32 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	if info != nil && info.convOptions != nil {
 		return info.convOptions
 	}
+	otherSettings, hasOtherSettings := info.channelOtherSettings()
+	options := ConvOptionsFor(info.GetChannelType(), otherSettings, hasOtherSettings)
+	if info != nil {
+		info.convOptions = options
+	}
+	return options
+}
 
+// channelOtherSettings is the per-channel tool-loss policy source, read from
+// ChannelMeta when the handler has attached it.
+func (info *RelayInfo) channelOtherSettings() (dto.ChannelOtherSettings, bool) {
+	if info == nil || info.ChannelMeta == nil {
+		return dto.ChannelOtherSettings{}, false
+	}
+	return info.ChannelOtherSettings, true
+}
+
+// ConvOptionsFor builds a converter options snapshot for one channel type
+// without touching RelayInfo's cache. Callers that render a channel before the
+// handler attaches ChannelMeta (request preprocessing derives the conversation
+// fingerprint this way) use it so they see that channel's options instead of
+// the zero type, and so they do not cache that zero-type snapshot for the real
+// conversion.
+func ConvOptionsFor(channelType int, otherSettings dto.ChannelOtherSettings, hasOtherSettings bool) *convmeta.Options {
 	claudeSettings := model_setting.GetClaudeSettings()
 	geminiSettings := model_setting.GetGeminiSettings()
-	channelType := info.GetChannelType()
 	options := &convmeta.Options{
 		Claude: convmeta.ClaudeOptions{
 			ThinkingAdapterEnabled:                claudeSettings.ThinkingAdapterEnabled,
@@ -1046,15 +1068,12 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 			// using it for reasoning, so they keep the default off.
 			ReplayReasoningAsThought: channelType == constant.ChannelTypeAntigravity,
 		},
-		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
+		OpenRouterDialect:      channelType == constant.ChannelTypeOpenRouter,
 		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,
 		PreserveEffortTail:     model_setting.ShouldPreserveEffortTail,
 	}
-	if info != nil {
-		if info.ChannelMeta != nil {
-			options.ToolLossPolicy = types.ConversionLossPolicy(info.ChannelOtherSettings.ToolLossPolicy)
-		}
-		info.convOptions = options
+	if hasOtherSettings {
+		options.ToolLossPolicy = types.ConversionLossPolicy(otherSettings.ToolLossPolicy)
 	}
 	return options
 }

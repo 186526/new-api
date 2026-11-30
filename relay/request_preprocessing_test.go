@@ -481,7 +481,8 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			info := antigravityEvictionInfo(testCase.request, testCase.format)
+			info := antigravityEvictionInfo(testCase.request, testCase.format, ctx)
+			require.Nil(t, info.ChannelMeta, "the prepass runs before the handler attaches ChannelMeta")
 			carried := deriveFingerprint(ctx, info, testCase.format)
 			require.NotNil(t, carried)
 			require.Equal(t, testCase.want, *carried, "the carried value is what the adaptor reads")
@@ -492,16 +493,64 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 }
 
 // antigravityEvictionInfo is the session an eviction pass sees on an Antigravity
-// channel, which is what makes deriveFingerprint convert.
-func antigravityEvictionInfo(request dto.Request, format types.RelayFormat) *relaycommon.RelayInfo {
+// channel: the distributor has published the channel in the gin context and the
+// handler has not attached ChannelMeta yet. deriveFingerprint must convert from
+// that shape, which is why the context keys are set rather than ChannelMeta.
+func antigravityEvictionInfo(request dto.Request, format types.RelayFormat, ctx *gin.Context) *relaycommon.RelayInfo {
 	info := evictionInfo(request)
 	info.RelayFormat = format
-	info.ChannelMeta = &relaycommon.ChannelMeta{
-		ChannelType:       constant.ChannelTypeAntigravity,
-		ChannelId:         1,
-		UpstreamModelName: imageLimitTestModel,
-	}
+	setChannelContext(ctx, constant.ChannelTypeAntigravity, 1, imageLimitTestModel)
 	return info
+}
+
+// setChannelContext fills what SetupContextForSelectedChannel publishes for the
+// selected channel before the attempt loop.
+func setChannelContext(ctx *gin.Context, channelType, channelID int, modelName string) {
+	common.SetContextKey(ctx, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(ctx, constant.ContextKeyChannelId, channelID)
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, modelName)
+}
+
+// TestDeriveFingerprintConvertsWithoutChannelMeta pins the production order: the
+// prepass sees only the distributor's context keys, with ChannelMeta still nil.
+// Channel identity therefore has to come from the context, and a gate that read
+// ChannelMeta would leave the carried value on the by-shape reader and fail
+// here. The request opens with a markdown data URL, which the two readers
+// disagree on: the fallback returns the markdown text, the conversion returns
+// the next user turn's text. The reference conversion runs afterwards with
+// ChannelMeta attached as the handler does it.
+func TestDeriveFingerprintConvertsWithoutChannelMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	request := &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+		{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+		{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
+	}}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := antigravityEvictionInfo(request, types.RelayFormatOpenAI, ctx)
+	require.Nil(t, info.ChannelMeta)
+	require.Equal(t, "![shot](data:image/png;base64,aW1hZ2U=)", conversationFingerprint(info.RelayFormat, request),
+		"the fallback reader returns the markdown, so a gate that does not convert is visible below")
+
+	carried := deriveFingerprint(ctx, info, info.RelayFormat)
+	require.NotNil(t, carried)
+	require.Equal(t, "follow up", *carried,
+		"the conversion the gate now reaches skips the image-only opening turn")
+
+	// The handler path: ChannelMeta is attached from the same context keys.
+	info.InitChannelMeta(ctx)
+	require.Equal(t, constant.ChannelTypeAntigravity, info.GetChannelType())
+	require.Equal(t, checkpointFingerprint(t, ctx, info, request), *carried,
+		"the prepass value must equal what the adaptor derives after InitChannelMeta")
+}
+
+func checkpointFingerprint(t *testing.T, ctx *gin.Context, info *relaycommon.RelayInfo, request dto.Request) string {
+	t.Helper()
+	result, err := relayconvert.ConvertRequest(ctx, info, types.RelayFormatGemini, request)
+	require.NoError(t, err)
+	converted, ok := result.Value.(*dto.GeminiChatRequest)
+	require.True(t, ok)
+	return antigravity.ConversationFingerprint(converted)
 }
 
 // adaptorFingerprint is the value the Antigravity adaptor derives from the
