@@ -34,7 +34,17 @@ type Settings struct {
 	ExcludeChannelIDs    string `json:"exclude_channel_ids"`
 	ExcludeModelPatterns string `json:"exclude_model_patterns"`
 	ThresholdEnabled     bool   `json:"threshold_enabled"`
+
+	EvictEnabled             bool   `json:"evict_enabled"`
+	EvictMaxImages           int    `json:"evict_max_images"`
+	EvictKeepNewest          int    `json:"evict_keep_newest"`
+	EvictLowWatermarkPercent int    `json:"evict_low_watermark_percent"`
+	EvictPlaceholder         string `json:"evict_placeholder"`
 }
+
+// DefaultEvictPlaceholder is the text substituted for evicted images when
+// evict_placeholder is left empty.
+const DefaultEvictPlaceholder = "（这里的图片已被压缩，请重新读取）"
 
 func Defaults() Settings {
 	return Settings{
@@ -42,6 +52,7 @@ func Defaults() Settings {
 		TargetFormat: "auto_keep_alpha", JPEGQuality: 82, Resampler: "catmull_rom",
 		SkipAnimatedAndSVG: true, RemoteTimeoutMS: 3000, RemoteMaxMB: 15,
 		MaxProcessImages: 12, BudgetMS: 4000, FailurePolicy: "keep_original",
+		EvictKeepNewest: 2, EvictLowWatermarkPercent: 60,
 	}
 }
 
@@ -110,6 +121,9 @@ func (settings Settings) Validate() error {
 		{"remote_max_download_mb", settings.RemoteMaxMB, 1, 50},
 		{"max_process_images", settings.MaxProcessImages, 1, 64},
 		{"per_request_budget_ms", settings.BudgetMS, 500, 20000},
+		{"evict_max_images", settings.EvictMaxImages, 0, 256},
+		{"evict_keep_newest", settings.EvictKeepNewest, 0, 64},
+		{"evict_low_watermark_percent", settings.EvictLowWatermarkPercent, 10, 90},
 	} {
 		if limit.value < limit.min || limit.value > limit.max {
 			return fmt.Errorf("%s must be between %d and %d", limit.name, limit.min, limit.max)
@@ -128,6 +142,9 @@ func (settings Settings) Validate() error {
 	}
 	if settings.FailurePolicy != "keep_original" && settings.FailurePolicy != "reject_request" {
 		return fmt.Errorf("invalid failure_policy")
+	}
+	if len(settings.EvictPlaceholder) > 512 {
+		return fmt.Errorf("evict_placeholder is too long")
 	}
 	return settings.validateScope()
 }
