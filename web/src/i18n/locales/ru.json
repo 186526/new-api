@@ -8072,6 +8072,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Чем выше уровень, тем ближе запрос к клиенту Antigravity CLI. При выключении запрос отправляется без изменений.",
     "Monthly plan amount (USD)": "Месячная сумма тарифа (USD)",
     "Read from the plan": "Взять из тарифа",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Используется только если вышестоящий сервис не вернул сумму тарифа. Пустое значение сохраняет возвращённую сумму."
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Используется только если вышестоящий сервис не вернул сумму тарифа. Пустое значение сохраняет возвращённую сумму.",
+    "Response Compact": "Сжатый ответ",
+    "Tools Search": "Поиск инструментов",
+    "Tools Fetch": "Загрузка инструментов",
+    "Alpha Search": "Поиск Alpha",
+    "System One": "System One",
+    "Enable Protocol Bridge": "Включить мост протоколов",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Если выключено, модели показывают только четыре текстовых протокола из фиксированной таблицы канала; записи сжатия, поиска и загрузки исчезают."
   }
 }

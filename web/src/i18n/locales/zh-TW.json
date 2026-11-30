@@ -8064,6 +8064,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "檔位越高，請求越接近 Antigravity CLI 客戶端。關閉時原樣送出請求。",
     "Monthly plan amount (USD)": "每月方案金額（美元）",
     "Read from the plan": "讀取方案金額",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "僅在上游未回傳方案金額時使用。留空則保留上游回傳的金額。"
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "僅在上游未回傳方案金額時使用。留空則保留上游回傳的金額。",
+    "Response Compact": "回應壓縮",
+    "Tools Search": "工具搜尋",
+    "Tools Fetch": "工具擷取",
+    "Alpha Search": "Alpha 搜尋",
+    "System One": "System One",
+    "Enable Protocol Bridge": "啟用協議橋接",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "關閉後，模型只顯示依頻道固定的四種文字協議，壓縮、搜尋與擷取條目不再出現。"
   }
 }

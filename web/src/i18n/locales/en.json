@@ -8068,6 +8068,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.",
     "Monthly plan amount (USD)": "Monthly plan amount (USD)",
     "Read from the plan": "Read from the plan",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Used only when the upstream reports no plan amount. Leave empty to keep the reported one."
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.",
+    "Response Compact": "Response Compact",
+    "Tools Search": "Tools Search",
+    "Tools Fetch": "Tools Fetch",
+    "Alpha Search": "Alpha Search",
+    "System One": "System One",
+    "Enable Protocol Bridge": "Enable Protocol Bridge",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear."
   }
 }
