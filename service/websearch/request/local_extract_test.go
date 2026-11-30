@@ -592,6 +592,65 @@ func TestLocalFetchWritesAnImagesAddress(t *testing.T) {
 	}
 }
 
+// An image with no src is a placeholder, not a picture. Resolving the empty
+// attribute against the page turned every one of sspai.com's fourteen lazy-load
+// images into a link to the page itself.
+func TestLocalFetchWritesNoAddressForAnImageWithoutSrc(t *testing.T) {
+	page := `<html><body><article><h1>Cards</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<img alt="派早报">
+<a href="/post"><img alt="A card"></a>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "![派早报](") {
+		t.Errorf("an image without src was given the page's own address:\n%s", got)
+	}
+	if strings.Contains(got, "![A card](") {
+		t.Errorf("a card image without src was given the page's own address:\n%s", got)
+	}
+	if !strings.Contains(got, "![派早报]") {
+		t.Errorf("the image lost its label:\n%s", got)
+	}
+}
+
+// An aside wrapping the page's article is layout, not chrome: kernel.org keeps
+// its whole front page in <aside id="featured">, and dropping the wrapper took
+// the release matrix with it.
+func TestLocalFetchKeepsAnArticleInsideAnAside(t *testing.T) {
+	long := strings.Repeat("This is the release body of the page. ", 40)
+	page := `<html><body>
+<aside id="featured" class="body"><article><h1>Releases</h1><p>` + long + `</p></article></aside>
+<section id="extras"><h2>Other resources</h2><ul><li><a href="/x">Git Trees</a></li></ul></section>
+</body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "This is the release body of the page.") {
+		t.Fatalf("the article inside the aside was dropped:\n%s", got)
+	}
+	if !strings.Contains(got, "Releases") {
+		t.Errorf("the article lost its heading:\n%s", got)
+	}
+}
+
+// A nav is the page's structure only when a whole name token says so. A menu
+// whose class merely contains the letters of "toc" is still a menu.
+func TestLocalFetchDoesNotReadANavNameFromASubstring(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A document</h1><p>` + long + `</p>
+<nav class="stock-ticker"><a href="/quotes">Stock quotes</a></nav>
+<nav class="protocol-links"><a href="/protocol">A protocol</a></nav>
+<nav class="contentstack"><a href="/stack">Content stack</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, unwanted := range []string{"Stock quotes", "A protocol", "Content stack"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a menu named by a substring reached the text: %q\n%s", unwanted, got)
+		}
+	}
+}
+
 // A protocol-relative address names no scheme; it has to take the page's.
 func TestLocalFetchResolvesAProtocolRelativeAddress(t *testing.T) {
 	page := `<html><body><article><h1>Cards</h1>
@@ -682,6 +741,22 @@ func TestLocalFetchCollectsEachLinkOnce(t *testing.T) {
 	}
 	if strings.Contains(got, "javascript:") || strings.Contains(got, "Back to top") {
 		t.Errorf("a link that points at no page reached the appendix:\n%s", got)
+	}
+}
+
+// The appendix exists to carry what the body leaves out, and its dedupe has to
+// read the whole address: a body link to /ab must not stand in for a sidebar
+// link to /a.
+func TestLocalFetchDoesNotSwallowAShorterHref(t *testing.T) {
+	page := `<html><body><main><article><h1>A post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<p><a href="/ab">A body link</a></p></article></main>
+<aside class="sidebar"><ul><li><a href="/a">A sidebar link</a></li></ul></aside>
+</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "- [A sidebar link](http://") {
+		t.Errorf("the shorter address was swallowed by the longer one:\n%s", got)
 	}
 }
 

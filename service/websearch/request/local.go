@@ -171,18 +171,27 @@ var localNavNameParts = []string{
 // localNavKept reports whether a nav carries the page's structure rather than
 // the site's menu. The name is read from class, id and aria-label, because the
 // sites name it every way there is: id=TableOfContents, class=pagination, and
-// aria-label="Contents".
+// aria-label="Contents". A name matches only as a whole token, so a menu named
+// "stock-ticker" or "protocol-links" is not read as a table of contents.
 func localNavKept(node *html.Node) bool {
 	for _, attr := range node.Attr {
 		if attr.Key != "class" && attr.Key != "id" && attr.Key != "aria-label" {
 			continue
 		}
 		value := strings.ToLower(attr.Val)
-		// The separators are removed so "table-of-contents", "table_of_contents"
-		// and "TableOfContents" all read as one word.
-		flat := strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+		// "TableOfContents" and "page nav" are one name written without its
+		// separators; the joined form is compared whole so "stock-ticker" cannot
+		// match on the "toc" inside it.
+		joined := strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+		for _, token := range localNameTokens(value) {
+			for _, part := range localNavNameParts {
+				if token == part {
+					return true
+				}
+			}
+		}
 		for _, part := range localNavNameParts {
-			if strings.Contains(flat, part) {
+			if joined == part {
 				return true
 			}
 		}
@@ -216,8 +225,11 @@ func localDroppedElement(node *html.Node) bool {
 		return !localNavKept(node)
 	}
 	// A table of contents is usually wrapped in an aside of its own, and it is
-	// the page's structure rather than site chrome, so the wrapper stays.
-	if node.Data == "aside" && localHoldsKeptNav(node) {
+	// the page's structure rather than site chrome, so the wrapper stays. An
+	// aside that wraps an article is the page's own layout too: kernel.org puts
+	// its whole front page in <aside id="featured">, and dropping the wrapper
+	// took the article with it.
+	if node.Data == "aside" && (localHoldsKeptNav(node) || localHoldsElement(node, "article") || localHoldsElement(node, "main")) {
 		return false
 	}
 	return true
@@ -689,6 +701,13 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
 	return content, nil
 }
 
+// localContentLinksHref reports whether the rendered body already links this
+// address. The match runs to the closing parenthesis so a body link to ".../ab"
+// does not stand in for the sidebar's ".../a".
+func localContentLinksHref(content, href string) bool {
+	return strings.Contains(content, "]("+href+")")
+}
+
 // localMaxAppendedLinks bounds the appendix. A page's full link set is a site
 // map; the first forty in document order are the entries a reader is looking for.
 const localMaxAppendedLinks = 40
@@ -768,7 +787,7 @@ func localImageAlt(node *html.Node) string {
 func renderLocalLinkAppendix(links []localCollectedLink, content string) string {
 	var missing []localCollectedLink
 	for _, link := range links {
-		if strings.Contains(content, link.Href) {
+		if localContentLinksHref(content, link.Href) {
 			continue
 		}
 		missing = append(missing, link)
@@ -1028,9 +1047,9 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		case label == "":
 			if image := findFirstLocalNode(node, "img"); image != nil && !localNodeHidden(image) {
 				alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
-				src := resolveLocalHref(strings.TrimSpace(localAttrValue(image, "src")), base)
-				if src != "" {
-					out.WriteString(localLinkText("!["+alt+"]("+src+")", target))
+				raw := strings.TrimSpace(localAttrValue(image, "src"))
+				if raw != "" {
+					out.WriteString(localLinkText("!["+alt+"]("+resolveLocalHref(raw, base)+")", target))
 				}
 			}
 			return
@@ -1050,15 +1069,18 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		// image's src. Writing the alt alone lost the address, so every card on
 		// 186526.xyz produced a label with nothing behind it.
 		alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(node, "alt")))
-		src := resolveLocalHref(strings.TrimSpace(localAttrValue(node, "src")), base)
-		if src == "" {
+		// The attribute is checked before it is resolved: an empty href resolves
+		// to the page itself, which would turn a placeholder image into a link to
+		// the page it sits on.
+		raw := strings.TrimSpace(localAttrValue(node, "src"))
+		if raw == "" {
 			if alt == "" {
 				return
 			}
 			out.WriteString("![" + alt + "]")
 			return
 		}
-		out.WriteString("![" + alt + "](" + src + ")")
+		out.WriteString("![" + alt + "](" + resolveLocalHref(raw, base) + ")")
 	case "table":
 		ensureLocalBlankLine(out)
 		// A table is a layout device on many pages, not a data grid. Rendering the
