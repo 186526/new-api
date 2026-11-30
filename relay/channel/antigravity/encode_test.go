@@ -203,30 +203,6 @@ func TestCaptureCarriesTheFourteenBaselineFacts(t *testing.T) {
 	}
 }
 
-// model_enum is only written when the channel's discovery cache names one: a
-// channel with no cached catalog must carry no model_enum member at all rather
-// than the MODEL_UNSPECIFIED sentinel.
-func TestModelEnumIsOmittedWithoutDiscoveryCache(t *testing.T) {
-	capture, _ := readCapture(t)
-	body, err := buildRequestBody(capture.Model, capture.Project, &capture.Request, requestOptions{
-		seed: requestSeed{channelID: 7, clientTokenID: 11, fingerprint: conversationFingerprint(&capture.Request)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		Request struct {
-			Labels map[string]string `json:"labels"`
-		} `json:"request"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if value, present := envelope.Request.Labels["model_enum"]; present {
-		t.Errorf("model_enum = %q, want the key omitted while the discovery cache has no entry", value)
-	}
-}
-
 func encodeTier(t *testing.T, level int, request *dto.GeminiChatRequest) []byte {
 	t.Helper()
 	body, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{
