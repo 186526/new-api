@@ -32,8 +32,7 @@ func TestMistralSweepKeepsAChannelWhoseAPIledgerIsExhausted(t *testing.T) {
 			`{"vibe_budget":{"usage_percentage":88.39,"initial_budget":150,"reset_at":"2026-12-01T00:00:00Z"},"api_budget":{"usage_percentage":100,"initial_budget":15,"reset_at":"2026-12-15T00:00:00Z"}}`)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL,
-		`[{"channel":"Mistral (pro)","vibeKey":"mstrl_vibe","studioKey":"mstrl_studio","monthlyLimitUsd":150}]`)
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{
 		Type: constant.ChannelTypeMistral, Key: "mstrl_vibe", Name: "Mistral (pro)",
@@ -75,7 +74,7 @@ func TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets(t *testing
 			percentage, limit, percentage)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{
 		Type: constant.ChannelTypeMistral, Key: "mstrl_vibe", Name: "Mistral (pro)",

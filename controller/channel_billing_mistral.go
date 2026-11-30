@@ -78,10 +78,11 @@ func quotaAccountForChannel(channel *model.Channel) service.MistralQuotaAccount 
 }
 
 // updateChannelMistralBalance reports what is left of the channel's allowance as
-// the channel balance. A plan may carry a Vibe and an API side with their own
-// plan amount and reset date, and the channel draws on both, so the balance is
-// the headroom of the side that still has any. The allowance is read with the
-// channel's own key, which is the credential the channel is billed on.
+// the channel balance, and publishes the allowance windows to the metrics
+// endpoint. A plan may carry a Vibe and an API side with their own plan amount and
+// reset date, and the channel draws on both, so the balance is the headroom of the
+// side that still has any. The allowance is read with the channel's own key, which
+// is the credential the channel is billed on.
 func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
 	account := quotaAccountForChannel(channel)
 	if account.ChannelKey == "" {
@@ -98,6 +99,11 @@ func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
 		}
 		return 0, err
 	}
+	appmetrics.ObserveUpstreamQuota(appmetrics.UpstreamQuota{
+		Channel:     quota.Channel,
+		Windows:     mistralQuotaWindows(quota),
+		RefreshedAt: quota.FetchedAt,
+	})
 	return applyMistralChannelBalance(channel, quota)
 }
 
