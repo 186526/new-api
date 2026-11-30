@@ -195,14 +195,14 @@ func TestAntigravityResponsesSchemaWire(t *testing.T) {
 			`{"type":"object","properties":{"answer":{"type":"number","minimum":0.1},"list":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"null"}]}}}}`,
 			`{"type":"OBJECT","properties":{"answer":{"type":"NUMBER","minimum":0.1},"list":{"type":"ARRAY","items":{"anyOf":[{"type":"INTEGER"},{"type":"NULL"}]}}}}`,
 		},
-		{"raw schema keyword", "", `{"type":"object", "properties":{"answer":{"type":"integer","const":9007199254740993}}, "required":["answer"]}`, ""},
-		{"raw schema precision", "", `{"type":"object", "properties":{"answer":{"maximum":9007199254740993,"type":"integer"}}, "required":["answer"]}`, ""},
+		{"raw schema keyword", "", `{"type":"object", "properties":{"answer":{"type":"integer", "const":9007199254740993}}, "required":["answer"]}`, ""},
+		{"raw schema precision", "", `{"type":"object", "properties":{"answer":{"maximum":9007199254740993, "type":"integer"}}, "required":["answer"]}`, ""},
 		// minimum, maximum and the item/length/property bounds have no proto3
 		// presence, so protojson cannot tell a written 0 from an unset field.
-		{"zero minimum keeps the raw member", "", `{"type":"integer","minimum":0}`, ""},
-		{"zero maxItems keeps the raw member", "", `{"type":"array","items":{"type":"string"},"maxItems":0}`, ""},
-		{"zero minLength keeps the raw member", "", `{"type":"string","minLength":0}`, ""},
-		{"zero minProperties keeps the raw member", "", `{"type":"object","properties":{"qty":{"type":"integer"}},"minProperties":0}`, ""},
+		{"zero minimum keeps the raw member", "", `{"type":"integer", "minimum":0}`, ""},
+		{"zero maxItems keeps the raw member", "", `{"type":"array", "items":{"type":"string"}, "maxItems":0}`, ""},
+		{"zero minLength keeps the raw member", "", `{"type":"string", "minLength":0}`, ""},
+		{"zero minProperties keeps the raw member", "", `{"type":"object", "properties":{"qty":{"type":"integer"}}, "minProperties":0}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := captureAntigravityResponses(t, &dto.OpenAIResponsesRequest{
@@ -228,7 +228,7 @@ func TestAntigravityResponsesSchemaWire(t *testing.T) {
 				require.Equal(t, tc.schema, string(config.Raw))
 				return
 			}
-			require.Equal(t, "7", string(config.Thinking.Level))
+			require.Equal(t, `"XHIGH"`, string(config.Thinking.Level))
 			require.Empty(t, config.Raw)
 			require.JSONEq(t, tc.typed, string(config.Typed))
 		})
@@ -266,7 +266,7 @@ func TestAntigravityResponsesFunctionSchemaWire(t *testing.T) {
 	require.Empty(t, declarations[0].ParametersJSONSchema)
 	require.Equal(t, "lookup", declarations[1].Name)
 	require.Empty(t, declarations[1].Parameters)
-	require.Equal(t, schema, string(declarations[1].ParametersJSONSchema))
+	require.Equal(t, `{"type":"object", "properties":{"answer":{"const":9007199254740993, "type":"integer"}}, "required":["answer"]}`, string(declarations[1].ParametersJSONSchema))
 }
 
 // A typed parameters member also loses a zero bound, and the raw path returns
@@ -298,11 +298,11 @@ func TestAntigravityResponsesMixedFunctionSchemaWire(t *testing.T) {
 	declarations := envelope.Request.Tools[0].FunctionDeclarations
 	require.Len(t, declarations, 2)
 	require.Equal(t, "lookup", declarations[0].Name)
-	require.Equal(t, schema, string(declarations[0].ParametersJSONSchema))
+	require.Equal(t, `{"type":"object", "properties":{"answer":{"const":9007199254740993, "type":"integer"}}}`, string(declarations[0].ParametersJSONSchema))
 	require.Empty(t, declarations[0].Parameters)
 	require.Equal(t, "qty", declarations[1].Name)
 	require.Empty(t, declarations[1].ParametersJSONSchema)
-	require.Equal(t, `{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`, string(declarations[1].Parameters))
+	require.Equal(t, `{"properties":{"n":{"minimum":0, "type":"INTEGER"}}, "type":"OBJECT"}`, string(declarations[1].Parameters))
 }
 
 // A schema-less function declaration carries parameters: null, which protojson
@@ -321,14 +321,14 @@ func TestAntigravitySchemalessFunctionDeclarationWire(t *testing.T) {
 			`[{"name":"ping"},{"name":"q","parameters":` + real + `}]`,
 			// The shared converter rewrites a typed schema to the protobuf enum
 			// spelling before the wire walk; the walk then keeps those bytes.
-			`{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`,
-			real,
+			`{"properties":{"n":{"minimum":0, "type":"INTEGER"}}, "type":"OBJECT"}`,
+			`{"type":"object", "properties":{"n":{"type":"integer", "minimum":0}}}`,
 		},
 		{
 			"null parameters",
 			`[{"name":"ping","parameters":null},{"name":"q","parameters":` + real + `}]`,
-			`{"properties":{"n":{"minimum":0,"type":"INTEGER"}},"type":"OBJECT"}`,
-			real,
+			`{"properties":{"n":{"minimum":0, "type":"INTEGER"}}, "type":"OBJECT"}`,
+			`{"type":"object", "properties":{"n":{"type":"integer", "minimum":0}}}`,
 		},
 	} {
 		t.Run("responses/"+tc.name, func(t *testing.T) {
@@ -441,11 +441,12 @@ func TestAntigravityRuntimeAcceptWire(t *testing.T) {
 func TestAntigravityGeminiSchemaWire(t *testing.T) {
 	const modelName = "gemini-4-neon-medium"
 	const schema = `{"type":"object", "properties":{"value":{"const":9007199254740993,"type":"integer"}}}`
+	const spaced = `{"type":"object", "properties":{"value":{"const":9007199254740993, "type":"integer"}}}`
 	for _, tc := range []struct{ name, config, raw string }{
-		{"camelCase responseSchema", `{"responseSchema":` + schema + `,"response_schema":null}`, schema},
-		{"snake_case responseSchema", `{"responseSchema":{"type":"string"},"response_schema":` + schema + `}`, schema},
+		{"camelCase responseSchema", `{"responseSchema":` + schema + `,"response_schema":null}`, spaced},
+		{"snake_case responseSchema", `{"responseSchema":{"type":"string"},"response_schema":` + schema + `}`, spaced},
 		// minimum has no proto3 presence, so the typed path would drop it.
-		{"zero minimum keeps the raw member", `{"responseSchema":{"type":"integer","minimum":0}}`, `{"type":"integer","minimum":0}`},
+		{"zero minimum keeps the raw member", `{"responseSchema":{"type":"integer","minimum":0}}`, `{"type":"integer", "minimum":0}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := captureAntigravityUpstream(t, "/v1beta/models/"+modelName+":generateContent", modelName, func(ctx *gin.Context) {
@@ -457,7 +458,7 @@ func TestAntigravityGeminiSchemaWire(t *testing.T) {
 				require.Equal(t, http.StatusTeapot, apiErr.StatusCode, "%v", apiErr)
 			})
 			require.Contains(t, string(wire.body), `"responseJsonSchema":`+tc.raw)
-			require.Contains(t, string(wire.body), `"parametersJsonSchema":`+schema)
+			require.Contains(t, string(wire.body), `"parametersJsonSchema":`+spaced)
 		})
 	}
 }
@@ -493,8 +494,8 @@ func TestAntigravityGeminiTypedParametersWire(t *testing.T) {
 	declarations := envelope.Request.Tools[0].FunctionDeclarations
 	require.Len(t, declarations, 2)
 	require.Equal(t, "lookup", declarations[0].Name)
-	require.Equal(t, typed, string(declarations[0].Parameters))
-	require.Equal(t, `{"type":"object","properties":{"q":{"type":"string"}}}`, string(declarations[1].Parameters))
+	require.Equal(t, `{"type":"object", "properties":{"q":{"type":"string"}, "n":{"type":"integer", "minimum":0}}}`, string(declarations[0].Parameters))
+	require.Equal(t, `{"type":"object", "properties":{"q":{"type":"string"}}}`, string(declarations[1].Parameters))
 }
 
 func captureAntigravityResponses(t *testing.T, request *dto.OpenAIResponsesRequest) []byte {

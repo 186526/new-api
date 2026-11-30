@@ -121,65 +121,194 @@ func keepsSchemaZeros(schema any) bool {
 }
 
 // quoteSchemaIntegerBounds rewrites the int64 bounds of a Schema as JSON
-// strings, matching what protojson writes for the typed fields. Everything
-// else in the client's bytes is kept verbatim, in order, because a client
-// schema can carry values the typed Schema cannot express.
+// strings, matching what protojson writes for the typed fields. It walks only
+// the members the descriptor declares as a Schema (or a map, list or array of
+// Schema) and copies every other byte verbatim, so a data value that happens
+// to be named after a bound, such as a default or an example, keeps its type.
 func quoteSchemaIntegerBounds(raw []byte) []byte {
-	output := make([]byte, 0, len(raw)+16)
-	for index := 0; index < len(raw); index++ {
-		output = append(output, raw[index])
-		if raw[index] != '"' {
-			continue
-		}
-		keyStart := index + 1
-		end := keyStart
-		for end < len(raw) {
-			if raw[end] == '\\' {
-				end += 2
-				continue
-			}
-			if raw[end] == '"' {
-				break
-			}
-			end++
-		}
-		if end >= len(raw) {
-			return append(output, raw[keyStart:]...)
-		}
-		key := raw[keyStart:end]
-		output = append(output, raw[keyStart:end+1]...)
-		index = end
-		cursor := skipJSONSpace(raw, index+1)
-		if _, ok := schemaIntegerBounds[string(key)]; !ok || cursor >= len(raw) || raw[cursor] != ':' {
-			continue
-		}
-		output = append(output, ':')
-		cursor = skipJSONSpace(raw, cursor+1)
-		numberEnd := cursor
-		if numberEnd < len(raw) && (raw[numberEnd] == '-' || raw[numberEnd] >= '0' && raw[numberEnd] <= '9') {
-			for numberEnd < len(raw) && isJSONNumberByte(raw[numberEnd]) {
-				numberEnd++
-			}
-			output = append(output, '"')
-			output = append(output, raw[cursor:numberEnd]...)
-			output = append(output, '"')
-			cursor = numberEnd
-		}
-		index = cursor - 1
+	quoter := schemaQuoter{raw: raw, out: make([]byte, 0, len(raw)+16)}
+	end := quoter.value(0, schemaModeRoot)
+	if end < len(raw) {
+		return raw
 	}
-	return output
+	return quoter.out
 }
 
-func skipJSONSpace(raw []byte, index int) int {
-	for index < len(raw) {
-		switch raw[index] {
+type schemaMode int
+
+const (
+	schemaModeNone schemaMode = iota
+	schemaModeRoot
+	schemaModeSchema
+	schemaModeSchemaMap
+)
+
+// schemaChildModes names the Schema members whose value is itself a Schema or
+// a list of them. properties and defs are maps from an arbitrary name to a
+// Schema, so their keys carry no meaning of their own.
+var schemaChildModes = map[string]schemaMode{
+	"items":                      schemaModeSchema,
+	"prefixItems":                schemaModeSchema,
+	"oneOf":                      schemaModeSchema,
+	"allOf":                      schemaModeSchema,
+	"anyOf":                      schemaModeSchema,
+	"not":                        schemaModeSchema,
+	"additionalPropertiesSchema": schemaModeSchema,
+	"properties":                 schemaModeSchemaMap,
+	"defs":                       schemaModeSchemaMap,
+}
+
+type schemaQuoter struct {
+	raw []byte
+	out []byte
+}
+
+// value copies one JSON value, quoting the integer bounds when the value is a
+// Schema and returning the index just past it. A malformed value stops the
+// walk; the caller already validated the JSON.
+func (q *schemaQuoter) value(index int, mode schemaMode) int {
+	index = q.copySpace(index)
+	if index >= len(q.raw) {
+		return index
+	}
+	switch q.raw[index] {
+	case '{':
+		return q.object(index, mode)
+	case '[':
+		return q.array(index, mode)
+	case '"':
+		end := q.stringEnd(index)
+		q.out = append(q.out, q.raw[index:end+1]...)
+		return end + 1
+	}
+	end := index
+	for end < len(q.raw) && !isJSONValueEnd(q.raw[end]) {
+		end++
+	}
+	q.out = append(q.out, q.raw[index:end]...)
+	return end
+}
+
+func (q *schemaQuoter) object(index int, mode schemaMode) int {
+	q.out = append(q.out, '{')
+	index++
+	for {
+		index = q.copySpace(index)
+		if index >= len(q.raw) {
+			return index
+		}
+		switch q.raw[index] {
+		case '}':
+			q.out = append(q.out, '}')
+			return index + 1
+		case ',':
+			q.out = append(q.out, ',')
+			index++
+			continue
+		case '"':
+		default:
+			return index
+		}
+		keyEnd := q.stringEnd(index)
+		key := string(q.raw[index+1 : keyEnd])
+		q.out = append(q.out, q.raw[index:keyEnd+1]...)
+		index = q.copySpace(keyEnd + 1)
+		if index < len(q.raw) && q.raw[index] == ':' {
+			q.out = append(q.out, ':')
+			index++
+		}
+		index = q.copySpace(index)
+		index = q.member(index, mode, key)
+	}
+}
+
+func (q *schemaQuoter) member(index int, mode schemaMode, key string) int {
+	switch mode {
+	case schemaModeSchemaMap:
+		return q.value(index, schemaModeSchema)
+	case schemaModeRoot, schemaModeSchema:
+		if _, ok := schemaIntegerBounds[key]; ok {
+			return q.quoteNumber(index)
+		}
+		if childMode, ok := schemaChildModes[key]; ok {
+			return q.value(index, childMode)
+		}
+	}
+	return q.value(index, schemaModeNone)
+}
+
+func (q *schemaQuoter) array(index int, mode schemaMode) int {
+	q.out = append(q.out, '[')
+	index++
+	elementMode := schemaModeNone
+	if mode == schemaModeRoot || mode == schemaModeSchema {
+		elementMode = schemaModeSchema
+	}
+	for {
+		index = q.copySpace(index)
+		if index >= len(q.raw) {
+			return index
+		}
+		switch q.raw[index] {
+		case ']':
+			q.out = append(q.out, ']')
+			return index + 1
+		case ',':
+			q.out = append(q.out, ',')
+			index++
+			continue
+		}
+		index = q.value(index, elementMode)
+	}
+}
+
+// quoteNumber wraps a bound's numeric literal in quotes and returns the index
+// just past it. A value that is not a number is copied unchanged.
+func (q *schemaQuoter) quoteNumber(index int) int {
+	if index < len(q.raw) && (q.raw[index] == '-' || q.raw[index] >= '0' && q.raw[index] <= '9') {
+		end := index
+		for end < len(q.raw) && isJSONNumberByte(q.raw[end]) {
+			end++
+		}
+		q.out = append(q.out, '"')
+		q.out = append(q.out, q.raw[index:end]...)
+		q.out = append(q.out, '"')
+		return end
+	}
+	return q.value(index, schemaModeNone)
+}
+
+func (q *schemaQuoter) copySpace(index int) int {
+	for index < len(q.raw) {
+		switch q.raw[index] {
 		case ' ', '\t', '\n', '\r':
+			q.out = append(q.out, q.raw[index])
 			index++
 		default:
 			return index
 		}
 	}
 	return index
+}
+
+func (q *schemaQuoter) stringEnd(index int) int {
+	for index++; index < len(q.raw); index++ {
+		switch q.raw[index] {
+		case '\\':
+			index++
+		case '"':
+			return index
+		}
+	}
+	return len(q.raw)
+}
+
+func isJSONValueEnd(char byte) bool {
+	switch char {
+	case ',', '}', ']', ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
 }
 
 func isJSONNumberByte(char byte) bool {

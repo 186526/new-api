@@ -80,7 +80,7 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 		}
 	}
 	if len(rawSchema) > 0 {
-		toolSchemas = append(toolSchemas, rawWireField{path: "request.generationConfig.responseJsonSchema", raw: string(rawSchema), schema: true})
+		toolSchemas = append(toolSchemas, rawWireField{path: "request.generationConfig.responseJsonSchema", raw: string(rawSchema)})
 	}
 	// Restore first so the client's schema bytes are part of the body before the
 	// separator whitespace is normalized.

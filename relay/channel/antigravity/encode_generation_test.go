@@ -113,12 +113,12 @@ func TestStripExtraGenerationConfig(t *testing.T) {
 }
 
 func TestResponseSchemaRewritesBoundsAsStrings(t *testing.T) {
-	// The client schema is restored before the separator whitespace is
-	// normalized, so its int64 bounds have to match the typed form protojson
-	// writes and every comma must end up followed by one space.
+	// responseJsonSchema is a google.protobuf.Value, so its bytes are restored
+	// verbatim: a data value named after a bound must not change type. Only the
+	// separator whitespace is normalized, after the restore.
 	body := encodeTestRequest(t, "gemini-4-neon-medium", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseJsonSchema":{"type":"array","items":{"type":"string","minLength":1},"maxItems":3}}}`)
-	if !bytes.Contains([]byte(body), []byte(`"responseJsonSchema":{"type":"array", "items":{"type":"string", "minLength":"1"}, "maxItems":"3"}`)) {
-		t.Errorf("want the schema bounds quoted and the commas spaced, got %s", body)
+	if !bytes.Contains([]byte(body), []byte(`"responseJsonSchema":{"type":"array", "items":{"type":"string", "minLength":1}, "maxItems":3}`)) {
+		t.Errorf("want the value bytes spaced but not requoted, got %s", body)
 	}
 
 	body = encodeTestRequest(t, "gemini-4-neon-medium", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"OBJECT","properties":{"items":{"type":"ARRAY","items":{"type":"STRING"},"minItems":1}},"maxProperties":2}}}`)
@@ -134,5 +134,21 @@ func TestRestoredToolSchemaQuotesBounds(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(body), []byte(`"items":{"type":"array", "items":{"type":"string"}, "minItems":"2"}`)) {
 		t.Errorf("want the restored schema to carry the separator spaces, got %s", body)
+	}
+}
+
+func TestSchemaQuotingLeavesValueMembersAlone(t *testing.T) {
+	// default, example and enum are google.protobuf.Value members: a data value
+	// named after a bound is not a bound and must keep its JSON type.
+	for _, input := range []string{
+		`{"properties":{"config":{"type":"object","default":{"maxItems":3},"properties":{}}}}`,
+		`{"properties":{"x":{"type":"string","enum":["minLength"],"examples":[{"maxItems":2}]}}}`,
+	} {
+		if got := string(quoteSchemaIntegerBounds([]byte(input))); got != input {
+			t.Errorf("want %s unchanged, got %s", input, got)
+		}
+	}
+	if got, want := string(quoteSchemaIntegerBounds([]byte(`{"items":{"minItems":2},"properties":{"a":{"maxLength":4}}}`))), `{"items":{"minItems":"2"},"properties":{"a":{"maxLength":"4"}}}`; got != want {
+		t.Errorf("want schema bounds quoted through items and properties, got %s", got)
 	}
 }
