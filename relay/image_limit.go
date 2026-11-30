@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,37 +23,41 @@ import (
 	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 )
 
-// imageLimitErrorCode is the error code a client may treat as a context
-// overflow: it compacts the conversation and resends the request without the
-// compacted images, so a request refused for its image count succeeds once
-// the conversation is compacted.
-//
-// The code alone does not reach every client. Kimi Code 2.4.1 on the Chat
-// Completions path reads a 400 as a context overflow only when its message
-// matches /context[ _-]?length/i and never looks at error.code, so an image
-// refusal must carry the wording below as well as this code.
-const imageLimitErrorCode types.ErrorCode = "context_length_exceeded"
+// imageLimitErrorCode is the error code of every image refusal: the request
+// carries more image occurrences than the model allows. It is deliberately not
+// `context_length_exceeded`. A client that reads that code, or a message
+// naming a context length limit, compacts the conversation and resends it, but
+// the upstream counts every image occurrence of the whole conversation, so the
+// compacted request still holds them and is refused again: the client then
+// compacts and retries without end. The only action that lowers the count is
+// deleting images from the conversation, which the message says.
+const imageLimitErrorCode types.ErrorCode = "image_count_exceeded"
 
-// imageLimitRetryHint closes every image refusal with the same action, whether
-// new-api refused the request before the upstream saw it or wrote it from the
-// upstream's own refusal.
-const imageLimitRetryHint = "Request a smaller batch of images or compact the conversation and retry."
+// imageLimitRetryHint names the action an image refusal asks for, with the
+// number of images the request has to drop: the difference between the count
+// the upstream read and the ceiling it named.
+func imageLimitRetryHint(imagesToDelete int) string {
+	noun := "images"
+	if imagesToDelete == 1 {
+		noun = "image"
+	}
+	return fmt.Sprintf("Delete at least %d %s from the conversation and retry.", imagesToDelete, noun)
+}
 
-// imageLimitContextOverflowHint names the refusal as a context length limit,
-// the phrase a client scans a 400 message for before it compacts the
-// conversation. Kimi Code 2.4.1 against a mock upstream answered a refusal
-// carrying only error.code `context_length_exceeded` with
-// `provider.api_error: 400 ...` and exited 1, and the same reply carrying this
-// phrase in its message took the context overflow path, compacted, retried and
-// exited 0. OpenAI-compatible clients that do read the code lose nothing: the
-// code stays on the error.
-const imageLimitContextOverflowHint = "Request exceeds the context length limit; compact the conversation before retrying it."
+// imageLimitUnknownCountRetryHint is the action of a refusal that does not say
+// how many images were counted, as the measured api.mistral.ai reply does not:
+// the ceiling is named, so the client still knows images have to go, but the
+// message cannot tell it how many.
+const imageLimitUnknownCountRetryHint = "Delete images from the conversation and retry."
 
-// imageLimitMessage is the message of every image refusal: the sentence naming
-// the ceiling, the action, and the phrase the client reads as a context
-// overflow.
-func imageLimitMessage(ceiling string) string {
-	return ceiling + " " + imageLimitRetryHint + " " + imageLimitContextOverflowHint
+// imageLimitMessage is the message of every image refusal: the ceiling
+// sentence, which keeps the numbers the upstream wrote or the ones new-api
+// counted, and the action. A zero imagesToDelete means the count is unknown.
+func imageLimitMessage(ceiling string, imagesToDelete int) string {
+	if imagesToDelete <= 0 {
+		return ceiling + " " + imageLimitUnknownCountRetryHint
+	}
+	return ceiling + " " + imageLimitRetryHint(imagesToDelete)
 }
 
 // upstreamImageLimitWordings lists the wordings measured on the upstreams that
@@ -79,6 +84,44 @@ var upstreamImageLimitWordings = []string{
 // upstreamImageLimitPattern matches the reply of an upstream refusing a request
 // for its image count in any of the wordings above.
 var upstreamImageLimitPattern = regexp.MustCompile(strings.Join(upstreamImageLimitWordings, "|"))
+
+// upstreamImageCountPatterns read the count the upstream counted and the
+// ceiling it named out of one refusal. Each entry captures the count first and
+// the ceiling second, so the images the request has to drop are the difference
+// of the two. A wording that names only the ceiling is not listed: its refusal
+// tells the client to delete images without saying how many.
+var upstreamImageCountPatterns = []*regexp.Regexp{
+	// api.mistral.ai with the count in the sentence:
+	// `Total number of images (9) exceeds the maximum allowed of 8.`
+	regexp.MustCompile(`(?i)\bnumber of images \((\d+)\)[^.]*?\bmaximum allowed of (\d+)`),
+	// Command Code: `This turn adds 20 images (…); <model> takes at most 8 new
+	// images per turn.` The count may sit in a sentence of its own before the
+	// ceiling, so the two are matched across the whole refusal.
+	regexp.MustCompile(`(?i)\badds (\d+) images?\b[\s\S]*?\btakes at most (\d+) new images? per turn\b`),
+}
+
+// upstreamImagesToDelete reads how many images a refusal asks the client to
+// remove, or zero when the refusal does not say how many images it counted.
+func upstreamImagesToDelete(message string) int {
+	for _, pattern := range upstreamImageCountPatterns {
+		match := pattern.FindStringSubmatch(message)
+		if match == nil {
+			continue
+		}
+		count, countErr := strconv.Atoi(match[1])
+		limit, limitErr := strconv.Atoi(match[2])
+		if countErr != nil || limitErr != nil || count <= limit {
+			return 0
+		}
+		return count - limit
+	}
+	return 0
+}
+
+// imageLimitHintPattern matches the action an image refusal ends with, with or
+// without a count. The translation reads it to tell a refusal it already
+// rewrote from the upstream's own wording.
+var imageLimitHintPattern = regexp.MustCompile(`Delete (?:at least \d+ )?images? from the conversation and retry\.$`)
 
 // CheckRequestImageLimit refuses a request that carries more image
 // occurrences than the limit of the model it is sent to. The limit is the
@@ -107,7 +150,7 @@ func refuseImagesPastLimit(images int, limit int, channelId int, channelName str
 	appmetrics.ObserveImageLimitRejection(channelName, channelId, model)
 	ceiling := fmt.Sprintf("Total number of images (%d) exceeds the maximum allowed of %d.", images, limit)
 	return types.WithOpenAIError(types.OpenAIError{
-		Message: imageLimitMessage(ceiling),
+		Message: imageLimitMessage(ceiling, images-limit),
 		Type:    "invalid_request_error",
 		Code:    imageLimitErrorCode,
 	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -263,16 +306,19 @@ func jsonString(value json.RawMessage) (string, bool) {
 }
 
 // TranslateUpstreamImageLimitError turns an upstream refusal for the image
-// count into the local image refusal, so the client reads it as a context
-// overflow and compacts the conversation instead of failing on a 400 it cannot
-// act on. It clears the skip-retry flag of a reply it rewrites and leaves a
-// channel fault untouched, so a channel the upstream named stays disabled.
+// count into the local image refusal, so the client reads the count it has to
+// lower instead of a 400 it cannot act on. It clears the skip-retry flag of a
+// reply it rewrites and leaves a channel fault untouched, so a channel the
+// upstream named stays disabled.
 //
 // The message keeps the upstream wording and its own limit, so the client and
-// the operator both see what the upstream allowed. The wording is read through
-// MaskSensitiveError, so a key the upstream echoes is masked the same way the
-// envelope masks it. An error of another kind, including one that names a
-// channel fault, is returned unchanged.
+// the operator both see what the upstream allowed, and it closes with the
+// number of images the request has to drop, read from the two numbers the
+// wording carries. A wording that names only the ceiling gets the action
+// without a count. The wording is read through MaskSensitiveError, so a key the
+// upstream echoes is masked the same way the envelope masks it. An error of
+// another kind, including one that names a channel fault, is returned
+// unchanged.
 //
 // The channel fault needs no guard of its own: RelayErrorSource answers
 // "channel" for it before it looks at anything else, so the source check below
@@ -295,7 +341,7 @@ func TranslateUpstreamImageLimitError(err *types.NewAPIError) *types.NewAPIError
 		return err
 	}
 	return types.WithOpenAIError(types.OpenAIError{
-		Message: imageLimitMessage(strings.TrimSpace(err.MaskSensitiveError())),
+		Message: imageLimitMessage(strings.TrimSpace(err.MaskSensitiveError()), upstreamImagesToDelete(err.Error())),
 		Type:    "invalid_request_error",
 		Code:    imageLimitErrorCode,
 	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -310,7 +356,7 @@ func IsTranslatedImageLimitError(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	return strings.HasSuffix(strings.TrimSpace(err.Error()), imageLimitContextOverflowHint)
+	return imageLimitHintPattern.MatchString(strings.TrimSpace(err.Error()))
 }
 
 // refuseModelMappingCycle answers a request whose channel model_mapping forms

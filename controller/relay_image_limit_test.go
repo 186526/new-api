@@ -72,9 +72,9 @@ func TestRelayRefusesTheImagePastTheChannelLimit(t *testing.T) {
 		} `json:"error"`
 	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
-	assert.Equal(t, "context_length_exceeded", body.Error.Code)
+	assert.Equal(t, "image_count_exceeded", body.Error.Code)
 	assert.Contains(t, body.Error.Message, "Total number of images (21) exceeds the maximum allowed of 20")
-	assertImageOverflowWording(t, body.Error.Message)
+	assertImageCountWording(t, body.Error.Message)
 	assert.Equal(t, int32(0), upstream.attempts.Load(), "the request never reaches the upstream")
 }
 
@@ -141,9 +141,9 @@ func TestRelayRefusesTheImagesPastALowerChannelLimit(t *testing.T) {
 		} `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(payload, &body))
-	assert.Equal(t, "context_length_exceeded", body.Error.Code)
+	assert.Equal(t, "image_count_exceeded", body.Error.Code)
 	assert.Contains(t, body.Error.Message, "Total number of images (20) exceeds the maximum allowed of 19")
-	assertImageOverflowWording(t, body.Error.Message)
+	assertImageCountWording(t, body.Error.Message)
 	assert.Equal(t, int32(0), upstream.attempts.Load(), "the request never reaches the upstream")
 }
 
@@ -176,9 +176,9 @@ func TestRelayRefusesTheImagePastTheModelLimit(t *testing.T) {
 		} `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(payload, &body))
-	assert.Equal(t, "context_length_exceeded", body.Error.Code)
+	assert.Equal(t, "image_count_exceeded", body.Error.Code)
 	assert.Contains(t, body.Error.Message, "Total number of images (9) exceeds the maximum allowed of 8")
-	assertImageOverflowWording(t, body.Error.Message)
+	assertImageCountWording(t, body.Error.Message)
 	assert.Equal(t, int32(0), upstream.attempts.Load(), "the channel-wide 20 never lets the request out")
 
 	// 21 images pass the model limit and the channel limit both, so the
@@ -191,7 +191,7 @@ func TestRelayRefusesTheImagePastTheModelLimit(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, sent.StatusCode, "response body: %s", payload)
 	require.NoError(t, json.Unmarshal(payload, &body))
 	assert.Contains(t, body.Error.Message, "Total number of images (21) exceeds the maximum allowed of 20")
-	assertImageOverflowWording(t, body.Error.Message)
+	assertImageCountWording(t, body.Error.Message)
 	assert.Equal(t, int32(0), upstream.attempts.Load())
 }
 
@@ -403,37 +403,39 @@ const commandCodeTurnCeilingMessage = "This turn adds 20 images (the images afte
 // whose error object carries the message, the type, the code and the param.
 const commandCodeTurnCeilingReply = `{"error":{"message":"This turn adds 20 images (the images after the last assistant message); deepseek-v4.1-flash-dedicated takes at most 8 new images per turn. Images earlier in the conversation do not count.","type":"invalid_request_error","code":"bad_request","param":"messages"}}`
 
-// imageCeilingHint is what every image refusal tells the client to do, whether
-// new-api refused the request itself or translated the upstream's refusal.
-const imageCeilingHint = "Request a smaller batch of images or compact the conversation and retry."
+// imageCeilingHint is the action every image refusal closes with when the
+// wording names only the ceiling, as the measured api.mistral.ai reply does:
+// the client is told to delete images, without a count.
+const imageCeilingHint = "Delete images from the conversation and retry."
 
-// imageCeilingOverflowHint is the closing sentence of a refusal, appended by
-// imageLimitMessage. It is checked for its count so a refusal translated twice
-// is caught.
-const imageCeilingOverflowHint = "Request exceeds the context length limit; compact the conversation before retrying it."
+// imageCeilingHintPattern matches the closing action of a refusal, with or
+// without the number of images to delete.
+var imageCeilingHintPattern = regexp.MustCompile(`Delete (?:at least \d+ )?images? from the conversation and retry\.`)
 
-// requireImageCeilingMessageToldOnce requires the message of a refusal to carry
-// each hint exactly once and the upstream envelope nowhere: an adaptor and the
-// retry loop both translate a refusal, and a translation that is not idempotent
-// appends both hints a second time.
+// requireImageCeilingMessageToldOnce requires the message of a refusal to end
+// with the action exactly once and to carry the upstream envelope nowhere: an
+// adaptor and the retry loop both translate a refusal, and a translation that
+// is not idempotent appends the action a second time.
 func requireImageCeilingMessageToldOnce(t *testing.T, message string) {
 	t.Helper()
-	assert.Equal(t, 1, strings.Count(message, imageCeilingHint), "the retry hint is told once: %s", message)
-	assert.Equal(t, 1, strings.Count(message, imageCeilingOverflowHint), "the overflow hint is told once: %s", message)
+	assert.Equal(t, 1, len(imageCeilingHintPattern.FindAllString(message, -1)), "the action is told once: %s", message)
+	assert.Regexp(t, imageCeilingHintPattern.String()+`( \(request id: .*\))?$`, message, "the message closes with the action: %s", message)
 	assert.NotContains(t, message, `"object":"error"`, "the upstream envelope stays out of the message: %s", message)
 }
 
 // imageCeilingWording is the phrase that makes a client read a 400 as a context
 // overflow. Kimi Code 2.4.1 on Chat Completions matches its message against
-// /context[ _-]?length/i and never reads error.code, so every image refusal has
-// to carry this phrase next to the code.
+// /context[ _-]?length/i and never reads error.code. Compacting never lowers the
+// image count the upstream reads, so an image refusal must not carry it.
 var imageCeilingWording = regexp.MustCompile(`(?i)context[ _-]?length`)
 
-// assertImageOverflowWording checks the body a client reads carries the phrase
-// it classifies a context overflow by.
-func assertImageOverflowWording(t *testing.T, message string) {
+// assertImageCountWording checks the message a client reads asks for the
+// images to be deleted and does not read as a context overflow.
+func assertImageCountWording(t *testing.T, message string) {
 	t.Helper()
-	assert.Regexp(t, imageCeilingWording, message, "the client finds the context length limit in the message it reads")
+	assert.NotRegexp(t, imageCeilingWording, message, "the client does not compact a conversation that keeps every image")
+	assert.Regexp(t, imageCeilingHintPattern, message, "the client is told to delete images")
+	assert.Equal(t, 1, len(imageCeilingHintPattern.FindAllString(message, -1)), "the action is told once: %s", message)
 }
 
 // imageCeilingUpstream answers every attempt with a fixed status and body and
@@ -536,10 +538,11 @@ func allowImageCeilingRelay(t *testing.T) func() {
 
 // TestRelayTranslatesAnUpstreamImageCeiling covers a channel whose local limit
 // lets the request out and whose upstream refuses it for the image count. The
-// client must read the reply as a context overflow, the attempt must be
-// counted once, the request must not be retried on another channel, and the
-// channel must be judged by the translated error. The second case is the
-// per-turn ceiling measured on Command Code behind channels 3 and 4.
+// client must read the response in the image count code with the images to
+// delete named, the attempt must be counted once, the request must not be
+// retried on another channel, and the channel must be judged by the translated
+// error. The second case is the per-turn ceiling measured on Command Code
+// behind channels 3 and 4.
 func TestRelayTranslatesAnUpstreamImageCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -576,10 +579,9 @@ func TestRelayTranslatesAnUpstreamImageCeiling(t *testing.T) {
 			code, message := imageCeilingEnvelope(t, tc.relayFormat, statusCode, payload)
 
 			assert.Equal(t, http.StatusBadRequest, statusCode, "response body: %s", payload)
-			assert.Equal(t, "context_length_exceeded", code)
+			assert.Equal(t, "image_count_exceeded", code)
 			assert.Contains(t, message, tc.ceiling, "the ceiling the upstream named reaches the client")
-			assert.Contains(t, message, imageCeilingHint, "the client is told what to do about the ceiling")
-			assertImageOverflowWording(t, message)
+			assertImageCountWording(t, message)
 			assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 		})
 	}
@@ -640,9 +642,9 @@ func TestRelayTranslatesAClaudeEnvelopeImageCeiling(t *testing.T) {
 				assert.NotContains(t, string(payload), "event: error", "a refusal before the stream committed is answered as JSON, not as an event")
 			}
 			code, message := imageCeilingEnvelope(t, types.RelayFormatClaude, statusCode, payload)
-			assert.Equal(t, "context_length_exceeded", code)
+			assert.Equal(t, "image_count_exceeded", code)
 			assert.Contains(t, message, "Total number of images exceeds the maximum allowed of 8.")
-			assertImageOverflowWording(t, message)
+			assertImageCountWording(t, message)
 			requireImageCeilingMessageToldOnce(t, message)
 			assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 		})
@@ -722,8 +724,8 @@ func TestRelayKeepsAClaudeEnvelopeErrorOfAnotherKind(t *testing.T) {
 // TestRelayKeepsAClaudeNonEnvelopeStreamError covers a streaming request whose
 // upstream refuses with a body that is no Claude envelope: the error object of
 // another provider, which service.RelayErrorHandler reads and the translation
-// then recognizes by its wording. The client reads the same context overflow it
-// read before this change, so the envelope reader leaves every answer it does
+// then recognizes by its wording. The client reads the same image count refusal
+// it read before this change, so the envelope reader leaves every answer it does
 // not recognize where it was.
 func TestRelayKeepsAClaudeNonEnvelopeStreamError(t *testing.T) {
 	previousTimeout := constant.StreamingTimeout
@@ -741,8 +743,8 @@ func TestRelayKeepsAClaudeNonEnvelopeStreamError(t *testing.T) {
 	statusCode, payload := postImageCeiling(t, gateway.URL, types.RelayFormatClaude, imageCeilingClaudeStreamBody(t, 1))
 
 	code, message := imageCeilingEnvelope(t, types.RelayFormatClaude, statusCode, payload)
-	assert.Equal(t, "context_length_exceeded", code, "the reply is the one service.RelayErrorHandler produced and the translation read")
-	assert.Equal(t, "Total number of images exceeds the maximum allowed of 8. "+imageCeilingHint+" "+imageCeilingOverflowHint,
+	assert.Equal(t, "image_count_exceeded", code, "the reply is the one service.RelayErrorHandler produced and the translation read")
+	assert.Equal(t, "Total number of images exceeds the maximum allowed of 8. "+imageCeilingHint,
 		strings.TrimSuffix(message, " (request id: )"))
 }
 
@@ -776,7 +778,7 @@ func postResponsesImageCeiling(t *testing.T, gatewayURL string, stream bool) (in
 // the Messages API with a 400, which ResponsesHelper used to hand to
 // service.RelayErrorHandler, whose OpenAI envelope reads no type out of it and
 // answered bad_response_status_code. The envelope is read with the upstream's
-// status now, so the client reads the context overflow it reads on the other
+// status now, so the client reads the image count refusal it reads on the other
 // routes, and the upstream is attempted once.
 //
 // The request carries a text turn, not images: dto.RequestImageCount answers
@@ -808,8 +810,8 @@ func TestRelayTranslatesAClaudeEnvelopeImageCeilingForResponses(t *testing.T) {
 			}
 			require.Equal(t, http.StatusBadRequest, statusCode, "response body: %s", payload)
 			require.NoError(t, json.Unmarshal(payload, &body), "a refusal before the stream started is a JSON error: %s", payload)
-			assert.Equal(t, "context_length_exceeded", body.Error.Code)
-			assertImageOverflowWording(t, body.Error.Message)
+			assert.Equal(t, "image_count_exceeded", body.Error.Code)
+			assertImageCountWording(t, body.Error.Message)
 			requireImageCeilingMessageToldOnce(t, body.Error.Message)
 			assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 		})
@@ -896,10 +898,9 @@ func TestRelayTranslatesAnUpstreamImageCeilingForGemini(t *testing.T) {
 			}
 			require.Equal(t, expectedStatus, statusCode, "response body: %s", payload)
 			code, message := geminiImageCeilingError(t, tc.reply, payload)
-			assert.Equal(t, "context_length_exceeded", code)
+			assert.Equal(t, "image_count_exceeded", code)
 			assert.Contains(t, message, "Total number of images exceeds the maximum allowed of 8.")
-			assert.Contains(t, message, imageCeilingHint, "the client is told what to do about the ceiling")
-			assertImageOverflowWording(t, message)
+			assertImageCountWording(t, message)
 			requireImageCeilingMessageToldOnce(t, message)
 			assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 		})
@@ -961,7 +962,7 @@ func TestRelayKeepsANonImageGeminiStreamError(t *testing.T) {
 		"/v1beta/models/gemini-ceiling-test:streamGenerateContent?alt=sse")
 
 	code, message := imageCeilingEnvelope(t, types.RelayFormatOpenAI, statusCode, payload)
-	assert.NotEqual(t, "context_length_exceeded", code, "an error of another kind keeps its own code: %s", payload)
+	assert.NotEqual(t, "image_count_exceeded", code, "an error of another kind keeps its own code: %s", payload)
 	assert.Equal(t, "1002", code)
 	assert.Equal(t, "Invalid model: gemini-unknown", message)
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
@@ -1098,9 +1099,9 @@ func TestRelayKeepsTheGeminiEventBeforeAnImageCeiling(t *testing.T) {
 	assert.Equal(t, http.StatusOK, statusCode, "the stream was committed before the refusal: %s", payload)
 	assert.Contains(t, string(payload), "before-the-ceiling", "the event delivered before the refusal reaches the client")
 	code, message := streamErrorEnvelope(t, payload)
-	assert.Equal(t, "context_length_exceeded", code)
+	assert.Equal(t, "image_count_exceeded", code)
 	assert.Contains(t, message, "Total number of images exceeds the maximum allowed of 8.")
-	assertImageOverflowWording(t, message)
+	assertImageCountWording(t, message)
 	requireImageCeilingMessageToldOnce(t, message)
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 }
@@ -1161,7 +1162,7 @@ func TestRelayKeepsAnUpstreamTurnImageCountWithoutACeiling(t *testing.T) {
 		imageLimitRelayBodyForModel(t, 20, "deepseek-v4.1-flash-dedicated"))
 
 	code, message := imageCeilingEnvelope(t, types.RelayFormatOpenAI, statusCode, payload)
-	assert.NotEqual(t, "context_length_exceeded", code, "a 400 naming no ceiling keeps the error it was raised as: %s", payload)
+	assert.NotEqual(t, "image_count_exceeded", code, "a 400 naming no ceiling keeps the error it was raised as: %s", payload)
 	assert.Equal(t, "This turn adds 20 images (the images after the last assistant message); split them.", message)
 }
 
@@ -1181,7 +1182,7 @@ func TestRelayKeepsAnUpstreamImageCeilingTheTranslationMisses(t *testing.T) {
 
 	code, message := imageCeilingEnvelope(t, types.RelayFormatOpenAI, statusCode, payload)
 	assert.Equal(t, http.StatusBadRequest, statusCode, "response body: %s", payload)
-	assert.NotEqual(t, "context_length_exceeded", code, "an unrelated 400 keeps the error it was raised as")
+	assert.NotEqual(t, "image_count_exceeded", code, "an unrelated 400 keeps the error it was raised as")
 	assert.Equal(t, "Invalid model: mistral-tiny-1", message)
 }
 
@@ -1243,7 +1244,7 @@ func TestUpstreamImageCeilingKeepsTheChannelEnabled(t *testing.T) {
 			translated := relay.TranslateUpstreamImageLimitError(upstreamError)
 			require.NotSame(t, upstreamError, translated, "the reply is the image ceiling the translation recognizes")
 			assert.False(t, types.IsChannelError(translated))
-			assert.False(t, service.ShouldDisableChannel(translated), "a context overflow keeps the channel enabled")
+			assert.False(t, service.ShouldDisableChannel(translated), "an image count refusal keeps the channel enabled")
 		})
 	}
 }
@@ -1366,10 +1367,10 @@ func TestRelayKeepsTheChunksBeforeAStreamRefusalForClaude(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(frame), &event), "frame: %s", frame)
 		require.Equal(t, "error", event.Type)
 		assert.Contains(t, event.Error.Message, "Total number of images exceeds the maximum allowed of 8.")
-		assertImageOverflowWording(t, event.Error.Message)
+		assertImageCountWording(t, event.Error.Message)
 		requireImageCeilingMessageToldOnce(t, event.Error.Message)
 		return event.Error.Type
-	}, "context_length_exceeded")
+	}, "image_count_exceeded")
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 }
 
@@ -1390,7 +1391,7 @@ func TestRelayKeepsTheChunksBeforeAStreamRefusalForOpenAI(t *testing.T) {
 
 	statusCode, payload := postImageCeiling(t, gateway.URL, types.RelayFormatOpenAI, imageLimitRelayBody(t, 1))
 	require.Equal(t, http.StatusOK, statusCode, "a committed stream keeps its status: %s", payload)
-	assert.Equal(t, 1, strings.Count(string(payload), "context_length_exceeded"), "one refusal ends the stream: %s", payload)
+	assert.Equal(t, 1, strings.Count(string(payload), "image_count_exceeded"), "one refusal ends the stream: %s", payload)
 	requireTheChunksThenTheRefusal(t, payload, func(t *testing.T, frame string) string {
 		var body struct {
 			Error struct {
@@ -1400,10 +1401,10 @@ func TestRelayKeepsTheChunksBeforeAStreamRefusalForOpenAI(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(frame), &body), "frame: %s", frame)
 		assert.Contains(t, body.Error.Message, "Total number of images exceeds the maximum allowed of 8.")
-		assertImageOverflowWording(t, body.Error.Message)
+		assertImageCountWording(t, body.Error.Message)
 		requireImageCeilingMessageToldOnce(t, body.Error.Message)
 		return body.Error.Code
-	}, "context_length_exceeded")
+	}, "image_count_exceeded")
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 }
 
@@ -1424,7 +1425,7 @@ func TestRelayKeepsTheChunksBeforeAStreamRefusalForGemini(t *testing.T) {
 
 	statusCode, payload := postGeminiImageCeiling(t, gateway.URL, "/v1beta/models/gemini-ceiling-test:streamGenerateContent?alt=sse")
 	require.Equal(t, http.StatusOK, statusCode, "a committed stream keeps its status: %s", payload)
-	assert.Equal(t, 1, strings.Count(string(payload), "context_length_exceeded"), "one refusal ends the stream: %s", payload)
+	assert.Equal(t, 1, strings.Count(string(payload), "image_count_exceeded"), "one refusal ends the stream: %s", payload)
 	requireTheChunksThenTheRefusal(t, payload, func(t *testing.T, frame string) string {
 		var body struct {
 			Error struct {
@@ -1434,10 +1435,10 @@ func TestRelayKeepsTheChunksBeforeAStreamRefusalForGemini(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(frame), &body), "frame: %s", frame)
 		assert.Contains(t, body.Error.Message, "Total number of images exceeds the maximum allowed of 8.")
-		assertImageOverflowWording(t, body.Error.Message)
+		assertImageCountWording(t, body.Error.Message)
 		requireImageCeilingMessageToldOnce(t, body.Error.Message)
 		return body.Error.Code
-	}, "context_length_exceeded")
+	}, "image_count_exceeded")
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "the upstream is attempted once and never retried")
 }
 

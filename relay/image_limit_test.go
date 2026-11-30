@@ -128,8 +128,7 @@ func TestCheckRequestImageLimitRejectsPastTheLimit(t *testing.T) {
 				assert.Equal(t, apiErr.GetErrorCode(), apiErr.ToOpenAIError().Code)
 				assert.Equal(t,
 					"Total number of images ("+strconv.Itoa(images)+") exceeds the maximum allowed of 20. "+
-						"Request a smaller batch of images or compact the conversation and retry. "+
-						"Request exceeds the context length limit; compact the conversation before retrying it.",
+						imageLimitRetryHint(images-20),
 					apiErr.Error())
 			}
 		})
@@ -241,11 +240,10 @@ func TestCheckRequestImageLimitAnswersWithTopLevelErrorCode(t *testing.T) {
 		} `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-	assert.Equal(t, "context_length_exceeded", body.Error.Code)
+	assert.Equal(t, "image_count_exceeded", body.Error.Code)
 	assert.Equal(t, "invalid_request_error", body.Error.Type)
 	assert.Equal(t, "Total number of images (21) exceeds the maximum allowed of 20. "+
-		"Request a smaller batch of images or compact the conversation and retry. "+
-		"Request exceeds the context length limit; compact the conversation before retrying it.", body.Error.Message)
+		imageLimitRetryHint(1), body.Error.Message)
 }
 
 func TestCheckRequestImageLimitForModelsPrefersTheModelLimit(t *testing.T) {
@@ -478,7 +476,7 @@ func TestTranslateUpstreamImageLimitErrorRewritesTheUpstreamRefusal(t *testing.T
 			assert.Equal(t, imageLimitErrorCode, apiErr.GetErrorCode())
 			assert.True(t, types.IsSkipRetryError(apiErr))
 			assert.False(t, types.IsChannelError(apiErr), "the channel is not at fault for the request's image count")
-			assert.Equal(t, imageLimitMessage(tc.message), apiErr.Error())
+			assert.Equal(t, imageLimitMessage(tc.message, upstreamImagesToDelete(tc.message)), apiErr.Error())
 			assert.Contains(t, apiErr.Error(), tc.ceiling, "the ceiling the upstream named stays in the message")
 			openAIError := apiErr.ToOpenAIError()
 			assert.Equal(t, "invalid_request_error", openAIError.Type)
@@ -509,7 +507,7 @@ func TestTranslateUpstreamImageLimitErrorReadsAClaudeEnvelope(t *testing.T) {
 	assert.Equal(t, imageLimitErrorCode, translated.GetErrorCode())
 	assert.Equal(t, http.StatusBadRequest, translated.StatusCode)
 	assert.True(t, types.IsSkipRetryError(translated), "the refusal is not retried on another channel")
-	assert.Equal(t, imageLimitMessage("Total number of images exceeds the maximum allowed of 8."), translated.Error())
+	assert.Equal(t, imageLimitMessage("Total number of images exceeds the maximum allowed of 8.", 0), translated.Error())
 	assert.Equal(t, imageLimitErrorCode, types.ErrorCode(translated.ToClaudeError().Type),
 		"a Claude client reads the code from the type of the error it is written as")
 
@@ -546,8 +544,8 @@ func TestTranslateUpstreamImageLimitErrorReadsTheUpstreamJSONBody(t *testing.T) 
 	assert.Equal(t, imageLimitErrorCode, translated.GetErrorCode(), "the top-level error code is the one a client reads")
 	assert.Contains(t, translated.Error(), "deepseek-v4.1-flash-dedicated takes at most 8 new images per turn",
 		"the ceiling the upstream named stays in the message")
-	assert.Contains(t, translated.Error(), imageLimitRetryHint)
-	assert.Equal(t, commandCodeTurnCeilingMessage+" "+imageLimitRetryHint+" "+imageLimitContextOverflowHint, translated.Error())
+	assert.Contains(t, translated.Error(), imageLimitRetryHint(12))
+	assert.Equal(t, commandCodeTurnCeilingMessage+" "+imageLimitRetryHint(12), translated.Error())
 	assert.True(t, types.IsSkipRetryError(translated))
 }
 
@@ -617,18 +615,17 @@ func TestTranslateUpstreamImageLimitErrorKeepsOtherErrors(t *testing.T) {
 	}
 }
 
-// TestTranslateUpstreamImageLimitErrorCompletesAContextOverflow covers a
-// reply the upstream already coded as a context overflow: the client needs no
-// new code, but the action stays missing from the upstream's sentence, so the
-// translation adds it and makes the error skip the retry. The client still
-// reads the context overflow from the message, whatever the code says.
-func TestTranslateUpstreamImageLimitErrorCompletesAContextOverflow(t *testing.T) {
+// TestTranslateUpstreamImageLimitErrorCompletesAnUpstreamRefusal covers a
+// reply the upstream already coded as an image refusal: the translation keeps
+// the ceiling and its count, adds the action, and makes the error skip the
+// retry.
+func TestTranslateUpstreamImageLimitErrorCompletesAnUpstreamRefusal(t *testing.T) {
 	upstreamMessage := "Total number of images (9) exceeds the maximum allowed of 8."
-	apiErr := upstreamImageLimitError(http.StatusBadRequest, upstreamMessage, imageLimitErrorCode)
+	apiErr := upstreamImageLimitError(http.StatusBadRequest, upstreamMessage, "image_count_exceeded")
 	translated := TranslateUpstreamImageLimitError(apiErr)
 	require.NotNil(t, translated)
 	assert.Equal(t, imageLimitErrorCode, translated.GetErrorCode())
-	assert.Equal(t, imageLimitMessage(upstreamMessage), translated.Error())
+	assert.Equal(t, imageLimitMessage(upstreamMessage, 1), translated.Error())
 	assert.True(t, types.IsSkipRetryError(translated))
 }
 
@@ -665,8 +662,8 @@ func TestTranslateUpstreamImageLimitErrorMasksTheKeyItRepeats(t *testing.T) {
 	untranslated := apiErr.ToOpenAIError(upstreamURL).Message
 	assert.NotContains(t, untranslated, "KEY", "the envelope masks the credential without the translation")
 	assert.NotContains(t, translated.Error(), "KEY", "the translated message is masked before it is rebuilt")
-	assert.Equal(t, strings.TrimSpace(untranslated)+" "+imageLimitRetryHint+" "+imageLimitContextOverflowHint, translated.Error(),
-		"the translated message is the masked text the client would have read, plus the hint")
+	assert.Equal(t, strings.TrimSpace(untranslated)+" "+imageLimitRetryHint(1), translated.Error(),
+		"the translated message is the masked text the client would have read, plus the action")
 	assert.Equal(t, translated.Error(), translated.ToOpenAIError(upstreamURL).Message,
 		"masking the translated message again changes nothing")
 	assert.Equal(t, imageLimitErrorCode, translated.GetErrorCode())
@@ -684,26 +681,20 @@ func TestCheckRequestImageLimitForModelsLeavesAnUnlimitedChannel(t *testing.T) {
 
 // contextOverflowWording is the pattern Kimi Code 2.4.1 compacts a 400 on: a
 // Chat Completions reply enters its context overflow path only when the message
-// matches one of its patterns, among them this one, and the reply's
-// error.code is not read on that path.
+// matches one of its patterns, among them this one. A compaction never lowers
+// the image count the upstream reads, so an image refusal must not match it.
 var contextOverflowWording = regexp.MustCompile(`(?i)context[ _-]?length`)
 
-// previousImageLimitMessage is the refusal as it read before the wording was
-// added: the ceiling, the action, and the context-length code on the envelope.
-// Kimi Code 2.4.1 answered it with `provider.api_error: 400 ...` and exit 1
-// against a mock upstream, and the same body carrying contextOverflowWording
-// compacted, retried and exited 0, so the tests below fail if a refusal ever
-// reads like this again.
-func previousImageLimitMessage(ceiling string) string {
-	return ceiling + " " + imageLimitRetryHint
-}
+// imageLimitDeleteHintWording is the action an image refusal ends with: the
+// images to delete, in the text the client is told what to do by.
+var imageLimitDeleteHintWording = regexp.MustCompile(`Delete at least (\d+) images? from the conversation and retry\.`)
 
-// TestImageLimitRefusalReadsAsAContextOverflow covers both refusals: the one
-// new-api makes before the upstream sees the request, and the one it writes from
-// the upstream's own reply. Each keeps its ceiling and the action, reads the
-// same HTTP status and code, and carries the context length limit the client
-// scans for.
-func TestImageLimitRefusalReadsAsAContextOverflow(t *testing.T) {
+// TestImageLimitRefusalNamesTheImagesToDelete covers both refusals: the one
+// new-api makes before the upstream sees the request, and the one it writes
+// from the upstream's own reply. Each keeps its ceiling, names the images to
+// delete, keeps the HTTP status and skip-retry flag, and does not read as a
+// context overflow the client would compact away.
+func TestImageLimitRefusalNamesTheImagesToDelete(t *testing.T) {
 	localCeiling := "Total number of images (21) exceeds the maximum allowed of 20."
 	local := refuseImagesPastLimit(21, 20, 1, "mistral", imageLimitTestModel)
 	translated := TranslateUpstreamImageLimitError(upstreamImageLimitError(
@@ -713,30 +704,59 @@ func TestImageLimitRefusalReadsAsAContextOverflow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require.NotNil(t, apiErr)
 			message := apiErr.Error()
-			assert.Regexp(t, contextOverflowWording, message, "the client finds the context length limit in the message")
+			assert.NotRegexp(t, contextOverflowWording, message, "the client does not compact a conversation that keeps every image")
+			assert.Regexp(t, imageLimitDeleteHintWording, message, "the client is told how many images to delete")
 			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 			assert.Equal(t, imageLimitErrorCode, apiErr.GetErrorCode())
 			assert.True(t, types.IsSkipRetryError(apiErr))
-			assert.Contains(t, message, imageLimitRetryHint)
 		})
 	}
 	assert.True(t, strings.HasPrefix(local.Error(), localCeiling),
-		"the ceiling opens the message, so the context length limit shares its sentence")
+		"the ceiling opens the message")
+	assert.Equal(t, imageLimitRetryHint(1), imageLimitDeleteHintWording.FindString(local.Error()),
+		"21 images past a limit of 20 leave one image to delete")
 	assert.Contains(t, translated.Error(), "takes at most 8 new images per turn",
 		"the upstream's own per-turn ceiling stays in the translated message")
+	assert.Equal(t, imageLimitRetryHint(12), imageLimitDeleteHintWording.FindString(translated.Error()),
+		"20 images past a per-turn limit of 8 leave twelve images to delete")
 }
 
-// TestPreviousImageLimitWordingDoesNotReadAsAContextOverflow is the
-// counter-case: the message as it read before, with the same ceiling and hint
-// and the same context-length code on the envelope, is not matched by the
-// client's pattern. A refusal that reads this way keeps the behavior measured
-// against Kimi Code 2.4.1: the client fails on the 400 and never compacts.
-func TestPreviousImageLimitWordingDoesNotReadAsAContextOverflow(t *testing.T) {
-	previous := upstreamImageLimitError(http.StatusBadRequest, previousImageLimitMessage("Total number of images (21) exceeds the maximum allowed of 20."), imageLimitErrorCode)
-	assert.Equal(t, imageLimitErrorCode, previous.GetErrorCode(), "the counter-case carries the code the old refusal carried")
-	assert.NotRegexp(t, contextOverflowWording, previous.Error(), "the old wording is what the client failed on")
-	assert.NotRegexp(t, contextOverflowWording, imageLimitRetryHint,
-		"the sentence carrying the wording is the added one, not the hint both refusals already carried")
+// TestImageLimitRefusalKeepsTheCodeOutOfAContextOverflow is the counter-case:
+// neither the code nor the wording is the context overflow the old refusal
+// carried, so a client that reads either no longer compacts and resends the
+// same images.
+func TestImageLimitRefusalKeepsTheCodeOutOfAContextOverflow(t *testing.T) {
+	local := refuseImagesPastLimit(9, 8, 1, "mistral", imageLimitTestModel)
+	require.NotNil(t, local)
+	assert.Equal(t, types.ErrorCode("image_count_exceeded"), local.GetErrorCode())
+	assert.NotEqual(t, types.ErrorCode("context_length_exceeded"), local.GetErrorCode())
+	assert.NotRegexp(t, contextOverflowWording, local.Error())
+	assert.NotContains(t, local.Error(), "compact")
+}
+
+// The delete count follows the images the request carries: the same model
+// limit of 8 leaves one image to delete at 9 and twelve at 20, on the local
+// refusal and on the translated upstream wording.
+func TestImageLimitRefusalCountsTheImagesToDelete(t *testing.T) {
+	for _, tc := range []struct {
+		images int
+		want   string
+	}{
+		{images: 9, want: "Delete at least 1 image from the conversation and retry."},
+		{images: 20, want: "Delete at least 12 images from the conversation and retry."},
+	} {
+		t.Run(strconv.Itoa(tc.images), func(t *testing.T) {
+			local := refuseImagesPastLimit(tc.images, 8, 1, "mistral", imageLimitTestModel)
+			require.NotNil(t, local)
+			assert.Contains(t, local.Error(), tc.want, "the local refusal names the images to delete")
+
+			upstream := fmt.Sprintf("This turn adds %d images (the images after the last assistant message); "+
+				"deepseek-v4.1-flash-dedicated takes at most 8 new images per turn.", tc.images)
+			translated := TranslateUpstreamImageLimitError(upstreamImageLimitError(http.StatusBadRequest, upstream, "bad_request"))
+			require.NotNil(t, translated)
+			assert.Contains(t, translated.Error(), tc.want, "the translated refusal names the images to delete")
+		})
+	}
 }
 
 // Image refusal carried by an event stream after its headers were committed.
@@ -774,12 +794,12 @@ func restoreImageCeilingHooks(t *testing.T) {
 	})
 }
 
-// TestStreamImageCeilingReadsAsAContextOverflow covers the refusal two stream
+// TestStreamImageCeilingNamesTheImagesToDelete covers the refusal two stream
 // handlers translate: the event of a Claude stream and the chunk of an OpenAI
-// one. Each reaches the client as the local refusal does: the context overflow
-// code where its format reads it, the ceiling the upstream named, and both
-// hints once.
-func TestStreamImageCeilingReadsAsAContextOverflow(t *testing.T) {
+// one. Each reaches the client as the local refusal does: the image count code
+// where its format reads it, the ceiling the upstream named, and the action
+// once.
+func TestStreamImageCeilingNamesTheImagesToDelete(t *testing.T) {
 	restoreImageCeilingHooks(t)
 	claudeRefusal := translateClaudeImageCeiling(types.RelayFormatClaude, imageCeilingClaudeEvent)
 	openAIRefusal := translateOpenAIImageCeiling(imageCeilingOpenAIEvent)
@@ -795,9 +815,9 @@ func TestStreamImageCeilingReadsAsAContextOverflow(t *testing.T) {
 
 	for name, refusal := range map[string]*types.NewAPIError{"claude event": claudeRefusal, "openai chunk": openAIRefusal} {
 		t.Run(name, func(t *testing.T) {
-			assert.Regexp(t, contextOverflowWording, refusal.Error(), "the client finds the context length limit")
-			assert.Equal(t, 1, strings.Count(refusal.Error(), imageLimitRetryHint), "the retry hint is told once: %s", refusal.Error())
-			assert.Equal(t, 1, strings.Count(refusal.Error(), imageLimitContextOverflowHint), "the overflow hint is told once: %s", refusal.Error())
+			assert.NotRegexp(t, contextOverflowWording, refusal.Error(), "the client does not compact the conversation")
+			assert.Equal(t, 1, strings.Count(refusal.Error(), imageLimitUnknownCountRetryHint), "the action is told once: %s", refusal.Error())
+			assert.Regexp(t, imageLimitHintPattern, refusal.Error(), "the refusal ends with the action")
 			openAIError := refusal.ToOpenAIError()
 			assert.Equal(t, imageLimitErrorCode, openAIError.Code)
 			assert.NotContains(t, refusal.Error(), `{"type":"error"`, "the upstream envelope stays out of the message")
