@@ -350,9 +350,14 @@ func localPrunableChrome(node *html.Node, pageDensity int) bool {
 // renders that way, and pruning it would leave the page with its titles alone.
 //
 // A card carries more than one label, so the anchor must show a shape a menu
-// label never has: a thumbnail, a heading, a block that itself holds blocks, or
-// at least two element children. A wrapped menu label is one <div> of text, and
-// it stays a link strip.
+// label never has: a heading, a block that itself holds blocks, or at least two
+// labels. A label is a child that shows a thumbnail or carries text of its own;
+// an icon font, an inline svg or an empty span is decoration and counts for
+// nothing, so the icon-plus-label menu entry stays a link strip.
+//
+// Residual: an anchor wrapping one block that wraps a text block
+// (<a><div><div>Label</div></div></a>) still passes the block clause, because the
+// two are structurally the same shape as a card whose whole body is one block.
 func localWrapsACard(node *html.Node) bool {
 	var anchor *html.Node
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -367,13 +372,9 @@ func localWrapsACard(node *html.Node) bool {
 	if anchor == nil {
 		return false
 	}
-	elements := 0
+	labels := 0
 	for child := anchor.FirstChild; child != nil; child = child.NextSibling {
 		if child.Type != html.ElementNode {
-			continue
-		}
-		elements++
-		if child.Data == "img" || child.Data == "picture" {
 			continue
 		}
 		if len(child.Data) == 2 && child.Data[0] == 'h' && child.Data[1] >= '1' && child.Data[1] <= '6' {
@@ -382,13 +383,27 @@ func localWrapsACard(node *html.Node) bool {
 		if localContentCandidate(child) && localHoldsBlock(child) {
 			return true
 		}
+		if localShowsLabel(child) {
+			labels++
+		}
 	}
-	return elements >= 2
+	return labels >= 2
+}
+
+// localShowsLabel reports whether a child of a card's anchor shows a label: a
+// thumbnail wherever it sits, or text the element itself carries. An icon has
+// neither, so a menu entry of one icon and one word counts one label, not two.
+func localShowsLabel(node *html.Node) bool {
+	if node.Data == "img" || node.Data == "picture" {
+		return true
+	}
+	return localHoldsElement(node, "img") || strings.TrimSpace(localNodeText(node)) != ""
 }
 
 // localHoldsBlock reports whether a node's own element children include a block
-// rather than only phrasing content. <div>Label</div> holds none; the <div> that
-// wraps a card's title and summary holds two.
+// rather than only phrasing content. <div>Label</div> holds none, and neither
+// does a div wrapping a heading and a paragraph, since both are leaves. Only a
+// div that wraps further block containers holds one.
 func localHoldsBlock(node *html.Node) bool {
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		if child.Type == html.ElementNode && !localContentLeafElements[child.Data] {

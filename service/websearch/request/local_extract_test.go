@@ -443,6 +443,54 @@ func TestLocalFetchPrunesAMenuStripWhoseAnchorWrapsItsLabel(t *testing.T) {
 	}
 }
 
+// An icon beside a label is decoration, not a second label. Counting element
+// children instead of labels spared this strip: the icon font and the span made
+// two elements. The icon counts for nothing, so the entry stays a link strip.
+func TestLocalFetchPrunesAMenuStripOfAnIconAndALabel(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	var strip strings.Builder
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		strip.WriteString(`<div class="navcol"><a href="/m` + n + `"><i class="ico"></i><span>Naventry ` + n + ` of the site menu</span></a></div>`)
+	}
+	page := `<html><body><main><article><h1>An article</h1><p>` + long + `</p>` +
+		strip.String() + `</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 8; i++ {
+		n := strconv.Itoa(i)
+		if strings.Contains(got, "Naventry "+n+" of the site menu") {
+			t.Errorf("an icon-and-label menu entry survived as a card: Naventry %s found\n%s", n, got)
+		}
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped with the strip:\n%s", got)
+	}
+}
+
+// A card's thumbnail may sit inside its own block rather than directly in the
+// anchor, which is how openresty.org and css-tricks.com write one. The thumbnail
+// block is still a label, so a card of a thumbnail block and a text block keeps
+// its description.
+func TestLocalFetchKeepsACardWhoseThumbnailSitsInABlock(t *testing.T) {
+	var cards strings.Builder
+	for i := 1; i <= 3; i++ {
+		n := strconv.Itoa(i)
+		cards.WriteString(`<div class="swiper-slide"><a class="article-item" href="/c` + n + `">` +
+			`<div class="article-image"><img src="/` + n + `.png" alt="thumbnail"></div>` +
+			`<div class="article-text"><p>Card ` + n + ` title</p><p>Card description ` + n + ` here.</p></div></a></div>`)
+	}
+	page := `<html><body><div id="content"><div class="intro">A short line of prose that is not a link.</div>` + cards.String() + `</div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for i := 1; i <= 3; i++ {
+		n := strconv.Itoa(i)
+		if !strings.Contains(got, "Card description "+n+" here.") {
+			t.Errorf("a listing card with a block-wrapped thumbnail was pruned: description %s missing\n%s", n, got)
+		}
+	}
+}
+
 // A block container separates what it holds into its own paragraphs.
 func TestLocalFetchSeparatesTheBlocksOfAContainer(t *testing.T) {
 	page := `<html><body><div class="container"><main><article>
