@@ -1201,3 +1201,46 @@ func TestConvertRequestReportsRedactedThinkingLossOnBothTargets(t *testing.T) {
 	assert.Equal(t, types.ConversionDiagnosticError, severities[types.RelayFormatOpenAI])
 	assert.Equal(t, types.ConversionDiagnosticError, severities[types.RelayFormatOpenAIResponses])
 }
+
+// A public Gemini channel takes the same shared converter, so a parallel tool
+// round trip must still arrive as one model turn plus one user turn: Gemini
+// rejects a function-call turn whose results are spread across several
+// Contents.
+func TestConvertRequestOpenAIChatToGeminiKeepsParallelResultsInOneTurn(t *testing.T) {
+	assistantMessage := dto.Message{Role: "assistant", Content: ""}
+	assistantMessage.SetToolCalls([]dto.ToolCallRequest{
+		{ID: "call_a", Type: "function", Function: dto.FunctionRequest{Name: "lookup_a", Arguments: `{"q":"a"}`}},
+		{ID: "call_b", Type: "function", Function: dto.FunctionRequest{Name: "lookup_b", Arguments: `{"q":"b"}`}},
+	})
+	info := &convmeta.Values{
+		ConversionChain:     []types.RelayFormat{types.RelayFormatOpenAI},
+		ChannelMetaAttached: true,
+		ChannelType:         24, // public Gemini in the host
+		UpstreamModelName:   "gemini-test",
+	}
+	req := &dto.GeneralOpenAIRequest{
+		Model: "gemini-test",
+		Messages: []dto.Message{
+			{Role: "user", Content: "Compare a and b."},
+			assistantMessage,
+			{Role: "tool", ToolCallId: "call_a", Content: `{"value":"a"}`},
+			{Role: "tool", ToolCallId: "call_b", Content: `{"value":"b"}`},
+		},
+	}
+
+	result, err := ConvertRequest(nil, info, types.RelayFormatGemini, req)
+
+	require.NoError(t, err)
+	geminiReq, ok := result.Value.(*dto.GeminiChatRequest)
+	require.True(t, ok)
+	require.Len(t, geminiReq.Contents, 3)
+	assert.Equal(t, "user", geminiReq.Contents[0].Role)
+	assert.Equal(t, "model", geminiReq.Contents[1].Role)
+	last := geminiReq.Contents[2]
+	assert.Equal(t, "user", last.Role)
+	require.Len(t, last.Parts, 2)
+	for index, id := range []string{"call_a", "call_b"} {
+		require.NotNil(t, last.Parts[index].FunctionResponse)
+		assert.JSONEq(t, `"`+id+`"`, string(last.Parts[index].FunctionResponse.ID))
+	}
+}

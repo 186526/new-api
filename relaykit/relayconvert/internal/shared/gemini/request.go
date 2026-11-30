@@ -87,7 +87,7 @@ func AttachFirstTextThoughtSignature(opts *convmeta.Options, parts []dto.GeminiP
 		return false
 	}
 	for i := range parts {
-		if parts[i].Text != "" && len(parts[i].ThoughtSignature) == 0 {
+		if parts[i].Text != "" && !parts[i].Thought && len(parts[i].ThoughtSignature) == 0 {
 			parts[i].ThoughtSignature = []byte(strconv.Quote(ThoughtSignatureBypassValue))
 			return true
 		}
