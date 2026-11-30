@@ -8070,6 +8070,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Plus le niveau est élevé, plus la requête reproduit celle du client Antigravity CLI. Désactivé, la requête part inchangée.",
     "Monthly plan amount (USD)": "Montant mensuel du forfait (USD)",
     "Read from the plan": "Lire depuis le forfait",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Utilisé uniquement si l'amont ne renvoie aucun montant de forfait. Vide conserve le montant renvoyé."
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Utilisé uniquement si l'amont ne renvoie aucun montant de forfait. Vide conserve le montant renvoyé.",
+    "Response Compact": "Réponse compacte",
+    "Tools Search": "Recherche d’outils",
+    "Tools Fetch": "Récupération d’outils",
+    "Alpha Search": "Recherche Alpha",
+    "System One": "System One",
+    "Enable Protocol Bridge": "Activer le pont de protocoles",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Désactivé, les modèles n’exposent que les quatre protocoles texte du tableau fixe par canal ; les entrées compact, recherche et récupération disparaissent."
   }
 }

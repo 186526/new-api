@@ -79,6 +79,7 @@ export const ENDPOINT_TYPES = {
   ALL: 'all',
   OPENAI: 'openai',
   OPENAI_RESPONSE: 'openai-response',
+  OPENAI_RESPONSE_COMPACT: 'openai-response-compact',
   ANTHROPIC: 'anthropic',
   GEMINI: 'gemini',
   JINA_RERANK: 'jina-rerank',
@@ -88,6 +89,9 @@ export const ENDPOINT_TYPES = {
   SYSTEMONE: 'systemone',
   MOONSHOT_SEARCH: 'moonshot-service-search',
   MOONSHOT_FETCH: 'moonshot-service-fetch',
+  DEEPSEEK_TOOLS_SEARCH: 'deepseek-tools-search',
+  DEEPSEEK_TOOLS_FETCH: 'deepseek-tools-fetch',
+  OPENAI_ALPHA_SEARCH: 'openai-alpha-search',
 } as const
 
 export type EndpointTypeOption =
@@ -99,17 +103,21 @@ export function getEndpointTypeLabels(
 ): Record<EndpointTypeOption, string> {
   return {
     [ENDPOINT_TYPES.ALL]: t('All Types'),
-    [ENDPOINT_TYPES.OPENAI]: 'Chat',
-    [ENDPOINT_TYPES.OPENAI_RESPONSE]: 'Response',
-    [ENDPOINT_TYPES.ANTHROPIC]: 'Anthropic',
-    [ENDPOINT_TYPES.GEMINI]: 'Gemini',
-    [ENDPOINT_TYPES.JINA_RERANK]: 'Rerank',
+    [ENDPOINT_TYPES.OPENAI]: t('Chat'),
+    [ENDPOINT_TYPES.OPENAI_RESPONSE]: t('Response'),
+    [ENDPOINT_TYPES.OPENAI_RESPONSE_COMPACT]: t('Response Compact'),
+    [ENDPOINT_TYPES.ANTHROPIC]: t('Anthropic'),
+    [ENDPOINT_TYPES.GEMINI]: t('Gemini'),
+    [ENDPOINT_TYPES.JINA_RERANK]: t('Rerank'),
     [ENDPOINT_TYPES.IMAGE_GENERATION]: t('Image'),
     [ENDPOINT_TYPES.EMBEDDINGS]: t('Embeddings'),
     [ENDPOINT_TYPES.OPENAI_VIDEO]: t('Video'),
-    [ENDPOINT_TYPES.SYSTEMONE]: 'System One',
+    [ENDPOINT_TYPES.SYSTEMONE]: t('System One'),
     [ENDPOINT_TYPES.MOONSHOT_SEARCH]: t('Search'),
     [ENDPOINT_TYPES.MOONSHOT_FETCH]: t('Fetch'),
+    [ENDPOINT_TYPES.DEEPSEEK_TOOLS_SEARCH]: t('Tools Search'),
+    [ENDPOINT_TYPES.DEEPSEEK_TOOLS_FETCH]: t('Tools Fetch'),
+    [ENDPOINT_TYPES.OPENAI_ALPHA_SEARCH]: t('Alpha Search'),
   }
 }
 

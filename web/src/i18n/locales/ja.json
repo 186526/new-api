@@ -8064,6 +8064,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "レベルが高いほど Antigravity CLI クライアントのリクエストに近づきます。オフではそのまま送信します。",
     "Monthly plan amount (USD)": "月額プラン金額（USD）",
     "Read from the plan": "プランから読み取る",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "上流がプラン金額を返さない場合にのみ使用します。空欄では返された金額を保持します。"
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "上流がプラン金額を返さない場合にのみ使用します。空欄では返された金額を保持します。",
+    "Response Compact": "レスポンス圧縮",
+    "Tools Search": "ツール検索",
+    "Tools Fetch": "ツール取得",
+    "Alpha Search": "Alpha 検索",
+    "System One": "System One",
+    "Enable Protocol Bridge": "プロトコルブリッジを有効化",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "無効にすると、モデルはチャネルごとに固定された 4 つのテキストプロトコルのみを表示し、圧縮・検索・取得のエントリは表示されません。"
   }
 }

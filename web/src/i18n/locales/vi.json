@@ -8064,6 +8064,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Cấp càng cao, yêu cầu càng giống máy khách Antigravity CLI. Khi tắt, yêu cầu được gửi nguyên vẹn.",
     "Monthly plan amount (USD)": "Số tiền gói hàng tháng (USD)",
     "Read from the plan": "Đọc từ gói",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Chỉ dùng khi dịch vụ thượng nguồn không trả về số tiền gói. Để trống sẽ giữ số tiền đã trả về."
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Chỉ dùng khi dịch vụ thượng nguồn không trả về số tiền gói. Để trống sẽ giữ số tiền đã trả về.",
+    "Response Compact": "Phản hồi thu gọn",
+    "Tools Search": "Tìm kiếm công cụ",
+    "Tools Fetch": "Lấy dữ liệu công cụ",
+    "Alpha Search": "Tìm kiếm Alpha",
+    "System One": "System One",
+    "Enable Protocol Bridge": "Bật cầu nối giao thức",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Khi tắt, mô hình chỉ hiển thị bốn giao thức văn bản cố định theo kênh; các mục nén, tìm kiếm và lấy dữ liệu sẽ biến mất."
   }
 }

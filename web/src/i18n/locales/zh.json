@@ -8064,6 +8064,13 @@
     "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "档位越高，请求越接近 Antigravity CLI 客户端。关闭时原样发送请求。",
     "Monthly plan amount (USD)": "月度套餐金额（美元）",
     "Read from the plan": "读取套餐金额",
-    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "仅在上游未返回套餐金额时使用。留空则保留上游返回的金额。"
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "仅在上游未返回套餐金额时使用。留空则保留上游返回的金额。",
+    "Response Compact": "响应压缩",
+    "Tools Search": "工具搜索",
+    "Tools Fetch": "工具抓取",
+    "Alpha Search": "Alpha 搜索",
+    "System One": "System One",
+    "Enable Protocol Bridge": "启用协议桥接",
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "关闭后，模型只显示按渠道固定的四种文本协议，压缩、搜索与抓取条目不再出现。"
   }
 }
