@@ -15,15 +15,26 @@ type locatedSlot struct {
 }
 
 func collectSlots(root gjson.Result, format types.RelayFormat, yield func(imageSlot) bool) {
-	walkSlots(root, format, func(slot locatedSlot) bool { return yield(slot.imageSlot) })
+	walkSlots(root, format, nil, func(slot locatedSlot) bool { return yield(slot.imageSlot) })
 }
 
-// walkSlots visits every inline image in request order. origin carries the tool
-// call that produced the image: a Responses function_call_output and a Claude
-// tool_result are matched to their call by call_id and tool_use_id, so the
-// replacement text can name the file the tool wrote.
-func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSlot) bool) {
+// collectLocatedSlots visits every inline image and resolves the tool call that
+// produced it. Only eviction needs the origin, and the call index costs a second
+// pass over the tree, so compression and outbound observation use collectSlots.
+func collectLocatedSlots(root gjson.Result, format types.RelayFormat) []locatedSlot {
 	calls := indexToolCalls(root, format)
+	var located []locatedSlot
+	walkSlots(root, format, calls, func(slot locatedSlot) bool {
+		located = append(located, slot)
+		return true
+	})
+	return located
+}
+
+// walkSlots visits every inline image in request order. With a call index, the
+// origin carries the tool call that produced the image, so a replacement text
+// can name the file the tool wrote.
+func walkSlots(root gjson.Result, format types.RelayFormat, calls map[string]imageOrigin, yield func(locatedSlot) bool) {
 	emit := func(slot imageSlot, node gjson.Result, origin imageOrigin) bool {
 		if slot.value.Type != gjson.String || slot.value.Str == "" {
 			return true
@@ -101,6 +112,9 @@ func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSl
 // toolOrigin resolves the origin of the parts under a tool-result container.
 // The container itself carries no image, only its children do.
 func toolOrigin(format types.RelayFormat, kind string, node gjson.Result, calls map[string]imageOrigin, inherited imageOrigin) imageOrigin {
+	if calls == nil {
+		return inherited
+	}
 	switch format {
 	case types.RelayFormatOpenAIResponses:
 		if kind == "function_call_output" {

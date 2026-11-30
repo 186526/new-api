@@ -66,11 +66,7 @@ func Evict(ctx context.Context, settings EvictSettings, format types.RelayFormat
 	if !root.IsObject() {
 		return nil, EvictStats{}, ErrEvictData
 	}
-	var located []locatedSlot
-	walkSlots(root, format, func(slot locatedSlot) bool {
-		located = append(located, slot)
-		return true
-	})
+	located := collectLocatedSlots(root, format)
 	stats := EvictStats{Total: len(located)}
 	// The low watermark only shapes a pass that the limit already forces; below
 	// the limit no image is retired, so a request that fits stays untouched.

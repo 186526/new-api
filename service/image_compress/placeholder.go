@@ -23,17 +23,28 @@ func (origin imageOrigin) describe() string {
 	return "an image the user attached"
 }
 
-// placeholderText expands the eviction template for one image. An empty
-// template, or the built-in default, selects the built-in wording, which tells
-// the model to re-read the source file when a path is known and otherwise
-// tells it to ask for the image again.
-func placeholderText(template string, slot imageSlot) string {
-	if template == "" || template == DefaultEvictPlaceholder {
-		template = DefaultEvictPlaceholder
-		if slot.origin.path == "" {
-			template = DefaultEvictPlaceholderWithoutPath
+// evictionTemplate picks the template to expand. A template that names {path}
+// cannot be honoured for an image whose request carried no path, because the
+// placeholder would otherwise read "It is the file ; call view_image". Such an
+// image falls back to the wording that asks for a re-attachment instead.
+func evictionTemplate(template, path string) string {
+	if template == "" {
+		if path == "" {
+			return DefaultEvictPlaceholderWithoutPath
 		}
+		return DefaultEvictPlaceholder
 	}
+	if path == "" && strings.Contains(template, "{path}") {
+		return DefaultEvictPlaceholderWithoutPath
+	}
+	return template
+}
+
+// placeholderText expands the eviction template for one image. An empty
+// template selects the built-in wording, which tells the model to re-read the
+// source file when a path is known.
+func placeholderText(template string, slot imageSlot) string {
+	template = evictionTemplate(template, slot.origin.path)
 	payload := base64Payload(slot.value.Str)
 	return strings.NewReplacer(
 		"{kind}", slot.origin.describe(),

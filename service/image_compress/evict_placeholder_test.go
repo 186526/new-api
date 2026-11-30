@@ -101,6 +101,35 @@ func TestEvictPlaceholderLegacyTextRendersAsIs(t *testing.T) {
 	}
 }
 
+func TestEvictPlaceholderCustomTemplateWithoutPath(t *testing.T) {
+	// A custom template that names {path} cannot render an image whose request
+	// carried no path, so it must fall back to the wording that asks for a
+	// re-attachment rather than leave "It is the file ;" or a double space.
+	custom := "[out: {kind} {path} {mb} {mime} {id}]"
+	slot := imageSlot{value: gjsonString("data:image/png;base64," + imageMarker(0)), media: gjsonString("image/png")}
+	text := placeholderText(custom, slot)
+	if strings.Contains(text, "[out:") {
+		t.Fatalf("custom template rendered for a path-less image: %q", text)
+	}
+	if strings.Contains(text, "It is the file") {
+		t.Fatalf("placeholder kept the path sentence without a path: %q", text)
+	}
+	if strings.Contains(text, "  ") {
+		t.Fatalf("placeholder contains a double space: %q", text)
+	}
+	if text != strings.NewReplacer(
+		"{kind}", slot.origin.describe(), "{mb}", mb(imageMarker(0)),
+		"{mime}", "image/png", "{id}", payloadID(imageMarker(0)),
+	).Replace(DefaultEvictPlaceholderWithoutPath) {
+		t.Fatalf("placeholder=%q", text)
+	}
+	// A path-bearing image still gets the custom template verbatim.
+	slot.origin = imageOrigin{kind: "tool", tool: "view_image", path: "/tmp/a.png"}
+	if withPath := placeholderText(custom, slot); !strings.HasPrefix(withPath, "[out: a view_image result /tmp/a.png ") {
+		t.Fatalf("custom template not honoured with a path: %q", withPath)
+	}
+}
+
 func TestPayloadIDHashesTheFirstFourKilobytes(t *testing.T) {
 	head := strings.Repeat("a", 4096)
 	if payloadID(head) != payloadID(head+"tail") {
