@@ -15,7 +15,12 @@ import (
 // Each row is read from the adaptor's DoResponse, not from its name:
 //
 //   - claude — relay/channel/claude/adaptor.go:160 calls the Claude handlers,
-//     and relay/channel/aws/adaptor.go delegates to that adaptor.
+//     and relay/channel/aws/adaptor.go:155-160 delegates to that adaptor for the
+//     Mantle API type. The AWS InvokeModel path is not Claude for every model:
+//     relay/channel/aws/adaptor.go:159 sends a Nova model to handleNovaRequest,
+//     which writes an OpenAI chat body (relay/channel/aws/relay-aws.go:361-388).
+//     The relay layer refines this row from the upstream model name, exactly as
+//     it does for Vertex.
 //   - gemini — relay/channel/gemini/adaptor.go:260 writes Gemini frames. Vertex
 //     is listed here too, but its DoResponse dispatches on
 //     vertex.Adaptor.RequestMode (relay/channel/vertex/adaptor.go:331), so the

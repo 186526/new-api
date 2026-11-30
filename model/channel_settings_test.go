@@ -184,10 +184,7 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 							assert.Equal(t, tc.allowed, ok)
 						}
 						endpoints := getPricingEndpointTypesForAbility(AbilityWithChannel{ChannelType: channelType, Ability: Ability{Model: "allowed", ChannelId: loaded.Id}}, map[int]*dto.AdvancedCustomConfig{loaded.Id: actual})
-						// The preset declares no Gemini route, but the protocol bridge converts a
-						// Gemini request into the chat body the preset's native route accepts, so
-						// the model square lists it alongside the routes the preset names.
-						expectedEndpoints := []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic, constant.EndpointTypeGemini, constant.EndpointTypeEmbeddings}
+						expectedEndpoints := []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic, constant.EndpointTypeEmbeddings}
 						if channelType == constant.ChannelTypeSGLang {
 							expectedEndpoints = append(expectedEndpoints, constant.EndpointTypeJinaRerank)
 						}

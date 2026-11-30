@@ -7,10 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -279,4 +282,137 @@ func TestBridgeSplitsAnEventStreamIntoWholeFrames(t *testing.T) {
 func TestBridgeReadsEveryDataLineOfAFrame(t *testing.T) {
 	payloads := sseDataPayloads([]byte("event: x\ndata: {\"a\":1}\ndata: {\"b\":2}\n: keepalive"))
 	assert.Equal(t, []string{`{"a":1}`, `{"b":2}`}, payloads)
+}
+
+// TestBridgedGeminiRequestReachesTheChannelsChatEndpoint runs the Gemini
+// handler against a real chat-only adaptor and records the path the adaptor
+// asked the upstream for. The bridge rewrites RelayMode and RequestURLPath
+// before DoRequest, and this is the invariant the earlier round got wrong:
+// installed afterwards, the adaptor receives the Gemini relay mode, which
+// VolcEngine's GetRequestURL answers with "unsupported relay mode", and
+// Moonshot's with a path that only looks right by accident.
+func TestBridgedGeminiRequestReachesTheChannelsChatEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	for _, tc := range []struct {
+		name        string
+		channelType int
+		wantPath    string
+	}{
+		{name: "moonshot", channelType: constant.ChannelTypeMoonshot, wantPath: "/v1/chat/completions"},
+		{name: "volcengine", channelType: constant.ChannelTypeVolcEngine, wantPath: "/api/v3/chat/completions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type upstreamCall struct{ path, body string }
+			calls := make(chan upstreamCall, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				calls <- upstreamCall{path: r.URL.Path, body: string(body)}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, nativeChatResponse)
+			}))
+			defer server.Close()
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/"+bridgeModel+":generateContent", nil)
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, bridgeModel)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+
+			request := &dto.GeminiChatRequest{
+				Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}},
+			}
+			info := relaycommon.GenRelayInfoGemini(c, request)
+			info.InitChannelMeta(c)
+			info.RequestURLPath = c.Request.URL.Path
+
+			require.Nil(t, GeminiHelper(c, info), "the bridged request must finish")
+
+			call := <-calls
+			assert.Equal(t, tc.wantPath, call.path,
+				"the bridge must rewrite the URL before DoRequest, so the adaptor asks for its own chat endpoint")
+			assert.Contains(t, call.body, `"messages"`, "the upstream must receive the channel's own chat body")
+			assert.NotContains(t, call.body, `"contents"`)
+
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), `"candidates"`,
+				"the client asked for Gemini and must read Gemini frames")
+		})
+	}
+}
+
+// bridgingAdaptor is the Claude adaptor with DoRequest replaced by a recorder:
+// AWS InvokeModel sends through the AWS SDK, so a real request cannot reach an
+// httptest server, but the path the handler handed it is exactly what the
+// ordering bug corrupted. DoResponse stays the Claude adaptor's own, so the
+// bridged answer converts as it does in production.
+type bridgingAdaptor struct {
+	claude.Adaptor
+	path  string
+	relay int
+}
+
+func (a *bridgingAdaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	return "https://upstream.invalid" + info.RequestURLPath, nil
+}
+
+func (a *bridgingAdaptor) DoRequest(_ *gin.Context, info *relaycommon.RelayInfo, _ io.Reader) (any, error) {
+	a.path = info.RequestURLPath
+	a.relay = info.RelayMode
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(
+			`{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)),
+	}, nil
+}
+
+// TestBridgedResponsesRequestReachesTheChannelsMessagesEndpoint runs the
+// Responses handler on an AWS channel, whose adaptor serves Messages but not
+// Responses, and asserts the relay info the adaptor sees at DoRequest is the
+// Messages one. PrepareResponsesRequest converts the body and records the
+// decision on ProtocolBridgeApplied; the handler has to install the bridge from
+// that value before DoRequest.
+func TestBridgedResponsesRequestReachesTheChannelsMessagesEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	adaptor := &bridgingAdaptor{}
+	previous := adaptorFor
+	adaptorFor = func(int) relaychannel.Adaptor { return adaptor }
+	t.Cleanup(func() { adaptorFor = previous })
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAws)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://upstream.invalid")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-3-5-sonnet")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key|us-east-1")
+
+	request := &dto.OpenAIResponsesRequest{Model: "claude-3-5-sonnet", Input: []byte(`"ping"`)}
+	info := relaycommon.GenRelayInfoResponses(c, request)
+	info.RequestURLPath = c.Request.URL.Path
+
+	require.Nil(t, ResponsesHelper(c, info), "the bridged request must finish")
+
+	assert.Equal(t, "/v1/messages", adaptor.path,
+		"the bridge must rewrite the URL before DoRequest, so the adaptor asks for its own messages endpoint")
+	assert.Equal(t, relayconstant.RelayModeChatCompletions, adaptor.relay)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	body := recorder.Body.String()
+	assert.Contains(t, body, `"object":"response"`, "the client asked for Responses and must read a Responses document")
+	assert.Contains(t, body, `"type":"output_text"`, "the Claude text block must arrive as a Responses output text")
+	assert.NotContains(t, body, `"stop_reason"`, "the Claude envelope must not reach a Responses client")
 }

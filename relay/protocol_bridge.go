@@ -35,27 +35,39 @@ func nativeRelayFormatOf(channelType int) (types.RelayFormat, bool) {
 	return common.NativeRelayFormatFor(channelType)
 }
 
-// nativeRelayFormatForRequest refines the table for Vertex AI, whose adaptor
-// dispatches on the upstream model name (relay/channel/vertex/adaptor.go:57),
-// so one channel type writes three different formats.
+// nativeRelayFormatForRequest refines the table for the two channel types whose
+// adaptor dispatches on the upstream model name, so one channel type writes more
+// than one format:
+//
+//   - Vertex AI switches on the model name (relay/channel/vertex/adaptor.go:57).
+//   - AWS sends a Nova model to handleNovaRequest, which writes an OpenAI chat
+//     body (relay/channel/aws/adaptor.go:159, relay/channel/aws/relay-aws.go:361),
+//     while every other model goes through the Claude handlers.
 func nativeRelayFormatForRequest(info *relaycommon.RelayInfo) (types.RelayFormat, bool) {
 	channelType := info.GetChannelType()
 	native, ok := nativeRelayFormatOf(channelType)
 	if !ok {
 		return "", false
 	}
-	if channelType != constant.ChannelTypeVertexAi {
+	model := strings.ToLower(strings.TrimSpace(info.UpstreamModelName))
+	switch channelType {
+	case constant.ChannelTypeVertexAi:
+		switch {
+		case strings.HasPrefix(model, "claude"):
+			return types.RelayFormatClaude, true
+		case strings.Contains(model, "llama"), strings.Contains(model, "-maas"):
+			return types.RelayFormatOpenAI, true
+		default:
+			return types.RelayFormatGemini, true
+		}
+	case constant.ChannelTypeAws:
+		// aws.isNovaModel, the check the adaptor itself uses.
+		if strings.Contains(model, "nova-") {
+			return types.RelayFormatOpenAI, true
+		}
 		return native, true
 	}
-	model := strings.ToLower(strings.TrimSpace(info.UpstreamModelName))
-	switch {
-	case strings.HasPrefix(model, "claude"):
-		return types.RelayFormatClaude, true
-	case strings.Contains(model, "llama"), strings.Contains(model, "-maas"):
-		return types.RelayFormatOpenAI, true
-	default:
-		return types.RelayFormatGemini, true
-	}
+	return native, true
 }
 
 // legacyAccepts reports whether the channel's adaptor serves the inbound
@@ -111,6 +123,9 @@ func bridgeRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.
 	if !ok {
 		return nil, nil
 	}
+	// The response half reads this decision instead of re-evaluating the switch,
+	// so a setting that changes mid-request cannot split the two halves.
+	info.ProtocolBridgeApplied = inbound
 	converted := request
 	if inbound != native {
 		result, err := service.ConvertRequest(c, info, native, request)
@@ -236,6 +251,7 @@ func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound ty
 	if !ok {
 		return nil
 	}
+	savedApplied := info.ProtocolBridgeApplied
 	savedFormat := info.RelayFormat
 	savedMode := info.RelayMode
 	savedPath := info.RequestURLPath
@@ -255,6 +271,7 @@ func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound ty
 		info.RelayMode = savedMode
 		info.RequestURLPath = savedPath
 		info.FinalRequestRelayFormat = savedFinal
+		info.ProtocolBridgeApplied = savedApplied
 	}
 }
 
@@ -309,13 +326,22 @@ func (w *bridgeResponseWriter) WriteHeaderNow() {
 }
 
 func (w *bridgeResponseWriter) Write(p []byte) (int, error) {
+	// A write that only lands in the buffer always succeeds, but a write that has
+	// to go to the client can fail on a dead connection, and the caller has to
+	// see that: IOCopyBytesGracefully and the stream scanner report the error, and
+	// an adaptor that swallowed it claimed to have delivered a body it did not.
 	w.buffer.Write(p)
+	if w.streaming || w.isEventStream() {
+		w.streaming = true
+		if err := w.convertBufferedFrames(false); err != nil {
+			return 0, err
+		}
+	}
 	return len(p), nil
 }
 
 func (w *bridgeResponseWriter) WriteString(s string) (int, error) {
-	w.buffer.WriteString(s)
-	return len(s), nil
+	return w.Write([]byte(s))
 }
 
 func (w *bridgeResponseWriter) Status() int {
@@ -336,12 +362,18 @@ func (w *bridgeResponseWriter) Written() bool {
 // Flush converts every complete frame of a stream and sends it on. A
 // non-stream answer stays buffered until finish, because it has to be converted
 // as one document.
+//
+// It does not commit the response while a partial frame is buffered. A keepalive
+// heartbeat between DoRequest and the first data frame reaches here as a
+// comment-only frame that converts to nothing; committing there would send the
+// client a 200 before the bridge has decided whether the answer is convertible.
+// The caller's Flush still runs, so the heartbeat reaches the wire.
 func (w *bridgeResponseWriter) Flush() {
 	if !w.streaming && !w.isEventStream() {
 		return
 	}
 	w.streaming = true
-	w.convertBufferedFrames(false)
+	_ = w.convertBufferedFrames(false)
 	w.ResponseWriter.Flush()
 }
 
@@ -471,24 +503,34 @@ func decodeNativeResponse(native types.RelayFormat, raw []byte) (any, bool) {
 
 // convertBufferedFrames splits the buffer into SSE frames and converts each
 // one. Complete frames are those ending in a blank line; the trailing partial
-// frame is converted too when the stream is over.
-func (w *bridgeResponseWriter) convertBufferedFrames(final bool) {
+// frame is converted too when the stream is over. It returns the first error the
+// underlying writer reported, so a dead client reaches the caller instead of
+// being reported as a delivered answer.
+func (w *bridgeResponseWriter) convertBufferedFrames(final bool) error {
+	var writeErr error
 	for {
 		frame, rest, ok := cutSSEFrame(w.buffer.Bytes())
 		if !ok {
 			break
 		}
 		w.buffer.Next(len(w.buffer.Bytes()) - len(rest))
-		w.convertFrame(frame)
+		if err := w.convertFrame(frame); err != nil && writeErr == nil {
+			writeErr = err
+		}
 	}
 	if !final {
-		return
+		return writeErr
 	}
 	if trailing := w.buffer.Bytes(); len(bytes.TrimSpace(trailing)) > 0 {
 		w.buffer.Reset()
-		w.convertFrame(trailing)
+		if err := w.convertFrame(trailing); err != nil && writeErr == nil {
+			writeErr = err
+		}
 	}
-	w.finalizeStream()
+	if err := w.finalizeStream(); err != nil && writeErr == nil {
+		writeErr = err
+	}
+	return writeErr
 }
 
 func cutSSEFrame(raw []byte) (frame, rest []byte, ok bool) {
@@ -499,24 +541,40 @@ func cutSSEFrame(raw []byte) (frame, rest []byte, ok bool) {
 	return raw[:index], raw[index+2:], true
 }
 
-func (w *bridgeResponseWriter) convertFrame(frame []byte) {
+// convertFrame converts one whole SSE frame. Every payload is decoded before
+// anything is written, so a frame the native decoder cannot read goes out raw
+// exactly once instead of after a converted prefix of that same frame.
+func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
 	payloads := sseDataPayloads(frame)
 	if len(payloads) == 0 {
 		// A comment, a keepalive ping or an event line with no data: forwarded
 		// as it was written, because it carries nothing to convert.
-		w.writeRawFrame(frame)
-		return
+		return w.writeRawFrame(frame)
 	}
-	for _, payload := range payloads {
+	chunks := make([]any, len(payloads))
+	for index, payload := range payloads {
 		if payload == "[DONE]" {
-			w.finalizeStream()
 			continue
 		}
-		if !w.convertStreamPayload(payload) {
-			w.writeRawFrame(frame)
-			return
+		chunk, ok := decodeNativeStreamChunk(w.native, payload)
+		if !ok {
+			return w.writeRawFrame(frame)
+		}
+		chunks[index] = chunk
+	}
+	var writeErr error
+	for index, payload := range payloads {
+		if payload == "[DONE]" {
+			if err := w.finalizeStream(); err != nil && writeErr == nil {
+				writeErr = err
+			}
+			continue
+		}
+		if err := w.convertStreamChunk(chunks[index]); err != nil && writeErr == nil {
+			writeErr = err
 		}
 	}
+	return writeErr
 }
 
 func sseDataPayloads(frame []byte) []string {
@@ -535,13 +593,8 @@ func sseDataPayloads(frame []byte) []string {
 	return payloads
 }
 
-// convertStreamPayload converts one native chunk and writes the results. A
-// false result means the chunk could not be read as the native format.
-func (w *bridgeResponseWriter) convertStreamPayload(payload string) bool {
-	chunk, ok := decodeNativeStreamChunk(w.native, payload)
-	if !ok {
-		return false
-	}
+// convertStreamChunk converts one decoded native chunk and writes the results.
+func (w *bridgeResponseWriter) convertStreamChunk(chunk any) error {
 	if w.streamState == nil {
 		state, err := relayconvert.NewResponseStreamState(w.native, w.inbound, relayconvert.ResponseStreamOptions{
 			ID:      helper.GetResponseID(w.c),
@@ -550,19 +603,22 @@ func (w *bridgeResponseWriter) convertStreamPayload(payload string) bool {
 		})
 		if err != nil {
 			logger.LogError(w.c, common.LogText("protocol bridge: open %s to %s stream: %s", w.native, w.inbound, err.Error()))
-			return false
+			return err
 		}
 		w.streamState = state
 	}
 	results, err := service.ConvertStreamResponseChunk(w.c, w.info, w.streamState, chunk)
 	if err != nil {
 		logger.LogError(w.c, common.LogText("protocol bridge: convert %s chunk to %s: %s", w.native, w.inbound, err.Error()))
-		return false
+		return err
 	}
+	var writeErr error
 	for _, result := range results {
-		w.writeStreamValue(result.Value)
+		if err := w.writeStreamValue(result.Value); err != nil && writeErr == nil {
+			writeErr = err
+		}
 	}
-	return true
+	return writeErr
 }
 
 func decodeNativeStreamChunk(native types.RelayFormat, payload string) (any, bool) {
@@ -598,83 +654,94 @@ func decodeNativeStreamChunk(native types.RelayFormat, payload string) (any, boo
 // finalizeStream closes the converted stream once. The converter supplies the
 // terminal event the target protocol needs, and the OpenAI protocol also gets
 // its [DONE] marker.
-func (w *bridgeResponseWriter) finalizeStream() {
+func (w *bridgeResponseWriter) finalizeStream() error {
 	if w.streamEnded {
-		return
+		return nil
 	}
 	w.streamEnded = true
+	var writeErr error
 	if w.streamState != nil {
 		results, err := service.FinalizeStreamResponse(w.c, w.info, w.streamState)
 		if err != nil {
 			logger.LogError(w.c, common.LogText("protocol bridge: finalize %s to %s stream: %s", w.native, w.inbound, err.Error()))
 		}
 		for _, result := range results {
-			w.writeStreamValue(result.Value)
+			if err := w.writeStreamValue(result.Value); err != nil && writeErr == nil {
+				writeErr = err
+			}
 		}
 	}
 	if w.inbound == types.RelayFormatOpenAI {
-		w.writeRawFrame([]byte("data: [DONE]"))
+		if err := w.writeRawFrame([]byte("data: [DONE]")); err != nil && writeErr == nil {
+			writeErr = err
+		}
 	}
+	return writeErr
 }
 
-func (w *bridgeResponseWriter) writeStreamValue(value any) {
+func (w *bridgeResponseWriter) writeStreamValue(value any) error {
 	switch chunk := value.(type) {
 	case nil:
-		return
+		return nil
 	case *dto.ChatCompletionsStreamResponse:
-		w.writeDataJSON(chunk)
+		return w.writeDataJSON(chunk)
 	case dto.ChatCompletionsStreamResponse:
-		w.writeDataJSON(&chunk)
+		return w.writeDataJSON(&chunk)
 	case *dto.ClaudeResponse:
-		w.writeEventJSON(chunk.Type, chunk)
+		return w.writeEventJSON(chunk.Type, chunk)
 	case dto.ClaudeResponse:
-		w.writeEventJSON(chunk.Type, &chunk)
+		return w.writeEventJSON(chunk.Type, &chunk)
 	case *dto.GeminiChatResponse:
-		w.writeDataJSON(chunk)
+		return w.writeDataJSON(chunk)
 	case dto.GeminiChatResponse:
-		w.writeDataJSON(&chunk)
+		return w.writeDataJSON(&chunk)
 	case *dto.ResponsesStreamResponse:
-		w.writeEventJSON(chunk.Type, chunk)
+		return w.writeEventJSON(chunk.Type, chunk)
 	case dto.ResponsesStreamResponse:
-		w.writeEventJSON(chunk.Type, &chunk)
+		return w.writeEventJSON(chunk.Type, &chunk)
 	case relayconvert.ChatToResponsesStreamEvent:
-		w.writeEventJSON(chunk.Type, chunk.Payload)
+		return w.writeEventJSON(chunk.Type, chunk.Payload)
 	case *relayconvert.ChatToResponsesStreamEvent:
-		w.writeEventJSON(chunk.Type, chunk.Payload)
+		return w.writeEventJSON(chunk.Type, chunk.Payload)
 	default:
 		logger.LogDebug(w.c, "protocol bridge: unsupported converted chunk %T", value)
+		return nil
 	}
 }
 
-func (w *bridgeResponseWriter) writeDataJSON(value any) {
+func (w *bridgeResponseWriter) writeDataJSON(value any) error {
 	encoded, err := common.Marshal(value)
 	if err != nil {
 		logger.LogError(w.c, common.LogText("protocol bridge: marshal stream chunk: %s", err.Error()))
-		return
+		return nil
 	}
-	w.writeFrame("data: " + string(encoded))
+	return w.writeFrame("data: " + string(encoded))
 }
 
-func (w *bridgeResponseWriter) writeEventJSON(eventType string, value any) {
+func (w *bridgeResponseWriter) writeEventJSON(eventType string, value any) error {
 	encoded, err := common.Marshal(value)
 	if err != nil {
 		logger.LogError(w.c, common.LogText("protocol bridge: marshal stream chunk: %s", err.Error()))
-		return
+		return nil
 	}
-	w.writeFrame("event: " + eventType + "\ndata: " + string(encoded))
+	return w.writeFrame("event: " + eventType + "\ndata: " + string(encoded))
 }
 
-func (w *bridgeResponseWriter) writeFrame(payload string) {
-	w.writeRawFrame([]byte(payload))
+func (w *bridgeResponseWriter) writeFrame(payload string) error {
+	return w.writeRawFrame([]byte(payload))
 }
 
 // writeRawFrame commits the stream header on the first frame and writes one SSE
 // frame, so a keepalive writer installed underneath is stopped by the first
 // real write exactly as it is on the native paths.
-func (w *bridgeResponseWriter) writeRawFrame(frame []byte) {
+func (w *bridgeResponseWriter) writeRawFrame(frame []byte) error {
 	w.commit(w.status)
-	if len(frame) > 0 {
-		_, _ = w.ResponseWriter.Write(frame)
-		_, _ = w.ResponseWriter.Write([]byte("\n\n"))
+	if len(frame) == 0 {
+		return nil
 	}
+	if _, err := w.ResponseWriter.Write(frame); err != nil {
+		return err
+	}
+	_, err := w.ResponseWriter.Write([]byte("\n\n"))
+	return err
 }

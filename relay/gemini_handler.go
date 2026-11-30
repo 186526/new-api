@@ -148,6 +148,16 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		requestBody = body
 	}
 
+	// The bridge has to be installed before DoRequest: it is what rewrites
+	// RelayMode and RequestURLPath into the channel's native shape, and the
+	// adaptor builds the upstream URL from them.
+	if bridged {
+		restore := enterProtocolBridge(c, info, types.RelayFormatGemini)
+		if restore == nil {
+			return bridgeUnavailableError()
+		}
+		defer restore()
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		logger.LogError(c, common.LogText("Do gemini request failed: %s", err.Error()))
@@ -170,15 +180,6 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	// A Gemini request that was converted into the channel's native format is
-	// answered in that format, so the writer converts it back to generateContent.
-	if bridged {
-		restore := enterProtocolBridge(c, info, types.RelayFormatGemini)
-		if restore == nil {
-			return bridgeUnavailableError()
-		}
-		defer restore()
-	}
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)

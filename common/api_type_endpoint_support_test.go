@@ -92,16 +92,21 @@ func TestLegacyEndpointSupportByChannelType(t *testing.T) {
 	}
 }
 
-// With the bridge on, the capability table depends only on whether the channel
-// has a native relay format: a channel that has one serves all four inbound
-// protocols, and a channel that has none serves nothing. The cells the adaptor
-// happens to serve natively no longer narrow the table.
+// With the bridge on, the capability table depends on whether the channel has a
+// native relay format: a channel that has one serves all four inbound protocols,
+// and a channel that has none serves nothing. The cells the adaptor happens to
+// serve natively no longer narrow the table. The preset channels are the one
+// carve-out, because their route list replaces the channel's and the adaptor
+// resolves a route from the inbound path.
 func TestEndpointSupportIsAllOrNothingForAChannelWithANativeFormat(t *testing.T) {
 	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
 		_, native := NativeRelayFormatFor(channelType)
 		want := EndpointSupport{}
 		if native {
 			want = allInboundProtocols
+			if preset := GetAdvancedCustomPreset(channelType); preset != nil {
+				want = presetEndpointSupport(preset)
+			}
 		}
 		assert.Equalf(t, want, EndpointSupportFor(channelType),
 			"channel type %d: native format reported as %t", channelType, native)

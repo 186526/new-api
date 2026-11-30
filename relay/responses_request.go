@@ -23,6 +23,9 @@ import (
 // The returned adaptor retains route/conversion state for DoRequest/DoResponse.
 func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesRequest) (relaychannel.Adaptor, common.ReplayableBody, io.Closer, *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	// A retried attempt rebuilds the body, so the recorded bridge decision is
+	// cleared first and set again only if this attempt is bridged.
+	info.ProtocolBridgeApplied = ""
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
 		return nil, nil, nil, types.NewErrorWithStatusCode(
@@ -62,8 +65,9 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, rejectUnsupportedInbound(info, "/v1/responses")
 	}
 	// A channel whose adaptor serves the chat or Messages protocol natively
-	// gets the request converted into that format here; responsesHandler installs
-	// the writer bridge that converts the answer back.
+	// gets the request converted into that format here; bridgeRequest records
+	// the decision on the relay info, and responsesHandler installs the writer
+	// bridge from it before DoRequest.
 	var convertedRequest any
 	if bridgeApplies(info, types.RelayFormatOpenAIResponses) {
 		bridgedRequest, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatOpenAIResponses, request)

@@ -216,6 +216,11 @@ type RelayInfo struct {
 	// 最终请求到上游的格式。可由 adaptor 显式设置；
 	// 若为空，调用 GetFinalRequestRelayFormat 会回退到 RequestConversionChain 的最后一项或 RelayFormat。
 	FinalRequestRelayFormat types.RelayFormat
+	// ProtocolBridgeApplied records the format relay/protocol_bridge.go converts
+	// the answer back into, and is empty when the bridge did not take the
+	// attempt. It is set where the request is prepared so the response half
+	// reads the same decision instead of re-evaluating the switch.
+	ProtocolBridgeApplied types.RelayFormat
 
 	StreamStatus *StreamStatus
 	// VendorToolUsage reads the upstream's own billed tool counts from a raw

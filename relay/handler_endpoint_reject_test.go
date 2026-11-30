@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -258,5 +259,33 @@ func TestInboundHandlersBridgeEveryDirectionTheAdaptorDoesNotServe(t *testing.T)
 			assert.Equal(t, 1, adaptor.count(call.conversion),
 				"%s on channel type %d must keep its own conversion", call.protocol, tc.channelType)
 		}
+	}
+}
+
+// TestInboundHandlersRefuseTheBridgedDirectionWithTheSwitchOff covers the
+// rollback: switching the protocol bridge off must return the handler to the
+// adaptor's own endpoints. Moonshot answers Gemini with "not implemented", so
+// the request is refused with the original 400 before any converter runs, just
+// as it was before the bridge existed.
+func TestInboundHandlersRefuseTheBridgedDirectionWithTheSwitchOff(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.ProtocolBridgeEnabled
+	settings.ProtocolBridgeEnabled = false
+	t.Cleanup(func() { settings.ProtocolBridgeEnabled = previous })
+
+	for _, call := range inboundCalls {
+		if call.protocol != "gemini" {
+			continue
+		}
+		adaptor := newCountingAdaptor(t)
+		c, info := newInboundRequest(t, call, constant.ChannelTypeMoonshot)
+
+		apiErr := call.handler(c, info)
+
+		require.NotNil(t, apiErr, "with the bridge off Moonshot cannot serve Gemini")
+		assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.Equal(t, 0, adaptor.count(call.conversion),
+			"the refused direction must not reach the converter")
 	}
 }
