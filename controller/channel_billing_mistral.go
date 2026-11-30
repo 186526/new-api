@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -57,20 +58,44 @@ func (i mistralChannelIndex) resolve(name string) (*model.Channel, bool) {
 	return channel, !ok
 }
 
-// updateChannelMistralBalance reports what is left of the account's allowance as
+// errMistralChannelWithoutKey reports a Mistral channel that carries no key.
+// Such a channel cannot call the upstream, so its allowance cannot be read; it
+// is an error and not a balance of zero, which the sweep would take as an
+// exhausted plan and disable the channel for.
+var errMistralChannelWithoutKey = errors.New("Mistral channel has no key")
+
+// quotaAccountForChannel builds the allowance account of a channel from the key
+// the channel carries. The public billing endpoint reports the plan amount of
+// its own sides, so no configured amount or credential is needed.
+func quotaAccountForChannel(channel *model.Channel) service.MistralQuotaAccount {
+	if channel == nil {
+		return service.MistralQuotaAccount{}
+	}
+	return service.MistralQuotaAccount{
+		Channel:    channel.Name,
+		ChannelKey: mistralChannelKey(channel),
+	}
+}
+
+// updateChannelMistralBalance reports what is left of the channel's allowance as
 // the channel balance. A plan may carry a Vibe and an API side with their own
 // plan amount and reset date, and the channel draws on both, so the balance is
 // the headroom of the side that still has any. The allowance is read with the
-// channel's own key, so a key left behind in the accounts file cannot decide the
-// balance of a channel that was rotated since.
+// channel's own key, which is the credential the channel is billed on.
 func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
-	account, err := findMistralQuotaAccount(channel.Name)
-	if err != nil {
-		return 0, err
+	account := quotaAccountForChannel(channel)
+	if account.ChannelKey == "" {
+		common.SysError(common.LogText(
+			"Mistral channel #%d %q carries no key, so its allowance cannot be read", channel.Id, channel.Name))
+		return 0, errMistralChannelWithoutKey
 	}
-	account.ChannelKey = mistralChannelKey(channel)
 	quota, err := service.FetchMistralQuota(context.Background(), account)
 	if err != nil {
+		var authErr *service.MistralQuotaAuthError
+		if errors.As(err, &authErr) {
+			common.SysError(common.LogText(
+				"Mistral rejected the key of channel #%d %q: %s", channel.Id, channel.Name, err.Error()))
+		}
 		return 0, err
 	}
 	return applyMistralChannelBalance(channel, quota)
@@ -133,19 +158,4 @@ func applyMistralChannelBalance(channel *model.Channel, quota *service.MistralQu
 	channel.UpdateBalance(balance)
 	appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, balance)
 	return balance, nil
-}
-
-// findMistralQuotaAccount returns the account configured for a channel name.
-func findMistralQuotaAccount(name string) (service.MistralQuotaAccount, error) {
-	accounts, err := service.LoadMistralQuotaAccounts()
-	if err != nil {
-		return service.MistralQuotaAccount{}, err
-	}
-	for _, account := range accounts {
-		if account.Channel == name {
-			return account, nil
-		}
-	}
-	return service.MistralQuotaAccount{}, common.NewMessage(fmt.Sprintf(
-		"no Mistral quota account is configured for channel %q", name))
 }

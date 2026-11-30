@@ -126,7 +126,7 @@ func getMistralUsage(t *testing.T, router *gin.Engine, id int) (int, map[string]
 func TestGetMistralChannelUsageReturnsEveryBudget(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := newMistralConsoleServer(t, 25, 150)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","vibeKey":"mstrl_vibe","studioKey":"mstrl_studio"}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_studio", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -167,37 +167,38 @@ func TestGetMistralChannelUsageRejectsOtherChannelTypes(t *testing.T) {
 	assert.Equal(t, "channel type is not Mistral", body["message"])
 }
 
-func TestGetMistralChannelUsageWithoutAccount(t *testing.T) {
+// TestGetMistralChannelUsageWithoutAKey requires the dialog of a Mistral
+// channel that carries no key to say so instead of reporting an error from the
+// upstream: the allowance cannot be read without a key, and the channel owner
+// needs to know the channel has none.
+func TestGetMistralChannelUsageWithoutAKey(t *testing.T) {
 	setupMistralBalanceTest(t)
-	setMistralQuotaEnv(t, "http://127.0.0.1:1", `[{"channel":"other","cookie":"ory_session_x=1"}]`)
-	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
+	setMistralQuotaEnv(t, "http://127.0.0.1:1", "")
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "", Name: "Mistral (no key)"}
 	require.NoError(t, model.DB.Create(channel).Error)
 
 	_, body := getMistralUsage(t, newMistralUsageRouter(), channel.Id)
 
 	assert.Equal(t, false, body["success"])
-	assert.Equal(t, `no Mistral quota account is configured for channel "Mistral (pro)"`, body["message"])
+	assert.Equal(t, "This channel has no key, so its Mistral usage cannot be read", body["message"])
 }
 
 // TestGetMistralChannelUsageReadsTheChannelKey requires the usage dialog of a
-// channel to read the allowance with the key the channel carries. The accounts
-// file names a key of the free plan (100% of 10 USD), which is what the dialog
-// reported while the channel's own key still had about 148.14 USD of 150.
+// channel to read the allowance with the key the channel carries, which here
+// reports 1.238795712% of 150 USD used and leaves about 148.14 USD.
 func TestGetMistralChannelUsageReadsTheChannelKey(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/billing/budget" {
-			if r.Header.Get("Authorization") == "Bearer mstrl_free" {
-				_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":100,"initial_budget":10}}`))
-				return
-			}
+			assert.Equal(t, "Bearer mstrl_channel", r.Header.Get("Authorization"),
+				"the dialog reads with the key the channel carries")
 			_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":1.238795712,"initial_budget":150,"reset_at":"2026-12-01T00:00:00Z"}}`))
 			return
 		}
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral Vibe (xu.bo)","cookie":"ory_session_x=stale","vibeKey":"mstrl_free","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_channel", Name: "Mistral Vibe (xu.bo)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -214,20 +215,23 @@ func TestGetMistralChannelUsageReadsTheChannelKey(t *testing.T) {
 	assert.InDelta(t, 148.14, merged["remaining_usd"], 0.01)
 }
 
-func TestGetMistralChannelUsageReportsRejectedSession(t *testing.T) {
+// TestGetMistralChannelUsageReportsARejectedKey requires a key the endpoint
+// refuses to be reported as a channel key that needs replacing, which is what
+// the reader of the dialog can act on.
+func TestGetMistralChannelUsageReportsARejectedKey(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
 
 	_, body := getMistralUsage(t, newMistralUsageRouter(), channel.Id)
 
 	assert.Equal(t, false, body["success"])
-	assert.Contains(t, body["message"], "rejected the credential")
+	assert.Equal(t, "Mistral rejected this channel's key; update the channel key", body["message"])
 }
 
 func TestGetMistralChannelUsageForMissingChannel(t *testing.T) {

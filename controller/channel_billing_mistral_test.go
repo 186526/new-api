@@ -75,14 +75,11 @@ func setMistralQuotaEnv(t *testing.T, serverURL string, accounts string) {
 	t.Setenv("MISTRAL_VIBE_QUOTA_ACCOUNTS", accounts)
 }
 
-// TestMistralBalanceReadsTheChannelKeyEvenWhenTheFileKeyIsFree requires the
-// balance path to read the allowance with the key the channel calls the upstream
-// with and not with the key recorded in the accounts file. On 2026-11-21 the file
-// named a key that answered the free plan's 100% of 10 USD while the key of
-// channel 16 answered 1.238795712% of 150 USD, so the file key reported nothing
-// left and the sweep disabled the channel; the channel key reports about 148.14
-// USD, whatever key the file names.
-func TestMistralBalanceReadsTheChannelKeyEvenWhenTheFileKeyIsFree(t *testing.T) {
+// TestMistralBalanceReadsTheChannelKey requires the balance path to read the
+// allowance with the key the channel calls the upstream with: the billing
+// endpoint reports the plan that key is billed on, here 1.238795712% of 150 USD
+// used, which leaves about 148.14 USD.
+func TestMistralBalanceReadsTheChannelKey(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/billing/budget" {
@@ -90,14 +87,12 @@ func TestMistralBalanceReadsTheChannelKeyEvenWhenTheFileKeyIsFree(t *testing.T) 
 			http.Error(w, "the balance path reads only the key endpoint", http.StatusInternalServerError)
 			return
 		}
-		if r.Header.Get("Authorization") == "Bearer mstrl_old" {
-			_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":100,"initial_budget":10},"api_budget":{"usage_percentage":100,"initial_budget":10}}`))
-			return
-		}
+		assert.Equal(t, "Bearer mstrl_channel", r.Header.Get("Authorization"),
+			"the balance path reads with the key the channel carries")
 		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":1.238795712,"initial_budget":150},"api_budget":{"usage_percentage":0.00018766,"initial_budget":15}}`))
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral Vibe (xu.bo)","cookie":"ory_session_x=stale","vibeKey":"mstrl_old","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_channel", Name: "Mistral Vibe (xu.bo)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -109,45 +104,43 @@ func TestMistralBalanceReadsTheChannelKeyEvenWhenTheFileKeyIsFree(t *testing.T) 
 	assert.InDelta(t, 148.14, channel.Balance, 0.01)
 }
 
-// TestMistralBalanceFallsBackToTheSessionWhenTheChannelKeyIsRejected requires a
-// channel key the endpoint refuses to fall through to the cookie instead of
-// writing a balance of zero, which would disable the channel for a credential
-// that only needs replacing.
-func TestMistralBalanceFallsBackToTheSessionWhenTheChannelKeyIsRejected(t *testing.T) {
+// TestMistralBalanceReportsARejectedChannelKey requires a key the endpoint
+// refuses to be reported as an error instead of a stored balance: a balance of
+// zero would read as an exhausted plan and let the sweep disable the channel,
+// so the channel keeps the balance it had until the key is replaced.
+func TestMistralBalanceReportsARejectedChannelKey(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/billing/budget" {
-			http.Error(w, `{"message":"Unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
-		assert.Contains(t, r.Header.Get("Cookie"), "ory_session_")
-		_, _ = w.Write([]byte(`{"result":{"data":{"json":{"usage_percentage":65.79,"initial_budget":150,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false}}}}`))
+		http.Error(w, `{"message":"Unauthorized"}`, http.StatusUnauthorized)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
-	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_rotated", Name: "Mistral (pro)"}
+	channel := &model.Channel{
+		Type: constant.ChannelTypeMistral, Key: "mstrl_rotated", Name: "Mistral (pro)", Balance: 12,
+	}
 	require.NoError(t, model.DB.Create(channel).Error)
 
-	result, err := updateChannelBalance(channel)
+	_, err := updateChannelBalance(channel)
 
-	require.NoError(t, err)
-	assert.InDelta(t, 51.315, result.Balance, 1e-9, "the console still reads the plan")
+	var authErr *service.MistralQuotaAuthError
+	require.ErrorAs(t, err, &authErr)
+	assert.Equal(t, 12.0, channel.Balance, "a rejected key leaves the stored balance alone")
 }
 
-// TestMistralBalanceIsTheSameForEveryKeyOfTheAccount requires the channel
-// balance to be decided by the key the channel carries and by the plan that key
-// is billed on, not by which configured key happens to match it: the balance path
-// always reads with the channel's own key, so every key of one account reports the
-// same figure. 65.79% of the Vibe side's 150 USD leaves 51.315 USD, which is more
-// than the API side's 5.13 USD and therefore the balance.
-func TestMistralBalanceIsTheSameForEveryKeyOfTheAccount(t *testing.T) {
+// TestMistralBalanceUsesTheKeyEachChannelCarries requires each channel to send
+// its own key: a Mistral channel is billed on the key it carries, so the balance
+// path must not reuse a key from anywhere else. 65.79% of the Vibe side's 150 USD
+// leaves 51.315 USD, which is more than the API side's 5.13 USD and therefore the
+// balance.
+func TestMistralBalanceUsesTheKeyEachChannelCarries(t *testing.T) {
 	setupMistralBalanceTest(t)
 	server := newMistralConsoleServer(t, 65.79, 150)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","vibeKey":"mstrl_vibe","studioKey":"mstrl_studio","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
-	for _, key := range []string{"mstrl_studio", "mstrl_vibe", "mstrl_unlisted"} {
-		channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: key, Name: "Mistral (pro)"}
+	keys := []string{"mstrl_studio", "mstrl_vibe", "mstrl_other"}
+	for _, key := range keys {
+		channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: key, Name: "Mistral (pro) " + key}
 		require.NoError(t, model.DB.Create(channel).Error)
 		result, err := updateChannelBalance(channel)
 		require.NoError(t, err, "key %q", key)
@@ -165,7 +158,7 @@ func TestMistralBalanceRejectsAnAccountWithoutAPlanAmount(t *testing.T) {
 		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":25,"initial_budget":0},"api_budget":{"usage_percentage":0,"initial_budget":0}}`))
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1"}]`)
+	setMistralQuotaEnv(t, server.URL, "")
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 
@@ -174,15 +167,21 @@ func TestMistralBalanceRejectsAnAccountWithoutAPlanAmount(t *testing.T) {
 	require.ErrorContains(t, err, "has no plan amount for its monthly allowance")
 }
 
-func TestMistralBalanceRejectsUnknownChannel(t *testing.T) {
+// TestMistralBalanceRejectsAChannelWithoutAKey requires a Mistral channel that
+// carries no key to be reported as such instead of a balance of zero: the
+// channel cannot call the upstream at all, and a zero would let the sweep
+// disable it for an allowance that was never read.
+func TestMistralBalanceRejectsAChannelWithoutAKey(t *testing.T) {
 	setupMistralBalanceTest(t)
-	setMistralQuotaEnv(t, "http://127.0.0.1:1", `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	setMistralQuotaEnv(t, "http://127.0.0.1:1", "")
 
-	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (other)"}
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "", Name: "Mistral (no key)", Balance: 7}
+	require.NoError(t, model.DB.Create(channel).Error)
 
 	_, err := updateChannelBalance(channel)
 
-	require.ErrorContains(t, err, `no Mistral quota account is configured for channel "Mistral (other)"`)
+	require.ErrorIs(t, err, errMistralChannelWithoutKey)
+	assert.Equal(t, 7.0, channel.Balance, "a channel without a key keeps the balance it had")
 }
 
 // newMistralAutoDisableServer serves the allowance of one account and flips it
