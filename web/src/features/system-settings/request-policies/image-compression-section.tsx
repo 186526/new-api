@@ -157,6 +157,11 @@ export function ImageCompressionSection(props: Props) {
           {t('Rate Limiting')}
         </Link>
       </div>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.'
+        )}
+      </p>
       {props.passthrough && (
         <Alert>
           <AlertDescription>

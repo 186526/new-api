@@ -473,6 +473,7 @@
     "Excluded model globs": "Excluded model globs",
     "Excluded model globs take precedence.": "Excluded model globs take precedence.",
     "Channel image limits": "Channel image limits",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.",
     "Use compression thresholds": "Use compression thresholds",
     "Only attempt compression when the image exceeds either threshold.": "Only attempt compression when the image exceeds either threshold.",
     "Draft reasoning estimate": "Draft reasoning estimate",
