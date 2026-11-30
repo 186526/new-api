@@ -3408,3 +3408,13 @@ test('a channel of another type hides the monthly plan amount field', async () =
     screen.queryByLabelText('Monthly plan amount (USD)')
   ).not.toBeInTheDocument()
 })
+
+test('a new Mistral channel shows an empty plan-amount box with the placeholder', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(await screen.findByRole('option', { name: /^Mistral / }))
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  const amount = screen.getByLabelText('Monthly plan amount (USD)')
+  expect(amount).toHaveValue(null)
+  expect(amount).toHaveAttribute('placeholder', 'Read from the plan')
+})

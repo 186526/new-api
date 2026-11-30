@@ -663,7 +663,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   mistral_billing_ledger: 'auto' as 'auto' | 'vibe' | 'api',
-  mistral_monthly_limit_usd: 0,
+  mistral_monthly_limit_usd: undefined,
   antigravity_client_impersonation: 0,
   websearch_provider: undefined,
   antigravity_web_search_model: '',
