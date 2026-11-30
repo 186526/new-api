@@ -121,7 +121,7 @@ func systemInstructionSections(level Level) []string {
 // sectionBody answers a section's text and whether the section is present at all.
 func sectionBody(name string, resources Resources, options Options) (string, bool) {
 	switch name {
-	case SectionIdentity, SectionArtifacts, SectionConversationTrans, SectionGuidelines, SectionCommunicationStyle:
+	case SectionIdentity, SectionTerminalSandbox, SectionArtifacts, SectionConversationTrans, SectionGuidelines, SectionCommunicationStyle:
 		return corpusSectionBody(name), true
 	case SectionSlashCommands:
 		if !resources.SlashCommands {

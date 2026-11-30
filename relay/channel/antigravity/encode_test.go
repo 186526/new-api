@@ -260,7 +260,7 @@ func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {
 			t.Errorf("tier 2 instruction is missing <%s>", section)
 		}
 	}
-	for _, section := range []string{"skills", "mcp_servers", "subagents", "slash_commands", "messaging", "artifacts", "conversation_transcript"} {
+	for _, section := range []string{"terminal_sandbox", "skills", "mcp_servers", "subagents", "slash_commands", "messaging", "artifacts", "conversation_transcript"} {
 		if strings.Contains(instruction, "<"+section+">") {
 			t.Errorf("tier 2 must not carry <%s>", section)
 		}
@@ -296,7 +296,7 @@ func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {
 	}
 }
 
-// Tier 3 is the whole captured document: all eleven sections in the order the
+// Tier 3 is the whole captured document: all twelve sections in the order the
 // corpus carries them, and the same tools as tier 2.
 func TestImpersonationTier3RendersEverySectionInOrder(t *testing.T) {
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
@@ -306,7 +306,7 @@ func TestImpersonationTier3RendersEverySectionInOrder(t *testing.T) {
 	envelope := decodeTierEnvelope(t, body)
 	instruction := envelope.Request.SystemInstruction.Parts[0].Text
 
-	order := []string{"identity", "artifacts", "conversation_transcript", "guidelines", "communication_style", "slash_commands", "messaging", "mcp_servers", "subagents", "skills", "user_information"}
+	order := []string{"identity", "terminal_sandbox", "artifacts", "conversation_transcript", "guidelines", "communication_style", "slash_commands", "messaging", "mcp_servers", "subagents", "skills", "user_information"}
 	previous := -1
 	for _, section := range order {
 		tag := "<" + section + ">"
@@ -322,8 +322,8 @@ func TestImpersonationTier3RendersEverySectionInOrder(t *testing.T) {
 		}
 		previous = index
 	}
-	if len(order) != 11 {
-		t.Fatalf("the ladder lists %d sections, want 11", len(order))
+	if len(order) != 12 {
+		t.Fatalf("the ladder lists %d sections, want 12", len(order))
 	}
 	if !strings.Contains(instruction, "Conversation ID: "+envelope.Request.Labels["cascade_id"]) {
 		t.Error("tier 3 user information does not carry the cascade")

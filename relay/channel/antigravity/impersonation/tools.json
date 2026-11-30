@@ -35,6 +35,10 @@
         "parameters": {
           "type": "OBJECT",
           "properties": {
+            "BypassSandbox": {
+              "type": "BOOLEAN",
+              "description": "Set to true to run outside the sandbox (requires elevated user permission for auth exchange, network, or port binding)."
+            },
             "CommandLine": {
               "type": "STRING",
               "description": "The exact command line string to execute."
