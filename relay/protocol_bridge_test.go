@@ -1,12 +1,14 @@
 package relay
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -19,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -587,6 +590,124 @@ func TestBridgedHandlerKeepsItsStatusWhenTheUpstreamIsUnreachable(t *testing.T) 
 	assert.False(t, c.Writer.Written(),
 		"nothing written through the bridge must leave the header uncommitted")
 	assert.Empty(t, recorder.Body.String())
+}
+
+// TestBridgedStreamSendsAHeartbeatBeforeTheFirstToken drives a bridged Gemini
+// stream through a real gin engine and a real upstream that holds its answer
+// back for 1.5 s after sending the response headers. The native path pings
+// immediately once the upstream accepted the attempt, so the client sees a
+// comment frame long before the first token; the bridge used to park every
+// heartbeat in pending until a data frame committed the answer, which left the
+// connection silent for the whole prefill.
+func TestBridgedStreamSendsAHeartbeatBeforeTheFirstToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled, previousSeconds := settings.PingIntervalEnabled, settings.PingIntervalSeconds
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = true, 1
+	t.Cleanup(func() {
+		settings.PingIntervalEnabled, settings.PingIntervalSeconds = previousEnabled, previousSeconds
+	})
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		// The upstream accepted the request but its first token takes longer
+		// than the client's idle read timeout would allow without a heartbeat.
+		time.Sleep(1500 * time.Millisecond)
+		_, _ = io.WriteString(w, nativeChatStream)
+	}))
+	defer upstream.Close()
+	restoreStreamingTimeout := setStreamingTimeoutForBridge(t)
+	defer restoreStreamingTimeout()
+
+	engine := gin.New()
+	engine.POST("/v1beta/models/*rest", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMoonshot)
+		common.SetContextKey(c, constant.ContextKeyChannelId, 1)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+		common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, bridgeModel)
+		request := &dto.GeminiChatRequest{
+			Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}},
+		}
+		info := relaycommon.GenRelayInfoGemini(c, request)
+		if apiErr := GeminiHelper(c, info); apiErr != nil {
+			c.JSON(apiErr.StatusCode, apiErr)
+		}
+	})
+	gateway := httptest.NewServer(engine)
+	defer gateway.Close()
+
+	started := time.Now()
+	response, err := http.Post(gateway.URL+"/v1beta/models/"+bridgeModel+":streamGenerateContent",
+		"application/json", strings.NewReader("{}"))
+	require.NoError(t, err)
+	defer response.Body.Close()
+
+	firstLine, err := bufio.NewReader(response.Body).ReadString('\n')
+	require.NoError(t, err)
+	elapsed := time.Since(started)
+
+	assert.Equal(t, ": PING\n", firstLine,
+		"the client must read a heartbeat before the answer")
+	assert.Less(t, elapsed, 1200*time.Millisecond,
+		"the first byte must not wait for the upstream's prefill; it arrived after %s", elapsed)
+}
+
+// TestBridgedAbandonedStreamStopsTheKeepalive covers the attempt that is
+// accepted by the upstream and then abandoned: a bridged Gemini stream whose
+// upstream answers 202, so the keepalive starts but the handler returns before
+// the answer is read. The heartbeat has to reach the client once, and the ping
+// goroutine must stop at restore instead of writing through the bridge until the
+// request times out.
+func TestBridgedAbandonedStreamStopsTheKeepalive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled, previousSeconds := settings.PingIntervalEnabled, settings.PingIntervalSeconds
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = true, 1
+	t.Cleanup(func() {
+		settings.PingIntervalEnabled, settings.PingIntervalSeconds = previousEnabled, previousSeconds
+	})
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"processing"}`)
+	}))
+	defer server.Close()
+
+	recorder, c, info := bridgedHandlerContext(t, constant.ChannelTypeMoonshot,
+		"/v1beta/models/"+bridgeModel+":streamGenerateContent", bridgeModel, server.URL,
+		&dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}}})
+
+	apiErr := GeminiHelper(c, info)
+	require.NotNil(t, apiErr, "a 202 is not an answer")
+	assert.Equal(t, http.StatusAccepted, apiErr.StatusCode)
+
+	assert.Contains(t, recorder.Body.String(), ": PING",
+		"the accepted attempt's heartbeat must reach the client instead of being held")
+	settled := recorder.Body.Len()
+	time.Sleep(2500 * time.Millisecond)
+	assert.Equal(t, settled, recorder.Body.Len(),
+		"an abandoned attempt must stop its keepalive instead of writing through the bridge")
+}
+
+// setStreamingTimeoutForBridge gives the stream scanner a positive ticker
+// interval. It is read from the environment during startup, which these tests
+// do not run.
+func setStreamingTimeoutForBridge(t *testing.T) func() {
+	t.Helper()
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	return func() { constant.StreamingTimeout = previous }
 }
 
 // bridgedHandlerContext builds what a handler reads for a bridged attempt: its

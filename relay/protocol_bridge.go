@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -265,6 +266,7 @@ func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound ty
 	writer := newBridgeResponseWriter(c, info, native, inbound, savedWriter)
 	c.Writer = writer
 	return func() {
+		writer.stopKeepalive()
 		writer.finish()
 		c.Writer = savedWriter
 		info.RelayFormat = savedFormat
@@ -296,6 +298,10 @@ type bridgeResponseWriter struct {
 	// status first.
 	pending [][]byte
 
+	// mutex guards the buffer, status and pending fields above it, which the
+	// keepalive goroutine and the handler's deferred restore both touch.
+	mutex sync.Mutex
+
 	streamState *relayconvert.ResponseStreamState
 	streamEnded bool
 }
@@ -324,6 +330,8 @@ func (w *bridgeResponseWriter) Unwrap() http.ResponseWriter {
 // constructor, which is only a placeholder for an attempt that writes a body of
 // its own.
 func (w *bridgeResponseWriter) WriteHeader(code int) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	if code > 0 && !w.committed {
 		w.status = code
 		w.statusSet = true
@@ -342,6 +350,8 @@ func (w *bridgeResponseWriter) Write(p []byte) (int, error) {
 	// an adaptor that swallowed it claimed to have delivered a body it did not.
 	// The bytes were accepted into the buffer either way, so the count stays
 	// len(p) and the error reports the delivery.
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	w.buffer.Write(p)
 	if w.streaming || w.isEventStream() {
 		w.streaming = true
@@ -357,6 +367,8 @@ func (w *bridgeResponseWriter) WriteString(s string) (int, error) {
 }
 
 func (w *bridgeResponseWriter) Status() int {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	if w.committed {
 		return w.ResponseWriter.Status()
 	}
@@ -364,10 +376,14 @@ func (w *bridgeResponseWriter) Status() int {
 }
 
 func (w *bridgeResponseWriter) Size() int {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	return w.ResponseWriter.Size()
 }
 
 func (w *bridgeResponseWriter) Written() bool {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	return w.committed || w.ResponseWriter.Written()
 }
 
@@ -382,6 +398,8 @@ func (w *bridgeResponseWriter) Written() bool {
 // heartbeat is held in pending, so a live connection still receives it once the
 // answer commits.
 func (w *bridgeResponseWriter) Flush() {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	if !w.streaming && !w.isEventStream() {
 		return
 	}
@@ -391,6 +409,47 @@ func (w *bridgeResponseWriter) Flush() {
 		return
 	}
 	w.ResponseWriter.Flush()
+}
+
+// AcceptUpstream commits the status once the upstream answered 2xx, before the
+// keepalive's first heartbeat is written. At that point the attempt can no
+// longer fail into a different status, so the seeded 200 is the answer's real
+// status and the heartbeats held back may go out. A status the adaptor already
+// chose is kept.
+func (w *bridgeResponseWriter) AcceptUpstream() {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	if w.committed {
+		return
+	}
+	w.statusSet = true
+	w.commit(w.status)
+	_ = w.flushPending()
+	w.ResponseWriter.Flush()
+}
+
+// stopKeepalive ends the keepalive wrapped around this bridge, if any, so its
+// goroutine cannot keep writing through the bridge after the attempt is over.
+// The keepalive writer sits above the bridge in the chain, so the walk starts at
+// the context's current writer. It runs before finish() takes the bridge mutex,
+// because stop() waits for the ping goroutine, which takes that same mutex.
+func (w *bridgeResponseWriter) stopKeepalive() {
+	if w.c == nil || w.c.Writer == nil {
+		return
+	}
+	var current any = w.c.Writer
+	for {
+		stopper, ok := current.(interface{ StopKeepalive() })
+		if ok {
+			stopper.StopKeepalive()
+			return
+		}
+		unwrapper, ok := current.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		current = unwrapper.Unwrap()
+	}
 }
 
 func (w *bridgeResponseWriter) isEventStream() bool {
@@ -406,6 +465,8 @@ func (w *bridgeResponseWriter) isEventStream() bool {
 // send the client a success and discard the handler's own error status, and the
 // committed header would survive into the next retry attempt.
 func (w *bridgeResponseWriter) finish() {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	if w.committed && w.buffer.Len() == 0 {
 		return
 	}

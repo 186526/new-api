@@ -34,6 +34,12 @@ func (writer *streamKeepAliveWriter) stop() {
 	<-writer.done
 }
 
+// StopKeepalive lets a writer underneath end the keepalive on an abandoned
+// attempt, so the ping goroutine does not keep writing through it.
+func (writer *streamKeepAliveWriter) StopKeepalive() {
+	writer.stop()
+}
+
 func (writer *streamKeepAliveWriter) Unwrap() http.ResponseWriter {
 	return writer.ResponseWriter
 }
@@ -124,6 +130,12 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 		interval = DefaultPingInterval
 	}
 	SetEventStreamHeaders(c)
+	// The upstream answered 2xx, so the attempt cannot fail into a different
+	// status any more. Tell the bridge now, before the first ping is written:
+	// it commits the status and releases the heartbeats it held back, which is
+	// what keeps an idle connection alive across a slow prefill exactly as the
+	// native path does.
+	MarkUpstreamAccepted(c)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Minute)
 	pingContext := c.Copy()
 	// 心跳使用原 writer，业务写入才会触发交接。
@@ -164,6 +176,38 @@ func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval tim
 				return
 			}
 		}
+	}
+}
+
+// UpstreamAcceptWriter is implemented by a response writer that buffers the
+// answer until it is known whether the attempt failed. AcceptUpstream tells it
+// the upstream answered 2xx, so the failure it guards against can no longer
+// happen for this attempt: it may commit the status and release anything it
+// held back, such as keepalive heartbeats.
+type UpstreamAcceptWriter interface {
+	AcceptUpstream()
+}
+
+// MarkUpstreamAccepted walks the writer chain for an accept-aware writer and
+// tells it the upstream accepted the attempt. The bridge installs itself under
+// the keepalive writer and exposes the chain through Unwrap, so the walk finds
+// it whichever wrapper is on top.
+func MarkUpstreamAccepted(c *gin.Context) {
+	if c == nil || c.Writer == nil {
+		return
+	}
+	var writer any = c.Writer
+	for {
+		acceptWriter, ok := writer.(UpstreamAcceptWriter)
+		if ok {
+			acceptWriter.AcceptUpstream()
+			return
+		}
+		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		writer = unwrapper.Unwrap()
 	}
 }
 
