@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -309,23 +308,29 @@ func TestCapabilityNamesReplaceTheTextEndpoints(t *testing.T) {
 	}, GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.ToolsFetchModel))
 }
 
-// The capability names are routed by pkg/toolcatalog, which registers a provider
-// per channel type; a channel without one has no route to serve the name with,
-// so it advertises nothing for it rather than a foreign endpoint list.
-func TestCapabilityNamesAreGatedOnTheRegisteredProvider(t *testing.T) {
-	registered := toolcatalog.ChannelTypes()
-	names := []string{constant.ToolsSearchModel, constant.ToolsFetchModel}
-	for _, modelName := range names {
+// The two capability names expand on every channel type, because the providers
+// that serve them are not all bound to a channel. A fetch route reaches the
+// in-process local fetcher from any channel, a search route reaches the globally
+// configured Exa credential from any channel, and an AdvancedCustom channel can
+// carry its own per-operation Exa endpoint. Restricting the names to the channel
+// types pkg/toolcatalog registers would therefore drop the badge for a model
+// carried only by one of the other channels, which is the same misreport in the
+// other direction.
+func TestCapabilityNamesExpandOnEveryChannelType(t *testing.T) {
+	cases := map[string][]constant.EndpointType{
+		constant.ToolsSearchModel: {
+			constant.EndpointTypeDeepSeekToolsSearch,
+			constant.EndpointTypeMoonshotServiceSearch,
+		},
+		constant.ToolsFetchModel: {
+			constant.EndpointTypeDeepSeekToolsFetch,
+			constant.EndpointTypeMoonshotServiceFetch,
+		},
+	}
+	for modelName, want := range cases {
 		for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
-			_, hasProvider := registered[channelType]
-			advertised := GetEndpointTypesByChannelType(channelType, modelName)
-			if hasProvider {
-				assert.NotEmptyf(t, advertised, "channel type %d registers a provider but advertises no endpoint for %q",
-					channelType, modelName)
-				continue
-			}
-			assert.Emptyf(t, advertised, "channel type %d registers no provider but advertises %v for %q",
-				channelType, advertised, modelName)
+			assert.Equalf(t, want, GetEndpointTypesByChannelType(channelType, modelName),
+				"channel type %d must advertise %q with every route that speaks it", channelType, modelName)
 		}
 	}
 }

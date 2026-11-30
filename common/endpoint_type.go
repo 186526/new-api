@@ -1,9 +1,6 @@
 package common
 
-import (
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
-)
+import "github.com/QuantumNous/new-api/constant"
 
 // GetEndpointTypesByChannelType lists the endpoint types a channel offers for a
 // model, in the order the model square shows them. The four text protocols come
@@ -13,11 +10,14 @@ import (
 // no cell for (rerank, embeddings, video, image, compaction, alpha search) stay
 // declared per channel in nonTextEndpointTypes.
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
-	if endpointTypes, ok := capabilityNameEndpointTypes(channelType, modelName); ok {
+	if endpointTypes, ok := capabilityNameEndpointTypes(modelName); ok {
 		return endpointTypes
 	}
-	// A decision model is served only through the System One contract, so the
-	// model square must name that endpoint instead of the chat ones.
+	// A decision model is served only through the System One contract, and only
+	// the channels SystemOneHelper accepts serve that contract, so the model
+	// square must name that endpoint instead of the chat ones. On any other
+	// channel the model keeps the channel's own entries, because the handler
+	// rejects the entry outright.
 	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
@@ -78,33 +78,32 @@ func refusesImageGeneration(channelType int) bool {
 
 // capabilityNameEndpointTypes answers for the two virtual capability names,
 // which stand for search and fetch rather than for a protocol: one name serves
-// every route that reaches the pipeline, so the model square lists every
-// contract those routes speak. A channel no provider is registered on has no
-// route to serve the name with, so it gets an empty list rather than the
-// channel's text or non-text entries, which that name would never reach.
-func capabilityNameEndpointTypes(channelType int, modelName string) ([]constant.EndpointType, bool) {
-	var searchEndpointTypes, fetchEndpointTypes []constant.EndpointType
+// every route that reaches the pipeline, so the model square lists the
+// contracts those routes speak, on every channel type. Three paths supply a
+// provider. A fetch route is served by the in-process local fetcher on any
+// channel (service/websearch/abstract/candidates.go adds ProviderLocal for every
+// non-search contract). A search route reaches the globally configured Exa
+// credential on any channel (the same file adds it whenever the Exa key is set).
+// An AdvancedCustom channel can carry its own per-operation Exa endpoint, which
+// it validates itself (docs/third-party-web-tools.md). Only the last of the
+// three is bound to a channel type, and pkg/toolcatalog registers exactly those
+// bindings, so it describes part of the supply and cannot be used as the gate
+// here: doing so would drop the badge for a model carried only by a channel it
+// does not list.
+func capabilityNameEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
 	switch modelName {
 	case constant.ToolsSearchModel:
-		searchEndpointTypes = []constant.EndpointType{
+		return []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsSearch,
 			constant.EndpointTypeMoonshotServiceSearch,
-		}
+		}, true
 	case constant.ToolsFetchModel:
-		fetchEndpointTypes = []constant.EndpointType{
+		return []constant.EndpointType{
 			constant.EndpointTypeDeepSeekToolsFetch,
 			constant.EndpointTypeMoonshotServiceFetch,
-		}
-	default:
-		return nil, false
+		}, true
 	}
-	if toolcatalog.ForChannel(channelType).Provider == "" {
-		return []constant.EndpointType{}, true
-	}
-	if searchEndpointTypes != nil {
-		return searchEndpointTypes, true
-	}
-	return fetchEndpointTypes, true
+	return nil, false
 }
 
 // textEndpointTypes projects the capability cells onto the endpoint types the
