@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  defaultEvictPlaceholder,
+  evictPlaceholderTokens,
   imageCompressionDefaults,
   imageCompressionSchema,
   readImageCompressionSettings,
@@ -99,5 +101,21 @@ describe('image compression settings', () => {
         evict_placeholder: 'a'.repeat(513),
       }).success
     ).toBe(false)
+  })
+
+  it('lists the placeholder tokens the backend expands and uses the path default', () => {
+    expect([...evictPlaceholderTokens]).toEqual([
+      '{kind}',
+      '{tool}',
+      '{path}',
+      '{mb}',
+      '{mime}',
+      '{id}',
+    ])
+    expect(defaultEvictPlaceholder).toContain('{path}')
+    expect(imageCompressionSchema.safeParse({
+      ...imageCompressionDefaults,
+      evict_placeholder: defaultEvictPlaceholder,
+    }).success).toBe(true)
   })
 })

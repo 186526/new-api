@@ -488,6 +488,7 @@
     "Placeholder text": "Texte de remplacement",
     "Leave empty to use the default placeholder.": "Laissez vide pour utiliser le texte de remplacement par défaut.",
     "Keep the placeholder within 512 bytes.": "Le texte de remplacement doit tenir en 512 octets.",
+    "Placeholders: {{tokens}}": "Espaces réservés : {{tokens}}",
     "Use compression thresholds": "Activer les seuils de compression",
     "Only attempt compression when the image exceeds either threshold.": "La compression n’est tentée que si l’image dépasse l’un des seuils.",
     "Draft reasoning estimate": "Estimation du raisonnement avec le brouillon",

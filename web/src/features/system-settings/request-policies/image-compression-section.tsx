@@ -33,6 +33,7 @@ import { ImageCompressionPreview } from './image-compression-preview'
 import { ImageCompressionScope } from './image-compression-scope'
 import {
   defaultEvictPlaceholder,
+  evictPlaceholderTokens,
   imageCompressionDefaults,
   imageCompressionPrefix,
   imageCompressionSchema,
@@ -639,6 +640,11 @@ export function ImageCompressionSection(props: Props) {
                       disabled={!evictEnabled}
                     />
                   </FormControl>
+                  <FormDescription>
+                    {t('Placeholders: {{tokens}}', {
+                      tokens: evictPlaceholderTokens.join(', '),
+                    })}
+                  </FormDescription>
                   <FormDescription>
                     {t('Leave empty to use the default placeholder.')}{' '}
                     <span className='text-foreground font-mono'>

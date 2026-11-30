@@ -2,8 +2,20 @@ import { z } from 'zod'
 
 export const imageCompressionPrefix = 'image_compression_setting.'
 
+// Mirrors the placeholders the backend expands in evict_placeholder.
+export const evictPlaceholderTokens = [
+  '{kind}',
+  '{tool}',
+  '{path}',
+  '{mb}',
+  '{mime}',
+  '{id}',
+] as const
+
 // Mirrors DefaultEvictPlaceholder in setting/image_compression_setting.
-export const defaultEvictPlaceholder = '（这里的图片已被压缩，请重新读取）'
+export const defaultEvictPlaceholder =
+  '[{mb} MB image left out here: {kind}, already seen earlier in this conversation. ' +
+  'Rely on what you already said about it. It is the file {path}; call view_image on that path if you need to look at it again.]'
 
 export function splitCompressionScope(value: string): string[] {
   return value.split(/[ ,\r\n]+/).filter(Boolean)

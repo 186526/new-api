@@ -482,6 +482,7 @@
     "Placeholder text": "占位文案",
     "Leave empty to use the default placeholder.": "留空则使用默认占位文案。",
     "Keep the placeholder within 512 bytes.": "占位文案不能超过 512 字节。",
+    "Placeholders: {{tokens}}": "可用占位符：{{tokens}}",
     "Use compression thresholds": "启用压缩阈值",
     "Only attempt compression when the image exceeds either threshold.": "图片超过任一阈值时才尝试压缩。",
     "Draft reasoning estimate": "推理档位试算",

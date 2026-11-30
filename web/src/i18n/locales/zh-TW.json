@@ -482,6 +482,7 @@
     "Placeholder text": "佔位文案",
     "Leave empty to use the default placeholder.": "留空則使用預設佔位文案。",
     "Keep the placeholder within 512 bytes.": "佔位文案不能超過 512 位元組。",
+    "Placeholders: {{tokens}}": "可用佔位符：{{tokens}}",
     "Use compression thresholds": "啟用壓縮門檻",
     "Only attempt compression when the image exceeds either threshold.": "圖片超過任一門檻時才嘗試壓縮。",
     "Draft reasoning estimate": "推理等級試算",

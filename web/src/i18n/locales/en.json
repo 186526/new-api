@@ -486,6 +486,7 @@
     "Placeholder text": "Placeholder text",
     "Leave empty to use the default placeholder.": "Leave empty to use the default placeholder.",
     "Keep the placeholder within 512 bytes.": "Keep the placeholder within 512 bytes.",
+    "Placeholders: {{tokens}}": "Placeholders: {{tokens}}",
     "Use compression thresholds": "Use compression thresholds",
     "Only attempt compression when the image exceeds either threshold.": "Only attempt compression when the image exceeds either threshold.",
     "Draft reasoning estimate": "Draft reasoning estimate",
