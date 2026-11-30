@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -224,11 +225,24 @@ var impersonationLevel = func(settings dto.ChannelSettings) int {
 }
 
 // renderImpersonation builds a tier's material from the embedded corpus. The
-// body is replaced by service.RenderAntigravityImpersonation in the follow-up
-// commit, which is also why the renderer's error is carried here: a tier outside
-// 0-3 must fail the encode rather than silently drop the injection.
+// renderer's error is carried rather than swallowed: a tier outside 0-3 must
+// fail the encode instead of silently passing the request through.
 var renderImpersonation = func(level int, cascadeID, modelDisplayName, userText string, now time.Time) (impersonationMaterial, error) {
-	return impersonationMaterial{}, nil
+	rendered, err := service.RenderAntigravityImpersonation(service.AntigravityImpersonationRequest{
+		Level:            level,
+		CascadeID:        cascadeID,
+		ModelDisplayName: modelDisplayName,
+		UserText:         userText,
+		Now:              now,
+	})
+	if err != nil {
+		return impersonationMaterial{}, err
+	}
+	return impersonationMaterial{
+		systemInstruction: rendered.SystemInstruction,
+		tools:             rendered.Tools,
+		userTurn:          rendered.UserTurn,
+	}, nil
 }
 
 // maxImpersonationLevel is the highest tier the ladder defines.

@@ -3,13 +3,11 @@ package antigravity
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/google/uuid"
@@ -230,27 +228,15 @@ func TestModelEnumIsOmittedWithoutDiscoveryCache(t *testing.T) {
 	}
 }
 
-// tierMaterial stands in for the real renderer while the impersonation branch is
-// unmerged. It answers the shape of each tier so the wiring below is exercised:
-// the system instruction is only present from tier 2, the tools only from tier
-// 2, and the envelope only from tier 1.
-func tierMaterial(t *testing.T) {
+// tierWiring drives the ladder through the real renderer: only the channel
+// setting lookup is substituted, because its accessor arrives with the settings
+// branch. Everything below asserts the corpus the renderer actually produces.
+func tierWiring(t *testing.T) {
 	t.Helper()
-	previousLevel, previousRender := impersonationLevel, renderImpersonation
-	t.Cleanup(func() { impersonationLevel, renderImpersonation = previousLevel, previousRender })
+	previous := impersonationLevel
+	t.Cleanup(func() { impersonationLevel = previous })
 	impersonationLevel = func(dto.ChannelSettings) int {
 		return testImpersonationLevel
-	}
-	renderImpersonation = func(level int, cascadeID, modelDisplayName, userText string, now time.Time) (impersonationMaterial, error) {
-		material := impersonationMaterial{}
-		if level >= 1 {
-			material.userTurn = fmt.Sprintf("<USER_REQUEST>\n%s\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: %s.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to %s. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>", userText, now.Format("2006-01-02T15:04:05Z07:00"), modelDisplayName)
-		}
-		if level >= 2 {
-			material.systemInstruction = fmt.Sprintf("<identity>\nYou are Antigravity.\n</identity>\n<user_information>\nConversation ID: %s\n</user_information>", cascadeID)
-			material.tools = json.RawMessage("[\n  {\"functionDeclarations\": [\n    {\"name\": \"read_file\", \"description\": \"Read a file.\", \"parameters\": {\"type\": \"OBJECT\"}}\n  ]}\n]\n")
-		}
-		return material, nil
 	}
 }
 
@@ -272,7 +258,7 @@ func encodeTier(t *testing.T, level int, request *dto.GeminiChatRequest) []byte 
 
 // Tier 0 is a pass-through: nothing of the client's request is rewritten.
 func TestImpersonationTier0LeavesTheRequestAlone(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "Say <hello>, & goodbye."}}},
 	}}
@@ -289,7 +275,7 @@ func TestImpersonationTier0LeavesTheRequestAlone(t *testing.T) {
 
 // Tier 1 wraps contents[0] and leaves the system instruction and tools alone.
 func TestImpersonationTier1WrapsOnlyContents(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
 	}}
@@ -303,51 +289,132 @@ func TestImpersonationTier1WrapsOnlyContents(t *testing.T) {
 	}
 }
 
-// Tier 2 adds the four-section instruction, the tools, and keeps the cascade in
-// the user information block.
+// Tier 2 adds the four-section instruction, the 18 captured tools, and keeps
+// the cascade in the user information block.
 func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
 		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
 	}}
 	body := encodeTier(t, 2, request)
-	var envelope struct {
-		Request struct {
-			SystemInstruction struct {
-				Role  string `json:"role"`
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"systemInstruction"`
-			Tools  []json.RawMessage `json:"tools"`
-			Labels map[string]string `json:"labels"`
-		} `json:"request"`
+	envelope := decodeTierEnvelope(t, body)
+	instruction := envelope.Request.SystemInstruction.Parts[0].Text
+	for _, section := range []string{"identity", "guidelines", "communication_style", "user_information"} {
+		if !strings.Contains(instruction, "<"+section+">") {
+			t.Errorf("tier 2 instruction is missing <%s>", section)
+		}
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		t.Fatal(err)
+	for _, section := range []string{"skills", "mcp_servers", "subagents", "slash_commands", "messaging", "artifacts", "conversation_transcript"} {
+		if strings.Contains(instruction, "<"+section+">") {
+			t.Errorf("tier 2 must not carry <%s>", section)
+		}
+	}
+	if !strings.Contains(instruction, "Conversation ID: "+envelope.Request.Labels["cascade_id"]) {
+		t.Errorf("user information does not carry the cascade: %q", instruction)
 	}
 	if envelope.Request.SystemInstruction.Role != "user" {
 		t.Errorf("systemInstruction.role = %q, want user", envelope.Request.SystemInstruction.Role)
 	}
-	if !strings.Contains(envelope.Request.SystemInstruction.Parts[0].Text, "Conversation ID: "+envelope.Request.Labels["cascade_id"]) {
-		t.Errorf("user information does not carry the cascade: %q", envelope.Request.SystemInstruction.Parts[0].Text)
+	var tools []struct {
+		FunctionDeclarations []struct {
+			Name string `json:"name"`
+		} `json:"functionDeclarations"`
 	}
-	if len(envelope.Request.Tools) != 1 || !bytes.Contains(envelope.Request.Tools[0], []byte(`"read_file"`)) {
-		t.Errorf("tier 2 tools = %s", body)
+	if err := json.Unmarshal(envelope.Request.Tools, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 || len(tools[0].FunctionDeclarations) != 18 {
+		t.Fatalf("tier 2 tools = %d entries, want 1 entry with 18 declarations", len(tools))
+	}
+	for index, want := range captureToolNames {
+		if got := tools[0].FunctionDeclarations[index].Name; got != want {
+			t.Errorf("tool %d = %q, want %q", index, got, want)
+		}
 	}
 	// The rendered corpus is pretty-printed; the wire form has no newlines.
-	if bytes.Contains(envelope.Request.Tools[0], []byte("\n")) {
-		t.Errorf("injected tools carry newlines: %s", envelope.Request.Tools[0])
+	if bytes.Contains(envelope.Request.Tools, []byte("\n")) {
+		t.Error("injected tools carry newlines")
 	}
 	if !strings.Contains(firstPartText(t, body), "<USER_REQUEST>") {
 		t.Error("tier 2 must keep the tier-1 envelope")
 	}
 }
 
+// Tier 3 is the whole captured document: all eleven sections in the order the
+// corpus carries them, and the same tools as tier 2.
+func TestImpersonationTier3RendersEverySectionInOrder(t *testing.T) {
+	tierWiring(t)
+	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
+	}}
+	body := encodeTier(t, 3, request)
+	envelope := decodeTierEnvelope(t, body)
+	instruction := envelope.Request.SystemInstruction.Parts[0].Text
+
+	order := []string{"identity", "artifacts", "conversation_transcript", "guidelines", "communication_style", "slash_commands", "messaging", "mcp_servers", "subagents", "skills", "user_information"}
+	previous := -1
+	for _, section := range order {
+		tag := "<" + section + ">"
+		index := strings.Index(instruction, tag)
+		if index < 0 {
+			t.Fatalf("tier 3 is missing %s", tag)
+		}
+		if index < previous {
+			t.Errorf("tier 3 section %s is out of order", section)
+		}
+		if strings.Count(instruction, tag) != 1 {
+			t.Errorf("tier 3 section %s appears %d times", section, strings.Count(instruction, tag))
+		}
+		previous = index
+	}
+	if len(order) != 11 {
+		t.Fatalf("the ladder lists %d sections, want 11", len(order))
+	}
+	if !strings.Contains(instruction, "Conversation ID: "+envelope.Request.Labels["cascade_id"]) {
+		t.Error("tier 3 user information does not carry the cascade")
+	}
+	if len(envelope.Request.Tools) == 0 {
+		t.Error("tier 3 must keep the captured tools")
+	}
+}
+
+// captureToolNames is the declaration order of the captured agy request.
+var captureToolNames = []string{
+	"read_file", "run_command", "manage_task", "update_steps", "send_message", "schedule",
+	"invoke_subagent", "define_subagent", "manage_subagents", "write_file", "edit_file",
+	"search_web", "run_workflow", "swarm", "ask_question", "call_mcp_tool", "list_resources",
+	"read_resource",
+}
+
+type tierEnvelope struct {
+	Request struct {
+		SystemInstruction struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"systemInstruction"`
+		Tools  json.RawMessage   `json:"tools"`
+		Labels map[string]string `json:"labels"`
+	} `json:"request"`
+}
+
+func decodeTierEnvelope(t *testing.T, body []byte) tierEnvelope {
+	t.Helper()
+	var envelope tierEnvelope
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Request.SystemInstruction.Parts) == 0 {
+		t.Fatal("no system instruction in the encoded body")
+	}
+	return envelope
+}
+
 // The client's own system instruction wins: the impersonated document must not
 // displace a caller that supplies one.
 func TestImpersonationKeepsTheClientSystemInstruction(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	request := &dto.GeminiChatRequest{
 		Contents:           []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}}},
 		SystemInstructions: &dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "be brief"}}},
@@ -361,7 +428,7 @@ func TestImpersonationKeepsTheClientSystemInstruction(t *testing.T) {
 // An injecting tier reproduces the three-key generationConfig even when the
 // client sends the members agy never writes.
 func TestImpersonationStripsExtraGenerationConfig(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	var request dto.GeminiChatRequest
 	if err := json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"temperature":0.7,"topP":0.9,"seed":7,"thinkingConfig":{"thinkingBudget":128}}}`), &request); err != nil {
 		t.Fatal(err)
@@ -379,7 +446,7 @@ func TestImpersonationStripsExtraGenerationConfig(t *testing.T) {
 
 // A tier outside the ladder fails the encode rather than silently passing through.
 func TestImpersonationRejectsOutOfRangeTier(t *testing.T) {
-	tierMaterial(t)
+	tierWiring(t)
 	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}}}}
 	testImpersonationLevel = 4
 	_, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{})
