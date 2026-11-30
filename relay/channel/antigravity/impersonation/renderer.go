@@ -30,10 +30,10 @@ const (
 // TimeLayout is the layout the client writes the local time with.
 const TimeLayout = "2006-01-02T15:04:05Z07:00"
 
-// DefaultEnvelopeTimeZone is the zone the captured client reported its local time in. Every
-// envelope is rendered in this zone, so the output is `2026-11-29T02:07:18+08:00` whatever the
-// pod's TZ is set to.
-const DefaultEnvelopeTimeZone = "Asia/Shanghai"
+// DefaultEnvelopeTimeZone is the zone the captured client's +08:00 local time is reported in.
+// Every envelope is rendered in this zone, so the output is `2026-11-29T02:07:18+08:00`
+// whatever the pod's TZ is set to.
+const DefaultEnvelopeTimeZone = "Asia/Taipei"
 
 // EnvelopeTimeZoneEnv names the environment variable that overrides DefaultEnvelopeTimeZone.
 const EnvelopeTimeZoneEnv = "ANTIGRAVITY_IMPERSONATION_TIMEZONE"
