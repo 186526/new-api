@@ -482,6 +482,7 @@
     "Placeholder text": "Văn bản thay thế",
     "Leave empty to use the default placeholder.": "Để trống để dùng văn bản thay thế mặc định.",
     "Keep the placeholder within 512 bytes.": "Văn bản thay thế phải trong 512 byte.",
+    "Placeholders: {{tokens}}": "Biến thay thế: {{tokens}}",
     "Use compression thresholds": "Dùng ngưỡng nén",
     "Only attempt compression when the image exceeds either threshold.": "Chỉ thử nén khi ảnh vượt một trong hai ngưỡng.",
     "Draft reasoning estimate": "Ước tính mức suy luận theo bản nháp",

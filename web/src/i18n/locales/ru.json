@@ -490,6 +490,7 @@
     "Placeholder text": "Текст заглушки",
     "Leave empty to use the default placeholder.": "Оставьте пустым, чтобы использовать заглушку по умолчанию.",
     "Keep the placeholder within 512 bytes.": "Заглушка должна занимать не более 512 байт.",
+    "Placeholders: {{tokens}}": "Подстановки: {{tokens}}",
     "Use compression thresholds": "Использовать пороги сжатия",
     "Only attempt compression when the image exceeds either threshold.": "Сжатие выполняется только при превышении одного из порогов.",
     "Draft reasoning estimate": "Оценка уровня рассуждений по черновику",

@@ -482,6 +482,7 @@
     "Placeholder text": "プレースホルダーの文言",
     "Leave empty to use the default placeholder.": "空欄の場合は既定の文言を使用します。",
     "Keep the placeholder within 512 bytes.": "プレースホルダーは 512 バイト以内にしてください。",
+    "Placeholders: {{tokens}}": "使用できるプレースホルダー: {{tokens}}",
     "Use compression thresholds": "圧縮しきい値を使用",
     "Only attempt compression when the image exceeds either threshold.": "画像がいずれかのしきい値を超えた場合のみ圧縮を試みます。",
     "Draft reasoning estimate": "下書き設定で推論レベルを試算",
