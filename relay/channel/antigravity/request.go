@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/google/uuid"
 )
 
@@ -56,6 +57,7 @@ type requestIdentity struct {
 	trajectoryID string
 	stepCount    int
 	unixMilli    int64
+	modelEnum    string
 }
 
 type requestOptions struct {
@@ -67,16 +69,17 @@ type requestOptions struct {
 func buildRequestBody(modelName, projectID string, request *dto.GeminiChatRequest, options requestOptions) ([]byte, error) {
 	return encodeRequest(modelName, projectID, request, requestMetadata{
 		requestOptions: options,
-		identity:       newRequestIdentity(request, options.seed),
+		identity:       newRequestIdentity(modelName, request, options.seed),
 	})
 }
 
-func newRequestIdentity(request *dto.GeminiChatRequest, seed requestSeed) requestIdentity {
+func newRequestIdentity(modelName string, request *dto.GeminiChatRequest, seed requestSeed) requestIdentity {
 	return requestIdentity{
 		cascadeID:    seed.cascadeID(),
 		trajectoryID: seed.trajectoryID(uuid.NewString()),
 		stepCount:    inboundStepCount(request),
 		unixMilli:    time.Now().UnixMilli(),
+		modelEnum:    service.AntigravityModelEnum(seed.channelID, modelName),
 	}
 }
 
@@ -99,10 +102,9 @@ func (identity requestIdentity) requestID() string {
 func (identity requestIdentity) labels(modelName string) map[string]string {
 	base, _ := modelname.SplitLevel(modelName)
 	claude := strings.HasPrefix(base, "claude-")
-	return map[string]string{
+	labels := map[string]string{
 		"cascade_id":               identity.cascadeID,
 		"last_step_index":          strconv.Itoa(identity.stepCount),
-		"model_enum":               modelname.ModelEnum(modelName),
 		"request_id":               identity.trajectoryID + "-0",
 		"root_cascade_id":          identity.cascadeID,
 		"trajectory_id":            identity.trajectoryID,
@@ -111,6 +113,10 @@ func (identity requestIdentity) labels(modelName string) map[string]string {
 		"used_claude_conservative": "false",
 		"used_non_gemini_model":    strconv.FormatBool(!strings.HasPrefix(base, "gemini-")),
 	}
+	if identity.modelEnum != "" {
+		labels["model_enum"] = identity.modelEnum
+	}
+	return labels
 }
 
 // sessionID is the cascade UUID's FNV-1a 64-bit hash as a signed decimal, which
