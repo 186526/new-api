@@ -1,7 +1,11 @@
 package request
 
 import (
+	"bufio"
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
@@ -17,20 +21,40 @@ import (
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 
+	"github.com/andybalholm/brotli"
 	"golang.org/x/net/html"
 )
 
 const (
 	localFetchTimeout    = 20 * time.Second
 	localExtractMaxChars = 400_000
-	// localExtractMinChars is the least text a chosen container must hold. Below
-	// it the container is a headline or a teaser rather than the page, and the
-	// whole body is rendered instead.
-	localExtractMinChars = 400
+	// localExtractMinChars is the floor a chosen container must hold. It keeps a
+	// headline or a teaser from being taken for the page.
+	localExtractMinChars = 120
+	// localExtractMinPageShare divides the page's text to give the share a
+	// container must hold. A container that carries less is a block of the page
+	// rather than the page, and the whole body is rendered instead.
+	localExtractMinPageShare = 4
 	// localHeadingMinChars is the least text a heading must hold to count as one.
 	// A page ships empty headings in nav wrappers for its own layout.
 	localHeadingMinChars = 2
 )
+
+// localBrowserUserAgent is the desktop Chrome string the fetch sends by default.
+// A crawler user agent is refused outright by some sites (163.com answers 403 to
+// any agent naming a tool and 200 to a browser), while a plain browser string
+// asks for the same page a reader would get.
+const localBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+// localRequestHeaders are the headers a browser sends ahead of the body. The
+// Accept list prefers HTML because the extractor parses it, and the encoding
+// list is what the fetch decodes itself in readLocalBody.
+var localRequestHeaders = [][2]string{
+	{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7"},
+	{"Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"},
+	{"Accept-Encoding", "gzip, deflate, br"},
+	{"Upgrade-Insecure-Requests", "1"},
+}
 
 // droppedElements carry navigation, scripting or chrome rather than the body the
 // caller asked for, so they never reach the extracted text.
@@ -135,9 +159,52 @@ func localChromeWeight(node *html.Node) int {
 	return weight
 }
 
+// localNavNameParts name the navs that are part of the page's own structure: a
+// table of contents, a pagination strip, a previous/next post link. Their text
+// is the link list a reader needs to move around the document, so they are kept.
+// Every other nav is the site menu and is dropped.
+var localNavNameParts = []string{
+	"toc", "contents", "tableofcontents", "pagination", "pager", "pagenav",
+	"postnav",
+}
+
+// localNavKept reports whether a nav carries the page's structure rather than
+// the site's menu. The name is read from class, id and aria-label, because the
+// sites name it every way there is: id=TableOfContents, class=pagination, and
+// aria-label="Contents".
+func localNavKept(node *html.Node) bool {
+	for _, attr := range node.Attr {
+		if attr.Key != "class" && attr.Key != "id" && attr.Key != "aria-label" {
+			continue
+		}
+		value := strings.ToLower(attr.Val)
+		// The separators are removed so "table-of-contents", "table_of_contents"
+		// and "TableOfContents" all read as one word.
+		flat := strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+		for _, part := range localNavNameParts {
+			if strings.Contains(flat, part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localInsideKeptNav reports whether a node sits within a nav the extractor
+// keeps, which is the table of contents or the pagination strip itself.
+func localInsideKeptNav(node *html.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && parent.Data == "nav" && !localDroppedElement(parent) {
+			return true
+		}
+	}
+	return false
+}
+
 // localDroppedElement reports whether a node is chrome rather than body text.
 // A header or footer inside an article is the article's own, so it is kept: the
-// page-level one is the banner that localInsideArticle rejects.
+// page-level one is the banner that localInsideArticle rejects. A nav is kept
+// only when it names the page's own table of contents or pagination.
 func localDroppedElement(node *html.Node) bool {
 	if !droppedElements[node.Data] {
 		return false
@@ -145,7 +212,30 @@ func localDroppedElement(node *html.Node) bool {
 	if node.Data == "header" || node.Data == "footer" {
 		return !localInsideArticle(node)
 	}
+	if node.Data == "nav" {
+		return !localNavKept(node)
+	}
+	// A table of contents is usually wrapped in an aside of its own, and it is
+	// the page's structure rather than site chrome, so the wrapper stays.
+	if node.Data == "aside" && localHoldsKeptNav(node) {
+		return false
+	}
 	return true
+}
+
+// localHoldsKeptNav reports whether a subtree contains a nav the extractor keeps.
+func localHoldsKeptNav(node *html.Node) bool {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode {
+			if child.Data == "nav" && !localDroppedElement(child) {
+				return true
+			}
+			if localHoldsKeptNav(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // localChromeNamed reports whether a node's class or id names a block that holds
@@ -197,6 +287,11 @@ func pruneLocalChrome(root *html.Node) {
 // and a sticky sub-nav, which is what a reader-facing extractor should drop.
 func localPrunableChrome(node *html.Node, pageDensity int) bool {
 	if !localChromeContainer(node) {
+		return false
+	}
+	// A table of contents and a pagination strip are mostly links by nature, and
+	// they are the page's structure rather than its chrome.
+	if localInsideKeptNav(node) || localHoldsKeptNav(node) {
 		return false
 	}
 	// The page's data lives in its tables: a table of releases or of prices is
@@ -464,8 +559,10 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	if err != nil {
 		return "", notSent(err)
 	}
-	req.Header.Set("Accept", "text/markdown, text/html;q=0.9")
-	req.Header.Set("User-Agent", "new-api websearch/1.0")
+	for _, header := range localRequestHeaders {
+		req.Header.Set(header[0], header[1])
+	}
+	req.Header.Set("User-Agent", localUserAgent())
 
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
@@ -481,14 +578,14 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 		return "", localFetchStatusError{URL: parsed.String(), StatusCode: resp.StatusCode}
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	body, err := readLocalBody(resp, limit)
 	if err != nil {
 		return "", err
 	}
 
 	switch mediaType := common.MediaTypeOf(resp.Header.Get("Content-Type")); {
 	case mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "":
-		return extractLocalHTML(body, parsed)
+		return extractLocalHTML(decodeLocalHTML(body, resp.Header.Get("Content-Type")), parsed)
 	case mediaType == "text/plain" || mediaType == "text/markdown":
 		text := capLocalText(string(body))
 		if strings.TrimSpace(text) == "" {
@@ -498,6 +595,61 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	default:
 		return "", fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
 	}
+}
+
+// localUserAgent is the agent the fetch names itself with. An operator value
+// replaces the browser default, which is the only way to reach a site that
+// refuses this one.
+func localUserAgent() string {
+	if agent := strings.TrimSpace(websearch_setting.Get().LocalFetchUserAgent); agent != "" {
+		return agent
+	}
+	return localBrowserUserAgent
+}
+
+// readLocalBody reads the response body up to limit bytes after undoing the
+// Content-Encoding the fetch asked for. Go's transport only decompresses a
+// response it negotiated itself, so a request that sets Accept-Encoding gets the
+// compressed bytes. The limit is applied after decompression: capping the
+// compressed size would stop a large page far short of its text.
+func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
+	body := io.Reader(resp.Body)
+	encodings := strings.Split(resp.Header.Get("Content-Encoding"), ",")
+	// A response may name several encodings, each applied in turn; they are
+	// undone from the last one backwards.
+	for index := len(encodings) - 1; index >= 0; index-- {
+		decoded, err := localDecompress(encodings[index], body)
+		if err != nil {
+			return nil, fmt.Errorf("websearch: decode %s body: %w", strings.TrimSpace(encodings[index]), err)
+		}
+		body = decoded
+	}
+	return io.ReadAll(io.LimitReader(body, limit))
+}
+
+// localDecompress wraps a reader with the decoder of one Content-Encoding. An
+// encoding the fetch does not name is read as is.
+func localDecompress(encoding string, body io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "", "identity":
+		return body, nil
+	case "gzip", "x-gzip":
+		return gzip.NewReader(body)
+	case "deflate":
+		// The header calls the encoding deflate, which the standard says is zlib
+		// and which many servers still send as a raw stream. The two-byte zlib
+		// header has to check out for the first reading; otherwise the bytes are
+		// taken as raw deflate.
+		buffered := bufio.NewReader(body)
+		head, _ := buffered.Peek(2)
+		if len(head) == 2 && head[0]&0x0f == 8 && (int(head[0])<<8|int(head[1]))%31 == 0 {
+			return zlib.NewReader(buffered)
+		}
+		return flate.NewReader(buffered), nil
+	case "br":
+		return brotli.NewReader(body), nil
+	}
+	return body, nil
 }
 
 // extractLocalHTML turns a page into markdown. The extractor is deliberately
@@ -514,6 +666,10 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
 	if root == nil {
 		return "", abstract.ErrEmptyContent
 	}
+	// The page's links are collected before any chrome is pruned: the archive,
+	// category and tag links a blog keeps in its sidebar are exactly the blocks
+	// pruning removes, and they are the only way to reach those pages.
+	pageLinks := collectLocalLinks(doc, pageURL, localMaxScannedLinks)
 	// Chrome is pruned only inside a container the page marked as its article.
 	// The fallback is the whole body, where a listing page's own entries look
 	// like navigation and pruning them would drop the answer.
@@ -527,12 +683,124 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
 	if content == "" {
 		return "", abstract.ErrEmptyContent
 	}
+	if appendix := renderLocalLinkAppendix(pageLinks, content); appendix != "" {
+		content = strings.TrimSpace(content) + "\n\n" + appendix
+	}
 	return content, nil
+}
+
+// localMaxAppendedLinks bounds the appendix. A page's full link set is a site
+// map; the first forty in document order are the entries a reader is looking for.
+const localMaxAppendedLinks = 40
+
+// localMaxScannedLinks bounds collection. The scan stops once it has this many
+// candidates, which leaves room for the forty the appendix keeps after the links
+// the body already carries are removed.
+const localMaxScannedLinks = 300
+
+// localSkippedLinkPrefixes never point at a page: a fragment stays on this one,
+// and the other two open a client rather than a document.
+var localSkippedLinkPrefixes = []string{"#", "javascript:", "mailto:", "tel:"}
+
+// localCollectedLink is one link of the appendix.
+type localCollectedLink struct {
+	Text string
+	Href string
+}
+
+// collectLocalLinks gathers the page's links in document order, one per
+// absolute address. The text is the anchor's own text; a card whose only label
+// is an image takes the image's alt.
+func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollectedLink {
+	var links []localCollectedLink
+	seen := make(map[string]bool)
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if len(links) >= limit {
+			return
+		}
+		if node.Type == html.ElementNode && localNodeHidden(node) {
+			return
+		}
+		if node.Type == html.ElementNode && node.Data == "a" {
+			href := strings.TrimSpace(localAttrValue(node, "href"))
+			if href != "" && !localLinkSkipped(href) {
+				text := strings.TrimSpace(localNodeText(node))
+				if text == "" {
+					text = localImageAlt(node)
+				}
+				resolved := resolveLocalHref(href, base)
+				if text != "" && resolved != "" && !seen[resolved] {
+					seen[resolved] = true
+					links = append(links, localCollectedLink{Text: text, Href: resolved})
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	return links
+}
+
+func localLinkSkipped(href string) bool {
+	for _, prefix := range localSkippedLinkPrefixes {
+		if strings.HasPrefix(href, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// localImageAlt is the label of an anchor that holds an image and no text.
+func localImageAlt(node *html.Node) string {
+	image := findFirstLocalNode(node, "img")
+	if image == nil {
+		return ""
+	}
+	return collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
+}
+
+// renderLocalLinkAppendix writes the links the body does not already carry. A
+// page whose body links everything it has needs no appendix, and a page with no
+// links needs none either.
+func renderLocalLinkAppendix(links []localCollectedLink, content string) string {
+	var missing []localCollectedLink
+	for _, link := range links {
+		if strings.Contains(content, link.Href) {
+			continue
+		}
+		missing = append(missing, link)
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("## Links\n\n")
+	shown := missing
+	truncated := 0
+	if len(shown) > localMaxAppendedLinks {
+		truncated = len(shown) - localMaxAppendedLinks
+		shown = shown[:localMaxAppendedLinks]
+	}
+	for _, link := range shown {
+		out.WriteString("- [" + link.Text + "](" + link.Href + ")\n")
+	}
+	if truncated > 0 {
+		out.WriteString(fmt.Sprintf("- … %d more links\n", truncated))
+	}
+	return strings.TrimRight(out.String(), "\n")
 }
 
 // findLocalContentRoot picks the container holding the most text. A page marks
 // several: www.debian.org has six <article> elements, all of them one-line news
 // headings, so taking the first one returns a headline instead of the page.
+//
+// An <article> that holds a large share of the page wins over the densest
+// container. github.com puts the repository chrome in <main> and the README in
+// <article class="markdown-body">; the chrome is denser, so density alone picked
+// it and the answer held "Latest commit" instead of the README.
 //
 // The body is what a page whose containers all come up short falls back to, so
 // it is never a candidate here: its density always exceeds any child's, and
@@ -540,11 +808,17 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
 func findLocalContentRoot(doc *html.Node) *html.Node {
 	var best *html.Node
 	bestDensity := 0
+	var bestArticle *html.Node
+	articleDensity := 0
 	var walk func(*html.Node)
 	walk = func(node *html.Node) {
 		if node.Type == html.ElementNode && localContentContainer(node) {
-			if density := localContentDensity(node); density > bestDensity {
+			density := localContentDensity(node)
+			if density > bestDensity {
 				best, bestDensity = node, density
+			}
+			if node.Data == "article" && density > articleDensity {
+				bestArticle, articleDensity = node, density
 			}
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -553,30 +827,78 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 	}
 	walk(doc)
 
-	if best != nil && bestDensity >= localExtractMinChars {
+	// The page's body text is the yardstick for a short container: a page of
+	// 2292 characters whose containers are all small still has a body to fall
+	// back to, while a page whose container holds a quarter of the text is the
+	// page.
+	pageBody := findFirstLocalNode(doc, "body")
+	pageDensity := 0
+	if pageBody != nil {
+		pageDensity = localContentDensity(pageBody)
+	}
+	if bestArticle != nil && bestDensity > 0 && articleDensity >= localExtractMinChars &&
+		articleDensity*10 >= bestDensity*4 &&
+		articleDensity*localExtractMinPageShare >= pageDensity {
+		return bestArticle
+	}
+	if best != nil && bestDensity >= localExtractMinChars && bestDensity*localExtractMinPageShare >= pageDensity {
 		return best
 	}
-	if node := findFirstLocalNode(doc, "body"); node != nil {
-		return node
+	if pageBody != nil {
+		return pageBody
 	}
 	return doc
 }
 
-// localContentContainer reports whether a node is one of the containers a page
-// uses to mark its article. A div is included because most pages that mark
-// nothing still wrap the article in one, and the density threshold below is what
-// rejects a div that only holds navigation.
-func localContentContainer(node *html.Node) bool {
-	switch node.Data {
-	case "article", "main", "div":
-		return true
-	}
-	for _, attr := range node.Attr {
-		if attr.Key == "role" && strings.EqualFold(strings.TrimSpace(attr.Val), "main") {
+// localContentLeafElements are the elements that hold a phrase rather than a
+// block, so they never compete for the page's container. A span, a link or a
+// paragraph is part of a container, not one.
+var localContentLeafElements = map[string]bool{
+	"span": true, "a": true, "em": true, "strong": true, "b": true, "i": true,
+	"small": true, "code": true, "img": true, "br": true, "hr": true, "label": true,
+	"input": true, "select": true, "textarea": true, "option": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"p": true, "li": true, "dt": true, "dd": true, "pre": true, "table": true,
+	"thead": true, "tbody": true, "tfoot": true, "tr": true, "td": true, "th": true,
+}
+
+// localInsideDropped reports whether a node sits within an element the extractor
+// drops. Such a node is never the page's container: a sidebar's innermost list
+// can hold more text than the article, and picking it answers with the site menu.
+func localInsideDropped(node *html.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && localDroppedElement(parent) {
 			return true
 		}
 	}
 	return false
+}
+
+// localContentContainer reports whether a node can be the page's container. Any
+// element that holds blocks qualifies: a page is free to name its wrapper
+// anything, and 186526.xyz does — its body sits in <app><contents><group><card>.
+// What is excluded is the elements that never hold a body, the elements the
+// extractor drops, and the leaves that hold a phrase.
+func localContentContainer(node *html.Node) bool {
+	switch node.Data {
+	case "html", "head", "body", "title", "meta", "link":
+		return false
+	}
+	if droppedElements[node.Data] || localContentLeafElements[node.Data] {
+		return false
+	}
+	if localInsideDropped(node) {
+		return false
+	}
+	for _, attr := range node.Attr {
+		if attr.Key == "role" {
+			role := strings.ToLower(strings.TrimSpace(attr.Val))
+			if role == "main" || role == "article" || role == "navigation" {
+				return true
+			}
+		}
+	}
+	return true
 }
 
 // localContentDensity counts the characters a container contributes, ignoring
@@ -688,12 +1010,29 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 	case "a":
 		href := localAttrValue(node, "href")
 		target := link
-		if resolved := resolveLocalHref(href, base); href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(href, "javascript:") {
-			target = resolved
+		// A fragment link moves within this page, so it is normally written as
+		// text. Inside a table of contents it is the entry's only address, and the
+		// page is where the reader already is: writing it as a link keeps the
+		// section list usable.
+		switch {
+		case strings.HasPrefix(href, "#") && len(href) > 1 && localInsideKeptNav(node):
+			target = href
+		case href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(href, "javascript:") && !strings.HasPrefix(href, "mailto:"):
+			target = resolveLocalHref(href, base)
 		}
 		label := strings.TrimSpace(localNodeText(node))
 		switch {
+		// A card links an image and nothing else: its only text is the image's
+		// alt. Dropping the anchor lost the card's target, so the image is written
+		// as a link to it.
 		case label == "":
+			if image := findFirstLocalNode(node, "img"); image != nil && !localNodeHidden(image) {
+				alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
+				src := resolveLocalHref(strings.TrimSpace(localAttrValue(image, "src")), base)
+				if src != "" {
+					out.WriteString(localLinkText("!["+alt+"]("+src+")", target))
+				}
+			}
 			return
 		// A listing entry links its whole card, so the anchor holds a heading and
 		// a date rather than a phrase. Writing that as one link label glued the
@@ -707,13 +1046,19 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 			out.WriteString(localLinkText(label, target))
 		}
 	case "img":
-		alt := strings.TrimSpace(localAttrValue(node, "alt"))
-		if alt == "" {
+		// A card's only text is its image's alt, and its only target is the
+		// image's src. Writing the alt alone lost the address, so every card on
+		// 186526.xyz produced a label with nothing behind it.
+		alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(node, "alt")))
+		src := resolveLocalHref(strings.TrimSpace(localAttrValue(node, "src")), base)
+		if src == "" {
+			if alt == "" {
+				return
+			}
+			out.WriteString("![" + alt + "]")
 			return
 		}
-		out.WriteString("![")
-		out.WriteString(alt)
-		out.WriteString("]")
+		out.WriteString("![" + alt + "](" + src + ")")
 	case "table":
 		ensureLocalBlankLine(out)
 		// A table is a layout device on many pages, not a data grid. Rendering the
@@ -739,7 +1084,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		ensureLocalBlankLine(out)
 	case "div", "section", "article", "main", "header", "footer", "aside",
 		"figure", "figcaption", "dl", "dt", "dd", "details", "summary", "address",
-		"fieldset", "legend", "nav":
+		"fieldset", "legend", "nav", "contents", "group", "card", "app":
 		// A container separates what it holds into blocks. Without this a listing
 		// entry rendered as one line: "标题 10月 27, 2026 阅读时长: 3 分钟分类".
 		ensureLocalBlankLine(out)
@@ -1045,9 +1390,18 @@ func localAttrValue(node *html.Node, key string) string {
 	return ""
 }
 
+// resolveLocalHref turns a link into an absolute address. A protocol-relative
+// address (//cdn.example/x.png) resolves against the base, and an address that
+// is already absolute is normalized rather than returned as written.
 func resolveLocalHref(href string, base *url.URL) string {
-	parsed, err := url.Parse(href)
-	if err != nil || parsed.IsAbs() || base == nil {
+	parsed, err := url.Parse(strings.TrimSpace(href))
+	if err != nil {
+		return href
+	}
+	if parsed.IsAbs() {
+		return parsed.String()
+	}
+	if base == nil {
 		return href
 	}
 	return base.ResolveReference(parsed).String()
