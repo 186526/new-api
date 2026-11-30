@@ -100,7 +100,8 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 	}
 	previousFingerprint := info.ConversationFingerprint
 	installRestore := func() {}
-	if !processing.prepared {
+	firstPreparation := !processing.prepared
+	if firstPreparation {
 		processing.prepared = true
 		processing.prepare(c, info, evictLimit)
 	}
@@ -115,7 +116,17 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 		installRestore()
 		info.ConversationFingerprint = previousFingerprint
 	}
-	*attempt = processing.meta
+	if firstPreparation {
+		*attempt = processing.meta
+	} else {
+		// The body is compressed once per request; every later attempt
+		// reinstalls that same body. Only the attempt that ran the pass reports
+		// its own counts, so this one keeps the inherited Preprocessing, zeroes
+		// its figures and reads "retained": the outbound observation credits
+		// nothing unless the attempt compressed, which keeps one compression
+		// from being logged once per retry.
+		attempt.Reason = "retained"
+	}
 	// The ceiling counts the body the upstream will receive. After an install
 	// that is the evicted and compressed body; a pass that produced nothing to
 	// install leaves the baseline, which keeps its refusal.
