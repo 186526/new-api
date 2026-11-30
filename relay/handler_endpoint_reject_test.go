@@ -242,22 +242,26 @@ func TestInboundHandlersBridgeEveryDirectionTheAdaptorDoesNotServe(t *testing.T)
 
 			apiErr := call.handler(c, info)
 
+			// The counting adaptor errors from DoRequest, so every case ends with
+			// a non-nil apiErr once the request is accepted. Whether the bridge
+			// took the direction is still visible in which converter ran, so the
+			// count is asserted for every case, error or not; only the refusal
+			// check needs a nil-or-error branch.
+			if slices.Contains(tc.bridged, call.protocol) {
+				assert.Equal(t, 0, adaptor.count(call.conversion),
+					"%s on channel type %d must be converted by the bridge, not the inbound converter",
+					call.protocol, tc.channelType)
+			} else {
+				assert.Equal(t, 1, adaptor.count(call.conversion),
+					"%s on channel type %d must keep its own conversion", call.protocol, tc.channelType)
+			}
 			if apiErr != nil {
 				assert.NotEqual(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode(),
 					"%s must not be refused as an unsupported endpoint on channel type %d",
 					call.protocol, tc.channelType)
 				assert.NotEqual(t, http.StatusBadRequest, apiErr.StatusCode,
 					"%s must not be refused with a 400 on channel type %d", call.protocol, tc.channelType)
-				continue
 			}
-			if slices.Contains(tc.bridged, call.protocol) {
-				assert.Equal(t, 0, adaptor.count(call.conversion),
-					"%s on channel type %d must be converted by the bridge, not the inbound converter",
-					call.protocol, tc.channelType)
-				continue
-			}
-			assert.Equal(t, 1, adaptor.count(call.conversion),
-				"%s on channel type %d must keep its own conversion", call.protocol, tc.channelType)
 		}
 	}
 }

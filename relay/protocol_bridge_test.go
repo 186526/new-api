@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -415,4 +417,200 @@ func TestBridgedResponsesRequestReachesTheChannelsMessagesEndpoint(t *testing.T)
 	assert.Contains(t, body, `"object":"response"`, "the client asked for Responses and must read a Responses document")
 	assert.Contains(t, body, `"type":"output_text"`, "the Claude text block must arrive as a Responses output text")
 	assert.NotContains(t, body, `"stop_reason"`, "the Claude envelope must not reach a Responses client")
+}
+
+// TestProtocolBridgeLeavesTheWriterUncommittedWhenNothingWasWritten covers every
+// failure after the bridge is installed but before the adaptor writes: an
+// unreachable upstream, an upstream 4xx/5xx the handler answers itself, a
+// conversion failure. Committing the seeded 200 here made the client read a
+// failure as success and discarded the handler's own status.
+func TestProtocolBridgeLeavesTheWriterUncommittedWhenNothingWasWritten(t *testing.T) {
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, restore)
+	restore()
+
+	assert.False(t, c.Writer.Written(),
+		"an attempt that wrote nothing must leave the header uncommitted")
+	assert.False(t, recorder.Flushed, "no status may reach the client")
+	assert.Empty(t, recorder.Body.String())
+}
+
+// TestProtocolBridgeLeavesAFailedAttemptUncommitted covers each bridged
+// direction the handlers can reach: an unreachable upstream or an upstream
+// 429 returns an error before the adaptor writes anything, so the handler's own
+// status has to survive the restore.
+func TestProtocolBridgeLeavesAFailedAttemptUncommitted(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		channelType int
+		inbound     types.RelayFormat
+		model       string
+	}{
+		// Responses bridged onto a chat-only adaptor.
+		{name: "responses on siliconflow", channelType: constant.ChannelTypeSiliconFlow, inbound: types.RelayFormatOpenAIResponses, model: bridgeModel},
+		// Gemini bridged onto a chat-only adaptor.
+		{name: "gemini on moonshot", channelType: constant.ChannelTypeMoonshot, inbound: types.RelayFormatGemini, model: bridgeModel},
+		// Responses bridged onto a Claude-only adaptor.
+		{name: "responses on aws", channelType: constant.ChannelTypeAws, inbound: types.RelayFormatOpenAIResponses, model: "claude-3-5-sonnet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info, recorder := bridgeTestContext(t, tc.channelType, tc.inbound, tc.model)
+
+			restore := enterProtocolBridge(c, info, tc.inbound)
+			require.NotNil(t, restore)
+			// The adaptor wrote nothing: DoRequest failed, or the handler saw a
+			// non-200 and returned before DoResponse.
+			restore()
+
+			// The handler's error path runs after the deferred restore.
+			c.Writer.WriteHeader(http.StatusTooManyRequests)
+			_, err := c.Writer.Write([]byte(`{"error":"slow down"}`))
+			require.NoError(t, err)
+
+			assert.Equal(t, http.StatusTooManyRequests, recorder.Code,
+				"the handler's status must reach the client")
+			assert.Equal(t, `{"error":"slow down"}`, recorder.Body.String())
+		})
+	}
+}
+
+// TestProtocolBridgeHeartbeatDoesNotCommitTheStatus covers the keepalive
+// heartbeat between DoRequest and the first data frame. helper.PingData writes
+// ": PING\n\n" through the bridge and flushes; that is a comment-only frame with
+// nothing to convert, so it must not commit the seeded 200 and must not stop the
+// handler from reporting a failure.
+func TestProtocolBridgeHeartbeatDoesNotCommitTheStatus(t *testing.T) {
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+
+	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, restore)
+
+	require.NoError(t, helper.PingData(c), "the heartbeat must be accepted")
+	assert.False(t, c.Writer.Written(), "a comment-only frame must not commit the status")
+
+	restore()
+	c.Writer.WriteHeader(http.StatusBadGateway)
+	_, err := c.Writer.Write([]byte(`{"error":"upstream down"}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusBadGateway, recorder.Code,
+		"the handler's failure must not be lost to the heartbeat")
+	assert.Contains(t, recorder.Body.String(), "upstream down")
+}
+
+// TestBridgedHandlersKeepTheUpstreamFailureStatus drives GeminiHelper and
+// ResponsesHelper — the two handlers that install the bridge before DoRequest —
+// against an upstream that refuses the request, and asserts the client reads
+// the upstream's status. Installing the bridge used to make the writer commit a
+// seeded 200 first, so the handler could no longer report the failure.
+func TestBridgedHandlersKeepTheUpstreamFailureStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	entries := []struct {
+		name        string
+		channelType int
+		path        string
+		model       string
+		request     dto.Request
+		relay       func(*gin.Context, *relaycommon.RelayInfo) *types.NewAPIError
+	}{
+		{
+			name:        "gemini on moonshot",
+			channelType: constant.ChannelTypeMoonshot,
+			path:        "/v1beta/models/" + bridgeModel + ":generateContent",
+			model:       bridgeModel,
+			request: &dto.GeminiChatRequest{
+				Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}},
+			},
+			relay: GeminiHelper,
+		},
+		{
+			name:        "responses on siliconflow",
+			channelType: constant.ChannelTypeSiliconFlow,
+			path:        "/v1/responses",
+			model:       bridgeModel,
+			request:     &dto.OpenAIResponsesRequest{Model: bridgeModel, Input: []byte(`"ping"`)},
+			relay:       ResponsesHelper,
+		},
+	}
+
+	for _, entry := range entries {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway} {
+			t.Run(fmt.Sprintf("%s/upstream %d", entry.name, status), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"error":{"message":"upstream refused"}}`)
+				}))
+				defer server.Close()
+
+				recorder, c, info := bridgedHandlerContext(t, entry.channelType, entry.path, entry.model, server.URL, entry.request)
+
+				apiErr := entry.relay(c, info)
+
+				require.NotNil(t, apiErr, "an upstream failure must not be reported as success")
+				assert.Equal(t, status, apiErr.StatusCode,
+					"the client must read the upstream's own status")
+				assert.False(t, c.Writer.Written(),
+					"the bridge must leave the header uncommitted for the handler's error path")
+				assert.False(t, recorder.Flushed,
+					"no status may reach the client before the handler reports the failure")
+			})
+		}
+	}
+}
+
+// TestBridgedHandlerKeepsItsStatusWhenTheUpstreamIsUnreachable covers the other
+// failure shape: DoRequest itself fails, so nothing was written at all. The
+// handler answers 500, and the bridge must not have committed a 200 first.
+func TestBridgedHandlerKeepsItsStatusWhenTheUpstreamIsUnreachable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	unreachable := server.URL
+	server.Close()
+
+	recorder, c, info := bridgedHandlerContext(t, constant.ChannelTypeMoonshot,
+		"/v1beta/models/"+bridgeModel+":generateContent", bridgeModel, unreachable,
+		&dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}}})
+
+	apiErr := GeminiHelper(c, info)
+
+	require.NotNil(t, apiErr, "an unreachable upstream must be an error")
+	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+	assert.False(t, c.Writer.Written(),
+		"nothing written through the bridge must leave the header uncommitted")
+	assert.Empty(t, recorder.Body.String())
+}
+
+// bridgedHandlerContext builds what a handler reads for a bridged attempt: its
+// gin context, the recorder the client's answer lands in, and the relay info.
+func bridgedHandlerContext(t *testing.T, channelType int, path, model, baseURL string, request dto.Request) (*httptest.ResponseRecorder, *gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 1)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, baseURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
+
+	var info *relaycommon.RelayInfo
+	switch typed := request.(type) {
+	case *dto.GeminiChatRequest:
+		info = relaycommon.GenRelayInfoGemini(c, typed)
+	case *dto.OpenAIResponsesRequest:
+		info = relaycommon.GenRelayInfoResponses(c, typed)
+	default:
+		t.Fatalf("unsupported request type %T", request)
+	}
+	return recorder, c, info
 }

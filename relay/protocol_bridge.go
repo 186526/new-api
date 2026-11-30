@@ -287,9 +287,14 @@ type bridgeResponseWriter struct {
 	inbound types.RelayFormat
 
 	status    int
+	statusSet bool
 	committed bool
 	streaming bool
 	buffer    bytes.Buffer
+	// pending holds the comment-only frames written before the answer was
+	// committed, so a heartbeat reaching the client does not have to commit the
+	// status first.
+	pending [][]byte
 
 	streamState *relayconvert.ResponseStreamState
 	streamEnded bool
@@ -314,9 +319,14 @@ func (w *bridgeResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// WriteHeader records the status the adaptor chose, or the one the handler sets
+// on the way out. statusSet distinguishes it from the 200 seeded in the
+// constructor, which is only a placeholder for an attempt that writes a body of
+// its own.
 func (w *bridgeResponseWriter) WriteHeader(code int) {
 	if code > 0 && !w.committed {
 		w.status = code
+		w.statusSet = true
 	}
 }
 
@@ -330,11 +340,13 @@ func (w *bridgeResponseWriter) Write(p []byte) (int, error) {
 	// to go to the client can fail on a dead connection, and the caller has to
 	// see that: IOCopyBytesGracefully and the stream scanner report the error, and
 	// an adaptor that swallowed it claimed to have delivered a body it did not.
+	// The bytes were accepted into the buffer either way, so the count stays
+	// len(p) and the error reports the delivery.
 	w.buffer.Write(p)
 	if w.streaming || w.isEventStream() {
 		w.streaming = true
 		if err := w.convertBufferedFrames(false); err != nil {
-			return 0, err
+			return len(p), err
 		}
 	}
 	return len(p), nil
@@ -363,17 +375,21 @@ func (w *bridgeResponseWriter) Written() bool {
 // non-stream answer stays buffered until finish, because it has to be converted
 // as one document.
 //
-// It does not commit the response while a partial frame is buffered. A keepalive
-// heartbeat between DoRequest and the first data frame reaches here as a
-// comment-only frame that converts to nothing; committing there would send the
-// client a 200 before the bridge has decided whether the answer is convertible.
-// The caller's Flush still runs, so the heartbeat reaches the wire.
+// It does not commit the response before something chose a status. A keepalive
+// heartbeat between DoRequest and the first data frame arrives here as a
+// comment-only frame; forwarding the flush would make gin commit the seeded 200,
+// which is final and discards a failure the handler reports afterwards. The
+// heartbeat is held in pending, so a live connection still receives it once the
+// answer commits.
 func (w *bridgeResponseWriter) Flush() {
 	if !w.streaming && !w.isEventStream() {
 		return
 	}
 	w.streaming = true
 	_ = w.convertBufferedFrames(false)
+	if !w.committed && !w.statusSet {
+		return
+	}
 	w.ResponseWriter.Flush()
 }
 
@@ -382,8 +398,21 @@ func (w *bridgeResponseWriter) isEventStream() bool {
 }
 
 // finish converts whatever is still buffered and commits the answer.
+//
+// It leaves the writer uncommitted when the attempt wrote nothing of its own:
+// an unreachable upstream, a 4xx/5xx the handler returns before DoResponse, a
+// conversion failure or a setup-header failure all reach finish with an empty
+// buffer and no status the adaptor chose. Committing the seeded 200 there would
+// send the client a success and discard the handler's own error status, and the
+// committed header would survive into the next retry attempt.
 func (w *bridgeResponseWriter) finish() {
 	if w.committed && w.buffer.Len() == 0 {
+		return
+	}
+	if w.buffer.Len() == 0 && !w.statusSet {
+		// Nothing of the answer arrived. A heartbeat may still be held; drop it,
+		// because the handler's error path writes its own status and body.
+		w.pending = nil
 		return
 	}
 	if w.status >= 400 || !w.convertible() {
@@ -419,10 +448,11 @@ func (w *bridgeResponseWriter) commit(status int) {
 }
 
 func (w *bridgeResponseWriter) writeRaw() {
-	if w.buffer.Len() == 0 && !w.committed {
+	if w.buffer.Len() == 0 && !w.committed && !w.statusSet {
 		return
 	}
 	w.commit(w.status)
+	_ = w.flushPending()
 	if w.buffer.Len() > 0 {
 		_, _ = w.buffer.WriteTo(w.ResponseWriter)
 	}
@@ -437,6 +467,7 @@ func (w *bridgeResponseWriter) writeConvertedBody() {
 		logger.LogDebug(w.c, "protocol bridge: left %s body unconverted", w.native)
 		w.Header().Del("Content-Length")
 		w.commit(w.status)
+		_ = w.flushPending()
 		_, _ = w.ResponseWriter.Write(raw)
 		w.ResponseWriter.Flush()
 		return
@@ -444,6 +475,7 @@ func (w *bridgeResponseWriter) writeConvertedBody() {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(converted)))
 	w.commit(w.status)
+	_ = w.flushPending()
 	_, _ = w.ResponseWriter.Write(converted)
 	w.ResponseWriter.Flush()
 }
@@ -734,8 +766,38 @@ func (w *bridgeResponseWriter) writeFrame(payload string) error {
 // writeRawFrame commits the stream header on the first frame and writes one SSE
 // frame, so a keepalive writer installed underneath is stopped by the first
 // real write exactly as it is on the native paths.
+//
+// A comment-only frame (the keepalive heartbeat) is held back until something
+// commits the answer: writing it now would commit the seeded 200 before the
+// handler can report a failure, which is what let a heartbeat followed by a
+// preprint error reach the client as a success.
 func (w *bridgeResponseWriter) writeRawFrame(frame []byte) error {
+	if !w.committed && !w.statusSet && len(sseDataPayloads(frame)) == 0 {
+		w.pending = append(w.pending, append([]byte(nil), frame...))
+		return nil
+	}
 	w.commit(w.status)
+	if err := w.flushPending(); err != nil {
+		return err
+	}
+	return w.writeSSEFrame(frame)
+}
+
+// flushPending writes the comment-only frames held back before the answer was
+// committed.
+func (w *bridgeResponseWriter) flushPending() error {
+	pending := w.pending
+	w.pending = nil
+	for _, frame := range pending {
+		if err := w.writeSSEFrame(frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeSSEFrame writes one frame and its blank-line terminator.
+func (w *bridgeResponseWriter) writeSSEFrame(frame []byte) error {
 	if len(frame) == 0 {
 		return nil
 	}
