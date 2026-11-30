@@ -255,102 +255,106 @@ func endpointSupportFlag(endpointType constant.EndpointType) (func(EndpointSuppo
 	}
 }
 
-// driftExceptions names a protocol the display table advertises while the
-// capability table declines it. Each entry carries the reason the two may
-// differ, so a mismatch never appears silently.
-var driftExceptions = []struct {
-	endpointType constant.EndpointType
-	channelTypes []int
-	reason       string
-}{
-	{
-		constant.EndpointTypeOpenAI,
-		[]int{constant.ChannelTypeCodex},
-		"relay/channel/codex/adaptor.go:56-58 rejects /v1/chat/completions while common/endpoint_type.go:64-70 advertises it",
-	},
-	{
-		constant.EndpointTypeOpenAI,
-		[]int{
-			constant.ChannelTypeMidjourney, constant.ChannelTypeMidjourneyPlus,
-			constant.ChannelTypeSunoAPI, constant.ChannelTypeKling,
-			constant.ChannelTypeJimeng, constant.ChannelTypeVidu,
-			constant.ChannelTypeDoubaoVideo, constant.ChannelTypeTaskPlugin,
-		},
-		"the task relay serves these (relay/relay_adaptor.go:144-157), but the display table's default arm still advertises the OpenAI endpoint",
-	},
-	{
-		constant.EndpointTypeOpenAI,
-		[]int{constant.ChannelTypeReplicate},
-		"relay/channel/replicate/adaptor.go:505-507 refuses ConvertOpenAIRequest, but the display table's default arm still advertises the OpenAI endpoint",
-	},
-	{
-		constant.EndpointTypeOpenAI,
-		[]int{constant.ChannelTypeMokaAI},
-		"relay/channel/mokaai/adaptor.go:71-77 refuses every relay mode but embeddings, but the display table's default arm still advertises the OpenAI endpoint",
-	},
-	{
-		constant.EndpointTypeOpenAI,
-		[]int{constant.ChannelTypeAIProxyLibrary},
-		"ChannelType2APIType maps it to APITypeAIProxyLibrary, for which relay/relay_adaptor.go:51-131 returns no adaptor, but the display table's default arm still advertises the OpenAI endpoint",
-	},
-}
+// displayedTextModelNames covers the model-name branches the display table has:
+// an ordinary chat name, a Responses-only name, an image name, and the empty
+// name the pricing cache passes for an ability that carries no model. A branch
+// keyed on the model name must not add or drop a text protocol, because
+// EndpointSupportFor decides that from the channel type alone. The branches for
+// the two capability names and the System One prefix replace the list outright
+// and are asserted separately.
+var displayedTextModelNames = []string{"", "gpt-4o", "o3-pro", "dall-e-3"}
 
-func driftExceptionsByKey() map[string]struct{} {
-	excepted := make(map[string]struct{})
-	for _, exception := range driftExceptions {
-		for _, channelType := range exception.channelTypes {
-			excepted[driftKey(channelType, exception.endpointType)] = struct{}{}
-		}
+// The display table in common/endpoint_type.go and the capability table in
+// common/api_type.go must name the same four text protocols for every channel
+// type and every model name, in both directions: advertising an entry the
+// handler rejects is a user-visible lie, and hiding an entry the handler
+// accepts drops a protocol the channel actually serves. Both directions are
+// asserted in one pass so a one-sided fix cannot pass.
+func TestDisplayedTextEndpointsEqualEndpointSupport(t *testing.T) {
+	textEndpoints := []constant.EndpointType{
+		constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic, constant.EndpointTypeGemini,
 	}
-	return excepted
-}
-
-// The display table in common/endpoint_type.go advertises what a channel
-// offers to users; this table decides what the handlers forward. Advertising a
-// protocol the gate then rejects is a user-visible lie, so every advertised
-// text protocol must be accepted here. The reverse is allowed: the gate may
-// accept an entry the display row omits.
-func TestAdvertisedEndpointsAreAcceptedByEndpointSupport(t *testing.T) {
-	excepted := driftExceptionsByKey()
-	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
-		support := EndpointSupportFor(channelType)
-		for _, endpointType := range GetEndpointTypesByChannelType(channelType, "") {
-			isAccepted, mapped := endpointSupportFlag(endpointType)
-			if !mapped || isAccepted(support) {
-				continue
-			}
-			if _, ok := excepted[driftKey(channelType, endpointType)]; ok {
-				continue
-			}
-			assert.Failf(t, "display advertises a rejected protocol",
-				"channel type %d advertises %s but EndpointSupportFor declines it", channelType, endpointType)
-		}
-	}
-}
-
-// An exception that stops matching is stale: the two tables agree again and the
-// entry should be deleted rather than left to hide a future mismatch.
-func TestDriftExceptionsAreStillNeeded(t *testing.T) {
-	for _, exception := range driftExceptions {
-		isAccepted, mapped := endpointSupportFlag(exception.endpointType)
-		if !assert.True(t, mapped, "unmapped endpoint type in drift exception %v", exception.endpointType) {
-			continue
-		}
-		for _, channelType := range exception.channelTypes {
-			advertised := false
-			for _, listed := range GetEndpointTypesByChannelType(channelType, "") {
-				if listed == exception.endpointType {
-					advertised = true
-					break
+	for _, modelName := range displayedTextModelNames {
+		for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
+			support := EndpointSupportFor(channelType)
+			advertised := make(map[constant.EndpointType]bool, len(textEndpoints))
+			for _, endpointType := range GetEndpointTypesByChannelType(channelType, modelName) {
+				if _, mapped := endpointSupportFlag(endpointType); mapped {
+					advertised[endpointType] = true
 				}
 			}
-			assert.True(t, advertised && !isAccepted(EndpointSupportFor(channelType)),
-				"drift exception for channel type %d and %s is stale: %s",
-				channelType, exception.endpointType, exception.reason)
+			for _, endpointType := range textEndpoints {
+				isAccepted, _ := endpointSupportFlag(endpointType)
+				assert.Equalf(t, isAccepted(support), advertised[endpointType],
+					"channel type %d with model %q: display and capability disagree on %s",
+					channelType, modelName, endpointType)
+			}
 		}
 	}
 }
 
-func driftKey(channelType int, endpointType constant.EndpointType) string {
-	return strconv.Itoa(channelType) + "/" + string(endpointType)
+// The two capability names replace the text list rather than extend it, so they
+// are outside the equality above. Each one names every route that speaks it, on
+// any channel type that carries the name.
+func TestCapabilityNamesReplaceTheTextEndpoints(t *testing.T) {
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeDeepSeekToolsSearch,
+		constant.EndpointTypeMoonshotServiceSearch,
+	}, GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.ToolsSearchModel))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeDeepSeekToolsFetch,
+		constant.EndpointTypeMoonshotServiceFetch,
+	}, GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.ToolsFetchModel))
+}
+
+// A decision model is served only by the System One contract, so it names that
+// endpoint alone rather than a text protocol.
+func TestSystemOneModelNamesOnlyTheSystemOneEndpoint(t *testing.T) {
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeSystemOne},
+		GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, constant.SystemOneModelPrefix+"decide"))
+}
+
+// The non-text entries come from the adaptor that serves them, not from the
+// capability table, so each one is pinned here with its reason rather than
+// derived. A channel absent from this list advertises no non-text entry.
+func TestNonTextEndpointsComeFromTheirAdaptor(t *testing.T) {
+	cases := []struct {
+		name        string
+		channelType int
+		modelName   string
+		want        []constant.EndpointType
+	}{
+		{"jina serves rerank and embeddings", constant.ChannelTypeJina, "jina-reranker-v2",
+			[]constant.EndpointType{constant.EndpointTypeJinaRerank, constant.EndpointTypeEmbeddings}},
+		{"mokaai serves embeddings", constant.ChannelTypeMokaAI, "m3e-base",
+			[]constant.EndpointType{constant.EndpointTypeEmbeddings}},
+		{"replicate serves image predictions", constant.ChannelTypeReplicate, "flux-1.1-pro",
+			[]constant.EndpointType{constant.EndpointTypeImageGeneration}},
+		{"sora serves video", constant.ChannelTypeSora, "sora-2",
+			[]constant.EndpointType{constant.EndpointTypeOpenAIVideo}},
+		{"newapi carries compaction and alpha search", constant.ChannelTypeNewAPI, "gpt-5",
+			[]constant.EndpointType{
+				constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse,
+				constant.EndpointTypeOpenAIResponseCompact, constant.EndpointTypeAnthropic,
+				constant.EndpointTypeGemini, constant.EndpointTypeOpenAIAlphaSearch,
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tc.want, GetEndpointTypesByChannelType(tc.channelType, tc.modelName))
+		})
+	}
+}
+
+// A channel type with no text protocol and no non-text entry advertises
+// nothing, so its card carries no badge instead of a foreign one.
+func TestChannelsWithoutAnEndpointAdvertiseNothing(t *testing.T) {
+	for _, channelType := range []int{
+		constant.ChannelTypeAIProxyLibrary, constant.ChannelTypeTaskPlugin,
+		constant.ChannelTypeMidjourney, constant.ChannelTypeKling,
+	} {
+		assert.Empty(t, GetEndpointTypesByChannelType(channelType, "any-model"),
+			"channel type %d should advertise no endpoint", channelType)
+	}
 }
