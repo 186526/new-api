@@ -53,11 +53,12 @@ func (seed requestSeed) trajectoryID(nonce string) string {
 }
 
 type requestIdentity struct {
-	cascadeID    string
-	trajectoryID string
-	stepCount    int
-	unixMilli    int64
-	modelEnum    string
+	cascadeID        string
+	trajectoryID     string
+	stepCount        int
+	unixMilli        int64
+	modelEnum        string
+	modelDisplayName string
 }
 
 type requestOptions struct {
@@ -75,11 +76,12 @@ func buildRequestBody(modelName, projectID string, request *dto.GeminiChatReques
 
 func newRequestIdentity(modelName string, request *dto.GeminiChatRequest, seed requestSeed) requestIdentity {
 	return requestIdentity{
-		cascadeID:    seed.cascadeID(),
-		trajectoryID: seed.trajectoryID(uuid.NewString()),
-		stepCount:    inboundStepCount(request),
-		unixMilli:    time.Now().UnixMilli(),
-		modelEnum:    service.AntigravityModelEnum(seed.channelID, modelName),
+		cascadeID:        seed.cascadeID(),
+		trajectoryID:     seed.trajectoryID(uuid.NewString()),
+		stepCount:        inboundStepCount(request),
+		unixMilli:        time.Now().UnixMilli(),
+		modelEnum:        service.AntigravityModelEnum(seed.channelID, modelName),
+		modelDisplayName: service.AntigravityModelDisplayName(seed.channelID, modelName),
 	}
 }
 
@@ -117,6 +119,17 @@ func (identity requestIdentity) labels(modelName string) map[string]string {
 		labels["model_enum"] = identity.modelEnum
 	}
 	return labels
+}
+
+// modelDisplayNameOr returns the human name the upstream published for this
+// model, or the wire id when the catalog has no entry. The impersonation
+// envelope names the display name ("Gemini 4 Neon (Medium)"); tier 0 and a cold
+// catalog therefore behave exactly as before.
+func (identity requestIdentity) modelDisplayNameOr(wireModel string) string {
+	if identity.modelDisplayName != "" {
+		return identity.modelDisplayName
+	}
+	return wireModel
 }
 
 // sessionID is the cascade UUID's FNV-1a 64-bit hash as a signed decimal, which

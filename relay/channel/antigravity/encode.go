@@ -35,7 +35,7 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	inner := envelope.Mutable(field(envelope, "request")).Message()
 	wireRequest := *request
 	level := metadata.settings.AntigravityImpersonationLevel()
-	material, err := impersonationMaterialFor(level, metadata.identity.cascadeID, modelName, &wireRequest)
+	material, err := impersonationMaterialFor(level, metadata.identity.cascadeID, metadata.identity.modelDisplayNameOr(modelName), &wireRequest)
 	if err != nil {
 		return nil, err
 	}
