@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	prometheusmodel "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -16,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	"github.com/QuantumNous/new-api/service"
 )
 
@@ -36,43 +38,31 @@ func setupMistralBalanceTest(t *testing.T) {
 	})
 }
 
-// newMistralConsoleServer answers both allowance sources with one allowance used
-// at percentage percent of limit dollars: the public billing endpoint for the
-// channel key, which the balance path reads first, and the console trpc endpoint
-// for a cookie, which is the fallback for an entry that carries one and also what
-// a key the billing endpoint refuses falls through to. The key endpoint is
-// answered with its own two-sided shape, so a test drives the source the balance
-// path actually reads; its API side carries the same percentage of 15 USD, which
-// a test can read as the second budget.
-func newMistralConsoleServer(t *testing.T, percentage float64, limit float64) *httptest.Server {
+// newMistralBillingServer answers the billing endpoint with one allowance used at
+// percentage percent of limit dollars, with an API side at 15 USD carrying the
+// same percentage, which a test can read as the second budget. The endpoint is the
+// only source the balance path reads, so anything else is a 404.
+func newMistralBillingServer(t *testing.T, percentage float64, limit float64) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/billing/budget":
-			assert.Contains(t, r.Header.Get("Authorization"), "Bearer mstrl_")
-			assert.NotEmpty(t, r.Header.Get("Authorization"), "the key endpoint is read with a key, not a cookie")
-			_, _ = fmt.Fprintf(w,
-				`{"vibe_budget":{"usage_percentage":%v,"initial_budget":%v,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false},"api_budget":{"usage_percentage":%v,"initial_budget":15,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false}}`,
-				percentage, limit, percentage)
-		default:
-			assert.Contains(t, r.Header.Get("Cookie"), "ory_session_")
-			assert.Contains(t, r.Header.Get("User-Agent"), "Mozilla/5.0")
-			_, _ = fmt.Fprintf(w,
-				`{"result":{"data":{"json":{"usage_percentage":%v,"initial_budget":%v,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false}}}}`,
-				percentage, limit)
+		if r.URL.Path != "/v1/billing/budget" {
+			http.NotFound(w, r)
+			return
 		}
+		assert.Contains(t, r.Header.Get("Authorization"), "Bearer mstrl_")
+		_, _ = fmt.Fprintf(w,
+			`{"vibe_budget":{"usage_percentage":%v,"initial_budget":%v,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false},"api_budget":{"usage_percentage":%v,"initial_budget":15,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false}}`,
+			percentage, limit, percentage)
 	}))
 	t.Cleanup(server.Close)
 	return server
 }
 
-func setMistralQuotaEnv(t *testing.T, serverURL string, accounts string) {
+// setMistralBillingBaseURL points the billing endpoint at the server the caller
+// passes in, so a test reads the allowance from its own answer.
+func setMistralBillingBaseURL(t *testing.T, serverURL string) {
 	t.Helper()
-	t.Setenv("MISTRAL_VIBE_QUOTA_ACCOUNTS_FILE", "")
 	t.Setenv("MISTRAL_QUOTA_API_BASE_URL", serverURL)
-	t.Setenv("MISTRAL_QUOTA_ADMIN_BASE_URL", serverURL)
-	t.Setenv("MISTRAL_VIBE_QUOTA_BASE_URL", serverURL)
-	t.Setenv("MISTRAL_VIBE_QUOTA_ACCOUNTS", accounts)
 }
 
 // TestMistralBalanceReadsTheChannelKey requires the balance path to read the
@@ -92,7 +82,7 @@ func TestMistralBalanceReadsTheChannelKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":1.238795712,"initial_budget":150},"api_budget":{"usage_percentage":0.00018766,"initial_budget":15}}`))
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_channel", Name: "Mistral Vibe (xu.bo)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -114,7 +104,7 @@ func TestMistralBalanceReportsARejectedChannelKey(t *testing.T) {
 		http.Error(w, `{"message":"Unauthorized"}`, http.StatusUnauthorized)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{
 		Type: constant.ChannelTypeMistral, Key: "mstrl_rotated", Name: "Mistral (pro)", Balance: 12,
@@ -135,8 +125,8 @@ func TestMistralBalanceReportsARejectedChannelKey(t *testing.T) {
 // balance.
 func TestMistralBalanceUsesTheKeyEachChannelCarries(t *testing.T) {
 	setupMistralBalanceTest(t)
-	server := newMistralConsoleServer(t, 65.79, 150)
-	setMistralQuotaEnv(t, server.URL, "")
+	server := newMistralBillingServer(t, 65.79, 150)
+	setMistralBillingBaseURL(t, server.URL)
 
 	keys := []string{"mstrl_studio", "mstrl_vibe", "mstrl_other"}
 	for _, key := range keys {
@@ -158,7 +148,7 @@ func TestMistralBalanceRejectsAnAccountWithoutAPlanAmount(t *testing.T) {
 		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":25,"initial_budget":0},"api_budget":{"usage_percentage":0,"initial_budget":0}}`))
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 
@@ -173,7 +163,7 @@ func TestMistralBalanceRejectsAnAccountWithoutAPlanAmount(t *testing.T) {
 // disable it for an allowance that was never read.
 func TestMistralBalanceRejectsAChannelWithoutAKey(t *testing.T) {
 	setupMistralBalanceTest(t)
-	setMistralQuotaEnv(t, "http://127.0.0.1:1", "")
+	setMistralBillingBaseURL(t, "http://127.0.0.1:1")
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "", Name: "Mistral (no key)", Balance: 7}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -234,7 +224,7 @@ func TestChannelBalanceSweepReenablesAChannelItDisabled(t *testing.T) {
 	setupMistralBalanceTest(t)
 	captureMistralSweepLog(t)
 	state := newMistralAutoDisableState(t)
-	setMistralQuotaEnv(t, state.Server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	setMistralBillingBaseURL(t, state.Server.URL)
 
 	channel := &model.Channel{
 		Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)",
@@ -264,8 +254,8 @@ func TestChannelBalanceSweepReenablesAChannelItDisabled(t *testing.T) {
 func TestChannelBalanceSweepLeavesAManualDisableAlone(t *testing.T) {
 	setupMistralBalanceTest(t)
 	captureMistralSweepLog(t)
-	server := newMistralConsoleServer(t, 25, 150)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	server := newMistralBillingServer(t, 25, 150)
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -284,8 +274,8 @@ func TestChannelBalanceSweepLeavesAManualDisableAlone(t *testing.T) {
 func TestChannelBalanceSweepLeavesARelayDisableAlone(t *testing.T) {
 	setupMistralBalanceTest(t)
 	captureMistralSweepLog(t)
-	server := newMistralConsoleServer(t, 25, 150)
-	setMistralQuotaEnv(t, server.URL, `[{"channel":"Mistral (pro)","cookie":"ory_session_x=1","monthlyLimitUsd":150}]`)
+	server := newMistralBillingServer(t, 25, 150)
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -299,7 +289,66 @@ func TestChannelBalanceSweepLeavesARelayDisableAlone(t *testing.T) {
 	assert.Equal(t, "upstream returned 401", stored.GetOtherInfo()["status_reason"])
 }
 
-// TestApplyMistralChannelBalanceKeepsTheSideThatStillHasHeadroom requires an
+// TestMistralBalancePublishesBothLedgerWindows requires updateChannelMistralBalance
+// to publish one newapi_upstream_quota_remaining_ratio series per plan side, with
+// the scope the dashboard and the quota alert rule group by. The windows used to be
+// published by a separate refresh loop; the balance path is now the only place a
+// Mistral allowance is read, so it is also the only place that can publish it.
+func TestMistralBalancePublishesBothLedgerWindows(t *testing.T) {
+	setupMistralBalanceTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":88.39,"initial_budget":150},"api_budget":{"usage_percentage":100,"initial_budget":15}}`))
+	}))
+	t.Cleanup(server.Close)
+	setMistralBillingBaseURL(t, server.URL)
+
+	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (publish)"}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	_, err := updateChannelBalance(channel)
+	require.NoError(t, err)
+
+	assert.InDelta(t, 0.1161, mistralRemainingRatio(t, "Mistral (publish)", "vibe"), 1e-9,
+		"the Vibe side publishes its remaining fraction under scope=vibe")
+	assert.InDelta(t, 0, mistralRemainingRatio(t, "Mistral (publish)", "api"), 1e-9,
+		"the API side publishes its remaining fraction under scope=api")
+}
+
+// mistralRemainingRatio reads one newapi_upstream_quota_remaining_ratio series of
+// the registry the metrics endpoint serves, so the assertion is on what an
+// operator sees. A missing series reads as -1, which is outside a fraction.
+func mistralRemainingRatio(t *testing.T, channel, scope string) float64 {
+	t.Helper()
+	families, err := appmetrics.Registry().Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != "newapi_upstream_quota_remaining_ratio" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			if metricHasLabels(metric, map[string]string{
+				"channel": channel, "scope": scope, "window": "monthly",
+			}) {
+				return metric.GetGauge().GetValue()
+			}
+		}
+	}
+	return -1
+}
+
+func metricHasLabels(metric *prometheusmodel.Metric, want map[string]string) bool {
+	labels := make(map[string]string, len(metric.GetLabel()))
+	for _, label := range metric.GetLabel() {
+		labels[label.GetName()] = label.GetValue()
+	}
+	for name, value := range want {
+		if labels[name] != value {
+			return false
+		}
+	}
+	return true
+}
+
 // account whose API side is exhausted but whose Vibe side still has allowance to
 // keep a non-zero balance: an exhausted API plan does not take the channel out of
 // service, and taking the smaller side would have zeroed the balance and let the

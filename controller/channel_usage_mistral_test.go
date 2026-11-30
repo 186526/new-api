@@ -125,8 +125,8 @@ func getMistralUsage(t *testing.T, router *gin.Engine, id int) (int, map[string]
 
 func TestGetMistralChannelUsageReturnsEveryBudget(t *testing.T) {
 	setupMistralBalanceTest(t)
-	server := newMistralConsoleServer(t, 25, 150)
-	setMistralQuotaEnv(t, server.URL, "")
+	server := newMistralBillingServer(t, 25, 150)
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_studio", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -173,7 +173,7 @@ func TestGetMistralChannelUsageRejectsOtherChannelTypes(t *testing.T) {
 // needs to know the channel has none.
 func TestGetMistralChannelUsageWithoutAKey(t *testing.T) {
 	setupMistralBalanceTest(t)
-	setMistralQuotaEnv(t, "http://127.0.0.1:1", "")
+	setMistralBillingBaseURL(t, "http://127.0.0.1:1")
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "", Name: "Mistral (no key)"}
 	require.NoError(t, model.DB.Create(channel).Error)
 
@@ -198,7 +198,7 @@ func TestGetMistralChannelUsageReadsTheChannelKey(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_channel", Name: "Mistral Vibe (xu.bo)"}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -224,7 +224,7 @@ func TestGetMistralChannelUsageReportsARejectedKey(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(server.Close)
-	setMistralQuotaEnv(t, server.URL, "")
+	setMistralBillingBaseURL(t, server.URL)
 	channel := &model.Channel{Type: constant.ChannelTypeMistral, Key: "mstrl_key", Name: "Mistral (pro)"}
 	require.NoError(t, model.DB.Create(channel).Error)
 
