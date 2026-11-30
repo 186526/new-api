@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 // imageOrigin records the tool call an image came from, so its placeholder can
@@ -54,6 +56,14 @@ func placeholderText(template string, slot imageSlot) string {
 		"{mime}", slot.mime(),
 		"{id}", payloadID(payload),
 	).Replace(template)
+}
+
+// RenderEvictPlaceholder expands an eviction template for one image carried as
+// an inline data URL that no tool call points at. Callers that only have the
+// image bytes, such as tests of an evicted request, can compare the stored text
+// to what Evict produced without rebuilding the slot.
+func RenderEvictPlaceholder(template, imageURL string) string {
+	return placeholderText(template, imageSlot{value: gjson.Result{Type: gjson.String, Str: imageURL}})
 }
 
 // base64Payload returns the base64 text of an inline data URL, or the whole
