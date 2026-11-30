@@ -40,7 +40,9 @@ func observationCounts(observed relaycommon.RequestObservation) model.PerfMetric
 		if image.OutboundSavedBytes != nil {
 			counts.ImageSavingsSamples = 1
 			counts.ImageBytesSaved = int64(max(0, *image.OutboundSavedBytes))
-		} else if image.Reason == "compressed" {
+		} else if image.Reason == "compressed" && !evictionOnly(image) {
+			// An eviction-only pass rewrites no payload, so it has no saving to
+			// report and would only inflate the unknown count.
 			counts.ImageSavingsUnknown = 1
 		}
 	}
@@ -63,6 +65,13 @@ func observationCounts(observed relaycommon.RequestObservation) model.PerfMetric
 		counts.ReasoningOutboundUnknown = 1
 	}
 	return counts
+}
+
+// evictionOnly reports whether a pass retired images and rewrote no payload. It
+// carries reason compressed so the eviction stays visible on the consume log,
+// but it is not a compression run and has no saving to report.
+func evictionOnly(image *relaycommon.ImageCompressionMeta) bool {
+	return image.Evicted > 0 && image.Processed == 0
 }
 
 var observationFlushMu sync.RWMutex

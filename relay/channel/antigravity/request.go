@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/google/uuid"
@@ -161,10 +162,29 @@ func conversationFingerprint(request *dto.GeminiChatRequest) string {
 	return ""
 }
 
+// carriedFingerprint prefers the opening text request preprocessing read from
+// the body the client sent. Eviction replaces the earliest images with text, so
+// an image-only opening turn would otherwise read its placeholder as the
+// fingerprint and move the whole conversation onto a new cascade, which the
+// upstream reads as a new session and loses its prompt cache over. A nil
+// pointer means preprocessing left the text alone.
+func carriedFingerprint(info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) string {
+	if info != nil && info.ConversationFingerprint != nil {
+		return *info.ConversationFingerprint
+	}
+	return conversationFingerprint(request)
+}
+
 func geminiRequestFromValue(value any) (*dto.GeminiChatRequest, error) {
 	request, ok := value.(*dto.GeminiChatRequest)
 	if !ok || request == nil {
 		return nil, fmt.Errorf("antigravity channel: expected Gemini generateContent request, got %T", value)
 	}
 	return request, nil
+}
+
+// ConversationFingerprint exposes the adaptor's walk to other packages so a
+// client-side reader can be pinned to the same shape in a parity test.
+func ConversationFingerprint(request *dto.GeminiChatRequest) string {
+	return conversationFingerprint(request)
 }

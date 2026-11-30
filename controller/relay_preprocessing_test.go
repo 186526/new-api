@@ -269,3 +269,79 @@ func TestResponsesWebSocketImageCompressionRejectsAndRefunds(t *testing.T) {
 	fixture.closeAndWait(t)
 	assertResponsesWSAccounting(t, fixture, nil)
 }
+
+// TestRelayEvictsImagesOverTheCeiling covers the measured case end to end: a
+// channel limited to 20 images receives a conversation carrying 22. With
+// eviction on, the earliest images leave as placeholders and the request reaches
+// the upstream; with it off the request keeps the local refusal.
+func TestRelayEvictsImagesOverTheCeiling(t *testing.T) {
+	defer allowImageLimitRelayModel(t)()
+	previous := image_compression_setting.Get()
+	t.Cleanup(func() { image_compression_setting.Publish(previous) })
+
+	for _, evict := range []bool{true, false} {
+		name := "evict"
+		if !evict {
+			name = "refuse"
+		}
+		t.Run(name, func(t *testing.T) {
+			settings := image_compression_setting.Defaults()
+			settings.Enabled = false
+			settings.EvictEnabled = evict
+			settings.EvictMaxImages = 20
+			settings.EvictKeepNewest = 2
+			settings.EvictLowWatermarkPercent = 60
+			image_compression_setting.Publish(settings)
+
+			captured := make(chan []byte, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				body, err := io.ReadAll(request.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				select {
+				case captured <- body:
+				default:
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(writer, `{"id":"local","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}`)
+			}))
+			defer upstream.Close()
+			engine := gin.New()
+			engine.Use(middleware.BodyStorageCleanup())
+			engine.POST("/v1/chat/completions", func(c *gin.Context) {
+				selectDistributorChannel(c, upstream.URL, 20)
+				Relay(c, types.RelayFormatOpenAI)
+			})
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(imageLimitRelayBody(t, 22)))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+
+			if !evict {
+				require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), "Total number of images (22) exceeds the maximum allowed of 20")
+				select {
+				case <-captured:
+					t.Fatal("a refused request never reaches the upstream")
+				default:
+				}
+				return
+			}
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			select {
+			case body := <-captured:
+				images := 0
+				for _, part := range gjson.GetBytes(body, "messages.0.content").Array() {
+					if part.Get("type").String() == "image_url" {
+						images++
+					}
+				}
+				require.LessOrEqual(t, images, 20, "the body the upstream receives fits the ceiling")
+				require.Greater(t, images, 0)
+			default:
+				t.Fatal("the evicted request did not reach the upstream")
+			}
+		})
+	}
+}

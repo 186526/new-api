@@ -200,6 +200,15 @@ type RelayInfo struct {
 	ImageQuotaBeforeGroup float64
 
 	Request dto.Request
+	// ConversationFingerprint is the opening user text of the request as the
+	// client sent it, read before request preprocessing rewrites the body. The
+	// Antigravity adaptor derives the conversation's cascade from it, so reading
+	// the rewritten body would let an evicted image that became the first text
+	// part — or a compressed payload — move a conversation onto a new cascade.
+	// A nil pointer means preprocessing did not change the request text and the
+	// adaptor derives the fingerprint from the request it receives; a pointer to
+	// the empty string means the opening turn carried no text at all.
+	ConversationFingerprint *string
 
 	// RequestConversionChain records request format conversions in order, e.g.
 	// ["openai", "openai_responses"] or ["openai", "claude"].
@@ -1010,10 +1019,32 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	if info != nil && info.convOptions != nil {
 		return info.convOptions
 	}
+	otherSettings, hasOtherSettings := info.channelOtherSettings()
+	options := ConvOptionsFor(info.GetChannelType(), otherSettings, hasOtherSettings)
+	if info != nil {
+		info.convOptions = options
+	}
+	return options
+}
 
+// channelOtherSettings is the per-channel tool-loss policy source, read from
+// ChannelMeta when the handler has attached it.
+func (info *RelayInfo) channelOtherSettings() (dto.ChannelOtherSettings, bool) {
+	if info == nil || info.ChannelMeta == nil {
+		return dto.ChannelOtherSettings{}, false
+	}
+	return info.ChannelOtherSettings, true
+}
+
+// ConvOptionsFor builds a converter options snapshot for one channel type
+// without touching RelayInfo's cache. Callers that render a channel before the
+// handler attaches ChannelMeta (request preprocessing derives the conversation
+// fingerprint this way) use it so they see that channel's options instead of
+// the zero type, and so they do not cache that zero-type snapshot for the real
+// conversion.
+func ConvOptionsFor(channelType int, otherSettings dto.ChannelOtherSettings, hasOtherSettings bool) *convmeta.Options {
 	claudeSettings := model_setting.GetClaudeSettings()
 	geminiSettings := model_setting.GetGeminiSettings()
-	channelType := info.GetChannelType()
 	options := &convmeta.Options{
 		Claude: convmeta.ClaudeOptions{
 			ThinkingAdapterEnabled:                claudeSettings.ThinkingAdapterEnabled,
@@ -1037,15 +1068,12 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 			// using it for reasoning, so they keep the default off.
 			ReplayReasoningAsThought: channelType == constant.ChannelTypeAntigravity,
 		},
-		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
+		OpenRouterDialect:      channelType == constant.ChannelTypeOpenRouter,
 		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,
 		PreserveEffortTail:     model_setting.ShouldPreserveEffortTail,
 	}
-	if info != nil {
-		if info.ChannelMeta != nil {
-			options.ToolLossPolicy = types.ConversionLossPolicy(info.ChannelOtherSettings.ToolLossPolicy)
-		}
-		info.convOptions = options
+	if hasOtherSettings {
+		options.ToolLossPolicy = types.ConversionLossPolicy(otherSettings.ToolLossPolicy)
 	}
 	return options
 }
