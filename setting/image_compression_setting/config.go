@@ -42,9 +42,17 @@ type Settings struct {
 	EvictPlaceholder         string `json:"evict_placeholder"`
 }
 
-// DefaultEvictPlaceholder is the text substituted for evicted images when
-// evict_placeholder is left empty.
-const DefaultEvictPlaceholder = "（这里的图片已被压缩，请重新读取）"
+// DefaultEvictPlaceholder is the template substituted for an evicted image when
+// evict_placeholder is left empty. It names the file the tool wrote and points
+// the model back at it; {kind}, {tool}, {path}, {mb}, {mime} and {id} expand
+// per image.
+const DefaultEvictPlaceholder = "[{mb} MB image left out here: {kind}, already seen earlier in this conversation. " +
+	"Rely on what you already said about it. It is the file {path}; call view_image on that path if you need to look at it again.]"
+
+// DefaultEvictPlaceholderWithoutPath is the built-in wording for an evicted
+// image whose request carried no source path.
+const DefaultEvictPlaceholderWithoutPath = "[{mb} MB image left out here: {kind}, already seen earlier in this conversation. " +
+	"Rely on what you already said about it. If you need it again, ask the user to attach it once more.]"
 
 func Defaults() Settings {
 	return Settings{
@@ -143,7 +151,7 @@ func (settings Settings) Validate() error {
 	if settings.FailurePolicy != "keep_original" && settings.FailurePolicy != "reject_request" {
 		return fmt.Errorf("invalid failure_policy")
 	}
-	if len(settings.EvictPlaceholder) > 512 {
+	if len(settings.EvictPlaceholder) > 1024 {
 		return fmt.Errorf("evict_placeholder is too long")
 	}
 	return settings.validateScope()

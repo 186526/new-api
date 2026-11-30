@@ -15,30 +15,48 @@ type locatedSlot struct {
 }
 
 func collectSlots(root gjson.Result, format types.RelayFormat, yield func(imageSlot) bool) {
-	walkSlots(root, format, func(slot locatedSlot) bool { return yield(slot.imageSlot) })
+	walkSlots(root, format, nil, func(slot locatedSlot) bool { return yield(slot.imageSlot) })
 }
 
-func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSlot) bool) {
-	emit := func(slot imageSlot, node gjson.Result) bool {
+// collectLocatedSlots visits every inline image and resolves the tool call that
+// produced it. Only eviction needs the origin, and the call index costs a second
+// pass over the tree, so compression and outbound observation use collectSlots.
+func collectLocatedSlots(root gjson.Result, format types.RelayFormat) []locatedSlot {
+	calls := indexToolCalls(root, format)
+	var located []locatedSlot
+	walkSlots(root, format, calls, func(slot locatedSlot) bool {
+		located = append(located, slot)
+		return true
+	})
+	return located
+}
+
+// walkSlots visits every inline image in request order. With a call index, the
+// origin carries the tool call that produced the image, so a replacement text
+// can name the file the tool wrote.
+func walkSlots(root gjson.Result, format types.RelayFormat, calls map[string]imageOrigin, yield func(locatedSlot) bool) {
+	emit := func(slot imageSlot, node gjson.Result, origin imageOrigin) bool {
 		if slot.value.Type != gjson.String || slot.value.Str == "" {
 			return true
 		}
+		slot.origin = origin
 		return yield(locatedSlot{imageSlot: slot, node: node})
 	}
-	var walk func(gjson.Result, int) bool
-	walk = func(node gjson.Result, depth int) bool {
+	var walk func(gjson.Result, int, imageOrigin) bool
+	walk = func(node gjson.Result, depth int, origin imageOrigin) bool {
 		if depth > 64 {
 			return true
 		}
 		if node.IsArray() {
 			stopped := false
-			node.ForEach(func(_, child gjson.Result) bool { stopped = !walk(child, depth+1); return !stopped })
+			node.ForEach(func(_, child gjson.Result) bool { stopped = !walk(child, depth+1, origin); return !stopped })
 			return !stopped
 		}
 		if !node.IsObject() {
 			return true
 		}
 		kind := node.Get("type").Str
+		childOrigin := toolOrigin(format, kind, node, calls, origin)
 		switch format {
 		case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
 			if kind == "image_url" || (format == types.RelayFormatOpenAIResponses && kind == "input_image") {
@@ -46,7 +64,7 @@ func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSl
 				if image.IsObject() {
 					image = image.Get("url")
 				}
-				return emit(imageSlot{value: image, style: "url"}, node)
+				return emit(imageSlot{value: image, style: "url"}, node, origin)
 			}
 		case types.RelayFormatClaude:
 			if kind == "image" {
@@ -56,16 +74,16 @@ func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSl
 					if source.Get("media_type").Type != gjson.String {
 						return true
 					}
-					return emit(imageSlot{value: source.Get("data"), media: source.Get("media_type")}, node)
+					return emit(imageSlot{value: source.Get("data"), media: source.Get("media_type")}, node, origin)
 				case "url":
-					return emit(imageSlot{value: source.Get("url"), source: source, style: "claude_url"}, node)
+					return emit(imageSlot{value: source.Get("url"), source: source, style: "claude_url"}, node, origin)
 				}
 			}
 		case types.RelayFormatGemini:
 			for _, names := range [][2]string{{"inlineData", "mimeType"}, {"inline_data", "mime_type"}} {
 				inline := node.Get(names[0])
 				mime := inline.Get(names[1])
-				if strings.HasPrefix(strings.ToLower(mime.Str), "image/") && !emit(imageSlot{value: inline.Get("data"), media: mime}, node) {
+				if strings.HasPrefix(strings.ToLower(mime.Str), "image/") && !emit(imageSlot{value: inline.Get("data"), media: mime}, node, origin) {
 					return false
 				}
 			}
@@ -82,11 +100,113 @@ func walkSlots(root gjson.Result, format types.RelayFormat, yield func(locatedSl
 			fields = []string{"requests", "request", "contents", "parts", "systemInstruction", "system_instruction", "functionResponse", "function_response"}
 		}
 		for _, field := range fields {
-			if !walk(node.Get(field), depth+1) {
+			if !walk(node.Get(field), depth+1, childOrigin) {
 				return false
 			}
 		}
 		return true
 	}
-	walk(root, 0)
+	walk(root, 0, imageOrigin{})
+}
+
+// toolOrigin resolves the origin of the parts under a tool-result container.
+// The container itself carries no image, only its children do.
+func toolOrigin(format types.RelayFormat, kind string, node gjson.Result, calls map[string]imageOrigin, inherited imageOrigin) imageOrigin {
+	if calls == nil {
+		return inherited
+	}
+	switch format {
+	case types.RelayFormatOpenAIResponses:
+		if kind == "function_call_output" {
+			return calls[node.Get("call_id").Str].asTool()
+		}
+	case types.RelayFormatClaude:
+		if kind == "tool_result" {
+			return calls[node.Get("tool_use_id").Str].asTool()
+		}
+	case types.RelayFormatGemini:
+		// A functionResponse node carries no "type"; it is recognisable by its
+		// name and its nested parts.
+		if node.Get("name").Str != "" && node.Get("parts").IsArray() {
+			origin := imageOrigin{kind: "tool", tool: node.Get("name").Str}
+			for _, key := range []string{"response", "args", "arguments"} {
+				if origin.path == "" {
+					origin.path = pathOfArguments(node.Get(key))
+				}
+			}
+			return origin
+		}
+	}
+	return inherited
+}
+
+func (origin imageOrigin) asTool() imageOrigin {
+	origin.kind = "tool"
+	return origin
+}
+
+// indexToolCalls maps a Responses call_id or a Claude tool_use id to the call
+// that made it. Only those two formats pair a result with its call; Chat and
+// Gemini results carry no reference back to it.
+func indexToolCalls(root gjson.Result, format types.RelayFormat) map[string]imageOrigin {
+	calls := make(map[string]imageOrigin)
+	if format != types.RelayFormatOpenAIResponses && format != types.RelayFormatClaude {
+		return calls
+	}
+	var scan func(gjson.Result, int)
+	scan = func(node gjson.Result, depth int) {
+		if depth > 64 {
+			return
+		}
+		if node.IsArray() {
+			node.ForEach(func(_, child gjson.Result) bool { scan(child, depth+1); return true })
+			return
+		}
+		if !node.IsObject() {
+			return
+		}
+		switch node.Get("type").Str {
+		case "function_call":
+			if id := node.Get("call_id").Str; id != "" {
+				calls[id] = imageOrigin{kind: "tool", tool: node.Get("name").Str, path: pathOfArguments(node.Get("arguments"))}
+			}
+		case "tool_use":
+			if id := node.Get("id").Str; id != "" {
+				calls[id] = imageOrigin{kind: "tool", tool: node.Get("name").Str, path: pathOfArguments(node.Get("input"))}
+			}
+		}
+		node.ForEach(func(_, child gjson.Result) bool {
+			if child.IsObject() || child.IsArray() {
+				scan(child, depth+1)
+			}
+			return true
+		})
+	}
+	scan(root, 0)
+	return calls
+}
+
+// pathKeys are tried in order; the first non-empty string names the file the
+// tool wrote.
+var pathKeys = []string{"path", "file_path", "image_path", "screenshot_path", "filename", "file"}
+
+// pathOfArguments reads a path out of a tool call's arguments, which Responses
+// carries as a JSON string and Claude as an already-decoded object.
+func pathOfArguments(value gjson.Result) string {
+	if value.Type == gjson.String {
+		parsed := gjson.Parse(value.Str)
+		if !parsed.IsObject() {
+			return ""
+		}
+		value = parsed
+	}
+	if !value.IsObject() {
+		return ""
+	}
+	for _, key := range pathKeys {
+		if candidate := value.Get(key); candidate.Type == gjson.String && candidate.Str != "" {
+			return candidate.Str
+		}
+	}
+	return ""
 }

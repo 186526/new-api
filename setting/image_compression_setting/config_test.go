@@ -84,10 +84,10 @@ func TestEvictionSettingsRejectOutOfRangeValues(t *testing.T) {
 			}
 		})
 	}
-	if _, err := DecodeOptions(map[string]string{Prefix + "evict_placeholder": strings.Repeat("x", 513)}); err == nil {
-		t.Fatal("accepted a placeholder longer than 512 bytes")
+	if _, err := DecodeOptions(map[string]string{Prefix + "evict_placeholder": strings.Repeat("x", 1025)}); err == nil {
+		t.Fatal("accepted a placeholder longer than 1024 bytes")
 	}
-	if _, err := DecodeOptions(map[string]string{Prefix + "evict_placeholder": strings.Repeat("x", 512)}); err != nil {
-		t.Fatalf("rejected a 512-byte placeholder: %v", err)
+	if _, err := DecodeOptions(map[string]string{Prefix + "evict_placeholder": strings.Repeat("x", 1024)}); err != nil {
+		t.Fatalf("rejected a 1024-byte placeholder: %v", err)
 	}
 }

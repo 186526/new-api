@@ -55,7 +55,7 @@ func countImages(t *testing.T, body []byte, format types.RelayFormat) int {
 
 func assertPlaceholder(t *testing.T, body []byte) {
 	t.Helper()
-	if !bytes.Contains(body, []byte(DefaultEvictPlaceholder)) || !json.Valid(body) {
+	if !bytes.Contains(body, []byte("image left out here")) || !json.Valid(body) {
 		t.Fatalf("placeholder missing or body invalid: %s", body)
 	}
 }
@@ -78,6 +78,9 @@ func TestEvictFourFormats(t *testing.T) {
 				t.Fatalf("image count after eviction = %d", count)
 			}
 			assertPlaceholder(t, out)
+			if replaced := bytes.Count(out, []byte("image left out here")); replaced != 2 {
+				t.Fatalf("placeholder blocks = %d, want 2", replaced)
+			}
 			for index := 2; index < 22; index++ {
 				if !bytes.Contains(out, []byte(imageMarker(index))) {
 					t.Fatalf("image %d was removed", index)
@@ -170,7 +173,6 @@ func TestEvictRejectsInvalidInput(t *testing.T) {
 		{Limit: 20, LowWatermark: 0, Placeholder: DefaultEvictPlaceholder},
 		{Limit: 20, LowWatermark: 101, Placeholder: DefaultEvictPlaceholder},
 		{Limit: 20, KeepNewest: -1, LowWatermark: 60, Placeholder: DefaultEvictPlaceholder},
-		{Limit: 20, LowWatermark: 60},
 	} {
 		if _, _, err := Evict(context.Background(), invalid, types.RelayFormatOpenAI, evictBody(types.RelayFormatOpenAI, 1)); !errors.Is(err, ErrEvictSettings) {
 			t.Fatalf("settings %+v: err=%v", invalid, err)

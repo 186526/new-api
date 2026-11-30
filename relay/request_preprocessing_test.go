@@ -159,7 +159,8 @@ func TestEvictionRetiresTheEarliestImagesOverTheCeiling(t *testing.T) {
 	require.Equal(t, "look", *info.ConversationFingerprint)
 
 	first := info.Request.(*dto.GeneralOpenAIRequest).Messages[0].ParseContent()
-	require.Equal(t, image_compress.DefaultEvictPlaceholder, first[1].Text, "the first image became the placeholder")
+	require.Equal(t, image_compress.RenderEvictPlaceholder(image_compress.DefaultEvictPlaceholder, imageData("0")), first[1].Text,
+		"the first image became the placeholder; a chat image has no tool path, so it takes the re-attach wording")
 
 	restore()
 	require.Equal(t, 22, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request),
@@ -278,7 +279,7 @@ func TestEvictionCarriesAnImageOnlyOpeningTurn(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.NotNil(t, info.ConversationFingerprint)
 	require.Empty(t, *info.ConversationFingerprint, "an image-only opening turn carries no text to key a cascade on")
-	require.Equal(t, image_compress.DefaultEvictPlaceholder,
+	require.Equal(t, image_compress.RenderEvictPlaceholder(image_compress.DefaultEvictPlaceholder, imageData("0")),
 		info.Request.(*dto.GeneralOpenAIRequest).Messages[0].ParseContent()[0].Text)
 }
 
@@ -322,7 +323,7 @@ func TestEvictionCarriesTheFingerprintAcrossARetry(t *testing.T) {
 		require.True(t, processing.prepared, "attempt %d", attempt)
 		require.NotNil(t, info.ConversationFingerprint, "attempt %d carries the fingerprint", attempt)
 		require.Empty(t, *info.ConversationFingerprint, "attempt %d carries the image-only opening turn", attempt)
-		require.Equal(t, image_compress.DefaultEvictPlaceholder,
+		require.Equal(t, image_compress.RenderEvictPlaceholder(image_compress.DefaultEvictPlaceholder, imageData("0")),
 			info.Request.(*dto.GeneralOpenAIRequest).Messages[0].ParseContent()[0].Text, "attempt %d", attempt)
 		require.Equal(t, 12, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request), "attempt %d", attempt)
 		restore()
