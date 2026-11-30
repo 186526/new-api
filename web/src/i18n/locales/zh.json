@@ -8040,7 +8040,7 @@
     "Use the global timeout": "使用全局超时",
     "Max images per request": "单次请求图片上限",
     "No limit": "不限制",
-    "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.": "一次请求最多可携带多少张图片发往上游。超出的请求会在本地被以 context_length_exceeded 拒绝，提示客户端删除图片而不是压缩对话。留空或填 0 表示不限制。",
+    "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.": "一次请求最多可携带多少张图片发往上游。超出的请求会在本地以 image_count_exceeded 拒绝，提示客户端删除图片而不是压缩对话。留空或填 0 表示不限制。",
     "The image limit must be a whole number, 0 or more": "图片上限必须是 0 或更大的整数",
     "Billing allowance": "计费额度",
     "Vibe allowance": "Vibe 额度",

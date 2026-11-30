@@ -8044,7 +8044,7 @@
     "Use the global timeout": "Use the global timeout",
     "Max images per request": "Max images per request",
     "No limit": "No limit",
-    "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.": "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.",
+    "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.": "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.",
     "The image limit must be a whole number, 0 or more": "The image limit must be a whole number, 0 or more",
     "Billing allowance": "Billing allowance",
     "Vibe allowance": "Vibe allowance",

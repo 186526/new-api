@@ -8046,7 +8046,7 @@
     "Use the global timeout": "Utiliser le délai global",
     "Max images per request": "Images maximales par requête",
     "No limit": "Aucune limite",
-    "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.": "Nombre d’images qu’une requête peut envoyer vers l’amont. Une requête qui en contient davantage est refusée localement avec context_length_exceeded, afin que le client supprime des images au lieu de compacter la conversation. Laissez vide ou 0 pour aucune limite.",
+    "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.": "Nombre d’images qu’une requête peut envoyer vers l’amont. Une requête qui en contient davantage est refusée localement avec image_count_exceeded, afin que le client supprime des images au lieu de compacter la conversation. Laissez vide ou 0 pour aucune limite.",
     "The image limit must be a whole number, 0 or more": "La limite d’images doit être un nombre entier supérieur ou égal à 0",
     "Billing allowance": "Quota de facturation",
     "Vibe allowance": "Quota Vibe",

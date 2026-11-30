@@ -8048,7 +8048,7 @@
     "Use the global timeout": "Использовать общий таймаут",
     "Max images per request": "Максимум изображений на запрос",
     "No limit": "Без ограничения",
-    "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.": "Сколько изображений запрос может отправить на источник. Запрос с большим числом изображений отклоняется локально с context_length_exceeded, чтобы клиент удалял изображения, а не сжимал диалог. Пустое значение или 0 означает отсутствие ограничения.",
+    "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.": "Сколько изображений запрос может отправить на источник. Запрос с большим числом изображений отклоняется локально с image_count_exceeded, чтобы клиент удалял изображения, а не сжимал диалог. Пустое значение или 0 означает отсутствие ограничения.",
     "The image limit must be a whole number, 0 or more": "Лимит изображений должен быть целым числом не меньше 0",
     "Billing allowance": "Лимит списания",
     "Vibe allowance": "Лимит Vibe",

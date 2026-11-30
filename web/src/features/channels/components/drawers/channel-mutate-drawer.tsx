@@ -2317,7 +2317,7 @@ export function ChannelMutateDrawer({
           </FormControl>
           <FormDescription>
             {t(
-              'How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.'
+              'How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.'
             )}
           </FormDescription>
           <FormMessage />

@@ -8040,7 +8040,7 @@
     "Use the global timeout": "グローバルタイムアウトを使う",
     "Max images per request": "1 リクエストあたりの画像上限",
     "No limit": "上限なし",
-    "How many images one request may carry upstream. A request with more images is refused locally with context_length_exceeded, so the client removes images instead of compacting the conversation. Leave empty or 0 for no limit.": "1 回のリクエストが上流へ送れる画像数です。それを超えるリクエストは context_length_exceeded でローカルに拒否され、クライアントは会話を圧縮するのではなく画像を削除します。空欄または 0 は上限なしです。",
+    "How many images one request may carry upstream. A request with more images is refused locally with image_count_exceeded, so the client deletes images instead of compacting the conversation. Leave empty or 0 for no limit.": "1 回のリクエストが上流へ送れる画像数です。それを超えるリクエストは image_count_exceeded でローカルに拒否され、クライアントは会話を圧縮するのではなく画像を削除します。空欄または 0 は上限なしです。",
     "The image limit must be a whole number, 0 or more": "画像上限は 0 以上の整数である必要があります",
     "Billing allowance": "課金の利用枠",
     "Vibe allowance": "Vibe の利用枠",
