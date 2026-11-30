@@ -593,13 +593,14 @@ func TestImageCompressionObservationIsNotAccumulatedOnRetry(t *testing.T) {
 
 	restore, err := processing.ApplyForAttempt(ctx, info)
 	require.Nil(t, err)
-	first := info.RequestObservation().Image
-	require.Equal(t, "compressed", first.Reason)
-	require.Equal(t, 1, first.Processed)
-	require.NotNil(t, first.Preprocessing)
+	require.Equal(t, "compressed", info.ImageCompression.Reason)
+	require.Equal(t, 1, info.ImageCompression.Processed)
+	require.NotNil(t, info.ImageCompression.Preprocessing)
 	info.ImageCompression.ObserveHTTPBody(ctx.Request, types.RelayFormatOpenAIResponses)
 	require.NotNil(t, info.ImageCompression.OutboundCompressed)
 	require.Equal(t, 1, *info.ImageCompression.OutboundCompressed)
+	first := info.RequestObservation().Image
+	require.Equal(t, "compressed", first.Reason)
 	restore()
 
 	ResetRequestAttemptObservations(info)
@@ -615,7 +616,44 @@ func TestImageCompressionObservationIsNotAccumulatedOnRetry(t *testing.T) {
 	require.Zero(t, second.Failed)
 	require.Equal(t, first.Preprocessing, second.Preprocessing)
 	require.Equal(t, 1, second.Preprocessing.Processed)
+	require.NotNil(t, second.OutboundCompressed)
+	require.Equal(t, *first.OutboundCompressed, *second.OutboundCompressed)
+	require.NotNil(t, second.OutboundSavedBytes)
+	require.Equal(t, *first.OutboundSavedBytes, *second.OutboundSavedBytes)
+	require.Equal(t, "observed", second.OutboundStatus)
 	info.ImageCompression.ObserveHTTPBody(ctx.Request, types.RelayFormatOpenAIResponses)
-	require.Nil(t, info.RequestObservation().Image.OutboundCompressed)
-	require.Nil(t, info.RequestObservation().Image.OutboundSavedBytes)
+	carried := info.RequestObservation().Image
+	require.Equal(t, *first.OutboundCompressed, *carried.OutboundCompressed)
+	require.Equal(t, *first.OutboundSavedBytes, *carried.OutboundSavedBytes)
+}
+
+func TestImagePreprocessingRetryWithoutCompressionKeepsCountsEmpty(t *testing.T) {
+	settings := image_compression_setting.Defaults()
+	settings.Enabled = true
+	body := `{"model":"gpt-test","input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	request := &dto.OpenAIResponsesRequest{}
+	require.NoError(t, common.UnmarshalBodyReusable(ctx, request))
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, OriginModelName: "gpt-test", Request: request}
+	processing := &RequestPreprocessing{settings: settings}
+	defer processing.Close()
+
+	restore, err := processing.ApplyForAttempt(ctx, info)
+	require.Nil(t, err)
+	require.Equal(t, "retained", info.RequestObservation().Image.Reason)
+	info.ImageCompression.ObserveHTTPBody(ctx.Request, types.RelayFormatOpenAIResponses)
+	require.Nil(t, info.ImageCompression.OutboundCompressed)
+	restore()
+
+	ResetRequestAttemptObservations(info)
+	restore, err = processing.ApplyForAttempt(ctx, info)
+	require.Nil(t, err)
+	defer restore()
+	final := info.RequestObservation().Image
+	require.Equal(t, "retained", final.Reason)
+	require.Nil(t, final.OutboundCompressed)
+	require.Nil(t, final.OutboundSavedBytes)
+	require.Empty(t, final.OutboundStatus)
 }

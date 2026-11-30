@@ -104,6 +104,12 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 	if firstPreparation {
 		processing.prepared = true
 		processing.prepare(c, info, evictLimit)
+		// The outbound observation runs after this call returns and writes
+		// through info.ImageCompression, so the attempt that compressed
+		// observes into the preparation itself; a retry copies the figures
+		// below from there.
+		attempt = &processing.meta
+		info.ImageCompression = attempt
 	}
 	if processing.failure == nil && processing.storage != nil {
 		installRestore = processing.install(c, info)
@@ -124,8 +130,13 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 		// its own counts, so this one keeps the inherited Preprocessing, zeroes
 		// its figures and reads "retained": the outbound observation credits
 		// nothing unless the attempt compressed, which keeps one compression
-		// from being logged once per retry.
+		// from being logged once per retry. The figures the first attempt did
+		// observe are carried along, because request-level metrics sample the
+		// final attempt and would otherwise lose them.
 		attempt.Reason = "retained"
+		attempt.OutboundStatus = processing.meta.OutboundStatus
+		attempt.OutboundCompressed = processing.meta.OutboundCompressed
+		attempt.OutboundSavedBytes = processing.meta.OutboundSavedBytes
 	}
 	// The ceiling counts the body the upstream will receive. After an install
 	// that is the evicted and compressed body; a pass that produced nothing to
