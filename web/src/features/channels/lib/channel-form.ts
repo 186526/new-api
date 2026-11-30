@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 import {
+  CHANNEL_TYPE_ANTIGRAVITY,
   CHANNEL_TYPE_CODEX,
   TOOLS_FETCH_MODEL,
   TOOLS_SEARCH_MODEL,
@@ -151,6 +152,24 @@ export function readWebSearchProvider(
 export function readOptionalInteger(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return undefined
   return value
+}
+
+/** Reads a stored monthly amount; an absent, non-numeric or negative value means none. */
+export function readOptionalAmount(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return undefined
+  }
+  return value
+}
+
+export type AntigravityImpersonationLevel = 0 | 1 | 2 | 3
+
+/** Reads the stored impersonation level; anything outside 0-3 reads as 0. */
+export function readAntigravityImpersonationLevel(
+  value: unknown
+): AntigravityImpersonationLevel {
+  if (value === 1 || value === 2 || value === 3) return value
+  return 0
 }
 
 export type MistralBillingLedger = 'auto' | 'vibe' | 'api'
@@ -368,6 +387,10 @@ const baseChannelFormSchema = z
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     mistral_billing_ledger: z.enum(['auto', 'vibe', 'api']).optional(), // Mistral: the allowance a request draws from
+    mistral_monthly_limit_usd: z.number().min(0).optional(), // Mistral: plan amount used when the ledger reports none
+    antigravity_client_impersonation: z
+      .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
+      .optional(), // Antigravity: how much of the CLI request shape to reproduce
     // Search and fetch settings shared by /moonshot.service/v1, /v1/tools/* and
     // /v1/alpha/search. The backend accepts a TTL of -1 (cache disabled) or more.
     websearch_provider: z
@@ -640,6 +663,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   mistral_billing_ledger: 'auto' as 'auto' | 'vibe' | 'api',
+  mistral_monthly_limit_usd: undefined,
+  antigravity_client_impersonation: 0,
   websearch_provider: undefined,
   antigravity_web_search_model: '',
   websearch_cache_ttl_seconds: undefined,
@@ -684,6 +709,8 @@ export function transformChannelToFormDefaults(
     antigravity_web_search_model: '',
     websearch_cache_ttl_seconds: undefined as number | undefined,
     websearch_fetch_cache_ttl_seconds: undefined as number | undefined,
+    mistral_monthly_limit_usd: undefined as number | undefined,
+    antigravity_client_impersonation: 0 as AntigravityImpersonationLevel,
   }
 
   let mistralVibeAttribution: unknown
@@ -723,6 +750,12 @@ export function transformChannelToFormDefaults(
         ),
         websearch_fetch_cache_ttl_seconds: readOptionalInteger(
           parsed.websearch_fetch_cache_ttl_seconds
+        ),
+        mistral_monthly_limit_usd: readOptionalAmount(
+          parsed.mistral_monthly_limit_usd
+        ),
+        antigravity_client_impersonation: readAntigravityImpersonationLevel(
+          parsed.antigravity_client_impersonation
         ),
       }
     } catch (error) {
@@ -909,6 +942,21 @@ export function buildSettingJSON(
     const ledger = formData.mistral_billing_ledger ?? 'auto'
     settingObj.mistral_billing_ledger = ledger
     settingObj.mistral_vibe_attribution = ledger !== 'api'
+    const monthlyLimit = readOptionalAmount(formData.mistral_monthly_limit_usd)
+    if (monthlyLimit !== undefined) {
+      settingObj.mistral_monthly_limit_usd = monthlyLimit
+    }
+  }
+
+  // Only an Antigravity channel reproduces the CLI's request shape; level 0
+  // leaves the request as it is, so it stores nothing.
+  if (formData.type === CHANNEL_TYPE_ANTIGRAVITY) {
+    const level = readAntigravityImpersonationLevel(
+      formData.antigravity_client_impersonation
+    )
+    if (level > 0) {
+      settingObj.antigravity_client_impersonation = level
+    }
   }
 
   // Web search and fetch settings are opt-in; omit them so the backend keeps
@@ -1065,7 +1113,10 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     // The ledger belongs to setting only; a settings column that still
     // carries it came from a hand-edited row or an older build.
     delete settingsObj.mistral_billing_ledger
+    delete settingsObj.mistral_monthly_limit_usd
   }
+  // The impersonation level belongs to setting only.
+  delete settingsObj.antigravity_client_impersonation
 
   // Upstream model update settings (for model-fetchable channel types)
   if (MODEL_FETCHABLE_TYPES.has(formData.type)) {

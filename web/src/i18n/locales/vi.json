@@ -8037,6 +8037,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "Kênh chính sách không bật, hoặc không model nào khớp mẫu",
     "Upgrade coverage across {{count}} enabled channels": "Phạm vi nâng cấp trên {{count}} kênh đang bật",
     "Counting...": "Đang đếm…",
-    "Failed to count channels.": "Đếm kênh thất bại."
+    "Failed to count channels.": "Đếm kênh thất bại.",
+    "Client impersonation": "Giả lập máy khách",
+    "Off": "Tắt",
+    "Request wrapping": "Bao gói yêu cầu",
+    "System instruction": "Chỉ dẫn hệ thống",
+    "Full client context": "Toàn bộ ngữ cảnh máy khách",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Cấp càng cao, yêu cầu càng giống máy khách Antigravity CLI. Khi tắt, yêu cầu được gửi nguyên vẹn.",
+    "Monthly plan amount (USD)": "Số tiền gói hàng tháng (USD)",
+    "Read from the plan": "Đọc từ gói",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Chỉ dùng khi dịch vụ thượng nguồn không trả về số tiền gói. Để trống sẽ giữ số tiền đã trả về."
   }
 }

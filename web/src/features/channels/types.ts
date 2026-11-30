@@ -93,6 +93,9 @@ export interface ChannelSettings {
   http_protocol?: 'auto' | 'http1' | string
   http2_connection_shards?: number
   tls_insecure_skip_verify?: boolean
+  mistral_billing_ledger?: 'auto' | 'vibe' | 'api'
+  mistral_monthly_limit_usd?: number
+  antigravity_client_impersonation?: 0 | 1 | 2 | 3
 }
 
 export interface ChannelOtherSettings {

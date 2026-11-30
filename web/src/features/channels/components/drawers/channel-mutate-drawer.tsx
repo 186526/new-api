@@ -217,6 +217,7 @@ import {
   getChannelToolAvailability,
 } from '../../lib/websearch-setting'
 import type { Channel } from '../../types'
+import { AntigravityImpersonationSetting } from '../antigravity-impersonation-setting'
 import { BalanceSourceSetting } from '../balance-source-setting'
 import { ChannelEndpointSupportNotice } from '../channel-endpoint-support-notice'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
@@ -323,6 +324,8 @@ const SENSITIVE_FORM_FIELDS = [
   'response_header_timeout_retry_seconds',
   'tls_insecure_skip_verify',
   'mistral_billing_ledger',
+  'mistral_monthly_limit_usd',
+  'antigravity_client_impersonation',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -2318,6 +2321,13 @@ export function ChannelMutateDrawer({
 
   const mistralBillingLedgerFields = (
     <MistralBillingLedgerSetting
+      channelType={currentType}
+      disabled={sensitiveLocked || isSubmitting}
+    />
+  )
+
+  const antigravityImpersonationFields = (
+    <AntigravityImpersonationSetting
       channelType={currentType}
       disabled={sensitiveLocked || isSubmitting}
     />
@@ -5008,6 +5018,7 @@ export function ChannelMutateDrawer({
                 {responseHeaderTimeoutRetryFields}
                 {tlsInsecureSkipVerifyFields}
                 {mistralBillingLedgerFields}
+                {antigravityImpersonationFields}
               </fieldset>
             </div>
             {upstreamModelDetectionFields}

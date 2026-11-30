@@ -8043,6 +8043,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "Canaux non activés par la stratégie, ou dont aucun modèle ne correspond à un motif",
     "Upgrade coverage across {{count}} enabled channels": "Couverture de la mise à niveau sur {{count}} canaux activés",
     "Counting...": "Comptage…",
-    "Failed to count channels.": "Échec du comptage des canaux."
+    "Failed to count channels.": "Échec du comptage des canaux.",
+    "Client impersonation": "Usurpation du client",
+    "Off": "Désactivé",
+    "Request wrapping": "Encapsulation de la requête",
+    "System instruction": "Instruction système",
+    "Full client context": "Contexte client complet",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "Plus le niveau est élevé, plus la requête reproduit celle du client Antigravity CLI. Désactivé, la requête part inchangée.",
+    "Monthly plan amount (USD)": "Montant mensuel du forfait (USD)",
+    "Read from the plan": "Lire depuis le forfait",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Utilisé uniquement si l'amont ne renvoie aucun montant de forfait. Vide conserve le montant renvoyé."
   }
 }

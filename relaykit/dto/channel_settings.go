@@ -60,6 +60,10 @@ type ChannelSettings struct {
 	// on the Vibe allowance and moves to the other one when a request comes back
 	// with the allowance exhausted.
 	MistralBillingLedger string `json:"mistral_billing_ledger,omitempty"`
+	// MistralMonthlyLimitUSD is the plan amount in US dollars that fills in a
+	// monthly allowance whose report carries no initial_budget. Zero leaves the
+	// channel without a plan amount.
+	MistralMonthlyLimitUSD float64 `json:"mistral_monthly_limit_usd,omitempty"`
 	// MaxImagesPerRequest holds the upstream's per-request image limit, which is
 	// how many images one request may carry. A request carrying more image
 	// occurrences is refused locally with context_length_exceeded, so the client
@@ -95,6 +99,11 @@ type ChannelSettings struct {
 	WebSearchFetchCacheTTLSeconds    int  `json:"websearch_fetch_cache_ttl_seconds,omitempty"`
 	AntigravityForwardSafetySettings bool `json:"antigravity_forward_safety_settings,omitempty"`
 	AntigravityEnableCreditTypes     bool `json:"antigravity_enable_credit_types,omitempty"`
+	// AntigravityClientImpersonation selects how much of the Antigravity CLI's
+	// client-side request shape is reproduced: 0 sends the plain request, and
+	// each higher level adds the wrapping, the system instruction and then the
+	// resource sections of the next one. Accepted values are 0-3.
+	AntigravityClientImpersonation int `json:"antigravity_client_impersonation,omitempty"`
 }
 
 // WebSearchProvider names the search and fetch providers a channel can be
@@ -177,6 +186,20 @@ func (s ChannelSettings) UsesMistralVibeAttribution() bool {
 		return pinned == LedgerVibe
 	}
 	return s.MistralVibeAttribution == nil || *s.MistralVibeAttribution
+}
+
+// MistralMonthlyLimit returns the plan amount in US dollars the channel was
+// configured with, or zero when it carries none.
+func (s ChannelSettings) MistralMonthlyLimit() float64 {
+	return s.MistralMonthlyLimitUSD
+}
+
+// AntigravityImpersonationLevel returns how much of the Antigravity CLI's
+// request shape the channel reproduces: 0 sends the plain request, and each
+// higher level adds the wrapping, the system instruction and then the resource
+// sections of the next one.
+func (s ChannelSettings) AntigravityImpersonationLevel() int {
+	return s.AntigravityClientImpersonation
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,
@@ -277,6 +300,12 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	case "", VibeLedgerSettingAuto, string(LedgerVibe), string(LedgerAPI):
 	default:
 		return fmt.Errorf("invalid mistral_billing_ledger: %s", s.MistralBillingLedger)
+	}
+	if s.MistralMonthlyLimitUSD < 0 {
+		return fmt.Errorf("invalid mistral_monthly_limit_usd: %v", s.MistralMonthlyLimitUSD)
+	}
+	if s.AntigravityClientImpersonation < 0 || s.AntigravityClientImpersonation > 3 {
+		return fmt.Errorf("invalid antigravity_client_impersonation: %d", s.AntigravityClientImpersonation)
 	}
 	return nil
 }

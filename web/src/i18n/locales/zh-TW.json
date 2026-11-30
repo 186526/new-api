@@ -8037,6 +8037,15 @@
     "Channels the policy does not enable, or whose models match no pattern": "策略未啟用，或其模型沒有任何正則命中",
     "Upgrade coverage across {{count}} enabled channels": "{{count}} 個啟用通道的升級覆蓋",
     "Counting...": "統計中…",
-    "Failed to count channels.": "統計通道失敗。"
+    "Failed to count channels.": "統計通道失敗。",
+    "Client impersonation": "客戶端偽裝",
+    "Off": "關閉",
+    "Request wrapping": "請求包裝",
+    "System instruction": "系統指令",
+    "Full client context": "完整客戶端上下文",
+    "Higher levels reproduce more of the Antigravity CLI request. Off sends the request unchanged.": "檔位越高，請求越接近 Antigravity CLI 客戶端。關閉時原樣送出請求。",
+    "Monthly plan amount (USD)": "每月方案金額（美元）",
+    "Read from the plan": "讀取方案金額",
+    "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "僅在上游未回傳方案金額時使用。留空則保留上游回傳的金額。"
   }
 }
