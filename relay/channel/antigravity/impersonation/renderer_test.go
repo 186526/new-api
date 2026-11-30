@@ -16,8 +16,8 @@ var captureOptions = Options{
 }
 
 func TestCorpusMatchesCapture(t *testing.T) {
-	if got := len(CorpusSystemInstruction()); got != 30423 {
-		t.Fatalf("system instruction length = %d, want 30423", got)
+	if got := len(CorpusSystemInstruction()); got != 33649 {
+		t.Fatalf("system instruction length = %d, want 33649", got)
 	}
 	tools := CorpusTools()
 	var declarations []struct {
@@ -46,8 +46,8 @@ func TestCorpusMatchesCapture(t *testing.T) {
 
 func TestRenderFullLevelReproducesCapture(t *testing.T) {
 	got := RenderSystemInstruction(LevelFull, captureOptions)
-	if len(got) != 30423 {
-		t.Fatalf("length = %d, want 30423", len(got))
+	if len(got) != 33649 {
+		t.Fatalf("length = %d, want 33649", len(got))
 	}
 	if got != CorpusSystemInstruction() {
 		t.Fatal("level 3 rendering differs from the captured document")
@@ -71,8 +71,8 @@ func TestRenderSectionOrder(t *testing.T) {
 		}
 		previous = index
 	}
-	if len(systemInstructionSectionOrder) != 11 {
-		t.Fatalf("section order lists %d sections, want 11", len(systemInstructionSectionOrder))
+	if len(systemInstructionSectionOrder) != 12 {
+		t.Fatalf("section order lists %d sections, want 12", len(systemInstructionSectionOrder))
 	}
 }
 

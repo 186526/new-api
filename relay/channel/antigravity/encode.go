@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -32,7 +34,16 @@ func encodeRequest(modelName, projectID string, request *dto.GeminiChatRequest, 
 	envelope := dynamicpb.NewMessage(envelopeDescriptor)
 	inner := envelope.Mutable(field(envelope, "request")).Message()
 	wireRequest := *request
-	tools, toolSchemas, err := reserveToolSchemas(request.Tools, request.RawToolSchemas)
+	level := metadata.settings.AntigravityImpersonationLevel()
+	material, err := impersonationMaterialFor(level, metadata.identity.cascadeID, modelName, &wireRequest)
+	if err != nil {
+		return nil, err
+	}
+	applyImpersonation(&wireRequest, level, material)
+	// Every injecting tier reproduces the client's fixed generationConfig: the
+	// captured request carries only maxOutputTokens and thinkingConfig.
+	stripExtraGenerationConfig(&wireRequest.GenerationConfig, level >= 1)
+	tools, toolSchemas, err := reserveToolSchemas(wireRequest.Tools, request.RawToolSchemas)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +206,105 @@ var reservedSchemaMembers = map[string]struct {
 	"parameters":             {"parameters", "{}", true},
 	"parametersJsonSchema":   {"parametersJsonSchema", "true", false},
 	"parameters_json_schema": {"parametersJsonSchema", "true", false},
+}
+
+// impersonationMaterial is what one tier of the impersonation ladder injects.
+// An empty field means the tier does not inject that part.
+type impersonationMaterial struct {
+	systemInstruction string
+	tools             json.RawMessage
+	userTurn          string
+}
+
+// renderImpersonation builds a tier's material from the embedded corpus. The
+// renderer's error is carried rather than swallowed: a tier outside 0-3 must
+// fail the encode instead of silently passing the request through.
+var renderImpersonation = func(level int, cascadeID, modelDisplayName, userText string, now time.Time) (impersonationMaterial, error) {
+	rendered, err := service.RenderAntigravityImpersonation(service.AntigravityImpersonationRequest{
+		Level:            level,
+		CascadeID:        cascadeID,
+		ModelDisplayName: modelDisplayName,
+		UserText:         userText,
+		Now:              now,
+	})
+	if err != nil {
+		return impersonationMaterial{}, err
+	}
+	return impersonationMaterial{
+		systemInstruction: rendered.SystemInstruction,
+		tools:             rendered.Tools,
+		userTurn:          rendered.UserTurn,
+	}, nil
+}
+
+// maxImpersonationLevel is the highest tier the ladder defines.
+const maxImpersonationLevel = 3
+
+// impersonationMaterialFor renders the tier's material for one request. The
+// rendered Tools document is compacted: the embedded corpus is pretty-printed,
+// while the captured request carries it without newlines.
+func impersonationMaterialFor(level int, cascadeID, modelName string, request *dto.GeminiChatRequest) (impersonationMaterial, error) {
+	if level < 0 || level > maxImpersonationLevel {
+		return impersonationMaterial{}, fmt.Errorf("antigravity: impersonation level must be between 0 and %d: got %d", maxImpersonationLevel, level)
+	}
+	if level == 0 {
+		return impersonationMaterial{}, nil
+	}
+	material, err := renderImpersonation(level, cascadeID, modelName, currentUserTurn(request), time.Now())
+	if err != nil {
+		return impersonationMaterial{}, err
+	}
+	if len(material.tools) > 0 {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, material.tools); err != nil {
+			return impersonationMaterial{}, fmt.Errorf("antigravity: compact impersonated tools: %w", err)
+		}
+		material.tools = compact.Bytes()
+	}
+	return material, nil
+}
+
+// currentUserTurn is the text a tier-1 envelope wraps: the first text part of
+// the first user turn, which is the turn the client is asking about.
+func currentUserTurn(request *dto.GeminiChatRequest) string {
+	if request == nil {
+		return ""
+	}
+	for _, content := range request.Contents {
+		if content.Role != "user" && content.Role != "" {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part.Text != "" {
+				return part.Text
+			}
+		}
+	}
+	return ""
+}
+
+// applyImpersonation writes a tier's material into the request. The system
+// instruction is only injected when the client sent none: the impersonated
+// document must not displace a caller that supplies its own.
+func applyImpersonation(request *dto.GeminiChatRequest, level int, material impersonationMaterial) {
+	if level == 0 {
+		return
+	}
+	if material.systemInstruction != "" && request.SystemInstructions == nil {
+		request.SystemInstructions = &dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: material.systemInstruction}}}
+	}
+	if len(material.tools) > 0 {
+		request.Tools = material.tools
+	}
+	if material.userTurn == "" || len(request.Contents) == 0 {
+		return
+	}
+	for index := range request.Contents[0].Parts {
+		if request.Contents[0].Parts[index].Text != "" {
+			request.Contents[0].Parts[index].Text = material.userTurn
+			return
+		}
+	}
 }
 
 // stripExtraGenerationConfig removes the generationConfig members agy never

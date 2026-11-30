@@ -17,6 +17,7 @@ var toolsCorpus []byte
 // System instruction section names, in the order the captured document carries them.
 const (
 	SectionIdentity           = "identity"
+	SectionTerminalSandbox    = "terminal_sandbox"
 	SectionArtifacts          = "artifacts"
 	SectionConversationTrans  = "conversation_transcript"
 	SectionGuidelines         = "guidelines"
@@ -33,6 +34,7 @@ const (
 // pattern because the document body also carries `<label>` and `<toolName>` placeholders.
 var systemInstructionSectionOrder = []string{
 	SectionIdentity,
+	SectionTerminalSandbox,
 	SectionArtifacts,
 	SectionConversationTrans,
 	SectionGuidelines,
