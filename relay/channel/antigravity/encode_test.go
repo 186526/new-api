@@ -257,6 +257,54 @@ func TestImpersonationTier1WrapsOnlyContents(t *testing.T) {
 	}
 }
 
+// 目录里有上游下发的显示名时，信封的 USER_SETTINGS_CHANGE 写人类可读名，
+// 与真实抓包（"Gemini 4 Neon (Medium)"）一致，而不是线上模型 id。
+func TestImpersonationSettingsChangeNamesTheDisplayName(t *testing.T) {
+	const channelID = 41100
+	service.StoreAntigravityModelCatalog(channelID, map[string]service.AntigravityModelEntry{
+		"gemini-4-neon-medium": {Enum: "MODEL_PLACEHOLDER_M533", DisplayName: "Gemini 4 Neon (Medium)"},
+	})
+	t.Cleanup(func() { service.ResetAntigravityModelCatalog(channelID) })
+
+	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
+	}}
+	body, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{
+		settings: dto.ChannelSettings{AntigravityClientImpersonation: 1},
+		seed:     requestSeed{channelID: channelID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := firstPartText(t, body)
+	if !strings.Contains(text, "from None to Gemini 4 Neon (Medium).") {
+		t.Errorf("envelope does not name the display name: %q", text)
+	}
+	if strings.Contains(text, "to gemini-4-neon-medium") {
+		t.Errorf("envelope names the wire id: %q", text)
+	}
+}
+
+// 目录为空时回落到线上模型 id，档位 1 与冷缓存的行为保持不变。
+func TestImpersonationSettingsChangeFallsBackToTheWireModel(t *testing.T) {
+	const channelID = 41101
+	service.ResetAntigravityModelCatalog(channelID)
+
+	request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "pong"}}},
+	}}
+	body, err := buildRequestBody("gemini-4-neon-medium", "project", request, requestOptions{
+		settings: dto.ChannelSettings{AntigravityClientImpersonation: 1},
+		seed:     requestSeed{channelID: channelID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := firstPartText(t, body); !strings.Contains(text, "from None to gemini-4-neon-medium.") {
+		t.Errorf("envelope without a catalog entry = %q, want the wire id", text)
+	}
+}
+
 // Tier 2 adds the four-section instruction, the 18 captured tools, and keeps
 // the cascade in the user information block.
 func TestImpersonationTier2InjectsInstructionAndTools(t *testing.T) {

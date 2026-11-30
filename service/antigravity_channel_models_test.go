@@ -1,15 +1,50 @@
 package service
 
 import (
+	"encoding/json"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 )
 
+// resetAntigravityModelCatalogForTest drops the process-wide reader's memo. It
+// is a test helper; production invalidation happens by expiry only.
 func resetAntigravityModelCatalogForTest() {
-	antigravityModelCatalogMu.Lock()
-	antigravityModelCatalogByChannel = map[int]*antigravityModelCatalog{}
-	antigravityModelCatalogMu.Unlock()
+	antigravityCatalog.mu.Lock()
+	antigravityCatalog.memo = map[int]antigravityCatalogMemo{}
+	antigravityCatalog.mu.Unlock()
+}
+
+// antigravityMemoryStore stands in for the channel setting column so two readers
+// can share it the way the admin and proxy processes share the channels table.
+type antigravityMemoryStore struct {
+	mu    sync.Mutex
+	byKey map[int]antigravityModelCatalog
+	saves int
+}
+
+func newAntigravityMemoryStore() *antigravityMemoryStore {
+	return &antigravityMemoryStore{byKey: map[int]antigravityModelCatalog{}}
+}
+
+func (store *antigravityMemoryStore) Load(channelID int) (antigravityModelCatalog, bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	catalog, ok := store.byKey[channelID]
+	return catalog, ok
+}
+
+func (store *antigravityMemoryStore) Save(channelID int, catalog antigravityModelCatalog) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.saves++
+	store.byKey[channelID] = catalog
+	return nil
 }
 
 func TestUsableAntigravityModelsCollapsesEffortVariants(t *testing.T) {
@@ -46,33 +81,46 @@ func TestUsableAntigravityModelsDropsDisabledModels(t *testing.T) {
 	}
 }
 
-func TestUsableAntigravityModelsKeepsClientModelEnumName(t *testing.T) {
+// 真实请求的 model_enum 来自每条记录的 model 字段（fetchAvailableModels 抓包里
+// client_model_enum_name 出现 0 次），所以 model 必须优先于 client_model_enum_name。
+func TestUsableAntigravityModelsKeepsModelFieldRecord(t *testing.T) {
 	raw := map[string]any{
-		"gemini-4-neon-high": map[string]any{"client_model_enum_name": "MODEL_PLACEHOLDER_M532"},
-		"gemini-4-neon-low":  map[string]any{"clientModelEnumName": " MODEL_PLACEHOLDER_M534 "},
+		"gemini-4-neon-high": map[string]any{
+			"model":       "MODEL_PLACEHOLDER_M532",
+			"displayName": "Gemini 4 Neon (High)",
+		},
+		"gemini-4-neon-low": map[string]any{
+			"model":                  "MODEL_PLACEHOLDER_M534",
+			"client_model_enum_name": "MODEL_PLACEHOLDER_M99",
+		},
 		"gemini-4-argon-high": map[string]any{
 			"client_model_enum_name": "",
 		},
-		"gemini-4-carbon-high": map[string]any{"disabled": true, "client_model_enum_name": "MODEL_PLACEHOLDER_M437"},
+		"gemini-4-carbon-high": map[string]any{"disabled": true, "model": "MODEL_PLACEHOLDER_M437"},
+		"gemini-4-hydrogen-low": map[string]any{
+			"clientModelEnumName": " MODEL_PLACEHOLDER_M470 ",
+			"model":               "not-an-enum",
+		},
 	}
 
-	_, enums := usableAntigravityModels(raw)
-	want := map[string]string{
-		"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532",
-		"gemini-4-neon-low":  "MODEL_PLACEHOLDER_M534",
+	_, entries := usableAntigravityModels(raw)
+	want := map[string]AntigravityModelEntry{
+		"gemini-4-neon-high":    {Enum: "MODEL_PLACEHOLDER_M532", DisplayName: "Gemini 4 Neon (High)"},
+		"gemini-4-neon-low":     {Enum: "MODEL_PLACEHOLDER_M534"},
+		"gemini-4-hydrogen-low": {Enum: "MODEL_PLACEHOLDER_M470"},
 	}
-	if !reflect.DeepEqual(enums, want) {
-		t.Errorf("enums = %v, want %v", enums, want)
+	if !reflect.DeepEqual(entries, want) {
+		t.Errorf("entries = %v, want %v", entries, want)
 	}
 }
 
-func TestAntigravityModelEnumReadsCachedUpstreamValue(t *testing.T) {
+func TestAntigravityModelEnumReadsStoredCatalog(t *testing.T) {
 	resetAntigravityModelCatalogForTest()
 	t.Cleanup(resetAntigravityModelCatalogForTest)
 
-	StoreAntigravityModelEnums(7, map[string]string{
-		"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532",
-		"gemini-4-neon":      "MODEL_PLACEHOLDER_M465",
+	StoreAntigravityModelCatalog(7, map[string]AntigravityModelEntry{
+		"gemini-4-neon-high": {Enum: "MODEL_PLACEHOLDER_M532"},
+		"gemini-4-neon":      {Enum: "MODEL_PLACEHOLDER_M465"},
 	})
 
 	if got := AntigravityModelEnum(7, "gemini-4-neon-high"); got != "MODEL_PLACEHOLDER_M532" {
@@ -82,25 +130,51 @@ func TestAntigravityModelEnumReadsCachedUpstreamValue(t *testing.T) {
 	if got := AntigravityModelEnum(7, "gemini-4-neon-medium"); got != "MODEL_PLACEHOLDER_M465" {
 		t.Errorf("cached base-name fallback = %q, want MODEL_PLACEHOLDER_M465", got)
 	}
-	// 缓存按渠道 ID 键控，另一个渠道查不到。
+	// 目录按渠道 ID 键控，另一个渠道查不到。
 	if got := AntigravityModelEnum(8, "gemini-4-neon-high"); got != "" {
 		t.Errorf("other channel = %q, want empty", got)
 	}
 }
 
-func TestAntigravityModelEnumExpires(t *testing.T) {
-	resetAntigravityModelCatalogForTest()
-	t.Cleanup(resetAntigravityModelCatalogForTest)
+// 共享存储跨进程可见：两个 reader（模拟 admin 与 proxy 两个进程）共用同一个
+// 后端存储，写入方填充后读取方不共享内存也能读到。
+func TestAntigravityCatalogIsVisibleAcrossReaders(t *testing.T) {
+	store := newAntigravityMemoryStore()
+	adminReader := newAntigravityCatalogReader(store)
+	proxyReader := newAntigravityCatalogReader(store)
 
-	antigravityModelCatalogMu.Lock()
-	antigravityModelCatalogByChannel[7] = &antigravityModelCatalog{
-		enums:     map[string]string{"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532"},
-		expiresAt: time.Now().Add(-time.Second),
+	adminReader.storeCatalog(11, antigravityModelCatalog{
+		UpdatedAt: time.Now().Unix(),
+		Entries: map[string]AntigravityModelEntry{
+			"gemini-4-neon-medium": {Enum: "MODEL_PLACEHOLDER_M533", DisplayName: "Gemini 4 Neon (Medium)"},
+		},
+	})
+
+	if got := proxyReader.entry(11, "gemini-4-neon-medium").Enum; got != "MODEL_PLACEHOLDER_M533" {
+		t.Errorf("proxy enum = %q, want MODEL_PLACEHOLDER_M533", got)
 	}
-	antigravityModelCatalogMu.Unlock()
+	if got := proxyReader.entry(11, "gemini-4-neon-medium").DisplayName; got != "Gemini 4 Neon (Medium)" {
+		t.Errorf("proxy display name = %q, want Gemini 4 Neon (Medium)", got)
+	}
+	if got := proxyReader.entry(11, "gemini-4-neon-medium").Enum; got != "MODEL_PLACEHOLDER_M533" {
+		t.Errorf("second proxy read = %q, want the memoized value", got)
+	}
+	if store.saves != 1 {
+		t.Errorf("saves = %d, want one write", store.saves)
+	}
+}
 
-	if got := AntigravityModelEnum(7, "gemini-4-neon-high"); got != "" {
-		t.Errorf("expired cache = %q, want empty", got)
+// 目录过期后 reader 不再返回条目，即使共享存储里仍然留着旧值。
+func TestAntigravityCatalogExpires(t *testing.T) {
+	store := newAntigravityMemoryStore()
+	reader := newAntigravityCatalogReader(store)
+	store.byKey[7] = antigravityModelCatalog{
+		UpdatedAt: time.Now().Add(-antigravityModelEnumTTL - time.Minute).Unix(),
+		Entries:   map[string]AntigravityModelEntry{"gemini-4-neon-high": {Enum: "MODEL_PLACEHOLDER_M532"}},
+	}
+
+	if got := reader.entry(7, "gemini-4-neon-high").Enum; got != "" {
+		t.Errorf("expired catalog = %q, want empty", got)
 	}
 }
 
@@ -131,8 +205,79 @@ func TestAntigravityModelEnumOmitsUnknownModel(t *testing.T) {
 	resetAntigravityModelCatalogForTest()
 	t.Cleanup(resetAntigravityModelCatalogForTest)
 
-	// 缓存缺失、渠道设置里也没有手写编号时返回空字符串，调用方据此省略该键。
+	// 目录缺失、渠道设置里也没有手写编号时返回空字符串，调用方据此省略该键。
 	if got := AntigravityModelEnum(7, "gemini-4-neon-high"); got != "" {
 		t.Errorf("missing enum = %q, want empty", got)
+	}
+}
+
+// 显示名缺失时返回空字符串，由 encoder 回落到线上模型 id。
+func TestAntigravityModelDisplayNameFallsBackToEmpty(t *testing.T) {
+	resetAntigravityModelCatalogForTest()
+	t.Cleanup(resetAntigravityModelCatalogForTest)
+
+	StoreAntigravityModelCatalog(7, map[string]AntigravityModelEntry{
+		"gemini-4-neon-medium": {Enum: "MODEL_PLACEHOLDER_M533"},
+	})
+
+	if got := AntigravityModelDisplayName(7, "gemini-4-neon-medium"); got != "" {
+		t.Errorf("display name without a catalog entry = %q, want empty", got)
+	}
+	if got := AntigravityModelDisplayName(7, ""); got != "" {
+		t.Errorf("empty model = %q, want empty", got)
+	}
+}
+
+// 写进 channels.setting 时不能覆盖管理员已有的其它设置项，读回时目录完整。
+func TestAntigravityChannelSettingStorePreservesOtherSettings(t *testing.T) {
+	previousCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
+
+	setting := `{"system_prompt":"keep me","proxy":"http://127.0.0.1:1080"}`
+	channel := &model.Channel{
+		Id:      43001,
+		Type:    constant.ChannelTypeAntigravity,
+		Key:     "key",
+		Name:    "antigravity catalog store test",
+		Setting: &setting,
+	}
+	if err := model.DB.Create(channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { model.DB.Exec("DELETE FROM channels WHERE id = ?", channel.Id) })
+
+	store := antigravityChannelSettingStore{}
+	catalog := antigravityModelCatalog{
+		UpdatedAt: time.Now().Unix(),
+		Entries: map[string]AntigravityModelEntry{
+			"gemini-4-neon-medium": {Enum: "MODEL_PLACEHOLDER_M533", DisplayName: "Gemini 4 Neon (Medium)"},
+		},
+	}
+	if err := store.Save(channel.Id, catalog); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, ok := store.Load(channel.Id)
+	if !ok {
+		t.Fatal("catalog not readable after save")
+	}
+	if got := loaded.Entries["gemini-4-neon-medium"]; got != catalog.Entries["gemini-4-neon-medium"] {
+		t.Errorf("entry = %+v, want %+v", got, catalog.Entries["gemini-4-neon-medium"])
+	}
+
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(*reloaded.Setting), &root); err != nil {
+		t.Fatalf("setting is not JSON: %v", err)
+	}
+	if string(root["system_prompt"]) != `"keep me"` || string(root["proxy"]) != `"http://127.0.0.1:1080"` {
+		t.Errorf("existing settings were dropped: %s", *reloaded.Setting)
+	}
+	if _, ok := root[antigravityModelCatalogSettingKey]; !ok {
+		t.Errorf("catalog member missing: %s", *reloaded.Setting)
 	}
 }
