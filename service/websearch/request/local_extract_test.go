@@ -633,6 +633,25 @@ func TestLocalFetchKeepsAnArticleInsideAnAside(t *testing.T) {
 	}
 }
 
+// An aside that wraps the page's article is layout, but only outside an article:
+// a related-posts widget nests its own article snippets inside the post, and
+// rendering it appends the teasers to the body. Master dropped it, so this keeps
+// that.
+func TestLocalFetchDropsARelatedPostsAsideInsideTheArticle(t *testing.T) {
+	page := `<html><body><main><article><h1>The post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<aside class="sidebar"><article><p>RELATED_TEASER A related post title.</p></article></aside>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "RELATED_TEASER") {
+		t.Errorf("a related-posts aside inside the article reached the body:\n%s", got)
+	}
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("the article body was dropped along with the aside:\n%s", got)
+	}
+}
+
 // A nav is the page's structure only when a whole name token says so. A menu
 // whose class merely contains the letters of "toc" is still a menu.
 func TestLocalFetchDoesNotReadANavNameFromASubstring(t *testing.T) {

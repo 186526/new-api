@@ -228,8 +228,11 @@ func localDroppedElement(node *html.Node) bool {
 	// the page's structure rather than site chrome, so the wrapper stays. An
 	// aside that wraps an article is the page's own layout too: kernel.org puts
 	// its whole front page in <aside id="featured">, and dropping the wrapper
-	// took the article with it.
-	if node.Data == "aside" && (localHoldsKeptNav(node) || localHoldsElement(node, "article") || localHoldsElement(node, "main")) {
+	// took the article with it. An aside already inside an article is not the
+	// page's layout: a related-posts widget holds article snippets in one, and
+	// rendering it appends the teasers to the post body.
+	if node.Data == "aside" && (localHoldsKeptNav(node) ||
+		((localHoldsElement(node, "article") || localHoldsElement(node, "main")) && !localInsideArticle(node))) {
 		return false
 	}
 	return true
