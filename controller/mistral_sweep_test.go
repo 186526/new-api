@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/common"
@@ -94,4 +96,78 @@ func TestMistralSweepReenablesADisabledChannelAfterTheAllowanceResets(t *testing
 	require.NoError(t, err)
 	require.Equal(t, common.ChannelStatusEnabled, enabled.Status,
 		"a refilled allowance must bring the channel back")
+}
+
+// TestMistralBalanceLoopRefreshesAManuallyDisabledChannel requires the allowance
+// loop to visit a Mistral channel an admin disabled by hand. The balance sweep
+// reads an enabled channel and one it disabled itself, so such a channel would
+// otherwise keep its old balance and its old gauge until someone re-enabled it.
+// The loop refreshes the figures and leaves the status alone: only the sweep
+// brings back a channel it disabled.
+func TestMistralBalanceLoopRefreshesAManuallyDisabledChannel(t *testing.T) {
+	setupMistralBalanceTest(t)
+	captureMistralSweepLog(t)
+	server := newMistralBillingServer(t, 25, 150)
+	setMistralBillingBaseURL(t, server.URL)
+
+	channel := &model.Channel{
+		Type: constant.ChannelTypeMistral, Key: "mstrl_disabled", Name: "Mistral (manual)",
+		Balance: 999, Status: common.ChannelStatusManuallyDisabled, OtherInfo: "{}",
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	refreshMistralChannelBalances()
+
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.Status,
+		"the allowance loop refreshes the figures and leaves the status to the sweep")
+	assert.InDelta(t, 112.5, stored.Balance, 1e-9,
+		"75% of 150 USD is left, so the disabled channel carries a fresh balance")
+	assert.InDelta(t, 0.75, mistralRemainingRatio(t, "Mistral (manual)", "vibe"), 1e-9,
+		"the disabled channel publishes its remaining fraction too")
+}
+
+// TestMistralBalanceWritesAreSerialisedPerChannel requires the sweep and the
+// allowance loop to take the same per-channel lock: a write already in flight
+// makes the other path skip the channel for that round, so only one read and one
+// write happen for one tick. The allowance endpoint here is held behind the lock
+// the test takes, which is the state a real race leaves it in.
+func TestMistralBalanceWritesAreSerialisedPerChannel(t *testing.T) {
+	setupMistralBalanceTest(t)
+	captureMistralSweepLog(t)
+
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		_, _ = fmt.Fprint(w,
+			`{"vibe_budget":{"usage_percentage":25,"initial_budget":150},"api_budget":{"usage_percentage":25,"initial_budget":15}}`)
+	}))
+	t.Cleanup(server.Close)
+	setMistralBillingBaseURL(t, server.URL)
+
+	channel := &model.Channel{
+		Type: constant.ChannelTypeMistral, Key: "mstrl_locked", Name: "Mistral (locked)",
+		Status: common.ChannelStatusEnabled, OtherInfo: "{}",
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	unlock, locked := tryLockMistralBalance(channel.Id)
+	require.True(t, locked)
+
+	_, err := updateChannelMistralBalance(channel)
+	require.ErrorIs(t, err, errMistralBalanceRefreshInFlight,
+		"a channel whose balance is being written is skipped this round")
+	require.Zero(t, reads.Load(), "the skipped path must not read the allowance either")
+
+	require.NoError(t, updateAllChannelsBalance())
+	require.Zero(t, reads.Load(), "the sweep takes the same lock and skips the channel too")
+
+	unlock()
+
+	require.NoError(t, updateAllChannelsBalance())
+	require.Equal(t, int32(1), reads.Load(), "once the lock is free exactly one read happens")
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.InDelta(t, 112.5, stored.Balance, 1e-9)
 }
