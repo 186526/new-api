@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/channel/antigravity"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/image_compress"
 	"github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/gin-gonic/gin"
@@ -291,4 +294,147 @@ func TestEvictionDoesNotRewriteARequestWithinTheCeiling(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.Nil(t, info.ConversationFingerprint)
 	require.Equal(t, 20, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request))
+}
+
+// TestEvictionCarriesTheFingerprintAcrossARetry covers the second attempt of one
+// request. beforeEach attempt the relay runs ResetRequestAttemptObservations and
+// then ApplyForAttempt again, and prepare runs only on the first attempt, so the
+// retry reinstalls the stored evicted body with no pass of its own. The carried
+// fingerprint must therefore be re-attached next to that install: without it the
+// adaptor derives the cascade from the stored body and reads the placeholder as
+// the conversation's opening text.
+func TestEvictionCarriesTheFingerprintAcrossARetry(t *testing.T) {
+	evictionSettings(t, true, 2)
+	request, raw := evictionChatBody(t, 22, "")
+	ctx := evictionContext(t, raw, dto.ChannelSettings{MaxImagesPerRequest: 20})
+	info := evictionInfo(request)
+	processing := NewRequestPreprocessing(info)
+	defer processing.Close()
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		ResetRequestAttemptObservations(info)
+		restore, apiErr := processing.ApplyForAttempt(ctx, info)
+		require.Nil(t, apiErr, "attempt %d", attempt)
+		require.True(t, processing.prepared, "attempt %d", attempt)
+		require.NotNil(t, info.ConversationFingerprint, "attempt %d carries the fingerprint", attempt)
+		require.Empty(t, *info.ConversationFingerprint, "attempt %d carries the image-only opening turn", attempt)
+		require.Equal(t, image_compress.DefaultEvictPlaceholder,
+			info.Request.(*dto.GeneralOpenAIRequest).Messages[0].ParseContent()[0].Text, "attempt %d", attempt)
+		require.Equal(t, 12, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request), "attempt %d", attempt)
+		restore()
+		require.Nil(t, info.ConversationFingerprint, "attempt %d restores the fingerprint", attempt)
+	}
+}
+
+// TestConversationFingerprintMatchesTheAdaptor pins the client-side reader to
+// the shape the Antigravity adaptor reads after conversion. Each case is
+// converted with the real converter, and the carried fingerprint must equal what
+// the adaptor would derive from the converted Gemini request. The multi-turn
+// cases are the ones the first version got wrong: an opening user turn with no
+// text must not end the search.
+func responsesInput(t *testing.T, items []any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(items)
+	require.NoError(t, err)
+	return raw
+}
+
+func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	texted := func(text string) map[string]any {
+		return map[string]any{"type": "text", "text": text}
+	}
+	image := map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,aW1hZ2U="}}
+	cases := []struct {
+		name    string
+		format  types.RelayFormat
+		request dto.Request
+		want    string
+	}{
+		{
+			name:   "chat text then a text-less user turn",
+			format: types.RelayFormatOpenAI,
+			want:   "follow up",
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+				{Role: "user", Content: []any{image}},
+				{Role: "assistant", Content: "working"},
+				{Role: "user", Content: []any{texted("follow up")}},
+			}},
+		},
+		{
+			name:   "chat every user turn text-less",
+			format: types.RelayFormatOpenAI,
+			want:   "",
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+				{Role: "user", Content: []any{image}},
+				{Role: "user", Content: []any{image}},
+			}},
+		},
+		{
+			name:   "chat opening text",
+			format: types.RelayFormatOpenAI,
+			want:   "open the pod bay doors",
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+				{Role: "system", Content: "system prompt"},
+				{Role: "user", Content: "open the pod bay doors"},
+			}},
+		},
+		{
+			name:   "responses image turn then text turn",
+			format: types.RelayFormatOpenAIResponses,
+			want:   "follow up",
+			request: &dto.OpenAIResponsesRequest{Model: "gemini-4-neon-medium", Input: responsesInput(t, []any{
+				map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="},
+				}},
+				map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_text", "text": "follow up"},
+				}},
+			})},
+		},
+		{
+			name:   "claude image turn then text turn",
+			format: types.RelayFormatClaude,
+			want:   "follow up",
+			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
+				{Role: "user", Content: []any{map[string]any{"type": "image", "source": map[string]any{
+					"type": "base64", "media_type": "image/png", "data": "aW1hZ2U=",
+				}}}},
+				{Role: "assistant", Content: "seen"},
+				{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
+			}},
+		},
+		{
+			name:   "gemini image turn then text turn",
+			format: types.RelayFormatGemini,
+			want:   "follow up",
+			request: &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+				{Role: "user", Parts: []dto.GeminiPart{{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "aW1hZ2U="}}}},
+				{Role: "model", Parts: []dto.GeminiPart{{Text: "seen"}}},
+				{Role: "user", Parts: []dto.GeminiPart{{Text: "follow up"}}},
+			}},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := evictionInfo(testCase.request)
+			info.RelayFormat = testCase.format
+			require.Equal(t, testCase.want, conversationFingerprint(testCase.format, testCase.request),
+				"the client-side reader takes the first non-empty text of any user turn")
+			if testCase.format != types.RelayFormatGemini {
+				result, err := service.ConvertRequest(ctx, info, types.RelayFormatGemini, testCase.request)
+				require.NoError(t, err)
+				converted, ok := result.Value.(*dto.GeminiChatRequest)
+				require.True(t, ok)
+				require.Equal(t, antigravity.ConversationFingerprint(converted),
+					conversationFingerprint(testCase.format, testCase.request),
+					"the client-side reader must walk the same shape the adaptor reads")
+				return
+			}
+			require.Equal(t, antigravity.ConversationFingerprint(testCase.request.(*dto.GeminiChatRequest)),
+				conversationFingerprint(testCase.format, testCase.request))
+		})
+	}
 }

@@ -182,3 +182,9 @@ func geminiRequestFromValue(value any) (*dto.GeminiChatRequest, error) {
 	}
 	return request, nil
 }
+
+// ConversationFingerprint exposes the adaptor's walk to other packages so a
+// client-side reader can be pinned to the same shape in a parity test.
+func ConversationFingerprint(request *dto.GeminiChatRequest) string {
+	return conversationFingerprint(request)
+}

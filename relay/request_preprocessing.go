@@ -28,6 +28,12 @@ type RequestPreprocessing struct {
 	storage  common.BodyStorage
 	meta     relaycommon.ImageCompressionMeta
 	failure  *types.NewAPIError
+	// fingerprint is the opening user text read from the body the client sent,
+	// stored when eviction rewritten the body. prepare fills it once, and every
+	// install of the stored body re-attaches it, because prepare runs only on
+	// the first attempt while a retry reinstalls the same stored body. A nil
+	// field means no attempt has rewritten the body yet.
+	fingerprint *string
 }
 
 func NewRequestPreprocessing(info *relaycommon.RelayInfo) *RequestPreprocessing {
@@ -97,6 +103,10 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 	}
 	if processing.failure == nil && processing.storage != nil {
 		installRestore = processing.install(c, info)
+		// prepare runs once, on the first attempt; a retry reinstalls the same
+		// stored body without it, so the fingerprint is re-attached here, next
+		// to every install, rather than being left to the pass that read it.
+		info.ConversationFingerprint = processing.fingerprint
 	}
 	restore = func() {
 		installRestore()
@@ -212,9 +222,11 @@ func (processing *RequestPreprocessing) prepare(c *gin.Context, info *relaycommo
 	}
 	if evicted > 0 {
 		// An evicted image that opened the conversation is no longer text the
-		// adaptor can read, so the fingerprint is carried from the baseline.
+		// adaptor can read, so the fingerprint is carried from the baseline. It
+		// is stored on the pass, not on this attempt, so a retry that reinstalls
+		// the same body re-attaches it.
 		fingerprint := conversationFingerprint(format, info.Request)
-		info.ConversationFingerprint = &fingerprint
+		processing.fingerprint = &fingerprint
 	}
 	switch {
 	case len(body) != 0:
@@ -314,10 +326,13 @@ func (processing *RequestPreprocessing) install(c *gin.Context, info *relaycommo
 
 // conversationFingerprint is the opening user text of a request as the client
 // sent it, which is what the Antigravity adaptor keys a conversation's cascade
-// on. Each client format is read where it declares its first user turn. An
-// opening turn that carries only images, and a format that carries no
-// conversation, read as the empty string — the fingerprint the adaptor derives
-// from such a request anyway.
+// on. It walks exactly the shape the adaptor reads after conversion
+// (relay/channel/antigravity/request.go conversationFingerprint): every
+// user-role turn in order, skipped when it carries no text, and the first
+// non-empty text of any user turn. A user turn holding only images therefore
+// does not stop the search, and a request whose user turns all lack text reads
+// as the empty string. The parity test in request_preprocessing_test.go keeps
+// the two walks identical.
 func conversationFingerprint(format types.RelayFormat, request dto.Request) string {
 	switch typed := request.(type) {
 	case *dto.GeneralOpenAIRequest:
@@ -354,7 +369,6 @@ func firstChatUserText(request *dto.GeneralOpenAIRequest) string {
 				return part.Text
 			}
 		}
-		return ""
 	}
 	return ""
 }
@@ -384,7 +398,6 @@ func firstResponsesUserText(request *dto.OpenAIResponsesRequest) string {
 				return text
 			}
 		}
-		return ""
 	}
 	return ""
 }
@@ -418,14 +431,13 @@ func firstClaudeUserText(request *dto.ClaudeRequest) string {
 		}
 		blocks, err := message.ParseContent()
 		if err != nil {
-			return ""
+			continue
 		}
 		for _, block := range blocks {
 			if block.Type == dto.ContentTypeText && block.Text != nil && *block.Text != "" {
 				return *block.Text
 			}
 		}
-		return ""
 	}
 	return ""
 }
@@ -440,7 +452,6 @@ func firstGeminiUserText(request *dto.GeminiChatRequest) string {
 				return part.Text
 			}
 		}
-		return ""
 	}
 	return ""
 }
