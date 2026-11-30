@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,19 +186,20 @@ func newInboundRequest(t *testing.T, call inboundCall, channelType int) (*gin.Co
 	return c, relayInfo
 }
 
-// TestInboundHandlersRejectAChannelThatDoesNotServeTheProtocol covers the false
-// cells of the table: MokaAI serves embeddings only and PaLM implements the chat
-// converter alone, so a protocol those channels have no cell for is refused with
-// a 400 that skips retries and never reaches the converter. Reaching it and
-// discarding the body would still run the channel's conversion, which is what
-// the gate exists to prevent.
+// TestInboundHandlersRejectAChannelThatDoesNotServeTheProtocol covers the
+// channels with no native relay format: MokaAI serves embeddings only, and the
+// task relay serves Kling. The protocol bridge has nothing to convert to and
+// from on such a channel, so an inbound text protocol is refused with a 400 that
+// skips retries and never reaches the converter. Reaching it and discarding the
+// body would still run the channel's conversion, which is what the gate exists
+// to prevent.
 func TestInboundHandlersRejectAChannelThatDoesNotServeTheProtocol(t *testing.T) {
 	for _, tc := range []struct {
 		channelType int
 		protocols   map[string]bool
 	}{
 		{channelType: constant.ChannelTypeMokaAI, protocols: map[string]bool{"chat": true, "responses": true, "claude": true, "gemini": true}},
-		{channelType: constant.ChannelTypePaLM, protocols: map[string]bool{"responses": true, "claude": true, "gemini": true}},
+		{channelType: constant.ChannelTypeKling, protocols: map[string]bool{"chat": true, "responses": true, "claude": true, "gemini": true}},
 	} {
 		for _, call := range inboundCalls {
 			if !tc.protocols[call.protocol] {
@@ -216,49 +219,77 @@ func TestInboundHandlersRejectAChannelThatDoesNotServeTheProtocol(t *testing.T) 
 	}
 }
 
-// TestInboundHandlersKeepTheConversionForAServedProtocol covers the true cells:
-// a channel the table marks true keeps the conversion it had, so it reaches the
-// converter exactly once and is not refused as an unsupported endpoint.
-func TestInboundHandlersKeepTheConversionForAServedProtocol(t *testing.T) {
+// TestInboundHandlersBridgeEveryDirectionTheAdaptorDoesNotServe covers one
+// channel per native format and asserts the two halves of the gate: a direction
+// the adaptor already converts keeps that conversion, and every other direction
+// is accepted instead of refused.
+func TestInboundHandlersBridgeEveryDirectionTheAdaptorDoesNotServe(t *testing.T) {
 	for _, tc := range []struct {
-		protocol    string
 		channelType int
+		// bridged lists the inbound protocols the adaptor has no converter for,
+		// so the handler must accept the request without calling the converter.
+		bridged []string
 	}{
-		{protocol: "chat", channelType: constant.ChannelTypeOpenAI},
-		{protocol: "responses", channelType: constant.ChannelTypeOpenAI},
-		{protocol: "claude", channelType: constant.ChannelTypeGemini},
-		{protocol: "claude", channelType: constant.ChannelTypeAntigravity},
-		// An advanced-custom channel with routes configured serves every inbound
-		// format through the converter the matched route names, so the gate must
-		// not refuse any of the four. The Claude and Responses cells are the ones
-		// the table used to decline while relay/channel/advancedcustom/adaptor.go
-		// converted both, which two master tests exercise end to end with a real
-		// route converter (relay/chat_responses_upgrade_route_test.go:24 and
-		// relay/chat_completions_via_responses_test.go:25).
-		{protocol: "chat", channelType: constant.ChannelTypeAdvancedCustom},
-		{protocol: "responses", channelType: constant.ChannelTypeAdvancedCustom},
-		{protocol: "claude", channelType: constant.ChannelTypeAdvancedCustom},
-		{protocol: "gemini", channelType: constant.ChannelTypeAdvancedCustom},
+		{channelType: constant.ChannelTypeOpenAI},
+		{channelType: constant.ChannelTypeCodex, bridged: []string{"chat", "claude", "gemini"}},
+		{channelType: constant.ChannelTypeMoonshot, bridged: []string{"gemini"}},
+		{channelType: constant.ChannelTypeAws, bridged: []string{"responses", "gemini"}},
+		{channelType: constant.ChannelTypeVertexAi, bridged: []string{"responses"}},
 	} {
-		var call inboundCall
-		for _, candidate := range inboundCalls {
-			if candidate.protocol == tc.protocol {
-				call = candidate
-				break
+		for _, call := range inboundCalls {
+			adaptor := newCountingAdaptor(t)
+			c, info := newInboundRequest(t, call, tc.channelType)
+
+			apiErr := call.handler(c, info)
+
+			// The counting adaptor errors from DoRequest, so every case ends with
+			// a non-nil apiErr once the request is accepted. Whether the bridge
+			// took the direction is still visible in which converter ran, so the
+			// count is asserted for every case, error or not; only the refusal
+			// check needs a nil-or-error branch.
+			if slices.Contains(tc.bridged, call.protocol) {
+				assert.Equal(t, 0, adaptor.count(call.conversion),
+					"%s on channel type %d must be converted by the bridge, not the inbound converter",
+					call.protocol, tc.channelType)
+			} else {
+				assert.Equal(t, 1, adaptor.count(call.conversion),
+					"%s on channel type %d must keep its own conversion", call.protocol, tc.channelType)
+			}
+			if apiErr != nil {
+				assert.NotEqual(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode(),
+					"%s must not be refused as an unsupported endpoint on channel type %d",
+					call.protocol, tc.channelType)
+				assert.NotEqual(t, http.StatusBadRequest, apiErr.StatusCode,
+					"%s must not be refused with a 400 on channel type %d", call.protocol, tc.channelType)
 			}
 		}
-		require.NotEmpty(t, call.protocol, "no inbound call for protocol %q", tc.protocol)
+	}
+}
 
+// TestInboundHandlersRefuseTheBridgedDirectionWithTheSwitchOff covers the
+// rollback: switching the protocol bridge off must return the handler to the
+// adaptor's own endpoints. Moonshot answers Gemini with "not implemented", so
+// the request is refused with the original 400 before any converter runs, just
+// as it was before the bridge existed.
+func TestInboundHandlersRefuseTheBridgedDirectionWithTheSwitchOff(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.ProtocolBridgeEnabled
+	settings.ProtocolBridgeEnabled = false
+	t.Cleanup(func() { settings.ProtocolBridgeEnabled = previous })
+
+	for _, call := range inboundCalls {
+		if call.protocol != "gemini" {
+			continue
+		}
 		adaptor := newCountingAdaptor(t)
-		c, info := newInboundRequest(t, call, tc.channelType)
+		c, info := newInboundRequest(t, call, constant.ChannelTypeMoonshot)
 
 		apiErr := call.handler(c, info)
 
-		if apiErr != nil {
-			assert.NotEqual(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode(),
-				"%s must not be refused as an unsupported endpoint on channel type %d", call.protocol, tc.channelType)
-		}
-		assert.Equal(t, 1, adaptor.count(call.conversion),
-			"%s on channel type %d must reach the converter exactly once", call.protocol, tc.channelType)
+		require.NotNil(t, apiErr, "with the bridge off Moonshot cannot serve Gemini")
+		assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.Equal(t, 0, adaptor.count(call.conversion),
+			"the refused direction must not reach the converter")
 	}
 }

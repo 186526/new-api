@@ -687,6 +687,16 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 }
 
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate common.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
+	// PrepareResponsesRequest records ProtocolBridgeApplied when it converts the
+	// body for a bridged attempt, but this path and its reader never install the
+	// writer bridge: the session forwards native Responses events without
+	// converting them. That is safe today because every channel type
+	// FilterResponsesWebSocket admits (OpenAI, Azure, Codex, Sub2API, NewAPI, and
+	// an AdvancedCustom channel whose /v1/responses route is converter-free) has
+	// legacyAccepts(Responses) true, so bridgeTarget declines and the field stays
+	// empty. A channel type added there that does not serve Responses natively
+	// would make this path build a converted body and forward the answer
+	// unconverted.
 	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
 	if apiErr != nil {
 		return nil, apiErr

@@ -12,12 +12,12 @@ import (
 // ConvertOpenAIRequest only.
 var chatOnly = EndpointSupport{Chat: true}
 
-// endpointSupportCases names every channel type in constant.ChannelTypeNames,
-// with the cells derived from that channel's adaptor. The table must not leave a
-// named channel to its default arm: a channel whose row is missing would
-// silently inherit the OpenAI fold, which is exactly the defect this list
-// prevents. TestUnnamedChannelTypesGetTheOpenAIFold asserts the other half.
-var endpointSupportCases = []struct {
+// legacyEndpointSupportCases names every channel type in constant.ChannelTypeNames,
+// with the cells only the channel's own Convert*Request methods serve. It pins
+// common.LegacyEndpointSupportFor, the table the handlers used before the
+// protocol bridge and the one the bridge reads to keep a direction the adaptor
+// already serves on its existing path.
+var legacyEndpointSupportCases = []struct {
 	name        string
 	channelType int
 	want        EndpointSupport
@@ -84,26 +84,66 @@ var endpointSupportCases = []struct {
 	{"taskplugin", constant.ChannelTypeTaskPlugin, EndpointSupport{}},
 }
 
-func TestEndpointSupportByChannelType(t *testing.T) {
-	for _, tc := range endpointSupportCases {
+func TestLegacyEndpointSupportByChannelType(t *testing.T) {
+	for _, tc := range legacyEndpointSupportCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, EndpointSupportFor(tc.channelType))
+			assert.Equal(t, tc.want, LegacyEndpointSupportFor(tc.channelType))
 		})
 	}
+}
+
+// With the bridge on, the capability table depends on whether the channel has a
+// native relay format: a channel that has one serves all four inbound protocols,
+// and a channel that has none serves nothing. The cells the adaptor happens to
+// serve natively no longer narrow the table. The preset channels are the one
+// carve-out, because their route list replaces the channel's and the adaptor
+// resolves a route from the inbound path.
+func TestEndpointSupportIsAllOrNothingForAChannelWithANativeFormat(t *testing.T) {
+	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
+		_, native := NativeRelayFormatFor(channelType)
+		want := EndpointSupport{}
+		if native {
+			want = allInboundProtocols
+			if preset := GetAdvancedCustomPreset(channelType); preset != nil {
+				want = presetEndpointSupport(preset)
+			}
+		}
+		assert.Equalf(t, want, EndpointSupportFor(channelType),
+			"channel type %d: native format reported as %t", channelType, native)
+	}
+}
+
+// Switching the bridge off must restore the adaptor table exactly, because that
+// is what every handler did before the bridge existed.
+func TestEndpointSupportFallsBackToTheLegacyTableWhenTheBridgeIsOff(t *testing.T) {
+	restore := SetProtocolBridgeEnabledSource(func() bool { return false })
+	t.Cleanup(func() { SetProtocolBridgeEnabledSource(restore) })
+
+	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
+		assert.Equalf(t, LegacyEndpointSupportFor(channelType), EndpointSupportFor(channelType),
+			"channel type %d must report the adaptor table while the bridge is off", channelType)
+	}
+}
+
+// The bridge is on when no setting package registered a getter, which is the
+// default this package falls back to. The setting package's own test pins that
+// its default carries the same value.
+func TestProtocolBridgeDefaultsToOn(t *testing.T) {
+	assert.True(t, protocolBridgeEnabled())
 }
 
 // Every channel type that carries a name must have exactly one row of its own,
 // so no named channel can inherit the OpenAI fold by omission, and no row may
 // pin a channel number the rest of the tree does not name.
 func TestEveryNamedChannelTypeHasItsOwnRow(t *testing.T) {
-	named := make(map[int]struct{}, len(endpointSupportCases))
-	for _, tc := range endpointSupportCases {
+	named := make(map[int]struct{}, len(legacyEndpointSupportCases))
+	for _, tc := range legacyEndpointSupportCases {
 		if !assert.Truef(t, hasChannelTypeName(tc.channelType),
 			"case %q pins channel type %d, which carries no name", tc.name, tc.channelType) {
 			continue
 		}
 		_, duplicate := named[tc.channelType]
-		assert.Falsef(t, duplicate, "channel type %d appears twice in endpointSupportCases", tc.channelType)
+		assert.Falsef(t, duplicate, "channel type %d appears twice in legacyEndpointSupportCases", tc.channelType)
 		named[tc.channelType] = struct{}{}
 	}
 	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
@@ -111,7 +151,7 @@ func TestEveryNamedChannelTypeHasItsOwnRow(t *testing.T) {
 			continue
 		}
 		_, listed := named[channelType]
-		assert.Truef(t, listed, "channel type %d (%s) is named but has no row in endpointSupportCases",
+		assert.Truef(t, listed, "channel type %d (%s) is named but has no row in legacyEndpointSupportCases",
 			channelType, constant.GetChannelTypeName(channelType))
 	}
 }
@@ -138,67 +178,72 @@ func TestUnnamedChannelTypesGetTheOpenAIFold(t *testing.T) {
 	}
 }
 
-// Each assertion below pins a cell whose value looks like the opposite of what
-// the channel's name suggests, so a future edit cannot quietly flip it.
+// The cells below look like the opposite of what the channel's name suggests, so
+// each one is pinned on the legacy table, which the bridge reads to decide which
+// direction an adaptor already serves.
 
-func TestCodexChannelDoesNotAcceptChat(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeCodex).Chat)
+func TestCodexChannelDoesNotAcceptChatNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeCodex).Chat)
+	assert.True(t, EndpointSupportFor(constant.ChannelTypeCodex).Chat,
+		"the bridge converts chat to the Responses body the Codex adaptor writes")
 }
 
-func TestMoonshotChannelDoesNotAcceptGemini(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeMoonshot).Gemini)
+func TestMoonshotChannelDoesNotAcceptGeminiNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeMoonshot).Gemini)
+	assert.True(t, EndpointSupportFor(constant.ChannelTypeMoonshot).Gemini)
 }
 
-func TestCloudflareChannelDoesNotAcceptClaude(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelCloudflare).Claude)
+func TestCloudflareChannelDoesNotAcceptClaudeNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelCloudflare).Claude)
 }
 
-func TestVertexChannelDoesNotAcceptResponses(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeVertexAi).Responses)
+func TestVertexChannelDoesNotAcceptResponsesNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeVertexAi).Responses)
 }
 
-func TestAwsChannelDoesNotAcceptResponses(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeAws).Responses)
+func TestAwsChannelDoesNotAcceptResponsesNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeAws).Responses)
 }
 
 func TestDeepSeekChannelAcceptsResponses(t *testing.T) {
-	assert.True(t, EndpointSupportFor(constant.ChannelTypeDeepSeek).Responses)
+	assert.True(t, LegacyEndpointSupportFor(constant.ChannelTypeDeepSeek).Responses)
 }
 
 func TestVolcEngineChannelAcceptsResponses(t *testing.T) {
-	assert.True(t, EndpointSupportFor(constant.ChannelTypeVolcEngine).Responses)
+	assert.True(t, LegacyEndpointSupportFor(constant.ChannelTypeVolcEngine).Responses)
 }
 
 func TestAnthropicChannelAcceptsResponses(t *testing.T) {
-	assert.True(t, EndpointSupportFor(constant.ChannelTypeAnthropic).Responses)
+	assert.True(t, LegacyEndpointSupportFor(constant.ChannelTypeAnthropic).Responses)
 }
 
 // Ollama's chat cell is true even though its GetRequestURL returns the native
 // /api/chat path by default: the adaptor converts the OpenAI body into the
 // Ollama one, so the entry is served either way.
 func TestOllamaChannelAcceptsChat(t *testing.T) {
-	assert.True(t, EndpointSupportFor(constant.ChannelTypeOllama).Chat)
+	assert.True(t, LegacyEndpointSupportFor(constant.ChannelTypeOllama).Chat)
 }
 
 // SiliconFlow and BaiduV2 both delegate ConvertClaudeRequest to the OpenAI
 // adaptor, which builds a chat body, but neither sends it to an entry that
 // accepts it: SiliconFlow forwards the client's /v1/messages path unchanged and
 // BaiduV2 refuses every relay mode but chat, embeddings, images and rerank. The
-// mismatched pair cannot be served, so the Claude cell is false.
+// mismatched pair cannot be served natively, so the legacy Claude cell is false.
 func TestSiliconFlowChannelDoesNotAcceptClaude(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeSiliconFlow).Claude)
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeSiliconFlow).Claude)
 }
 
 func TestBaiduV2ChannelDoesNotAcceptClaude(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeBaiduV2).Claude)
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeBaiduV2).Claude)
 }
 
-// Mistral's Responses cell is deliberately false: ConvertOpenAIResponsesRequest
+// Mistral's Responses cell is false on the legacy table: ConvertOpenAIResponsesRequest
 // answers 400 for the protocol, while the Claude cell is true because
-// ConvertClaudeRequest converts to chat. A pass-through request bypasses both
-// conversions and still reaches the adaptor's Responses answer readers.
-func TestMistralChannelDoesNotAcceptResponses(t *testing.T) {
-	assert.False(t, EndpointSupportFor(constant.ChannelTypeMistral).Responses)
+// ConvertClaudeRequest converts to chat. The bridge serves the direction anyway
+// by converting the Responses request into the chat body the adaptor builds.
+func TestMistralChannelDoesNotAcceptResponsesNatively(t *testing.T) {
+	assert.False(t, LegacyEndpointSupportFor(constant.ChannelTypeMistral).Responses)
+	assert.True(t, EndpointSupportFor(constant.ChannelTypeMistral).Responses)
 }
 
 // These channel types accept none of the four text protocols, so each one needs
@@ -219,18 +264,22 @@ var channelTypesWithoutATextProtocol = map[int]string{
 	constant.ChannelTypeTaskPlugin:     "served by the task relay, which ChannelType2APIType keeps away from the OpenAI adaptor",
 }
 
-// A channel with no text protocol is legitimate only where the table says so,
-// and a channel the table marks as accepting nothing must appear here with its
+// A channel with no text protocol is legitimate only where NativeRelayFormatFor
+// says so, and a channel it marks as having none must appear here with its
 // reason: the two sets are asserted in both directions so neither drifts.
 func TestEveryChannelTypeAcceptsSomeProtocol(t *testing.T) {
 	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
 		support := EndpointSupportFor(channelType)
 		acceptsProtocol := support.Chat || support.Responses || support.Claude || support.Gemini
+		_, native := NativeRelayFormatFor(channelType)
 		reason, excepted := channelTypesWithoutATextProtocol[channelType]
 		if excepted {
+			assert.Falsef(t, native, "channel type %d is listed as having no native text format (%s) but reports one", channelType, reason)
 			assert.Falsef(t, acceptsProtocol, "channel type %d is listed as accepting no text protocol (%s) but claims one", channelType, reason)
 			continue
 		}
+		assert.Truef(t, native, "channel type %d (%s) reports no native text format",
+			channelType, constant.GetChannelTypeName(channelType))
 		assert.True(t, acceptsProtocol, "channel type %d declares no protocol", channelType)
 	}
 }

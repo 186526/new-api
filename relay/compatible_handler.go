@@ -27,6 +27,24 @@ import (
 // text handlers. Tests replace it to count the conversions a handler reaches.
 var adaptorFor = GetAdaptor
 
+// bridgeApplies reports whether the protocol bridge serves the given inbound
+// protocol on the attempt's channel.
+func bridgeApplies(info *relaycommon.RelayInfo, inbound types.RelayFormat) bool {
+	_, ok := bridgeTarget(info, inbound)
+	return ok
+}
+
+// bridgeUnavailableError is raised when a caller decided to bridge but the
+// switch or the channel state changed underneath it.
+func bridgeUnavailableError() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("protocol bridge: channel has no text format to bridge to"),
+		types.ErrorCodeInvalidApiType,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
 // rejectUnsupportedInbound answers an inbound protocol the channel type has no
 // conversion for, before the adaptor's converter runs. The retry loop has
 // already pre-consumed the request's billing when the handler runs
@@ -99,6 +117,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	round := textRound{adaptor: adaptor, passThrough: passThrough, viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThrough && (info.ChannelType == constant.ChannelTypeCodex ||
 		ShouldUpgradeChatToResponses(info, request))}
+	if !round.viaResponses && !passThrough {
+		round.bridged = bridgeApplies(info, types.RelayFormatOpenAI)
+	}
 	if shouldUseServerSearch(info, request) {
 		return runServerSearch(c, info, request, round)
 	}
@@ -120,6 +141,10 @@ type textRound struct {
 	adaptor      channel.Adaptor
 	passThrough  bool
 	viaResponses bool
+	// bridged is set when the request was converted into the channel's native
+	// format by the protocol bridge, so the response writer converts the
+	// answer back into the inbound one.
+	bridged bool
 }
 
 func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (*dto.Usage, *types.NewAPIError) {
@@ -129,6 +154,17 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 	}
 	buildBody := func() (io.Reader, io.Closer, *types.NewAPIError) {
 		return round.body(c, info, request)
+	}
+	// A direction the channel's adaptor does not serve is converted into the
+	// channel's native format by body, and the writer converts the answer back.
+	// The switch sits after the pass-through branch, which owns the client's
+	// own bytes.
+	if round.bridged {
+		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAI)
+		if restore == nil {
+			return nil, bridgeUnavailableError()
+		}
+		defer restore()
 	}
 	// A Mistral channel whose ledger reports its allowance exhausted is asked
 	// again on the other ledger before the refusal is final.
@@ -175,9 +211,19 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 	if !common.EndpointSupportFor(info.GetChannelType()).Chat {
 		return nil, nil, rejectUnsupportedInbound(info, "/v1/chat/completions")
 	}
-	convertedRequest, err := round.adaptor.ConvertOpenAIRequest(c, info, request)
-	if err != nil {
-		return nil, nil, newConvertRequestFailedError(c, info, err)
+	var convertedRequest any
+	if round.bridged {
+		bridgedRequest, apiErr := bridgeRequest(c, info, round.adaptor, types.RelayFormatOpenAI, request)
+		if apiErr != nil {
+			return nil, nil, apiErr
+		}
+		convertedRequest = bridgedRequest
+	} else {
+		nativeRequest, err := round.adaptor.ConvertOpenAIRequest(c, info, request)
+		if err != nil {
+			return nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+		convertedRequest = nativeRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 	if req, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
@@ -185,12 +231,13 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 	}
 	jsonData, isRaw := convertedRequest.([]byte)
 	if !isRaw {
+		var err error
 		jsonData, err = common.Marshal(convertedRequest)
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
-	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

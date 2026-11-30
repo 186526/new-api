@@ -53,6 +53,19 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 	defer closer.Close()
 
+	// The bridge has to be installed before DoRequest: it is what rewrites
+	// RelayMode and RequestURLPath into the channel's native shape, and the
+	// adaptor builds the upstream URL from them. PrepareResponsesRequest set
+	// ProtocolBridgeApplied while it converted the body, so the two halves read
+	// one decision.
+	if info.ProtocolBridgeApplied != "" {
+		restore := enterProtocolBridge(c, info, info.ProtocolBridgeApplied)
+		if restore == nil {
+			return bridgeUnavailableError()
+		}
+		defer restore()
+	}
+
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {

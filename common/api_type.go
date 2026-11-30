@@ -1,6 +1,11 @@
 package common
 
-import "github.com/QuantumNous/new-api/constant"
+import (
+	"sync/atomic"
+
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
 
 func ChannelType2APIType(channelType int) (int, bool) {
 	apiType := -1
@@ -109,8 +114,9 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 }
 
 // EndpointSupport describes which inbound protocols a channel type accepts. A
-// true cell means the channel's adaptor has a working request conversion for
-// that entry, whether it forwards the body natively or converts it first.
+// true cell means the relay serves that entry, whether the adaptor converts the
+// body itself, forwards it natively, or the writer bridge in
+// relay/protocol_bridge.go converts it to and from the channel's native format.
 type EndpointSupport struct {
 	Chat      bool // /v1/chat/completions
 	Responses bool // /v1/responses
@@ -118,19 +124,115 @@ type EndpointSupport struct {
 	Gemini    bool // /v1beta/models/*:generateContent
 }
 
-// allInboundProtocols is the cell set of a channel whose adaptor converts or
-// forwards all four inbound formats.
+// allInboundProtocols is the cell set of a channel the relay serves all four
+// inbound formats for, natively or through the writer bridge.
 var allInboundProtocols = EndpointSupport{Chat: true, Responses: true, Claude: true, Gemini: true}
 
+// protocolBridgeEnabledSource is the getter the capability table reads. The
+// setting lives in setting/model_setting, which imports this package and
+// therefore cannot be imported back; that package registers its getter through
+// SetProtocolBridgeEnabledSource at init, and without a registered source the
+// bridge is on, which is the default the setting carries.
+//
+// It is an atomic pointer rather than a plain function value because the
+// test-only setter writes it after requests have started reading it. In
+// production the write happens once at init and the load is already safe, but a
+// test that switches the bridge per case would otherwise be a write-after-start
+// data race under -race.
+var protocolBridgeEnabledSource = defaultProtocolBridgeEnabledSource()
+
+// defaultProtocolBridgeEnabledSource leaves the bridge on when the setting
+// package has not registered its getter yet.
+func defaultProtocolBridgeEnabledSource() *atomic.Pointer[func() bool] {
+	source := new(atomic.Pointer[func() bool])
+	getter := func() bool { return true }
+	source.Store(&getter)
+	return source
+}
+
+// protocolBridgeEnabled reports whether the bridge is on for a new attempt.
+func protocolBridgeEnabled() bool {
+	source := protocolBridgeEnabledSource.Load()
+	if source == nil {
+		return true
+	}
+	return (*source)()
+}
+
+// SetProtocolBridgeEnabledSource installs the getter the capability table reads.
+// It returns the previous getter so tests can restore it.
+func SetProtocolBridgeEnabledSource(source func() bool) func() bool {
+	previous := protocolBridgeEnabledSource.Load()
+	if source != nil {
+		protocolBridgeEnabledSource.Store(&source)
+	}
+	if previous == nil {
+		return nil
+	}
+	return *previous
+}
+
 // EndpointSupportFor reports the inbound protocols a channel type accepts, so a
-// handler can reject an entry the adaptor cannot convert before the converter
+// handler can reject an entry the channel cannot serve before the converter
 // runs. The retry loop has already pre-consumed the request's billing when a
 // handler runs, so the rejection is not ahead of that reservation: it is
 // retry-free, which is what lets the attempt be refunded rather than charged.
-// Every channel type that carries a name has its own arm, because the
-// adaptor behind a name is what decides the cells; the default arm covers only
-// the unnamed channel numbers.
+//
+// A channel with a native relay format serves every inbound protocol: the
+// adaptor converts or forwards the one it speaks natively, and
+// relay/protocol_bridge.go converts the other three to and from that native
+// format. A channel without one (the task relay, and the adaptors that answer
+// only embeddings, rerank or image predictions) serves none of them. With the
+// bridge switched off the table falls back to the adaptor's own converters,
+// which is what LegacyEndpointSupportFor records.
+//
+// The preset channels are the exception to the four cells: their routes replace
+// the channel's route list wholesale and relay/channel/advancedcustom resolves a
+// route from the inbound path, so a path the preset does not declare answers 500
+// however convertible its body is. Their cells therefore come from those routes.
 func EndpointSupportFor(channelType int) EndpointSupport {
+	if !protocolBridgeEnabled() {
+		return LegacyEndpointSupportFor(channelType)
+	}
+	if _, ok := NativeRelayFormatFor(channelType); !ok {
+		return EndpointSupport{}
+	}
+	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
+		return presetEndpointSupport(preset)
+	}
+	return allInboundProtocols
+}
+
+// presetEndpointSupport reads the text cells a preset's route list declares. It
+// reads the same function the display table uses, so the badge and the entry
+// cannot name different protocols. The preset carries no per-model route
+// constraint (common.GetAdvancedCustomPreset returns a fixed default), so the
+// empty model name matches every route.
+func presetEndpointSupport(preset *dto.AdvancedCustomConfig) EndpointSupport {
+	support := EndpointSupport{}
+	for _, endpointType := range preset.SupportedEndpointTypesForModel("") {
+		switch endpointType {
+		case constant.EndpointTypeOpenAI:
+			support.Chat = true
+		case constant.EndpointTypeOpenAIResponse:
+			support.Responses = true
+		case constant.EndpointTypeAnthropic:
+			support.Claude = true
+		case constant.EndpointTypeGemini:
+			support.Gemini = true
+		}
+	}
+	return support
+}
+
+// LegacyEndpointSupportFor reports the inbound protocols a channel type serves
+// through its adaptor's own request converters, without the protocol bridge.
+// Every channel type that carries a name has its own arm, because the adaptor
+// behind a name is what decides the cells; the default arm covers only the
+// unnamed channel numbers. The relay reads it to keep a direction the adaptor
+// already serves on its existing path and to bridge only the directions it does
+// not.
+func LegacyEndpointSupportFor(channelType int) EndpointSupport {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
 		constant.ChannelTypeOpenAIMax, constant.ChannelTypeOhMyGPT,

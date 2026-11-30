@@ -21,10 +21,14 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
+	// The preset replaces this channel's routes wholesale, so it lists the
+	// entries those routes name. The routes are matched on the inbound path, not
+	// on the format the bridge would convert to: relay/channel/advancedcustom
+	// resolves the route from the client's own path, so a request whose inbound
+	// path has no route answers 500 even when the body could be bridged. The
+	// list therefore stays as the preset's routes declare it, rather than
+	// subtracting only the cells the bridge cannot route to.
 	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
-		// The preset replaces this channel's routes wholesale, and it derives the
-		// list from those routes, so it lists both the text and the non-text
-		// entries the operator can reach.
 		return preset.SupportedEndpointTypesForModel(modelName)
 	}
 	endpointTypes := textEndpointTypes(channelType, EndpointSupportFor(channelType))

@@ -67,7 +67,7 @@ func decodeEndpointSupportBody(t *testing.T, recorder *httptest.ResponseRecorder
 	return response.Success
 }
 
-func TestGetChannelEndpointSupportReportsTheAdaptorTable(t *testing.T) {
+func TestGetChannelEndpointSupportReportsTheBridgeTable(t *testing.T) {
 	setupEndpointSupportTest(t)
 	codex := endpointSupportTestChannel(t, constant.ChannelTypeCodex, common.ChannelStatusEnabled, "gpt-5-codex")
 
@@ -78,8 +78,29 @@ func TestGetChannelEndpointSupportReportsTheAdaptorTable(t *testing.T) {
 	require.True(t, decodeEndpointSupportBody(t, recorder, &support))
 	assert.Equal(t, codex.Id, support.ChannelID)
 	assert.Equal(t, constant.ChannelTypeCodex, support.ChannelType)
-	assert.False(t, support.Chat, "the Codex adaptor refuses Chat Completions")
+	// The Codex adaptor refuses Chat Completions itself, but the protocol bridge
+	// converts the request into the Responses body it does serve, so the endpoint
+	// the operator sees is the one the gateway forwards.
+	assert.True(t, support.Chat)
 	assert.True(t, support.Responses)
+	assert.True(t, support.Claude)
+	assert.True(t, support.Gemini)
+}
+
+// A channel with no native relay format has nothing for the bridge to convert
+// to, so the endpoint reports every cell false and the operator sees the same
+// refusal the relay applies.
+func TestGetChannelEndpointSupportReportsNoProtocolsWithoutANativeFormat(t *testing.T) {
+	setupEndpointSupportTest(t)
+	moka := endpointSupportTestChannel(t, constant.ChannelTypeMokaAI, common.ChannelStatusEnabled, "m3e-base")
+
+	target := "/api/channel/endpoint-support?channelId=" + strconv.Itoa(moka.Id)
+	recorder := performEndpointSupportRequest(t, http.MethodGet, target, "", GetChannelEndpointSupport)
+
+	var support channelEndpointSupport
+	require.True(t, decodeEndpointSupportBody(t, recorder, &support))
+	assert.False(t, support.Chat)
+	assert.False(t, support.Responses)
 	assert.False(t, support.Claude)
 	assert.False(t, support.Gemini)
 }
