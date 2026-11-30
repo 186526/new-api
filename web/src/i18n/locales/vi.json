@@ -469,6 +469,7 @@
     "Excluded model globs": "Mẫu ký tự đại diện để loại trừ mô hình",
     "Excluded model globs take precedence.": "Ưu tiên mẫu loại trừ mô hình.",
     "Channel image limits": "Giới hạn ảnh theo kênh",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "Giới hạn ảnh tính mỗi lần ảnh xuất hiện trong cuộc trò chuyện. Khi vượt quá giới hạn, hãy xoá ảnh thay vì nén cuộc trò chuyện.",
     "Use compression thresholds": "Dùng ngưỡng nén",
     "Only attempt compression when the image exceeds either threshold.": "Chỉ thử nén khi ảnh vượt một trong hai ngưỡng.",
     "Draft reasoning estimate": "Ước tính mức suy luận theo bản nháp",

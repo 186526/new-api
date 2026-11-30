@@ -469,6 +469,7 @@
     "Excluded model globs": "除外するモデルのワイルドカードパターン",
     "Excluded model globs take precedence.": "モデルの除外パターンが優先されます。",
     "Channel image limits": "チャネルの画像上限",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "画像上限は、会話全体で画像が登場する回数を数えます。上限を超えた場合は、会話を圧縮するのではなく画像を削除してください。",
     "Use compression thresholds": "圧縮しきい値を使用",
     "Only attempt compression when the image exceeds either threshold.": "画像がいずれかのしきい値を超えた場合のみ圧縮を試みます。",
     "Draft reasoning estimate": "下書き設定で推論レベルを試算",

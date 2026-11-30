@@ -475,6 +475,7 @@
     "Excluded model globs": "Motifs d’exclusion des modèles",
     "Excluded model globs take precedence.": "Les motifs d’exclusion des modèles sont prioritaires.",
     "Channel image limits": "Limites d’images par canal",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "Les limites d’images comptent chaque apparition d’image dans la conversation. En cas de dépassement, supprimez des images au lieu de compacter la conversation.",
     "Use compression thresholds": "Activer les seuils de compression",
     "Only attempt compression when the image exceeds either threshold.": "La compression n’est tentée que si l’image dépasse l’un des seuils.",
     "Draft reasoning estimate": "Estimation du raisonnement avec le brouillon",

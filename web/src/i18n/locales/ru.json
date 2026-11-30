@@ -477,6 +477,7 @@
     "Excluded model globs": "Шаблоны исключения моделей",
     "Excluded model globs take precedence.": "Шаблоны исключения моделей имеют приоритет.",
     "Channel image limits": "Лимиты изображений по каналам",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "Лимиты изображений считают каждое появление изображения в диалоге. При превышении лимита удалите изображения, а не сжимайте диалог.",
     "Use compression thresholds": "Использовать пороги сжатия",
     "Only attempt compression when the image exceeds either threshold.": "Сжатие выполняется только при превышении одного из порогов.",
     "Draft reasoning estimate": "Оценка уровня рассуждений по черновику",

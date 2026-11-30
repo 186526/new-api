@@ -469,6 +469,7 @@
     "Excluded model globs": "排除的模型通配模式",
     "Excluded model globs take precedence.": "优先应用排除模式。",
     "Channel image limits": "渠道图片上限",
+    "Image limits count every image occurrence in the conversation. When a request exceeds the limit, remove images instead of compacting the conversation.": "图片上限按整段对话中图片出现的次数计算。超出上限时应删除图片，而不是压缩对话。",
     "Use compression thresholds": "启用压缩阈值",
     "Only attempt compression when the image exceeds either threshold.": "图片超过任一阈值时才尝试压缩。",
     "Draft reasoning estimate": "推理档位试算",
