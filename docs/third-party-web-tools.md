@@ -60,7 +60,7 @@ Local Fetch 直接读取目标站点返回的 HTML，再用内置的提取器转
 - **需要浏览器指纹的站点**：`www.npmjs.com`、`www.zhihu.com`、`www.sohu.com`、`www.tumblr.com`。带完整浏览器请求头仍返回 403，属于来源站点的反爬拦截；改请求头无法解决，也不引入无头浏览器。
 - **正文由 JavaScript 生成的站点**：`gitlab.com` 的项目页服务端只渲染约 400 字符的壳，正文在浏览器里生成。提取器返回空内容或只返回壳里的项目信息，这是正确行为，不编造正文。
 
-文档站的结构会保留：`<nav>` 中名字命中目录或分页（`toc`、`contents`、`pagination`、`pager` 等）的导航作为正文块输出，其中的链接写成 Markdown 链接；正文之外的归档、分类、标签云等入口在正文之后以 `## Links` 附录列出，最多 40 条。
+文档站的结构会保留：`<nav>` 中名字命中目录或分页（`toc`、`contents`、`pagination`、`pager` 等）的导航作为正文块输出，其中的链接写成 Markdown 链接；正文之外的归档、分类、标签云等入口在正文之后以 `## Links` 附录列出，其中页面自身的链接在前，站点导航归入其后的 `### Site navigation`，两组共用 40 条上限且页面自身的链接先用，页面自身的链接为空时附录直接以 `## Site navigation` 开场。同名可见标签指向不同地址时，链接文字后追加目标路径用于区分，例如 `- [随笔 (/categories/随笔/)](…)`，路径中的 `[`、`]`、`(`、`)` 与 `\` 用反斜杠转义。
 
 页面标题取自 `<title>`，写在 `/v1/tools/fetch` 的 `title` 字段。标题里跟在页面名之后、且名称命中该页面主机名的站点后缀会被去掉，例如 `AS47778 BGP communities - sunoaki.net` 返回 `AS47778 BGP communities`；不命中主机名的后缀原样保留，所以 `Export - Import policy` 不会被截断。`/moonshot.service/v1/fetch` 返回的 Markdown 以 `# <标题>` 开头，正文第一行已经是一级标题（`# ` 或 `===` 下划线形式）时不重复添加；没有 `<title>` 的页面不添加标题行。
 
