@@ -48,11 +48,16 @@ func fetchLocalPageFrom(t *testing.T, handler http.HandlerFunc) string {
 // its markdown without the link appendix, which is where a page's footer and
 // sidebar entries are listed. A test about what the body carries asks this; a
 // test about the appendix asks fetchLocalPage.
+//
+// The appendix opens either with `## Links` or, on a page whose own links are
+// all in the body already, with `## Site navigation`.
 func fetchLocalBody(t *testing.T, page string) string {
 	t.Helper()
-	body, _, ok := strings.Cut(fetchLocalPage(t, page), "\n## Links\n")
-	if !ok {
-		return body
+	body := fetchLocalPage(t, page)
+	for _, heading := range []string{"\n## Links\n", "\n## Site navigation\n"} {
+		if cut, _, ok := strings.Cut(body, heading); ok {
+			return cut
+		}
 	}
 	return body
 }
@@ -882,14 +887,18 @@ func TestLocalFetchStillTrimsAPureNavigationPage(t *testing.T) {
 	}
 	lines := strings.Split(got, "\n")
 	appendix := 0
-	for index, line := range lines {
-		if line != "## Links" {
+	inAppendix := false
+	for _, line := range lines {
+		if line == "## Links" {
+			inAppendix = true
 			continue
 		}
-		appendix = len(lines) - index - 1
+		if inAppendix && strings.HasPrefix(line, "- ") {
+			appendix++
+		}
 	}
 	if appendix > localMaxAppendedLinks+2 {
-		t.Errorf("the appendix holds %d lines, so the masthead crowded out its own budget:\n%s", appendix, got)
+		t.Errorf("the appendix holds %d entries, so the masthead crowded out its own budget:\n%s", appendix, got)
 	}
 	if !strings.Contains(got, "[Site menu entry 1](") {
 		t.Errorf("the masthead was trimmed to nothing, so the fixture proves nothing:\n%s", got)
@@ -1596,6 +1605,138 @@ func TestLocalFetchDoesNotSwallowAShorterHref(t *testing.T) {
 	got := fetchLocalPage(t, page)
 	if !strings.Contains(got, "- [A sidebar link](http://") {
 		t.Errorf("the shorter address was swallowed by the longer one:\n%s", got)
+	}
+}
+
+// collectLocalLinks already tells the page's own links from its chrome, and the
+// appendix used to spend that answer: everything landed in one flat list, so a
+// reader could not tell the entries of the page from the site's menu. A blog
+// index put its categories, tag cloud, archive years and footer credits in the
+// same list as the links to its posts, and a repository page mixed the file
+// table with the marketing footer.
+func TestLocalFetchGroupsTheAppendixByPageRegion(t *testing.T) {
+	prose := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body>
+	<header class="masthead"><a href="/nav/header-a">Header entry A</a><a href="/nav/header-b">Header entry B</a></header>
+	<main>
+	<div class="listing">
+	<a href="/entry/one">Content entry one</a>
+	<a href="/entry/two">Content entry two</a>
+	<a href="/entry/three">Content entry three</a>
+	</div>
+	<article><h1>A post</h1><p>` + prose + `</p></article>
+	</main>
+	<aside class="sidebar"><a href="/nav/side-a">Sidebar entry A</a><a href="/nav/side-b">Sidebar entry B</a></aside>
+	<footer class="site-footer"><a href="/nav/foot-a">Footer entry A</a><a href="/nav/foot-b">Footer entry B</a></footer>
+	</body></html>`
+
+	got := fetchLocalPage(t, page)
+	_, appendix, ok := strings.Cut(got, "\n## Links\n")
+	if !ok {
+		t.Fatalf("the page got no appendix:\n%s", got)
+	}
+	pageLinks, navigation, ok := strings.Cut(appendix, "\n### Site navigation\n")
+	if !ok {
+		t.Fatalf("the appendix does not name the group its navigation links are in:\n%s", got)
+	}
+
+	for _, want := range []string{"- [Content entry one](http", "- [Content entry two](http", "- [Content entry three](http"} {
+		if !strings.Contains(pageLinks, want) {
+			t.Errorf("the page's own link %q is not in the appendix's first group:\n%s", want, got)
+		}
+		if strings.Contains(navigation, want) {
+			t.Errorf("the page's own link %q was filed as navigation:\n%s", want, got)
+		}
+	}
+	for _, want := range []string{"- [Header entry A](http", "- [Header entry B](http", "- [Sidebar entry A](http", "- [Sidebar entry B](http", "- [Footer entry A](http", "- [Footer entry B](http"} {
+		if !strings.Contains(navigation, want) {
+			t.Errorf("the navigation link %q is not in the appendix's navigation group:\n%s", want, got)
+		}
+		if strings.Contains(pageLinks, want) {
+			t.Errorf("the navigation link %q was filed as a link of the page:\n%s", want, got)
+		}
+	}
+}
+
+// A page whose own links are all in the body already has nothing for the
+// appendix's first group. sunoaki.net's BGP-communities page is that shape: its
+// section links are a table of contents the body carries, so the only entries
+// left are the site's menu and footer. Opening `## Links` and writing nothing
+// under it would read as a section with entries the reader never sees.
+func TestLocalFetchOpensTheAppendixWithTheGroupThatHasEntries(t *testing.T) {
+	prose := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A post</h1><p>` + prose + `</p></article></main>
+	<footer class="site-footer"><a href="/nav/foot-a">Footer entry A</a></footer>
+	</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if strings.Contains(got, "## Links\n\n") {
+		t.Errorf("the appendix opened a section with no entries under it:\n%s", got)
+	}
+	if !strings.Contains(got, "## Site navigation\n\n- [Footer entry A](http") {
+		t.Errorf("the navigation group did not open the appendix:\n%s", got)
+	}
+}
+
+// Two links of a page may share a label: a blog names a category and a post
+// both 随笔. The appendix keeps both, because dropping one loses a real target,
+// and the label carries the address it goes to, because two identical bullets
+// that point at different pages read as a duplicate.
+func TestLocalFetchDisambiguatesTwoLinksThatShareALabel(t *testing.T) {
+	prose := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main>
+	<div class="listing"><a href="/post/essays/">随笔</a></div>
+	<article><h1>A post</h1><p>` + prose + `</p></article></main>
+	<aside class="sidebar"><a href="/categories/essays/">随笔</a></aside>
+	</body></html>`
+
+	got := fetchLocalPage(t, page)
+	for _, want := range []string{
+		"- [随笔 (/post/essays/)](http",
+		"- [随笔 (/categories/essays/)](http",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the label shared by two targets was not told apart: %q missing\n%s", want, got)
+		}
+	}
+}
+
+// The post one of the shared labels names is rendered in the body, so only its
+// category reaches the appendix. The entry still says where it leads: the body's
+// heading 随笔 and a bullet 随笔 below it would otherwise read as the same link
+// written twice, which is exactly the live blog index.
+func TestLocalFetchTellsTheAppendixLabelApartFromTheBodyHeading(t *testing.T) {
+	prose := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main>
+	<article><h1>A post</h1><p>` + prose + `</p>
+	<div class="listing"><h2><a href="/post/essays/">随笔</a></h2></div></article></main>
+	<aside class="sidebar"><a href="/categories/essays/">随笔</a></aside>
+	</body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "## [随笔](http") {
+		t.Fatalf("the fixture no longer renders the post in the body:\n%s", got)
+	}
+	if !strings.Contains(got, "- [随笔 (/categories/essays/)](http") {
+		t.Errorf("the appendix's 随笔 reads as a repeat of the body's heading:\n%s", got)
+	}
+}
+
+// The target a repeated label carries is the path the site names, decoded, so a
+// Chinese category reads in Chinese. The query and fragment are dropped, since
+// they name a position within the page rather than a different page, and an
+// address with no path is the site's front page, which the host names.
+func TestLocalLinkLabelTargetDecodesTheAddress(t *testing.T) {
+	for _, testCase := range []struct{ href, want string }{
+		{href: "https://blog.example/post/essays/", want: "/post/essays/"},
+		{href: "https://blog.example/categories/%E9%9A%8F%E7%AC%94/", want: "/categories/随笔/"},
+		{href: "https://blog.example/tags/go?page=2", want: "/tags/go"},
+		{href: "https://blog.example/", want: "blog.example"},
+		{href: "https://blog.example", want: "blog.example"},
+	} {
+		if got := localLinkLabelTarget(testCase.href); got != testCase.want {
+			t.Errorf("localLinkLabelTarget(%q) = %q, want %q", testCase.href, got, testCase.want)
+		}
 	}
 }
 
