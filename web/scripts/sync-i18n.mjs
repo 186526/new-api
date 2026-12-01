@@ -168,12 +168,7 @@ function pluralCategoriesOf(locale) {
 // A plural family is filled with the categories the target locale actually uses,
 // so a language with a single form never receives another language's `_few`/`_many`
 // variants. The English value of the same category, or of `_other`, is the placeholder.
-function missingEntriesFor({
-  locale,
-  baseKeys,
-  baseTranslation,
-  targetStems,
-}) {
+function missingEntriesFor({ locale, baseKeys, baseTranslation, targetStems }) {
   const categories = pluralCategoriesOf(locale)
   const families = new Map()
 
