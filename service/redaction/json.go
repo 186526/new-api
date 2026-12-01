@@ -371,6 +371,13 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 	switch field {
 	case "system", "instructions", "systeminstruction", "system_instruction":
 		return systemScope
+	case "functions":
+		// The legacy OpenAI functions[] array only exists at the request root.
+		// A same-named key deeper in the body is ordinary payload, not a tool
+		// definition, so it must not acquire the definition contract.
+		if parent == "" {
+			return toolDefinitionScope
+		}
 	case "tools", "tool_config", "toolconfig", "functiondeclarations", "function_declarations":
 		return toolDefinitionScope
 	case "tool_calls", "function_call", "functioncall", "functionresponse", "function_call_output", "function_response", "arguments", "tool_result":
