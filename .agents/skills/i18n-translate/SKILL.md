@@ -25,12 +25,13 @@ description: >-
 ### Hard Constraint: Locale Writes Go Through the Script
 
 - You MUST NOT edit `web/src/i18n/locales/*.json` directly with text-editing tools (StrReplace, Write, search-and-replace, manual JSON edits, etc.). This applies even to a single key.
-- ALL locale writes MUST go through the `add-missing-keys.mjs` script, followed by `bun run i18n:sync`. The script is the only sanctioned way to add or change locale values.
+- ALL locale writes MUST go through the `add-missing-keys.mjs` script, followed by `bun run i18n:sync` to confirm that no key is still missing. The script is the only sanctioned way to add or change locale values.
 - Why this is mandatory, not optional:
   - Hand-editing reliably drops one or more of the seven locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`), leaving keys missing in some languages.
-  - Hand-editing breaks the required alphabetical key order and introduces JSON syntax errors (trailing commas, mismatched quotes).
-  - The script writes all seven files atomically with consistent sorting, so the locale set stays in sync by construction.
-- The script does not do the translation for you. You still must reason out each locale's copy and populate the script's `newKeys` object; the script only handles insertion, sorting, and writing. Do not skip the script just because the thinking happens regardless.
+  - Hand-editing introduces JSON syntax errors (trailing commas, mismatched quotes) in files of several thousand lines.
+  - "Keep the file sorted" is not a rule anyone can follow by eye: `en.json` was sorted with `localeCompare` but still holds 327 entries out of order, and `bun run i18n:sync` does not re-sort anything. The rule that does hold is that no existing entry may move.
+- One script run covers all seven files, so the locale set stays complete by construction.
+- The script does not do the translation for you. You still must reason out each locale's copy and populate the script's `newKeys` object; the script only inserts and writes. Do not skip the script just because the thinking happens regardless.
 
 ## Scope Checklist
 
@@ -47,19 +48,20 @@ Do not skip this workflow because the fix is "just one key".
 
 - Locale files: `web/src/i18n/locales/{en,zh,zh-TW,fr,ja,ru,vi}.json`
 - Format: flat JSON under `"translation"` key, keys are English source strings
-- Base locale: `en.json` (most keys), fallback: `zh` (Chinese)
-- Sync script: `bun run i18n:sync` (from `web/`)
+- Base locale: `en.json`, hardcoded as `BASE_LOCALE` in `web/scripts/sync-i18n.mjs`; it alone decides the key set. It is not chosen for having the most keys — `ru.json` currently has more. Fallback at runtime: `zh` (Chinese)
+- Sync script: `bun run i18n:sync` (from `web/`). It appends keys missing from a locale as English placeholders, reports extra keys, and never reorders key order or rewrites an existing value.
+- Plural keys: i18next variants `_zero`, `_one`, `_two`, `_few`, `_many`, `_other` belong to the locale that speaks that language. `sync-i18n.mjs` strips the suffix before comparing key sets (`stemOf`) and fills a missing plural family with the categories `new Intl.PluralRules(locale).resolvedOptions().pluralCategories` reports for that locale. A language without a `_few` form never receives another language's `_few`.
 - All `t()` calls must have corresponding keys in every locale file
 
 ## Small Fix Path
 
 For a single known missing key (still script-only, no direct JSON edits):
 
-1. Confirm the exact key at the call site and verify it is absent from all locale files.
+1. Confirm the exact key at the call site and verify it is absent from all locale files. For a plural key, compare the stem: a locale may legitimately hold `Key_one`/`Key_other` while never having `Key_few`.
 2. Add the key via `add-missing-keys.mjs`, populating its `newKeys` object for every supported locale: `en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`. Even one key goes through the script; do not hand-edit the JSON.
-3. The script preserves the flat `"translation"` object and keeps keys alphabetically sorted automatically.
-4. Run a targeted search for the key in code and locale files.
-5. Run `bun run i18n:sync` to normalize file order. This step is mandatory, not optional.
+3. The script appends the new entries at the end of each file's `"translation"` block and leaves every existing line byte-for-byte alone. It does not sort.
+4. Run `bun run i18n:sync` and read `web/src/i18n/locales/_reports/_sync-report.json`: `missingCount` must be 0 for every locale, and `extras` must not list the key you just added under an unexpected stem.
+5. Run a targeted search for the key in code and locale files.
 
 ## Workflow
 
@@ -69,7 +71,7 @@ For a single known missing key (still script-only, no direct JSON edits):
 cd web && bun run i18n:sync
 ```
 
-Read `web/src/i18n/locales/_reports/_sync-report.json` to see per-locale status (missingCount, extrasCount, untranslatedCount).
+Read `web/src/i18n/locales/_reports/_sync-report.json` to see per-locale status (missingCount, extrasCount, untranslatedCount). `sync-i18n.mjs` appends missing keys as English placeholders at the end of each locale's `"translation"` block, lists extra keys under `extras` without deleting them, and skips writing a file whose content did not change. It does not reorder keys and does not rewrite existing values.
 
 ### Step 2: Find missing keys (used in code but not in locale files)
 
@@ -204,8 +206,46 @@ import path from 'node:path'
 
 const LOCALES_DIR = path.resolve('src/i18n/locales')
 
-function stableStringify(obj) {
-  return JSON.stringify(obj, null, 2) + '\n'
+// Read key order from the raw text, never from JSON.parse. JavaScript enumerates
+// integer-like keys first, so "360", "1000" and "10000" (lines 538-540 of
+// en.json) jump to the top of the object after parsing. Verified on en.json:
+// JSON.parse -> JSON.stringify moves those three entries and turns the escaped
+// key `footer.new\u0061pi...` into `footer.newapi...`, 10 changed lines with no
+// content change; adding a localeCompare sort on top rewrites 719 lines.
+// Everything below edits lines, never the object.
+function readKeys(raw) {
+  return [...raw.matchAll(/^ {4}"((?:[^"\\]|\\.)*)":/gm)].map((match) =>
+    JSON.parse(`"${match[1]}"`)
+  )
+}
+
+function entryLine(key, value) {
+  return `    ${JSON.stringify(key)}: ${JSON.stringify(value)}`
+}
+
+// Appends after the last existing entry, leaving every other line untouched.
+// This mirrors appendEntries() in web/scripts/sync-i18n.mjs.
+function appendEntries(raw, entries) {
+  if (entries.length === 0) return raw
+  const blockEnd = raw.lastIndexOf('\n  }')
+  if (blockEnd < 0) throw new Error('Could not locate the end of the "translation" object.')
+  const head = raw.slice(0, blockEnd).trimEnd()
+  const lastLine = head.slice(head.lastIndexOf('\n') + 1)
+  const needsComma = !lastLine.endsWith('{') && !lastLine.endsWith(',')
+  return `${head}${needsComma ? ',' : ''}\n${entries
+    .map(([key, value]) => entryLine(key, value))
+    .join(',\n')}${raw.slice(blockEnd)}`
+}
+
+// Rewrites one existing entry in place and keeps its trailing comma.
+function replaceValue(raw, key, value) {
+  const prefix = `    ${JSON.stringify(key)}: `
+  const lines = raw.split('\n')
+  const index = lines.findIndex((line) => line.startsWith(prefix))
+  if (index < 0) return null
+  const comma = lines[index].trimEnd().endsWith(',') ? ',' : ''
+  lines[index] = `${prefix}${JSON.stringify(value)}${comma}`
+  return lines.join('\n')
 }
 
 const newKeys = {
@@ -219,35 +259,42 @@ const newKeys = {
 }
 
 async function main() {
-  let totalAdded = 0
+  let totalWritten = 0
 
   for (const [locale, trans] of Object.entries(newKeys)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
-    const json = JSON.parse(await fs.readFile(filePath, 'utf8'))
+    const raw = await fs.readFile(filePath, 'utf8')
+    const existing = new Set(readKeys(raw))
 
+    let next = raw
+    const additions = []
     let count = 0
+
     for (const [key, value] of Object.entries(trans)) {
-      if (!Object.prototype.hasOwnProperty.call(json.translation, key)) {
-        json.translation[key] = value
+      if (!existing.has(key)) {
+        additions.push([key, value])
         count++
-      } else if (json.translation[key] !== value) {
-        json.translation[key] = value
+        continue
+      }
+      const replaced = replaceValue(next, key, value)
+      if (replaced === null) {
+        console.log(`${locale}: "${key}" line not found (escaped key?); left untouched`)
+        continue
+      }
+      if (replaced !== next) {
+        next = replaced
         count++
       }
     }
 
-    if (count > 0) {
-      json.translation = Object.fromEntries(
-        Object.entries(json.translation).sort(([a], [b]) => a.localeCompare(b))
-      )
-      await fs.writeFile(filePath, stableStringify(json), 'utf8')
-    }
+    next = appendEntries(next, additions)
+    if (next !== raw) await fs.writeFile(filePath, next, 'utf8')
 
-    console.log(`${locale}: ${count} translations applied`)
-    totalAdded += count
+    console.log(`${locale}: ${count} entries written`)
+    totalWritten += count
   }
 
-  console.log(`\nTotal: ${totalAdded} translations applied`)
+  console.log(`\nTotal: ${totalWritten} entries written`)
 }
 
 main().catch((err) => { console.error(err); process.exitCode = 1 })
@@ -255,14 +302,21 @@ main().catch((err) => { console.error(err); process.exitCode = 1 })
 
 Populate the `newKeys` object with actual translations for each locale.
 
+- New keys land at the end of the file, not in alphabetical position. That is intended: `sync-i18n.mjs` never re-sorts, and moving 8000 lines to insert one key produces an unreviewable diff.
+- For a pluralized source key, list one entry per category the target locale actually uses. `Intl.PluralRules` reports: `en` = `one`, `other`; `zh`, `zh-TW`, `ja`, `vi` = `other` only; `fr` = `one`, `many`, `other`; `ru` = `one`, `few`, `many`, `other`. A `_one` key in `zh.json` is wrong even when `en.json` has one. Never copy `en`'s variant names into a language that does not have them.
+- `footer.new\u0061pi.projectAttributionSuffix` is stored with a `\u0061` escape in every locale file, so its line does not start with `JSON.stringify("footer.newapi...")`. The script detects it as existing and logs `left untouched` instead of appending a duplicate key; leave that entry alone.
+- A key whose value contains a `\n` would be written by `JSON.stringify` as a `\\n` escape on one line, which is what the files already use.
+
 ### Step 5: Verify and clean up
 
 ```bash
 cd web
 node scripts/add-missing-keys.mjs   # apply translations
 node scripts/find-missing-keys.mjs  # verify: should say "All t() keys found"
-bun run i18n:sync                   # normalize file order
+bun run i18n:sync                   # verify: every locale reports 0 missing
 ```
+
+After the sync, check `git diff --stat` on `web/src/i18n/locales/`. Only files you added keys to may change, and each change is the added lines plus at most one comma. If a diff moves existing keys, the script that wrote them re-serialized the object — fix it and redo the run.
 
 Delete temporary scripts after completion.
 
@@ -307,8 +361,8 @@ Delete temporary scripts after completion.
 
 1. All scripts run from `web/` directory
 2. Use `node scripts/xxx.mjs` (ESM format with top-level await)
-3. Sort keys alphabetically when writing locale files
-4. Always run `bun run i18n:sync` as the final step
+3. Never re-serialize a locale object. Read `"key":` lines from the raw text, append new entries at the end of the `"translation"` block, and leave existing lines byte-for-byte unchanged — `JSON.parse` moves the integer keys `"360"`, `"1000"`, `"10000"` to the front.
+4. Always run `bun run i18n:sync` as the final step, and require `missingCount: 0` for every locale in `_reports/_sync-report.json`. The sync does not sort or rewrite existing values.
 5. Delete temporary scripts after completion
 6. The `{{variable}}` placeholders in keys must be preserved in all translations
 7. NEVER edit `locales/*.json` directly. Any non-script write to a locale file (StrReplace, Write, manual JSON edit) is non-compliant, including single-key fixes.
