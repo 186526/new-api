@@ -730,20 +730,34 @@ func TestRequestRedactionGeminiAssistantAndToolDefinitions(t *testing.T) {
 }
 
 func TestRequestRedactionRequiresAnyScope(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Scopes = Scopes{AssistantMessages: true}
-	if _, err := Compile(cfg, 10, false); err != nil {
-		t.Fatalf("assistant_messages alone must be a valid scope: %v", err)
+	tests := []struct {
+		name    string
+		scopes  Scopes
+		wantErr bool
+	}{
+		{name: "user_messages_alone", scopes: Scopes{UserMessages: true}},
+		{name: "tool_io_alone", scopes: Scopes{ToolIO: true}},
+		{name: "system_prompt_alone", scopes: Scopes{SystemPrompt: true}},
+		{name: "assistant_messages_alone", scopes: Scopes{AssistantMessages: true}},
+		{name: "tool_definitions_alone", scopes: Scopes{ToolDefinitions: true}},
+		{name: "no_scopes", scopes: Scopes{}, wantErr: true},
 	}
-	cfg.Scopes = Scopes{ToolDefinitions: true}
-	if _, err := Compile(cfg, 10, false); err != nil {
-		t.Fatalf("tool_definitions alone must be a valid scope: %v", err)
-	}
-	cfg.Scopes = Scopes{}
-	_, err := Compile(cfg, 10, false)
-	var field *FieldError
-	if !errors.As(err, &field) || field.Field != "scopes" || field.MessageKey != "redaction.scope_required" {
-		t.Fatalf("empty scopes must be rejected: %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Scopes = test.scopes
+			_, err := Compile(cfg, 10, false)
+			if !test.wantErr {
+				if err != nil {
+					t.Fatalf("%s alone must be a valid scope: %v", test.name, err)
+				}
+				return
+			}
+			var field *FieldError
+			if !errors.As(err, &field) || field.Field != "scopes" || field.MessageKey != "redaction.scope_required" {
+				t.Fatalf("empty scopes must be rejected: %v", err)
+			}
+		})
 	}
 }
 
