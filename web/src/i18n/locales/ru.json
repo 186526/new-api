@@ -482,7 +482,7 @@
     "Enable image eviction": "Включить вытеснение изображений",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "Заменяйте самые старые изображения текстовой заглушкой до того, как запрос превысит лимит, чтобы клиент продолжал диалог, а не начинал заново.",
     "Image limit": "Лимит изображений",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "Применяется, когда у канала нет собственного лимита. 0 означает следовать лимиту канала.",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "Применяется, когда у канала нет собственного лимита. 0 означает следовать вышестоящему сервису: сначала лимит канала, затем потолок, который вышестоящий сервис назвал последним.",
     "Keep newest images": "Сохранять последние изображения",
     "The newest images are never evicted.": "Самые новые изображения не вытесняются.",
     "Low watermark (%)": "Нижний порог (%)",

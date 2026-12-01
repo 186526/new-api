@@ -100,6 +100,37 @@ var upstreamImageCountPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\badds (\d+) images?\b[\s\S]*?\btakes at most (\d+) new images? per turn\b`),
 }
 
+// upstreamImageCeilingPatterns read the ceiling a refusal named, in the order
+// they are tried. They match one number each, unlike upstreamImageCountPatterns
+// which also needs the count the upstream read, because a refusal that names
+// only the ceiling still tells the relay how many images may go out.
+var upstreamImageCeilingPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bmaximum allowed of (\d+)`),
+	regexp.MustCompile(`(?i)\btakes at most (\d+) new images? per turn\b`),
+}
+
+// upstreamImageCeiling reads the ceiling an image refusal named, or zero when
+// the text names none. The text has to name an image ceiling in one of the
+// wordings upstreamImageLimitWordings lists first, so a sentence that merely
+// contains the phrase a wording uses is not read as a ceiling.
+func upstreamImageCeiling(text string) int {
+	if !upstreamImageLimitPattern.MatchString(text) {
+		return 0
+	}
+	for _, pattern := range upstreamImageCeilingPatterns {
+		match := pattern.FindStringSubmatch(text)
+		if match == nil {
+			continue
+		}
+		limit, err := strconv.Atoi(match[1])
+		if err != nil || limit <= 0 {
+			return 0
+		}
+		return limit
+	}
+	return 0
+}
+
 // upstreamImagesToDelete reads how many images a refusal asks the client to
 // remove, or zero when the refusal does not say how many images it counted.
 func upstreamImagesToDelete(message string) int {

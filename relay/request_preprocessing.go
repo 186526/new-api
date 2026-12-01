@@ -154,6 +154,11 @@ func (processing *RequestPreprocessing) ApplyForAttempt(c *gin.Context, info *re
 // and the image limit eviction works towards when the body may be rewritten. A
 // channel image limit wins over the global eviction ceiling, so an operator who
 // measured one model's limit does not have to raise the global one to match.
+//
+// A zero evict_max_images means the target follows the upstream: the channel's
+// own limit was consulted first, and what is left is the ceiling the upstream
+// wrote the last time it refused this channel and model. A pair the upstream has
+// never refused gets no target, so nothing is evicted until it names one.
 func (processing *RequestPreprocessing) plan(c *gin.Context, info *relaycommon.RelayInfo, settings dto.ChannelSettings, mapping string, channelID int) (string, int) {
 	if !supportsImageCompression(info) || !common.IsJSONMediaType(common.MediaTypeOf(c.GetHeader("Content-Type"))) {
 		return "unsupported", 0
@@ -171,7 +176,10 @@ func (processing *RequestPreprocessing) plan(c *gin.Context, info *relaycommon.R
 	if limit := settings.ImageLimitForModel(names...); limit > 0 {
 		return "", limit
 	}
-	return "", processing.settings.EvictMaxImages
+	if processing.settings.EvictMaxImages > 0 {
+		return "", processing.settings.EvictMaxImages
+	}
+	return "", UpstreamImageCeiling(channelID, info.OriginModelName)
 }
 
 // appliesTo reports whether the request-policy scope covers this channel and

@@ -257,6 +257,7 @@ relayAttempts:
 		// next; the client reads an image ceiling as a context overflow instead
 		// of a 400 it cannot act on, which also settles the retry decision below.
 		newAPIError = relay.TranslateUpstreamImageLimitError(newAPIError)
+		relay.RecordUpstreamImageCeiling(channel.Id, relayInfo.OriginModelName, newAPIError)
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 

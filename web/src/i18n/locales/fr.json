@@ -480,7 +480,7 @@
     "Enable image eviction": "Activer la suppression des images",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "Remplacez les images les plus anciennes par un texte de remplacement avant que la requête ne dépasse la limite, afin que le client conserve sa conversation au lieu de recommencer.",
     "Image limit": "Limite d’images",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "Utilisée lorsque le canal n’a pas sa propre limite. 0 suit la limite du canal.",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "Utilisée lorsque le canal n’a pas sa propre limite. 0 suit l’amont : la limite du canal d’abord, puis le plafond signalé en dernier par l’amont.",
     "Keep newest images": "Conserver les images récentes",
     "The newest images are never evicted.": "Les images les plus récentes ne sont jamais supprimées.",
     "Low watermark (%)": "Seuil bas (%)",
