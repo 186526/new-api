@@ -151,6 +151,25 @@ func TestWithOpenAIErrorKeepsARealUpstreamDescription(t *testing.T) {
 	assert.Equal(t, "invalid_api_key", openAIError.Code)
 }
 
+// TestWithOpenAIErrorKeepsTheCodeOfAnObjectWithoutAMessage covers the case where
+// the only field missing is the message: the upstream named a code, so the
+// description of the status code becomes the message and the code the upstream
+// wrote stays, named in that description. Only an object that named no code
+// carries the local one, which the empty object above covers.
+func TestWithOpenAIErrorKeepsTheCodeOfAnObjectWithoutAMessage(t *testing.T) {
+	apiErr := WithOpenAIError(OpenAIError{
+		Type: "invalid_request_error",
+		Code: "context_length_exceeded",
+	}, http.StatusBadRequest)
+
+	openAIError := apiErr.ToOpenAIError()
+	assert.Equal(t, "the request failed with status 400 (Bad Request): context_length_exceeded", openAIError.Message)
+	assert.Equal(t, "context_length_exceeded", openAIError.Code, "the code the upstream wrote is not replaced")
+	assert.Equal(t, "invalid_request_error", openAIError.Type)
+	assert.Equal(t, ErrorCode("context_length_exceeded"), apiErr.GetErrorCode(), "the bookkeeping code is the upstream one")
+	assert.Equal(t, "context_length_exceeded", apiErr.ToClaudeError().Type, "the Claude envelope reads the same code as its type")
+}
+
 // TestWithOpenAIErrorKeepsAnEmptyObjectDescribable covers the OpenRouter
 // metadata an upstream sends beside an error object with no message: the
 // metadata is kept where the relay logs it and is not glued onto the sentence a

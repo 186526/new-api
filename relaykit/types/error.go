@@ -407,10 +407,17 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		// The object describes no failure a client could read: it named no
 		// message, or the only message it carries is the name of an internal
 		// error type, which is what a proxy wraps such a frame as. The
-		// description of the status code becomes its message and its code.
-		e.errorCode = ErrorCodeBadResponseStatusCode
+		// description of the status code becomes its message. A code the
+		// upstream wrote is kept and named in that description; only an object
+		// that named none carries the local code of the description, because a
+		// frame with no code reads `"code":null`.
+		if openAIError.Code == nil || openAIError.Code == "" {
+			openAIError.Code = ErrorCodeBadResponseStatusCode
+			e.errorCode = ErrorCodeBadResponseStatusCode
+		} else {
+			e.errorCode = ErrorCode(fmt.Sprint(openAIError.Code))
+		}
 		openAIError.Message = e.describeEmptyError()
-		openAIError.Code = e.errorCode
 	} else if openAIError.Code == nil {
 		// A sentence with no code beside it leaves the frame reading
 		// `"code":null`, so the local code of the failure is written there. The
