@@ -292,10 +292,13 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 		return noScope
 	}
 	if active == toolDefinitionScope {
+		if parent == "properties" {
+			return toolDefinitionScope
+		}
 		switch field {
 		case "description":
 			return toolDefinitionScope
-		case "function", "functiondeclarations", "function_declarations":
+		case "function", "functiondeclarations", "function_declarations", "parameters", "inputschema", "input_schema", "properties":
 			return toolDefinitionScope
 		}
 		return noScope

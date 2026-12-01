@@ -263,8 +263,90 @@ func TestRequestRedactionToolDefinitionsScope(t *testing.T) {
 		t.Error("required list was rewritten")
 	}
 	property := parameters["properties"].(map[string]any)["owner@example.invalid"].(map[string]any)
-	if property["description"] != "owner@example.invalid" || !reflect.DeepEqual(property["enum"], []any{"admin@example.invalid"}) {
-		t.Error("parameter property was rewritten")
+	if strings.Contains(property["description"].(string), "owner@example.invalid") || !reflect.DeepEqual(property["enum"], []any{"admin@example.invalid"}) || property["type"] != "string" {
+		t.Error("nested parameter description was not redacted while the schema shape changed")
+	}
+}
+
+func TestRequestRedactionToolDefinitionNestedDescriptions(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	cases := []struct {
+		name   string
+		format Format
+		body   string
+		schema func(t *testing.T, document map[string]any) map[string]any
+	}{
+		{
+			name:   "chat parameters",
+			format: Chat,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","description":"owner@example.invalid","enum":["enum@example.invalid"]}},"required":["owner"]}}}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)
+			},
+		},
+		{
+			name:   "claude input_schema",
+			format: Claude,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{"name":"lookup","description":"tool@example.invalid","input_schema":{"type":"object","properties":{"owner":{"type":"string","description":"owner@example.invalid","enum":["enum@example.invalid"]}},"required":["owner"]}}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)
+			},
+		},
+		{
+			name:   "gemini parameters",
+			format: Gemini,
+			body:   `{"contents":[{"parts":[{"text":"hello"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","description":"owner@example.invalid","enum":["enum@example.invalid"]}},"required":["owner"]}}]}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)["functionDeclarations"].([]any)[0].(map[string]any)
+			},
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := mustRedactionSession(t, cfg).RewriteJSON([]byte(test.body), test.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(out), "tool@example.invalid") {
+				t.Error("tool description was not redacted")
+			}
+			definition := test.schema(t, decodeRedactionFixture(t, out))
+			parameters, _ := definition["parameters"].(map[string]any)
+			if parameters == nil {
+				parameters = definition["input_schema"].(map[string]any)
+			}
+			property := parameters["properties"].(map[string]any)["owner"].(map[string]any)
+			if strings.Contains(property["description"].(string), "owner@example.invalid") {
+				t.Error("nested parameter description was not redacted")
+			}
+			if property["type"] != "string" || !reflect.DeepEqual(property["enum"], []any{"enum@example.invalid"}) {
+				t.Error("nested parameter schema was mutated")
+			}
+			if !reflect.DeepEqual(parameters["required"], []any{"owner"}) {
+				t.Error("required list was mutated")
+			}
+			if definition["name"] != "lookup" {
+				t.Error("tool name was mutated")
+			}
+		})
+	}
+}
+
+func TestRequestRedactionToolDefinitionKeepsRoleObjects(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","role":"assistant","function":{"name":"lookup","description":"contact support@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string"}}}}}]}`)
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "contact support@example.invalid") {
+		t.Error("a role key inside a tool definition must not re-scope the object")
+	}
+	function := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if function["name"] != "lookup" {
+		t.Error("tool name was rewritten")
 	}
 }
 
