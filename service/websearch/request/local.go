@@ -1165,11 +1165,22 @@ func renderLocalLinkAppendix(groups localLinkGroups, content string) string {
 	if len(shownNavigation) > budget {
 		shownNavigation = shownNavigation[:budget]
 	}
+	// Every entry the budget left out is counted, whichever group it is in. A
+	// truncated navigation group that lost its whole section reports its loss
+	// beside the page's own, because the appendix is one list and a marker that
+	// counts only part of what is missing reads as a complete one.
+	droppedPage := len(page) - len(shownPage)
+	droppedNavigation := len(navigation) - len(shownNavigation)
 
 	var out strings.Builder
 	if len(shownPage) > 0 {
+		pageMarker := droppedPage
+		if len(shownNavigation) == 0 {
+			pageMarker += droppedNavigation
+			droppedNavigation = 0
+		}
 		out.WriteString("## Links\n\n")
-		writeLocalLinkBullets(&out, shownPage, len(page)-len(shownPage))
+		writeLocalLinkBullets(&out, shownPage, pageMarker)
 	}
 	if len(shownNavigation) > 0 {
 		// A page whose own links are all already in the body has no first group.
@@ -1180,7 +1191,7 @@ func renderLocalLinkAppendix(groups localLinkGroups, content string) string {
 		} else {
 			out.WriteString("## Site navigation\n\n")
 		}
-		writeLocalLinkBullets(&out, shownNavigation, len(navigation)-len(shownNavigation))
+		writeLocalLinkBullets(&out, shownNavigation, droppedNavigation)
 	}
 	return strings.TrimRight(out.String(), "\n")
 }
@@ -1203,20 +1214,25 @@ func missingLocalLinks(groups localLinkGroups, content string) (page, navigation
 		counted[link.Text]++
 	}
 
-	missing := func(links []localCollectedLink) []localCollectedLink {
+	// The target each shared label carries is resolved across both groups, since
+	// two links of one label may sit in different ones.
+	all := append(append([]localCollectedLink{}, groups.Page...), groups.Chrome...)
+	targets := localLinkTargets(all, counted)
+
+	missing := func(links []localCollectedLink, offset int) []localCollectedLink {
 		var kept []localCollectedLink
-		for _, link := range links {
+		for index, link := range links {
 			if localContentLinksHref(content, link.Href) {
 				continue
 			}
-			if counted[link.Text] > 1 {
-				link.Text = link.Text + " (" + localLinkLabelTarget(link.Href) + ")"
+			if target := targets[offset+index]; counted[link.Text] > 1 {
+				link.Text = link.Text + " (" + escapeLocalLinkLabel(target) + ")"
 			}
 			kept = append(kept, link)
 		}
 		return kept
 	}
-	return missing(groups.Page), missing(groups.Chrome)
+	return missing(groups.Page, 0), missing(groups.Chrome, len(groups.Page))
 }
 
 // writeLocalLinkBullets writes one group of the appendix. truncated counts the
@@ -1230,23 +1246,65 @@ func writeLocalLinkBullets(out *strings.Builder, links []localCollectedLink, tru
 	}
 }
 
+// localLinkTargets names the target each link leads to, for the ones that share a
+// label with another link. Two links whose targets still read the same once the
+// query and the fragment are dropped carry the whole address instead, because a
+// pagination strip's `Next?page=1` and `Next?page=2` are two pages of the
+// listing and would otherwise both read as "/list".
+func localLinkTargets(links []localCollectedLink, counted map[string]int) []string {
+	targets := make([]string, len(links))
+	groups := make(map[string][]int, len(links))
+	for index, link := range links {
+		targets[index] = localLinkLabelTarget(link.Href)
+		if counted[link.Text] > 1 {
+			groups[targets[index]] = append(groups[targets[index]], index)
+		}
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		for _, index := range indexes {
+			targets[index] = links[index].Href
+		}
+	}
+	return targets
+}
+
+// localLinkLabelEscaper keeps a label the appendix writes from ending the link
+// text early. A bracket closes it, and the extension refuses the text when the
+// parens it holds are unbalanced, so those are escaped too. The backslash goes
+// first, so a path that already holds one is not read as the start of an escape.
+var localLinkLabelEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"[", `\[`,
+	"]", `\]`,
+	"(", `\(`,
+	")", `\)`,
+)
+
+// escapeLocalLinkLabel writes text that sits inside the brackets of a markdown
+// link, where an unescaped bracket or paren ends the label.
+func escapeLocalLinkLabel(text string) string {
+	return localLinkLabelEscaper.Replace(text)
+}
+
 // localLinkLabelTarget names the target an address leads to, which is what tells
 // two links of the same label apart: a category and a post both called 随笔 read
 // as "/categories/随笔/" and "/post/essays/".
 //
 // The path is written as the site names it rather than as the address encodes
-// it, so a Chinese category reads in Chinese. The query and the fragment are
-// left out: the two entries differ by the page they open, and a fragment is not
-// a page. An address with no path is the site's front page, which the host names.
+// it, so a Chinese category reads in Chinese. url.Parse decodes the path already,
+// and decoding it a second time would turn a path's literal %25 into %. The query
+// and the fragment are left out: the two entries differ by the page they open,
+// and a fragment is not a page. An address with no path is the site's front page,
+// which the host names.
 func localLinkLabelTarget(href string) string {
 	parsed, err := url.Parse(strings.TrimSpace(href))
 	if err != nil {
 		return href
 	}
 	path := parsed.Path
-	if decoded, err := url.PathUnescape(path); err == nil {
-		path = decoded
-	}
 	if path == "" || path == "/" {
 		return parsed.Host
 	}
