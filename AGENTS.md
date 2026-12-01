@@ -41,7 +41,7 @@ This tree is a self-hosted fork of `QuantumNous/new-api` (remote `upstream`). It
 | `websearch.md` | `service/websearch/`, the five search and fetch routes, or `tools-search` / `tools-fetch` |
 | `systemone.md` | the System One contract, `relay/systemone_*`, or `relaykit/systemone/` |
 | `region-lease.md` | `REGION_LEASE_ENABLED`, `model/region_pool.go`, `model/quota_reserve.go`, or the user and token quota ledgers |
-| `process-lifecycle.md` | `SERVER_ROLE`, `REGION`, `main.go`'s startup or shutdown path, or `middleware/draining.go` |
+| `process-lifecycle.md` | `SERVER_ROLE`, `REGION`, `main.go`'s startup or shutdown path, `middleware/draining.go`, or error-log persistence (`ERROR_LOG_ENABLED`) |
 | `relay-transport.md` | stream keepalive, upstream header wait, request-log redaction, relay metrics, or the embedded-versus-nginx asset split |
 
 ## Index of fork-owned code
