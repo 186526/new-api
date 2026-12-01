@@ -46,7 +46,7 @@ func TestEmptyUpstreamErrorIsNotWrittenAsTheClientMessage(t *testing.T) {
 	assert.NotEqual(t, string(ErrorTypeOpenAIError), openAIError.Message, "the message is not the internal error type")
 	assert.NotEmpty(t, openAIError.Message, "the client reads a message")
 	assert.NotEqual(t, string(ErrorTypeUpstreamError), openAIError.Type, "the empty type is not replaced with a made-up upstream type")
-	assert.Nil(t, openAIError.Code, "the empty code is not replaced with a made-up code")
+	assert.Equal(t, ErrorCodeBadResponseStatusCode, openAIError.Code, "the frame names the failure instead of reading code null")
 }
 
 func TestEmptyUpstreamErrorSerializesToAReadableBody(t *testing.T) {
@@ -151,16 +151,58 @@ func TestWithOpenAIErrorKeepsARealUpstreamDescription(t *testing.T) {
 	assert.Equal(t, "invalid_api_key", openAIError.Code)
 }
 
+// TestWithOpenAIErrorKeepsTheCodeOfAnObjectWithoutAMessage covers the case where
+// the only field missing is the message: the upstream named a code, so the
+// description of the status code becomes the message and the code the upstream
+// wrote stays, named in that description. Only an object that named no code
+// carries the local one, which the empty object above covers.
+func TestWithOpenAIErrorKeepsTheCodeOfAnObjectWithoutAMessage(t *testing.T) {
+	apiErr := WithOpenAIError(OpenAIError{
+		Type: "invalid_request_error",
+		Code: "context_length_exceeded",
+	}, http.StatusBadRequest)
+
+	openAIError := apiErr.ToOpenAIError()
+	assert.Equal(t, "the request failed with status 400 (Bad Request): context_length_exceeded", openAIError.Message)
+	assert.Equal(t, "context_length_exceeded", openAIError.Code, "the code the upstream wrote is not replaced")
+	assert.Equal(t, "invalid_request_error", openAIError.Type)
+	assert.Equal(t, ErrorCode("context_length_exceeded"), apiErr.GetErrorCode(), "the bookkeeping code is the upstream one")
+	assert.Equal(t, "context_length_exceeded", apiErr.ToClaudeError().Type, "the Claude envelope reads the same code as its type")
+}
+
 // TestWithOpenAIErrorKeepsAnEmptyObjectDescribable covers the OpenRouter
 // metadata an upstream sends beside an error object with no message: the
-// metadata is kept where the relay logs it and is not glued onto an empty
-// message, and the description still names the status.
+// metadata is kept where the relay logs it and is not glued onto the sentence a
+// client reads, and the object itself carries the description of the status.
 func TestWithOpenAIErrorKeepsAnEmptyObjectDescribable(t *testing.T) {
 	apiErr := WithOpenAIError(OpenAIError{Metadata: json.RawMessage(`{"provider_name":"openrouter"}`)}, http.StatusBadGateway)
 
 	openAIError := apiErr.ToOpenAIError()
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", openAIError.Message)
+	assert.Equal(t, ErrorCode("bad_response_status_code"), openAIError.Code, "the client reads the local code of the description")
 	assert.Equal(t, json.RawMessage(`{"provider_name":"openrouter"}`), apiErr.Metadata)
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error(), "the log text is the same description")
-	assert.Equal(t, ErrorCode("unknown_error"), apiErr.GetErrorCode(), "an unnamed code is bookkeeping only")
+	assert.Equal(t, ErrorCode("bad_response_status_code"), apiErr.GetErrorCode(), "the code beside the description is the local one")
+}
+
+// TestWithOpenAIErrorKeepsMetadataOutOfTheClientSentence covers an OpenRouter
+// reply that sends metadata beside an error object whose message is only the
+// name of an internal error type. The metadata is kept for the caller and the
+// log, and the sentence a client reads is settled before it is read: gluing the
+// metadata onto the name would hide it from the check and publish it anyway.
+func TestWithOpenAIErrorKeepsMetadataOutOfTheClientSentence(t *testing.T) {
+	metadata := json.RawMessage(`{"provider_name":"openrouter"}`)
+	apiErr := WithOpenAIError(OpenAIError{
+		Message:  string(ErrorTypeOpenAIError),
+		Type:     string(ErrorTypeUpstreamError),
+		Metadata: metadata,
+	}, http.StatusBadGateway)
+
+	openAIError := apiErr.ToOpenAIError()
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", openAIError.Message, "the internal name is not the client sentence")
+	assert.Equal(t, ErrorCode("bad_response_status_code"), openAIError.Code)
+	assert.Equal(t, metadata, apiErr.Metadata, "the metadata is kept for the caller")
+	assert.NotContains(t, openAIError.Message, "provider_name", "the metadata is not glued onto the client sentence")
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error())
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.ToClaudeError().Message, "the Claude envelope reads the same sentence, not the metadata")
 }

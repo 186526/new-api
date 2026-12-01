@@ -152,7 +152,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var refusal *types.NewAPIError
-
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
@@ -168,6 +167,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if refusalErr := ImageCeilingRefusalFor(data); refusalErr != nil {
 			refusal = refusalErr
 			sr.Stop(refusalErr)
+			return
+		}
+		// An upstream that refuses a stream it already started writes the error
+		// in place of a chunk. Forwarding that frame hands the client whatever
+		// the upstream said, including the object a proxy then reports as a bare
+		// "openai_error"; the relay answers it with its own error document
+		// instead, and the stream stops there.
+		if streamErr := chatStreamError(data); streamErr != nil {
+			refusal = streamErr
+			sr.Stop(streamErr)
 			return
 		}
 		if len(data) > 0 {
@@ -303,6 +312,44 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 	}
 }
 
+// chatStreamError reads the error an upstream wrote in place of a chat chunk.
+// An error frame is never forwarded as if it were a chunk: the client reads the
+// relay's own error document, and the object it carries fills in a message and
+// a code for whatever the upstream left empty. An object the relay cannot read
+// at all is answered with the description of a 502, because the answer began as
+// a 200 stream in which the upstream then failed. The error skips the retry
+// loop, like every other refusal read after the headers were committed: a retry
+// would write a second answer into the stream the client is already reading.
+//
+// Only an object or a non-empty string is an error frame. A chunk that leaves
+// the field null, false or 0 carries no error, and a healthy stream is not cut
+// short by it.
+func chatStreamError(data string) *types.NewAPIError {
+	if len(data) == 0 || !json.Valid([]byte(data)) {
+		return nil
+	}
+	var frame struct {
+		Error any `json:"error"`
+	}
+	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
+		return nil
+	}
+	switch value := frame.Error.(type) {
+	case map[string]any:
+	case string:
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	openAIError := dto.GetOpenAIError(frame.Error)
+	if !dto.NamesAnUpstreamError(openAIError) {
+		return types.NewOpenAIError(fmt.Errorf("the upstream refused the stream with an error object that names no message"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	return types.WithOpenAIError(*openAIError, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}
+
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -333,7 +380,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
+	if oaiError := simpleResponse.GetOpenAIError(); dto.NamesAnUpstreamError(oaiError) {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 

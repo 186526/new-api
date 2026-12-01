@@ -130,7 +130,7 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	case event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error" || responseStatus == "failed":
 		code, errorType := event.Code, ""
 		if event.Response != nil {
-			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
+			if oaiErr := event.Response.GetOpenAIError(); dto.NamesAnUpstreamError(oaiErr) {
 				if oaiErr.Code != nil {
 					code = fmt.Sprint(oaiErr.Code)
 				}

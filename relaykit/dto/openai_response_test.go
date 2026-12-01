@@ -105,3 +105,60 @@ func TestAnUnreadableErrorObjectStillReachesTheClientReadably(t *testing.T) {
 	assert.Contains(t, string(encoded), "502")
 	assert.NotContains(t, string(encoded), string(types.ErrorTypeOpenAIError))
 }
+
+// TestStreamErrorFrameShapesReachTheClientReadably covers the four error
+// objects a stream frame carries, each handed to the client through the pair
+// the relay uses for an error frame: the object GetOpenAIError reads and the
+// error WithOpenAIError builds from it when the object names nothing.
+func TestStreamErrorFrameShapesReachTheClientReadably(t *testing.T) {
+	internalTypes := []string{
+		string(types.ErrorTypeNewAPIError),
+		string(types.ErrorTypeOpenAIError),
+		string(types.ErrorTypeClaudeError),
+		string(types.ErrorTypeMidjourneyError),
+		string(types.ErrorTypeGeminiError),
+		string(types.ErrorTypeRerankError),
+		string(types.ErrorTypeUpstreamError),
+	}
+	for _, tc := range []struct {
+		name  string
+		frame string
+	}{
+		{name: "empty object", frame: `{"error":{}}`},
+		{name: "only unknown fields", frame: `{"error":{"detail":"the model is unavailable"}}`},
+		{name: "only a message", frame: `{"error":{"message":"the model refused the request"}}`},
+		{name: "only a code", frame: `{"error":{"code":"1002"}}`},
+		// The frame a calling proxy reported as its bare error name: the object
+		// it sent carried that name as both its message and its type.
+		{name: "the internal name as the message", frame: `{"error":{"message":"openai_error","type":"upstream_error"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			openAIError := GetOpenAIError(decodeErrorField(t, tc.frame))
+			// The object names nothing the relay reads, so it is answered by the
+			// status the answer carried, the way the chat handler answers it.
+			if !NamesAnUpstreamError(openAIError) {
+				openAIError = nil
+			}
+			apiErr := types.NewOpenAIError(errors.New("the upstream refused the stream with an error object that names no message"),
+				types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			if openAIError != nil {
+				apiErr = types.WithOpenAIError(*openAIError, http.StatusOK)
+			}
+
+			encoded, err := json.Marshal(struct {
+				Error types.OpenAIError `json:"error"`
+			}{Error: apiErr.ToOpenAIError()})
+			require.NoError(t, err)
+			var document struct {
+				Error types.OpenAIError `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(encoded, &document))
+
+			assert.NotEmpty(t, document.Error.Message, "the client reads a message")
+			assert.NotNil(t, document.Error.Code, "the client reads a code instead of null")
+			for _, name := range internalTypes {
+				assert.NotContains(t, document.Error.Message, name, "the message is not the internal type %q", name)
+			}
+		})
+	}
+}
