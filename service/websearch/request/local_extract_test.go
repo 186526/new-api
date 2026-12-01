@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 
@@ -750,6 +751,110 @@ func TestLocalFetchStillTrimsAPureNavigationPage(t *testing.T) {
 	}
 }
 
+// The table beside the article is data, and a blog's comment grid is data too:
+// nothing structural tells the two apart. The answer is therefore bounded rather
+// than the shape judged — a table longer than localMaxAppendedTableRows keeps its
+// header and its first rows and says how many it left out.
+func TestLocalFetchBoundsALongTableBesideTheArticle(t *testing.T) {
+	var rows strings.Builder
+	for i := 1; i <= 300; i++ {
+		rows.WriteString(`<tr><td>commenter` + strconv.Itoa(i) + `</td><td>a comment body number ` + strconv.Itoa(i) + `</td></tr>`)
+	}
+	// The article out-weighs the grid, so the article is the chosen container and
+	// the grid is the table beside it. A shorter article lets the grid win the
+	// choice, which renders it as the body and tests the wrong path.
+	readme := strings.Repeat("This is the body of the page. ", 300)
+	page := `<html><body><main>
+<article><h1>A post</h1><p>` + readme + `</p></article>
+<div class="comments"><table><thead><tr><th>Author</th><th>Comment</th></tr></thead><tbody>` +
+		rows.String() + `</tbody></table></div></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "| Author | Comment |") {
+		t.Fatalf("the comment grid was not written beside the article:\n%s", got)
+	}
+	if !strings.Contains(got, "| commenter1 | a comment body number 1 |") {
+		t.Errorf("the first row of the grid was dropped:\n%s", got)
+	}
+	written := strings.Count(got, "| commenter")
+	if written > localMaxAppendedTableRows {
+		t.Errorf("the grid wrote %d rows, want at most %d:\n%s", written, localMaxAppendedTableRows, got)
+	}
+	if !strings.Contains(got, "more rows") {
+		t.Errorf("a truncated grid said nothing about what it left out:\n%s", got)
+	}
+}
+
+// A short grid beside the article is still data: a two-row spec table or a
+// one-entry release table carries content the article does not, and dropping it
+// left it in neither the body nor the appendix.
+func TestLocalFetchKeepsAShortGridBesideTheArticle(t *testing.T) {
+	readme := strings.Repeat("This is the body of the page. ", 20)
+	for name, table := range map[string]string{
+		"header_one_row":     `<table><thead><tr><th>Release</th><th>Date</th></tr></thead><tr><td>2.0</td><td>2026-11-01</td></tr></table>`,
+		"headerless_two_row": `<table><tr><td>Download</td><td>https://example.test/dl</td></tr><tr><td>Mirror</td><td>https://mirror.test/dl</td></tr></table>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><main><article><h1>A post</h1><p>` + readme + `</p></article>` +
+				`<div class="release">` + table + `</div></main></body></html>`
+			got := fetchLocalPage(t, page)
+			if !strings.Contains(got, "| --- |") {
+				t.Errorf("a short data grid was dropped: it reached neither the body nor the appendix\n%s", got)
+			}
+		})
+	}
+}
+
+// collectLocalLinks asks the chrome question once per element rather than once
+// per anchor. Asking it per anchor made the walk superlinear: each call walks the
+// ancestors, and an <aside> ancestor scans its own subtree, so a sidebar holding
+// a few thousand archived links cost O(anchors × subtree). A blog's archive list
+// is exactly that shape, and it is the shape the link appendix exists for.
+//
+// The bound is the walk's own growth rather than a wall-clock constant: doubling
+// the links must not more than triple the time. A quadratic walk quadruples it.
+// The absolute ceilings keep a machine that is merely slow from failing the test
+// while still catching the runaway case, which used to take minutes.
+func TestLocalFetchCollectsALargeArchiveInLinearTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test")
+	}
+	measure := func(count int) time.Duration {
+		var links strings.Builder
+		for i := 0; i < count; i++ {
+			n := strconv.Itoa(i)
+			links.WriteString(`<li><a href="/archive/` + n + `">Archived entry ` + n + `</a></li>`)
+		}
+		readme := strings.Repeat("This is the article body. ", 30)
+		page := `<html><body><main><article><h1>A post</h1><p>` + readme + `</p></article>` +
+			`<aside class="archive"><ul>` + links.String() + `</ul></aside></main></body></html>`
+		pageURL, err := url.Parse("http://example.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := extractLocalHTML([]byte(page), pageURL); err != nil {
+			t.Fatalf("extract %d links: %v", count, err)
+		}
+		return time.Since(start)
+	}
+
+	// The first call also pays for parsing its own page, which is linear too, so
+	// both measurements are warm after a small throwaway extraction.
+	measure(10)
+	small := measure(3000)
+	large := measure(6000)
+	if large > time.Second {
+		t.Errorf("6000 archived links took %s, which no linear walk needs", large)
+	}
+	// Doubling the anchors must not more than triple the time. The floor keeps
+	// timer noise on a fast machine from turning a sub-millisecond reading into
+	// a ratio.
+	if small > 20*time.Millisecond && large > 3*small {
+		t.Errorf("doubling the links took %s from %s, so collection is not linear", large, small)
+	}
+}
+
 // encodeGBK writes the text as a GBK page body, the encoding people.com.cn and
 // most older Chinese sites serve.
 func encodeGBK(t *testing.T, text string) []byte {
@@ -876,7 +981,7 @@ func TestLocalFetchPrefersTheArticleOverADenserMain(t *testing.T) {
 	chrome := strings.Repeat(`<div class="file-row"><a href="/tree/main/a">Folder a</a> <span>Latest commit</span></div>`, 40)
 	readme := strings.Repeat("This is the README body of the repository. ", 20)
 	page := `<html><body><main><div id="repo-chrome">` + chrome + `</div>
-<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+<article class="markdown-body"><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
 
 	got := fetchLocalBody(t, page)
 	if !strings.Contains(got, "The README") {

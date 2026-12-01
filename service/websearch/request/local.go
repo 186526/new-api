@@ -892,10 +892,20 @@ const localMaxAppendedLinks = 40
 // spreads its data over a dozen layouts from filling the answer with grids.
 const localMaxAppendedTables = 3
 
-// localTableMinRows is the row count below which a table is a block of the page's
-// layout rather than a listing: a data table has a header row and rows under it,
-// while a footer or a badge strip holds one or two.
-const localTableMinRows = 3
+// localMaxAppendedTableRows bounds the rows one table may add. The table count
+// alone did not bound the answer: a blog post carries a comment grid beside its
+// article, and a three-hundred-row one doubled the answer. A filter cannot tell
+// a comment grid from a file listing — both are data beside the body — so the
+// answer is bounded rather than the shape judged. Twenty-four rows carries a
+// repository's file listing, and a table longer than that is summarised.
+const localMaxAppendedTableRows = 24
+
+// localTableMinRows is the row count at which a table is data rather than a
+// block of the page's layout. One row is a badge strip or a single-cell spacer
+// grid, which localIsLayoutTable already rejects for its own reasons; two rows
+// are a spec table or a one-entry release list, which is content. The header row
+// counts, because a grid is what its rows make together.
+const localTableMinRows = 2
 
 // localMaxScannedLinks bounds collection. The scan stops once it has this many
 // candidates, which leaves room for the forty the appendix keeps after the links
@@ -921,38 +931,84 @@ type localCollectedLink struct {
 // allowance on the header: github.com/sunoaki/vpp links its site navigation 85
 // times ahead of the repository's file table, so the appendix of a repository
 // page listed Copilot, Actions and Enterprises and not one file.
+//
+// The chrome answer is carried down the walk rather than asked of every anchor.
+// Asking localInsideDropped per anchor made collection superlinear: it walks the
+// ancestors and an <aside> ancestor scans its whole subtree, so a page with a
+// few thousand archived links beside its article cost O(anchors × subtree) and
+// two passes of it. Asking it once per element, and only while the answer is
+// still no, is what keeps the walk linear.
 func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollectedLink {
-	links := make([]localCollectedLink, 0, limit)
-	seen := make(map[string]bool)
+	bodyLinks := make([]localCollectedLink, 0, limit)
+	chromeLinks := make([]localCollectedLink, 0, limit)
+	bodySeen := make(map[string]bool, limit)
+	chromeSeen := make(map[string]bool, limit)
 	var walk func(*html.Node, bool)
 	walk = func(node *html.Node, inChrome bool) {
-		if len(links) >= limit {
-			return
-		}
 		if node.Type == html.ElementNode && localNodeHidden(node) {
 			return
 		}
-		if node.Type == html.ElementNode && node.Data == "a" && localInsideDropped(node) == inChrome {
-			href := strings.TrimSpace(localAttrValue(node, "href"))
-			if href != "" && !localLinkSkipped(href) {
-				text := strings.TrimSpace(localNodeText(node))
-				if text == "" {
-					text = localImageAlt(node)
+		if node.Type == html.ElementNode && node.Data == "a" {
+			// An anchor is never chrome itself, so it takes its container's answer.
+			// Each bucket stops at the budget: nothing past it can be appended.
+			if inChrome {
+				if len(chromeLinks) < limit {
+					chromeLinks = appendLocalLink(chromeLinks, chromeSeen, node, base)
 				}
-				resolved := resolveLocalHref(href, base)
-				if text != "" && resolved != "" && !seen[resolved] {
-					seen[resolved] = true
-					links = append(links, localCollectedLink{Text: text, Href: resolved})
-				}
+			} else if len(bodyLinks) < limit {
+				bodyLinks = appendLocalLink(bodyLinks, bodySeen, node, base)
 			}
+			// An anchor holds no anchor, and its own text is already read.
+			return
+		}
+		if !inChrome && node.Type == html.ElementNode && localDroppedElement(node) {
+			inChrome = true
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			walk(child, inChrome)
 		}
 	}
 	walk(doc, false)
-	walk(doc, true)
+
+	// The two buckets are merged in the order they were collected, which is the
+	// order the two passes produced: body links first, chrome with what is left.
+	// The merge carries the dedupe the two passes used to share, so an address
+	// the body already carries is not appended a second time as a chrome link.
+	links := make([]localCollectedLink, 0, limit)
+	seen := make(map[string]bool, limit)
+	for _, collected := range [][]localCollectedLink{bodyLinks, chromeLinks} {
+		for _, link := range collected {
+			if len(links) >= limit {
+				return links
+			}
+			if seen[link.Href] {
+				continue
+			}
+			seen[link.Href] = true
+			links = append(links, link)
+		}
+	}
 	return links
+}
+
+// appendLocalLink records one anchor as an appendix entry. An address the
+// appendix never carries — a fragment, a script call, a mail address, an anchor
+// with no label at all — adds nothing.
+func appendLocalLink(links []localCollectedLink, seen map[string]bool, node *html.Node, base *url.URL) []localCollectedLink {
+	href := strings.TrimSpace(localAttrValue(node, "href"))
+	if href == "" || localLinkSkipped(href) {
+		return links
+	}
+	text := strings.TrimSpace(localNodeText(node))
+	if text == "" {
+		text = localImageAlt(node)
+	}
+	resolved := resolveLocalHref(href, base)
+	if text == "" || resolved == "" || seen[resolved] {
+		return links
+	}
+	seen[resolved] = true
+	return append(links, localCollectedLink{Text: text, Href: resolved})
 }
 
 func localLinkSkipped(href string) bool {
@@ -1101,11 +1157,23 @@ func localInsideChromeNamed(node, root *html.Node) bool {
 
 // appendLocalTables writes the tables kept beside the body. They go after the
 // body because the article is what the reader came for, and each one keeps its
-// own markdown grid.
+// own markdown grid. A table longer than localMaxAppendedTableRows keeps its
+// header and its first rows, and says how many it left out: a comment grid of
+// three hundred rows is data too, and it is not what the reader asked for.
 func appendLocalTables(out *strings.Builder, tables []*html.Node) {
 	for _, table := range tables {
+		// Collection already applied localTableMinRows, so every table here is data.
+		rows := localTableRows(table)
+		truncated := 0
+		if len(rows) > localMaxAppendedTableRows {
+			truncated = len(rows) - localMaxAppendedTableRows
+			rows = rows[:localMaxAppendedTableRows]
+		}
 		ensureLocalBlankLine(out)
-		writeLocalTable(out, table)
+		writeLocalTableRows(out, rows)
+		if truncated > 0 {
+			out.WriteString(fmt.Sprintf("| … %d more rows |\n", truncated))
+		}
 		ensureLocalBlankLine(out)
 	}
 }
@@ -1613,7 +1681,12 @@ func localRawText(node *html.Node) string {
 // whole release list inside one, and the default branch joined every cell into a
 // single line, which lost both the columns and the row boundaries.
 func writeLocalTable(out *strings.Builder, node *html.Node) {
-	rows := localTableRows(node)
+	writeLocalTableRows(out, localTableRows(node))
+}
+
+// writeLocalTableRows renders rows already collected, which the appendix path
+// needs because it keeps a bounded prefix of them.
+func writeLocalTableRows(out *strings.Builder, rows [][]string) {
 	if len(rows) == 0 {
 		return
 	}
