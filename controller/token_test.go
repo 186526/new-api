@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/redaction_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -641,7 +643,30 @@ func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 	}
 }
 
-func TestAddTokenRejectsPolicyWithReleaseHardOff(t *testing.T) {
+// forceRedactionUnavailableState points REDACTION_READINESS_FILE at an expired
+// readiness document, which makes every redaction capability unavailable
+// regardless of role or POD_UID.
+func forceRedactionUnavailableState(t *testing.T) {
+	t.Helper()
+
+	verifiedAt := time.Now().Add(-2 * time.Minute)
+	document, err := json.Marshal(map[string]any{
+		"version":        1,
+		"verified_at":    verifiedAt,
+		"expires_at":     verifiedAt.Add(10 * time.Second),
+		"relay_pod_uids": []string{"controller-test-pod"},
+		"enable_keys":    true,
+		"restore":        false,
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "redaction-readiness.json")
+	require.NoError(t, os.WriteFile(path, document, 0o600))
+	t.Setenv("REDACTION_READINESS_FILE", path)
+	require.False(t, redaction_setting.Readiness().EnableKeys, "readiness fixture must make key redaction unavailable")
+}
+
+func TestAddTokenRejectsPolicyWithRedactionUnavailable(t *testing.T) {
+	forceRedactionUnavailableState(t)
 	db := setupTokenControllerTestDB(t)
 	payload := map[string]any{
 		"name": "batch", "count": 3, "unlimited_quota": true,
@@ -679,7 +704,8 @@ func TestCloneTokenCreateBatchSeparatelySealsPolicies(t *testing.T) {
 	assert.EqualValues(t, 3, count)
 }
 
-func TestUpdateTokenRejectsPolicyWithReleaseHardOff(t *testing.T) {
+func TestUpdateTokenRejectsPolicyWithRedactionUnavailable(t *testing.T) {
+	forceRedactionUnavailableState(t)
 	for _, batch := range []bool{false, true} {
 		name, handler := "single", UpdateToken
 		if batch {
