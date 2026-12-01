@@ -662,6 +662,11 @@ func GetOpenAIError(errorField any) *types.OpenAIError {
 		if errCode, ok := err["code"]; ok {
 			openaiErr.Code = errCode
 		}
+		// 字段名一个都对不上时，这个对象没有描述任何错误；返回 nil 让调用方的
+		// Type 守卫按未找到处理，而不是拿一个零值对象去构造客户端文案。
+		if openaiErr.Message == "" && openaiErr.Type == "" {
+			return nil
+		}
 		return openaiErr
 	case string:
 		// 处理简单字符串错误
