@@ -1254,6 +1254,57 @@ func TestLocalFetchSeparatesAdjacentLinksInAnyContainer(t *testing.T) {
 	}
 }
 
+// A listing page titles each entry with a link, so the heading wraps the anchor
+// rather than sitting beside it. Folding the heading's subtree into one text run
+// wrote the title and dropped its address: blog.186526.xyz's index came out as
+// "## 即使过了做梦的年纪" with no way to reach the post.
+func TestLocalFetchKeepsTheLinkInsideAHeading(t *testing.T) {
+	page := `<html><body><main><section class="article-list"><article>
+<header class="article-header">
+<header class="article-category"><a href="/categories/essay/">随笔</a></header>
+<div class="article-title-wrapper"><h2 class="article-title"><a href="/post/time-lapse/">即使过了做梦的年纪</a></h2></div>
+<footer class="article-meta"><time>10月 27, 2026</time></footer>
+</header></article>
+<article>
+<h2 class="article-title"><a href="/post/source-based-routing/">在 Linux Router 上配置源进源出</a></h2>
+</article></section></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, wanted := range []string{
+		"## [即使过了做梦的年纪](http://",
+		"/post/time-lapse/",
+		"## [在 Linux Router 上配置源进源出](http://",
+		"/post/source-based-routing/",
+	} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("%q missing: the heading's link was folded away\n%s", wanted, got)
+		}
+	}
+	if !strings.Contains(got, "10月 27, 2026") {
+		t.Errorf("the date line was lost:\n%s", got)
+	}
+}
+
+// A heading holds more than a link: the sentence around it is plain text, and
+// wrapping the whole heading in one label would give that text the link's target.
+// Only the anchor keeps the address.
+func TestLocalFetchLinksOnlyTheAnchorInsideAHeading(t *testing.T) {
+	page := `<html><body><main><article><h1>A post</h1>
+<h2>Read <a href="/elsewhere/">this note</a> first</h2>
+<p>` + strings.Repeat("The body of the post. ", 20) + `</p></article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "## Read [this note](http://") {
+		t.Errorf("the heading's anchor lost its target:\n%s", got)
+	}
+	if strings.Contains(got, "[Read this note first]") {
+		t.Errorf("the whole heading was wrapped in the anchor's target:\n%s", got)
+	}
+	if !strings.Contains(got, "first") {
+		t.Errorf("the heading lost the text after its anchor:\n%s", got)
+	}
+}
+
 // The page's own structure is kept while the site menu is dropped, both named
 // by their attributes: kubernetes.io uses id=TableOfContents, others aria-label.
 func TestLocalFetchClassifiesNavsByName(t *testing.T) {

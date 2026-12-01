@@ -1478,7 +1478,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		level := int(node.Data[1] - '0')
 		ensureLocalBlankLine(out)
 		out.WriteString(strings.Repeat("#", level) + " ")
-		out.WriteString(localLinkText(strings.TrimSpace(localNodeText(node)), link))
+		writeLocalHeading(out, node, base, link)
 		ensureLocalBlankLine(out)
 	case "p":
 		ensureLocalBlankLine(out)
@@ -1608,6 +1608,18 @@ func writeLocalChildren(out *strings.Builder, node *html.Node, base *url.URL, li
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		walkLocalMarkdown(out, child, base, link)
 	}
+}
+
+// writeLocalHeading writes the content of a heading as one line. A listing page
+// titles each entry with a link, and the heading holds words beside that anchor
+// rather than only the anchor, so walking the children keeps every address while
+// folding the heading's whitespace into single spaces. Reading the subtree as one
+// text run instead wrote the title and dropped the link: blog.186526.xyz's index
+// lost its way to every post.
+func writeLocalHeading(out *strings.Builder, node *html.Node, base *url.URL, link string) {
+	var rendered strings.Builder
+	writeLocalChildren(&rendered, node, base, link)
+	out.WriteString(strings.TrimSpace(collapseLocalSpace(rendered.String())))
 }
 
 // writeLocalContainerChildren writes the children of a block container, keeping
