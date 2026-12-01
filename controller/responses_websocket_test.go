@@ -244,8 +244,8 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The environment must be in place before the handshake, which is
-			// where TokenAuth consults readiness.
+			// Readiness is only consulted once the token carries an enabled
+			// restore policy, which tc.update enables on the second request.
 			if tc.readinessUnavailable {
 				forceRedactionRestoreUnavailable(t)
 			}
@@ -694,8 +694,8 @@ func TestResponsesWebSocketProtectsIdentifiersAndCorrelatesSafeCancel(t *testing
 }
 
 func TestResponsesWebSocketRejectsProtectedRestorationBeforeUpstream(t *testing.T) {
-	// The fixture dials the gateway while building itself, so readiness must be
-	// unavailable before the first connection is made.
+	// The fixture enables the restore policy on its token, so readiness must be
+	// unavailable for the request that carries it and for the runner's recheck.
 	forceRedactionRestoreUnavailable(t)
 	var upstreamCreates atomic.Int32
 	fixture := newResponsesWSBillingTest(t, `tier("base", 100)`, func(upstream *websocket.Conn, _ *http.Request) {
