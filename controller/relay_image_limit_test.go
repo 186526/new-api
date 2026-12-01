@@ -619,13 +619,21 @@ const claudeImageCeilingReply = `{"type":"error","error":{"type":"invalid_reques
 // line.
 const claudeImageCeilingStreamReply = "event: error\ndata: " + claudeImageCeilingReply + "\n\n"
 
-// imageCeilingLearningChannelId is the channel the learned-ceiling case runs on.
-// It is separate from imageLimitRelayChannelId because the learned ceiling is
-// kept in a process-wide store keyed by channel and model: a case that reused
-// the shared channel would inherit whatever another case left there, and this
-// one must start from nothing for its assertion on the second request to mean
-// anything.
-const imageCeilingLearningChannelId = 4344
+// imageCeilingLearningChannelSequence hands each invocation of the
+// learned-ceiling case a channel id no earlier invocation used. The learned
+// ceiling is kept in a process-wide store keyed by channel and model, so a
+// fixed id — and the case's own name, which repeats when the test binary runs it
+// more than once — would hand a later invocation the value an earlier one
+// stored. This case must start from nothing for its assertion on the second
+// request to mean anything.
+var imageCeilingLearningChannelSequence atomic.Int32
+
+// imageCeilingLearningChannelId returns the channel id of this invocation.
+func imageCeilingLearningChannelId() int {
+	return int(imageCeilingLearningChannelSequence.Add(1)) + imageCeilingLearningChannelBase
+}
+
+const imageCeilingLearningChannelBase = 4344
 
 // imageCeilingCountingUpstream answers with a chat completion and keeps the
 // image count of every request body it receives, so a test can assert what the
@@ -694,21 +702,22 @@ func TestRelayLearnsTheUpstreamImageCeiling(t *testing.T) {
 	cleanup := allowImageCeilingRelay(t)
 	defer cleanup()
 	publishEvictionForUpstreamCeiling(t)
-	require.Zero(t, relay.UpstreamImageCeiling(imageCeilingLearningChannelId, "mistral-large-latest"),
+	channelID := imageCeilingLearningChannelId()
+	require.Zero(t, relay.UpstreamImageCeiling(channelID, "mistral-large-latest"),
 		"the case starts with nothing learned for its own channel")
 
 	refusing := newImageCeilingUpstream(t, http.StatusBadRequest, imageCeilingReply)
-	gateway := imageCeilingGatewayOnChannel(t, refusing.server.URL, types.RelayFormatOpenAI, imageCeilingLearningChannelId)
+	gateway := imageCeilingGatewayOnChannel(t, refusing.server.URL, types.RelayFormatOpenAI, channelID)
 	defer gateway.Close()
 
 	statusCode, payload := postImageCeiling(t, gateway.URL, types.RelayFormatOpenAI, imageLimitRelayBody(t, 22))
 	require.Equal(t, http.StatusBadRequest, statusCode, "response body: %s", payload)
 	require.Equal(t, int32(1), refusing.attempts.Load())
-	require.Equal(t, 8, relay.UpstreamImageCeiling(imageCeilingLearningChannelId, "mistral-large-latest"),
+	require.Equal(t, 8, relay.UpstreamImageCeiling(channelID, "mistral-large-latest"),
 		"the retry loop records the ceiling the upstream named")
 
 	serving := newImageCeilingCountingUpstream(t)
-	second := imageCeilingGatewayOnChannel(t, serving.server.URL, types.RelayFormatOpenAI, imageCeilingLearningChannelId)
+	second := imageCeilingGatewayOnChannel(t, serving.server.URL, types.RelayFormatOpenAI, channelID)
 	defer second.Close()
 
 	statusCode, payload = postImageCeiling(t, second.URL, types.RelayFormatOpenAI, imageLimitRelayBody(t, 22))
