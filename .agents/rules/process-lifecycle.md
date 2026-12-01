@@ -47,6 +47,17 @@ Two cases sit outside the flush guarantee, and in both a delta queued after the 
 
 An ordinary failed request, the case that used to leave a debit written and its credit dropped, is no longer in that set.
 
+## Error log persistence
+
+`ERROR_LOG_ENABLED` decides whether a failed relay attempt also writes a row to the `logs` table. It is off by default, so a deployment that never sets it keeps server logs only.
+
+- `common/init.go:225` reads the variable into `constant.ErrorLogEnabled` with `GetEnvOrDefaultBool("ERROR_LOG_ENABLED", false)`. The deployed admin and proxy manifests set it to `"true"`.
+- `constant.ErrorLogEnabled` has one read site: the branch at `service/relay_error.go:126`, `constant.ErrorLogEnabled && types.IsRecordErrorLog(err)`. That branch calls `model.RecordErrorLog`, which stores `Type: LogTypeError` (`model/log.go:89`, value 5) with `request_path`, `error_type`, `error_code`, and `status_code` in `other`.
+- A 502 from an upstream that answers with an unreadable body stores `error_type="openai_error"`, `error_code="bad_response_status_code"`, `status_code=502`, and `request_path` equal to the client's path; `content` holds the masked message prefixed with `status_code=502, `.
+- `types.IsRecordErrorLog` returns true unless the error carries `ErrOptionWithNoRecordErrorLog()`, so an error the relay raises to skip the log is skipped even with the flag on.
+- The flag does NOT gate the stderr line at `service/relay_error.go:114`. `logger.LogError` writes `[ERR] channel error (channel #<id>, status code: <code>): ...` to `gin.DefaultErrorWriter` unconditionally, so `kubectl logs` shows every error that reaches `ProcessChannelError` whether or not the flag is set. A `[ERR] channel error` line therefore proves the request failed, not that the `logs` row exists; the row is confirmed by the `record error log:` line `model.RecordErrorLog` writes at `model/log.go:281`, and by the row itself.
+- `service/relay_error.go:123` returns before the write when `webSearchGroupPolicyContract` matches the path — `/v1/tools/search`, `/v1/tools/fetch`, `/v1/alpha/search`, `/moonshot.service/v1/search`, and `/moonshot.service/v1/fetch` — because those routes write one final usage observation instead. A `getChannel` failure at `controller/relay.go:191` logs `channelErr.Error()` alone and never calls `ProcessChannelError`, so it produces neither the `channel #` form of the stderr line nor a row.
+
 ## Mistral balance loop
 
 `main` starts the loop with `go controller.StartMistralBalanceRefresh(controller.MistralBalanceRefreshInterval)` under `common.RunsAdmin()`, and does not wait for it at shutdown: the same shape as the Command Code and Antigravity loops, with no context and no join. A tick still running when the process exits is dropped, which costs at most that tick's balance writes; the next process refreshes every Mistral channel as soon as it starts.
