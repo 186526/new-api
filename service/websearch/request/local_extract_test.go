@@ -785,6 +785,96 @@ func TestLocalFetchBoundsALongTableBesideTheArticle(t *testing.T) {
 	}
 }
 
+// localRepoListing builds the row markup of a repository's root listing: one
+// row per entry, each name a link into the tree. The generator writes it without
+// GitHub's class names, because the rule that keeps it must not lean on them.
+func localRepoListing(count int) (string, []string) {
+	var rows strings.Builder
+	var names []string
+	for i := 1; i <= count; i++ {
+		name := "entry" + strconv.Itoa(i)
+		names = append(names, name)
+		rows.WriteString(`<tr><td><a href="/owner/repo/tree/main/` + name + `">` + name + `</a></td>` +
+			`<td>a commit message for ` + name + `</td><td>2026-11-01</td></tr>`)
+	}
+	return `<table><thead><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead>` +
+		`<tbody>` + rows.String() + `</tbody></table>`, names
+}
+
+// A large repository's root listing is what the row ceiling exists to carry, not
+// what it may cut. The roots of rust-lang/rust and kubernetes/kubernetes carry 38
+// and 36 rows, and torvalds/linux 42; a ceiling below that showed a truncation
+// marker as the first thing a reader saw on exactly the page this rule is for.
+func TestLocalFetchKeepsALargeRepositoryListingWhole(t *testing.T) {
+	// The article must out-weigh the listing, or it loses the container choice and
+	// the listing renders as the body, where no ceiling applies.
+	readme := strings.Repeat("This is the README body of the repository. ", 300)
+	// The ceiling counts the header row, so the largest listing that fits whole is
+	// one name short of it. That case is the boundary; 38 and 42 are the real pages.
+	largest := localMaxAppendedTableRows - 1
+	for _, count := range []int{38, 42, largest} {
+		t.Run(strconv.Itoa(count)+"_rows", func(t *testing.T) {
+			listing, names := localRepoListing(count)
+			page := `<html><body><main>
+<div class="tree">` + listing + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article>
+</main></body></html>`
+
+			got := fetchLocalPage(t, page)
+			for _, name := range []string{names[0], names[len(names)-1]} {
+				if !strings.Contains(got, "| "+name+" | a commit message for "+name+" |") {
+					t.Errorf("a %d-row listing lost %q:\n%s", count, name, got)
+				}
+			}
+			if strings.Contains(got, "more rows") {
+				t.Errorf("a %d-row listing was summarised, but the ceiling is %d:\n%s",
+					count, localMaxAppendedTableRows, got)
+			}
+		})
+	}
+}
+
+// The row ceiling is per table, so three tables each at the ceiling would still
+// be three answers' worth of side data. The budget bounds them together, and the
+// table the budget cuts says how many rows it left out.
+func TestLocalFetchKeepsAppendedTablesWithinTheRowBudget(t *testing.T) {
+	// The article must out-weigh the grids, or it loses the container choice and
+	// the grids render as the body instead of being appended.
+	readme := strings.Repeat("This is the README body of the repository. ", 200)
+	var overview strings.Builder
+	for i := 1; i <= localMaxAppendedTables; i++ {
+		listing, _ := localRepoListing(localMaxAppendedTableRows)
+		overview.WriteString(`<div class="grid` + strconv.Itoa(i) + `">` + listing + `</div>`)
+	}
+	page := `<html><body><main>` + overview.String() +
+		`<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	// The article holds no table of its own, so every row line in the answer came
+	// from a grid beside it. The separator under a header is markdown syntax and
+	// the summary marker is the note about what was cut; neither is a grid row.
+	written := 0
+	for _, line := range strings.Split(got, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "| ---") || strings.Contains(line, "more rows") {
+			continue
+		}
+		written++
+	}
+	if written == 0 {
+		t.Fatalf("no appended table reached the answer, so the budget was not exercised:\n%s", got)
+	}
+	if written > localMaxAppendedTableBudget {
+		t.Errorf("the appended tables wrote %d rows, want at most %d:\n%s", written, localMaxAppendedTableBudget, got)
+	}
+	if written < localMaxAppendedTableBudget {
+		t.Errorf("the appended tables stopped at %d rows, so the budget left room unused:\n%s", written, got)
+	}
+	if !strings.Contains(got, "more rows") {
+		t.Errorf("a table the budget cut said nothing about what it left out:\n%s", got)
+	}
+}
+
 // A short grid beside the article is still data: a two-row spec table or a
 // one-entry release table carries content the article does not, and dropping it
 // left it in neither the body nor the appendix.

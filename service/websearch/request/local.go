@@ -892,13 +892,22 @@ const localMaxAppendedLinks = 40
 // spreads its data over a dozen layouts from filling the answer with grids.
 const localMaxAppendedTables = 3
 
-// localMaxAppendedTableRows bounds the rows one table may add. The table count
-// alone did not bound the answer: a blog post carries a comment grid beside its
-// article, and a three-hundred-row one doubled the answer. A filter cannot tell
-// a comment grid from a file listing — both are data beside the body — so the
-// answer is bounded rather than the shape judged. Twenty-four rows carries a
-// repository's file listing, and a table longer than that is summarised.
-const localMaxAppendedTableRows = 24
+// localMaxAppendedTableRows bounds the rows one table may add, header included.
+// It is sized to a repository's root listing, which is the table this rule
+// exists for: the roots of rust-lang/rust, kubernetes/kubernetes and torvalds/linux
+// carry 38, 36 and 42 rows, so a smaller ceiling would show a truncation marker at
+// the top of the very page a reader most wants. Sixty-four leaves room for a
+// sixty-three-entry listing, and a blog's comment grid is data too: nothing
+// structural separates it from a listing, so the row budget below is what keeps a
+// long grid from deciding the answer's size.
+const localMaxAppendedTableRows = 64
+
+// localMaxAppendedTableBudget bounds the rows every appended table adds together.
+// Three tables at the per-table ceiling would otherwise add more than a typical
+// article, and the ceiling is a property of the answer rather than of one table: a
+// page whose side data is longer than this is summarised rather than answered in
+// full. It is the per-table ceiling rounded up to a little over two whole tables.
+const localMaxAppendedTableBudget = 160
 
 // localTableMinRows is the row count at which a table is data rather than a
 // block of the page's layout. One row is a badge strip or a single-cell spacer
@@ -1157,18 +1166,30 @@ func localInsideChromeNamed(node, root *html.Node) bool {
 
 // appendLocalTables writes the tables kept beside the body. They go after the
 // body because the article is what the reader came for, and each one keeps its
-// own markdown grid. A table longer than localMaxAppendedTableRows keeps its
-// header and its first rows, and says how many it left out: a comment grid of
-// three hundred rows is data too, and it is not what the reader asked for.
+// own markdown grid.
+//
+// Two ceilings apply: one table keeps at most localMaxAppendedTableRows rows, and
+// all of them together at most localMaxAppendedTableBudget. Either ceiling that
+// bites writes how many rows it left out, so a summarised grid never reads as a
+// complete one.
 func appendLocalTables(out *strings.Builder, tables []*html.Node) {
+	budget := localMaxAppendedTableBudget
 	for _, table := range tables {
+		if budget <= 0 {
+			return
+		}
 		// Collection already applied localTableMinRows, so every table here is data.
 		rows := localTableRows(table)
-		truncated := 0
-		if len(rows) > localMaxAppendedTableRows {
-			truncated = len(rows) - localMaxAppendedTableRows
-			rows = rows[:localMaxAppendedTableRows]
+		room := localMaxAppendedTableRows
+		if budget < room {
+			room = budget
 		}
+		truncated := 0
+		if len(rows) > room {
+			truncated = len(rows) - room
+			rows = rows[:room]
+		}
+		budget -= len(rows)
 		ensureLocalBlankLine(out)
 		writeLocalTableRows(out, rows)
 		if truncated > 0 {
