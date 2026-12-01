@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/redaction_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -100,6 +101,29 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 		require.NoError(t, db.Unscoped().Delete(user).Error)
 	})
 	return user, token
+}
+
+// forceRedactionRestoreUnavailable points REDACTION_READINESS_FILE at an expired
+// readiness document. Response restoration then reports unavailable, which keeps
+// the tests exercised against the rejection branch rather than the default-ready
+// single-instance state.
+func forceRedactionRestoreUnavailable(t *testing.T) {
+	t.Helper()
+	now := time.Now().UTC()
+	contents, err := common.Marshal(map[string]any{
+		"version":        redaction_setting.ReadinessVersion,
+		"verified_at":    now.Add(-redaction_setting.MaxReadinessLifetime).UTC(),
+		"expires_at":     now.Add(-time.Second),
+		"relay_pod_uids": []string{"responses-ws-fixture"},
+		"enable_keys":    true,
+		"restore":        true,
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "readiness.json")
+	require.NoError(t, os.WriteFile(path, contents, 0o600))
+	t.Setenv(redaction_setting.ReadinessPathEnv, path)
+	require.False(t, redaction_setting.ResponseRestoreReady(),
+		"the expired readiness document must leave response restoration unavailable")
 }
 
 func newResponsesWSTestRunner(t *testing.T, token *model.Token) (relay.ResponsesWSRequestRunner, *http.Request) {
@@ -188,9 +212,10 @@ func TestResponsesWSRequestRunnerRefreshesBillingContextAndCleansBody(t *testing
 
 func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		update func(*testing.T, *model.User, *model.Token)
+		name                 string
+		status               int
+		readinessUnavailable bool
+		update               func(*testing.T, *model.User, *model.Token)
 	}{
 		{name: "disabled token", status: http.StatusUnauthorized, update: func(t *testing.T, _ *model.User, token *model.Token) {
 			require.NoError(t, model.DB.Model(token).Update("status", common.TokenStatusDisabled).Error)
@@ -201,7 +226,7 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 		{name: "exhausted token", status: http.StatusUnauthorized, update: func(t *testing.T, _ *model.User, token *model.Token) {
 			require.NoError(t, model.DB.Model(token).Update("remain_quota", 0).Error)
 		}},
-		{name: "redaction with response restoration enabled after connection", status: http.StatusForbidden, update: func(t *testing.T, _ *model.User, token *model.Token) {
+		{name: "redaction with response restoration enabled after connection", status: http.StatusForbidden, readinessUnavailable: true, update: func(t *testing.T, _ *model.User, token *model.Token) {
 			require.NoError(t, token.StoreRedactionConfig([]byte(`{"strategy":"typed_placeholder","builtin_rules":["email"],"scopes":{"user_messages":true},"restore_pii_in_response":true}`)))
 			require.NoError(t, model.DB.Model(token).Updates(map[string]any{
 				"redaction_enabled": true,
@@ -219,6 +244,11 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The environment must be in place before the handshake, which is
+			// where TokenAuth consults readiness.
+			if tc.readinessUnavailable {
+				forceRedactionRestoreUnavailable(t)
+			}
 			user, token := setupResponsesWSRequestTest(t)
 			runner, _ := newResponsesWSTestRunner(t, token)
 			require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "before", func(*gin.Context) *types.NewAPIError { return nil }))
@@ -664,6 +694,9 @@ func TestResponsesWebSocketProtectsIdentifiersAndCorrelatesSafeCancel(t *testing
 }
 
 func TestResponsesWebSocketRejectsProtectedRestorationBeforeUpstream(t *testing.T) {
+	// The fixture dials the gateway while building itself, so readiness must be
+	// unavailable before the first connection is made.
+	forceRedactionRestoreUnavailable(t)
 	var upstreamCreates atomic.Int32
 	fixture := newResponsesWSBillingTest(t, `tier("base", 100)`, func(upstream *websocket.Conn, _ *http.Request) {
 		for {
