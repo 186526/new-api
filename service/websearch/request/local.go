@@ -524,6 +524,65 @@ func FetchAnswerStatus(err error) (int, bool) {
 	return 0, false
 }
 
+// localVisuallyHiddenNames are the class and id names a page uses to hide text
+// from sight while keeping it for readers of the markup. Every one of them is a
+// library convention rather than a site's own choice: VitePress and Bootstrap
+// write visually-hidden, Tailwind writes sr-only, WordPress writes
+// screen-reader-text, and Drupal writes element-invisible. A name matches as the
+// start of a joined token, so Bootstrap's visually-hidden-focusable and a
+// responsive variant of the same class match too.
+var localVisuallyHiddenNames = []string{
+	"visuallyhidden", "sronly", "screenreadertext", "assistivetext",
+	"elementinvisible",
+}
+
+// localVisuallyHiddenNamed reports whether a node's class or id names text the
+// page keeps out of sight. The name is compared with its separators removed so
+// visually-hidden and visuallyhidden read the same, and a variant prefix such as
+// Tailwind's focus: is dropped because it names the state the class applies in
+// rather than the class itself.
+func localVisuallyHiddenNamed(node *html.Node) bool {
+	for _, attr := range node.Attr {
+		if attr.Key != "class" && attr.Key != "id" {
+			continue
+		}
+		for _, field := range strings.Fields(strings.ToLower(attr.Val)) {
+			if index := strings.LastIndex(field, ":"); index >= 0 {
+				field = field[index+1:]
+			}
+			joined := strings.NewReplacer("-", "", "_", "").Replace(field)
+			for _, name := range localVisuallyHiddenNames {
+				if strings.HasPrefix(joined, name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// localSkipLink reports whether a node is the accessibility skip link a page
+// ships ahead of its banner: an anchor that moves the reader to a block of this
+// page and is kept out of sight until it takes focus. Reading it as content put
+// "Skip to content" ahead of sunoaki.net's page title.
+//
+// Both halves are required. The naming alone covers the icon-only control whose
+// accessible name is its only label, and the fragment alone covers every
+// contents entry; only a hidden anchor that moves within this page is the skip
+// link. A contents list is the page's own structure and is exempt: a page may
+// ship its entries hidden behind an off-canvas toggle, and its entries are what
+// a reader uses to move around the document.
+func localSkipLink(node *html.Node) bool {
+	if node.Data != "a" || !localVisuallyHiddenNamed(node) {
+		return false
+	}
+	href := strings.TrimSpace(localAttrValue(node, "href"))
+	if !strings.HasPrefix(href, "#") || len(href) == 1 {
+		return false
+	}
+	return !localInsideKeptNav(node)
+}
+
 // localNodeHidden reports whether a page keeps this subtree out of sight. A page
 // ships its own text for readers who cannot see the rendered result: a browser
 // upgrade notice, a login dialog and a cookie bar all sit in the markup with
@@ -532,6 +591,9 @@ func FetchAnswerStatus(err error) (int, bool) {
 func localNodeHidden(node *html.Node) bool {
 	if node.Type != html.ElementNode {
 		return false
+	}
+	if localSkipLink(node) {
+		return true
 	}
 	for _, attr := range node.Attr {
 		switch attr.Key {
