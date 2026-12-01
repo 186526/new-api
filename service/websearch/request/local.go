@@ -810,7 +810,13 @@ var localTitleSeparators = []string{" | ", " - ", " — ", " – ", " · ", " ::
 // page's own host, which keeps a title that merely holds a dash whole: "Export -
 // Import policy" survives because "Import policy" is not a host name.
 func localDocumentTitle(doc *html.Node, pageURL *url.URL) string {
-	title := collapseLocalSpace(localNodeText(findFirstLocalNode(doc, "title")))
+	// Only the head names the page. An inline SVG carries a <title> of its own,
+	// which labels the icon rather than the document: a page with no head, or a
+	// fragment, would otherwise be called "Close icon" after its first button.
+	var title string
+	if head := findFirstLocalNode(doc, "head"); head != nil {
+		title = collapseLocalSpace(localNodeText(findFirstLocalNode(head, "title")))
+	}
 	if title == "" {
 		return ""
 	}
@@ -840,8 +846,14 @@ func localDocumentTitle(doc *html.Node, pageURL *url.URL) string {
 
 // localHostMatchesSiteName reports whether a title suffix names the page's host.
 // A site names itself in a title by its bare domain ("sunoaki.net"), by the
-// domain followed by what it does ("sunoaki.net blog"), or by the label alone
-// ("GitHub"), and a title's site part is matched against all of them.
+// domain followed by what it does ("sunoaki.net blog"), by the first label of a
+// subdomain ("blog" for blog.example.com), or by the host as written.
+//
+// A suffix that merely begins with one of those words is not the site's name:
+// "news roundup" on news.ycombinator.com, and "example roundup" on example.com,
+// say what the page is about. Only an exact match, or the bare domain followed
+// by more words, drops the suffix, because truncating a real title is worse than
+// keeping a site name.
 func localHostMatchesSiteName(host, site string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(site))
 	if normalized == "" {
@@ -857,7 +869,7 @@ func localHostMatchesSiteName(host, site string) bool {
 			return true
 		}
 	}
-	return normalized == labels[0] || strings.HasPrefix(normalized, labels[0]+" ")
+	return normalized == labels[0]
 }
 
 // localContentLinksHref reports whether the rendered body already links this
