@@ -779,6 +779,9 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	// category and tag links a blog keeps in its sidebar are exactly the blocks
 	// pruning removes, and they are the only way to reach those pages.
 	pageLinks := collectLocalLinks(doc, pageURL, localMaxScannedLinks)
+	// A page may keep its data in a table beside its article rather than inside
+	// it, and choosing the article leaves the table out of the answer.
+	extraTables := collectLocalTablesBesideTheBody(doc, root)
 	// Chrome is pruned only inside a container the page marked as its article.
 	// The fallback is the whole body, where a listing page's own entries look
 	// like navigation and pruning them would drop the answer.
@@ -788,6 +791,7 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 
 	var out strings.Builder
 	renderLocalNode(&out, root, pageURL)
+	appendLocalTables(&out, extraTables)
 	content := capLocalText(renderLocalMarkdown(out.String()))
 	if content == "" {
 		return localPage{}, abstract.ErrEmptyContent
@@ -883,6 +887,35 @@ func localContentLinksHref(content, href string) bool {
 // map; the first forty in document order are the entries a reader is looking for.
 const localMaxAppendedLinks = 40
 
+// localMaxAppendedTables bounds how many tables the extractor writes beside the
+// article. A repository page carries one listing; the cap keeps a page that
+// spreads its data over a dozen layouts from filling the answer with grids.
+const localMaxAppendedTables = 3
+
+// localMaxAppendedTableRows bounds the rows one table may add, header included.
+// It is sized to a repository's root listing, which is the table this rule
+// exists for: the roots of rust-lang/rust, kubernetes/kubernetes and torvalds/linux
+// carry 38, 36 and 42 rows, so a smaller ceiling would show a truncation marker at
+// the top of the very page a reader most wants. Sixty-four leaves room for a
+// sixty-three-entry listing, and a blog's comment grid is data too: nothing
+// structural separates it from a listing, so the row budget below is what keeps a
+// long grid from deciding the answer's size.
+const localMaxAppendedTableRows = 64
+
+// localMaxAppendedTableBudget bounds the rows every appended table adds together.
+// Three tables at the per-table ceiling would otherwise add more than a typical
+// article, and the ceiling is a property of the answer rather than of one table: a
+// page whose side data is longer than this is summarised rather than answered in
+// full. It is the per-table ceiling rounded up to a little over two whole tables.
+const localMaxAppendedTableBudget = 160
+
+// localTableMinRows is the row count at which a table is data rather than a
+// block of the page's layout. One row is a badge strip or a single-cell spacer
+// grid, which localIsLayoutTable already rejects for its own reasons; two rows
+// are a spec table or a one-entry release list, which is content. The header row
+// counts, because a grid is what its rows make together.
+const localTableMinRows = 2
+
 // localMaxScannedLinks bounds collection. The scan stops once it has this many
 // candidates, which leaves room for the forty the appendix keeps after the links
 // the body already carries are removed.
@@ -898,40 +931,93 @@ type localCollectedLink struct {
 	Href string
 }
 
-// collectLocalLinks gathers the page's links in document order, one per
-// absolute address. The text is the anchor's own text; a card whose only label
-// is an image takes the image's alt.
+// collectLocalLinks gathers the page's links, one per absolute address. The text
+// is the anchor's own text; a card whose only label is an image takes the
+// image's alt.
+//
+// The links outside the page's chrome are collected first, and the ones inside
+// it only with what is left of the budget. Document order alone spends the whole
+// allowance on the header: github.com/sunoaki/vpp links its site navigation 85
+// times ahead of the repository's file table, so the appendix of a repository
+// page listed Copilot, Actions and Enterprises and not one file.
+//
+// The chrome answer is carried down the walk rather than asked of every anchor.
+// Asking localInsideDropped per anchor made collection superlinear: it walks the
+// ancestors and an <aside> ancestor scans its whole subtree, so a page with a
+// few thousand archived links beside its article cost O(anchors × subtree) and
+// two passes of it. Asking it once per element, and only while the answer is
+// still no, is what keeps the walk linear.
 func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollectedLink {
-	var links []localCollectedLink
-	seen := make(map[string]bool)
-	var walk func(*html.Node)
-	walk = func(node *html.Node) {
-		if len(links) >= limit {
-			return
-		}
+	bodyLinks := make([]localCollectedLink, 0, limit)
+	chromeLinks := make([]localCollectedLink, 0, limit)
+	bodySeen := make(map[string]bool, limit)
+	chromeSeen := make(map[string]bool, limit)
+	var walk func(*html.Node, bool)
+	walk = func(node *html.Node, inChrome bool) {
 		if node.Type == html.ElementNode && localNodeHidden(node) {
 			return
 		}
 		if node.Type == html.ElementNode && node.Data == "a" {
-			href := strings.TrimSpace(localAttrValue(node, "href"))
-			if href != "" && !localLinkSkipped(href) {
-				text := strings.TrimSpace(localNodeText(node))
-				if text == "" {
-					text = localImageAlt(node)
+			// An anchor is never chrome itself, so it takes its container's answer.
+			// Each bucket stops at the budget: nothing past it can be appended.
+			if inChrome {
+				if len(chromeLinks) < limit {
+					chromeLinks = appendLocalLink(chromeLinks, chromeSeen, node, base)
 				}
-				resolved := resolveLocalHref(href, base)
-				if text != "" && resolved != "" && !seen[resolved] {
-					seen[resolved] = true
-					links = append(links, localCollectedLink{Text: text, Href: resolved})
-				}
+			} else if len(bodyLinks) < limit {
+				bodyLinks = appendLocalLink(bodyLinks, bodySeen, node, base)
 			}
+			// An anchor holds no anchor, and its own text is already read.
+			return
+		}
+		if !inChrome && node.Type == html.ElementNode && localDroppedElement(node) {
+			inChrome = true
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child)
+			walk(child, inChrome)
 		}
 	}
-	walk(doc)
+	walk(doc, false)
+
+	// The two buckets are merged in the order they were collected, which is the
+	// order the two passes produced: body links first, chrome with what is left.
+	// The merge carries the dedupe the two passes used to share, so an address
+	// the body already carries is not appended a second time as a chrome link.
+	links := make([]localCollectedLink, 0, limit)
+	seen := make(map[string]bool, limit)
+	for _, collected := range [][]localCollectedLink{bodyLinks, chromeLinks} {
+		for _, link := range collected {
+			if len(links) >= limit {
+				return links
+			}
+			if seen[link.Href] {
+				continue
+			}
+			seen[link.Href] = true
+			links = append(links, link)
+		}
+	}
 	return links
+}
+
+// appendLocalLink records one anchor as an appendix entry. An address the
+// appendix never carries — a fragment, a script call, a mail address, an anchor
+// with no label at all — adds nothing.
+func appendLocalLink(links []localCollectedLink, seen map[string]bool, node *html.Node, base *url.URL) []localCollectedLink {
+	href := strings.TrimSpace(localAttrValue(node, "href"))
+	if href == "" || localLinkSkipped(href) {
+		return links
+	}
+	text := strings.TrimSpace(localNodeText(node))
+	if text == "" {
+		text = localImageAlt(node)
+	}
+	resolved := resolveLocalHref(href, base)
+	if text == "" || resolved == "" || seen[resolved] {
+		return links
+	}
+	seen[resolved] = true
+	return append(links, localCollectedLink{Text: text, Href: resolved})
 }
 
 func localLinkSkipped(href string) bool {
@@ -989,6 +1075,128 @@ func renderLocalLinkAppendix(links []localCollectedLink, content string) string 
 		out.WriteString(fmt.Sprintf("- … %d more links\n", truncated))
 	}
 	return strings.TrimRight(out.String(), "\n")
+}
+
+// collectLocalTablesBesideTheBody gathers the data tables the chosen container
+// leaves out, in document order.
+//
+// A repository landing page keeps two things a reader wants: the README inside
+// its <article>, and the listing of the files in a table beside it. Picking the
+// article by density is what makes the README win over the repository chrome,
+// and it also threw the table away — a fetch of github.com/sunoaki/vpp answered
+// with the README and no file listing at all.
+//
+// The rule is structural, so it reads no class name and no host: a table whose
+// subtree is not inside the chosen container, that holds a real grid rather than
+// a page layout, and that is not page chrome, is data the page carries
+// separately from the body. The link appendix is no substitute for it: a table
+// row is a name, a message and a date, not a link.
+func collectLocalTablesBesideTheBody(doc, root *html.Node) []*html.Node {
+	var tables []*html.Node
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if len(tables) >= localMaxAppendedTables {
+			return
+		}
+		if node.Type == html.ElementNode && localNodeHidden(node) {
+			return
+		}
+		if node.Type == html.ElementNode && node.Data == "table" && localKeepsTableBesideTheBody(node, root) {
+			tables = append(tables, node)
+			// A table inside a table is the layout of the outer one.
+			return
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	return tables
+}
+
+// localKeepsTableBesideTheBody reports whether a table holds data the chosen
+// container leaves out.
+func localKeepsTableBesideTheBody(table, root *html.Node) bool {
+	if localInsideNode(table, root) {
+		return false
+	}
+	// A table the extractor drops is chrome: it sits in a nav or a footer, or the
+	// page named the block around it as one.
+	if localInsideDropped(table) || localInsideChromeNamed(table, root) {
+		return false
+	}
+	if localIsLayoutTable(table) {
+		return false
+	}
+	return len(localTableRows(table)) >= localTableMinRows
+}
+
+// localInsideNode reports whether a node is the given node or sits within it.
+func localInsideNode(node, ancestor *html.Node) bool {
+	for current := node; current != nil; current = current.Parent {
+		if current == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
+// localInsideChromeNamed reports whether a node sits within a block its class or
+// id names as chrome. The named-chrome rule prunes inside the article, and a
+// table beside it is held to the same reading: a grid inside a block named
+// "sidebar" is the page's sidebar, not its data.
+//
+// The page's own wrapper is not that block. A wrapper holding both the article
+// and the table describes where the two sit, so a page whose layout is named
+// "nav-layout" keeps its listing.
+func localInsideChromeNamed(node, root *html.Node) bool {
+	for current := node.Parent; current != nil; current = current.Parent {
+		if current.Type != html.ElementNode || current.Data == "body" || current.Data == "html" {
+			return false
+		}
+		if localInsideNode(root, current) {
+			return false
+		}
+		if localChromeNamed(current) {
+			return true
+		}
+	}
+	return false
+}
+
+// appendLocalTables writes the tables kept beside the body. They go after the
+// body because the article is what the reader came for, and each one keeps its
+// own markdown grid.
+//
+// Two ceilings apply: one table keeps at most localMaxAppendedTableRows rows, and
+// all of them together at most localMaxAppendedTableBudget. Either ceiling that
+// bites writes how many rows it left out, so a summarised grid never reads as a
+// complete one.
+func appendLocalTables(out *strings.Builder, tables []*html.Node) {
+	budget := localMaxAppendedTableBudget
+	for _, table := range tables {
+		if budget <= 0 {
+			return
+		}
+		// Collection already applied localTableMinRows, so every table here is data.
+		rows := localTableRows(table)
+		room := localMaxAppendedTableRows
+		if budget < room {
+			room = budget
+		}
+		truncated := 0
+		if len(rows) > room {
+			truncated = len(rows) - room
+			rows = rows[:room]
+		}
+		budget -= len(rows)
+		ensureLocalBlankLine(out)
+		writeLocalTableRows(out, rows)
+		if truncated > 0 {
+			out.WriteString(fmt.Sprintf("| … %d more rows |\n", truncated))
+		}
+		ensureLocalBlankLine(out)
+	}
 }
 
 // findLocalContentRoot picks the container holding the most text. A page marks
@@ -1494,7 +1702,12 @@ func localRawText(node *html.Node) string {
 // whole release list inside one, and the default branch joined every cell into a
 // single line, which lost both the columns and the row boundaries.
 func writeLocalTable(out *strings.Builder, node *html.Node) {
-	rows := localTableRows(node)
+	writeLocalTableRows(out, localTableRows(node))
+}
+
+// writeLocalTableRows renders rows already collected, which the appendix path
+// needs because it keeps a bounded prefix of them.
+func writeLocalTableRows(out *strings.Builder, rows [][]string) {
 	if len(rows) == 0 {
 		return
 	}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 
@@ -606,6 +607,341 @@ func TestLocalFetchKeepsADataTable(t *testing.T) {
 	}
 	if !strings.Contains(got, "| HTTP | https://www.kernel.org/pub/ |") {
 		t.Errorf("a data row lost its columns:\n%s", got)
+	}
+}
+
+// localRepoFileTree builds the file listing a repository landing page carries:
+// a data table beside the README, one row per file, each name a link into the
+// tree. It is the shape github.com writes, written here without GitHub's class
+// names so the rules that keep it cannot lean on them.
+func localRepoFileTree(count int) string {
+	var rows strings.Builder
+	for i := 1; i <= count; i++ {
+		name := "dir" + strconv.Itoa(i)
+		rows.WriteString(`<tr><td><a href="/owner/repo/tree/main/` + name + `">` + name + `</a></td>` +
+			`<td>a commit message for ` + name + `</td><td>2026-11-0` + strconv.Itoa(i%9+1) + `</td></tr>`)
+	}
+	return `<table><thead><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead>` +
+		`<tbody>` + rows.String() + `</tbody></table>`
+}
+
+// A repository landing page holds two things a reader came for: the README and
+// the listing of the files in the repository. The README sits in <article>, the
+// listing in a table beside it, and the table was discarded with the container
+// that lost the choice: a fetch of github.com/sunoaki/vpp answered with the
+// README alone.
+func TestLocalFetchKeepsADataTableBesideTheArticle(t *testing.T) {
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body><main>
+<div class="tree">` + localRepoFileTree(6) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article>
+</main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "The README") {
+		t.Fatalf("the article was not chosen:\n%s", got)
+	}
+	for _, wanted := range []string{
+		"| Name | Last commit message | Last commit date |",
+		"| dir1 | a commit message for dir1 | 2026-11-02 |",
+		"| dir6 | a commit message for dir6 | 2026-11-07 |",
+	} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("the file listing was dropped with the article's container: %q missing\n%s", wanted, got)
+		}
+	}
+}
+
+// The table is kept once and only beside the chosen container: a table that is
+// part of the rendered body must not be written a second time, and the link
+// appendix must not be used as the route for the listing's addresses.
+func TestLocalFetchWritesADataTableBesideTheArticleOnce(t *testing.T) {
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body><main>
+<div class="tree">` + localRepoFileTree(3) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p>
+<table><tr><th>Version</th><th>Date</th></tr><tr><td>1.0</td><td>2026-11-01</td></tr></table>
+</article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if count := strings.Count(got, "| dir1 | a commit message for dir1 | 2026-11-02 |"); count != 1 {
+		t.Errorf("the listing was written %d times, want once:\n%s", count, got)
+	}
+	if count := strings.Count(got, "| 1.0 | 2026-11-01 |"); count != 1 {
+		t.Errorf("the article's own table was written %d times, want once:\n%s", count, got)
+	}
+}
+
+// The listing is the page's data, not its chrome, so the nav budget must not
+// spend its whole allowance on the header before reaching it. A page whose
+// masthead links far more than the scan limit is the shape github.com has: 85
+// anchors ahead of the file table, and an appendix of site navigation.
+func TestLocalFetchAppendsTheListingLinksNotTheMasthead(t *testing.T) {
+	var masthead strings.Builder
+	for i := 1; i <= 320; i++ {
+		masthead.WriteString(`<li><a href="/site/menu/` + strconv.Itoa(i) + `">Site menu entry ` + strconv.Itoa(i) + `</a></li>`)
+	}
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body>
+<header class="masthead"><ul>` + masthead.String() + `</ul></header>
+<main><div class="tree">` + localRepoFileTree(6) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "Site menu entry 1") {
+		t.Errorf("the masthead was not collected at all, so the fixture proves nothing:\n%s", got)
+	}
+	if !strings.Contains(got, "](http://") || !strings.Contains(got, "/tree/main/dir1)") {
+		t.Errorf("the listing's links never reached the appendix:\n%s", got)
+	}
+	for _, wanted := range []string{"/tree/main/dir1)", "/tree/main/dir6)"} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("a listing link %q was crowded out by the masthead:\n%s", wanted, got)
+		}
+	}
+}
+
+// A page that is nothing but a masthead still answers with its article alone:
+// the table rule keeps a grid that holds data, and the link budget keeps the
+// chrome, so neither may turn a navigation page into a listing.
+func TestLocalFetchStillTrimsAPureNavigationPage(t *testing.T) {
+	var masthead strings.Builder
+	for i := 1; i <= 320; i++ {
+		masthead.WriteString(`<li><a href="/site/menu/` + strconv.Itoa(i) + `">Site menu entry ` + strconv.Itoa(i) + `</a></li>`)
+	}
+	readme := strings.Repeat("This is the body of the page. ", 20)
+	page := `<html><body>
+<nav class="masthead"><ul>` + masthead.String() + `</ul></nav>
+<footer class="site-footer"><table>
+<tr><th>Follow</th><th>Contact</th></tr>
+<tr><td>Mastodon</td><td>press</td></tr>
+<tr><td>RSS</td><td>jobs</td></tr>
+<tr><td>Newsletter</td><td>support</td></tr>
+</table></footer>
+<main><div class="sidebar"><table>
+<tr><th>Tag</th><th>Count</th></tr>
+<tr><td>go</td><td>41</td></tr>
+<tr><td>html</td><td>12</td></tr>
+<tr><td>css</td><td>7</td></tr>
+</table></div>
+<article><h1>A post</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Fatalf("the article was dropped:\n%s", got)
+	}
+	for _, unwanted := range []string{"| Follow | Contact |", "| Mastodon | press |", "| Tag | Count |", "| go | 41 |"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a footer table was written beside the article: %q\n%s", unwanted, got)
+		}
+	}
+	lines := strings.Split(got, "\n")
+	appendix := 0
+	for index, line := range lines {
+		if line != "## Links" {
+			continue
+		}
+		appendix = len(lines) - index - 1
+	}
+	if appendix > localMaxAppendedLinks+2 {
+		t.Errorf("the appendix holds %d lines, so the masthead crowded out its own budget:\n%s", appendix, got)
+	}
+	if !strings.Contains(got, "[Site menu entry 1](") {
+		t.Errorf("the masthead was trimmed to nothing, so the fixture proves nothing:\n%s", got)
+	}
+}
+
+// The table beside the article is data, and a blog's comment grid is data too:
+// nothing structural tells the two apart. The answer is therefore bounded rather
+// than the shape judged — a table longer than localMaxAppendedTableRows keeps its
+// header and its first rows and says how many it left out.
+func TestLocalFetchBoundsALongTableBesideTheArticle(t *testing.T) {
+	var rows strings.Builder
+	for i := 1; i <= 300; i++ {
+		rows.WriteString(`<tr><td>commenter` + strconv.Itoa(i) + `</td><td>a comment body number ` + strconv.Itoa(i) + `</td></tr>`)
+	}
+	// The article out-weighs the grid, so the article is the chosen container and
+	// the grid is the table beside it. A shorter article lets the grid win the
+	// choice, which renders it as the body and tests the wrong path.
+	readme := strings.Repeat("This is the body of the page. ", 300)
+	page := `<html><body><main>
+<article><h1>A post</h1><p>` + readme + `</p></article>
+<div class="comments"><table><thead><tr><th>Author</th><th>Comment</th></tr></thead><tbody>` +
+		rows.String() + `</tbody></table></div></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "| Author | Comment |") {
+		t.Fatalf("the comment grid was not written beside the article:\n%s", got)
+	}
+	if !strings.Contains(got, "| commenter1 | a comment body number 1 |") {
+		t.Errorf("the first row of the grid was dropped:\n%s", got)
+	}
+	written := strings.Count(got, "| commenter")
+	if written > localMaxAppendedTableRows {
+		t.Errorf("the grid wrote %d rows, want at most %d:\n%s", written, localMaxAppendedTableRows, got)
+	}
+	if !strings.Contains(got, "more rows") {
+		t.Errorf("a truncated grid said nothing about what it left out:\n%s", got)
+	}
+}
+
+// localRepoListing builds the row markup of a repository's root listing: one
+// row per entry, each name a link into the tree. The generator writes it without
+// GitHub's class names, because the rule that keeps it must not lean on them.
+func localRepoListing(count int) (string, []string) {
+	var rows strings.Builder
+	var names []string
+	for i := 1; i <= count; i++ {
+		name := "entry" + strconv.Itoa(i)
+		names = append(names, name)
+		rows.WriteString(`<tr><td><a href="/owner/repo/tree/main/` + name + `">` + name + `</a></td>` +
+			`<td>a commit message for ` + name + `</td><td>2026-11-01</td></tr>`)
+	}
+	return `<table><thead><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead>` +
+		`<tbody>` + rows.String() + `</tbody></table>`, names
+}
+
+// A large repository's root listing is what the row ceiling exists to carry, not
+// what it may cut. The roots of rust-lang/rust and kubernetes/kubernetes carry 38
+// and 36 rows, and torvalds/linux 42; a ceiling below that showed a truncation
+// marker as the first thing a reader saw on exactly the page this rule is for.
+func TestLocalFetchKeepsALargeRepositoryListingWhole(t *testing.T) {
+	// The article must out-weigh the listing, or it loses the container choice and
+	// the listing renders as the body, where no ceiling applies.
+	readme := strings.Repeat("This is the README body of the repository. ", 300)
+	// The ceiling counts the header row, so the largest listing that fits whole is
+	// one name short of it. That case is the boundary; 38 and 42 are the real pages.
+	largest := localMaxAppendedTableRows - 1
+	for _, count := range []int{38, 42, largest} {
+		t.Run(strconv.Itoa(count)+"_rows", func(t *testing.T) {
+			listing, names := localRepoListing(count)
+			page := `<html><body><main>
+<div class="tree">` + listing + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article>
+</main></body></html>`
+
+			got := fetchLocalPage(t, page)
+			for _, name := range []string{names[0], names[len(names)-1]} {
+				if !strings.Contains(got, "| "+name+" | a commit message for "+name+" |") {
+					t.Errorf("a %d-row listing lost %q:\n%s", count, name, got)
+				}
+			}
+			if strings.Contains(got, "more rows") {
+				t.Errorf("a %d-row listing was summarised, but the ceiling is %d:\n%s",
+					count, localMaxAppendedTableRows, got)
+			}
+		})
+	}
+}
+
+// The row ceiling is per table, so three tables each at the ceiling would still
+// be three answers' worth of side data. The budget bounds them together, and the
+// table the budget cuts says how many rows it left out.
+func TestLocalFetchKeepsAppendedTablesWithinTheRowBudget(t *testing.T) {
+	// The article must out-weigh the grids, or it loses the container choice and
+	// the grids render as the body instead of being appended.
+	readme := strings.Repeat("This is the README body of the repository. ", 200)
+	var overview strings.Builder
+	for i := 1; i <= localMaxAppendedTables; i++ {
+		listing, _ := localRepoListing(localMaxAppendedTableRows)
+		overview.WriteString(`<div class="grid` + strconv.Itoa(i) + `">` + listing + `</div>`)
+	}
+	page := `<html><body><main>` + overview.String() +
+		`<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	// The article holds no table of its own, so every row line in the answer came
+	// from a grid beside it. The separator under a header is markdown syntax and
+	// the summary marker is the note about what was cut; neither is a grid row.
+	written := 0
+	for _, line := range strings.Split(got, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "| ---") || strings.Contains(line, "more rows") {
+			continue
+		}
+		written++
+	}
+	if written == 0 {
+		t.Fatalf("no appended table reached the answer, so the budget was not exercised:\n%s", got)
+	}
+	if written > localMaxAppendedTableBudget {
+		t.Errorf("the appended tables wrote %d rows, want at most %d:\n%s", written, localMaxAppendedTableBudget, got)
+	}
+	if written < localMaxAppendedTableBudget {
+		t.Errorf("the appended tables stopped at %d rows, so the budget left room unused:\n%s", written, got)
+	}
+	if !strings.Contains(got, "more rows") {
+		t.Errorf("a table the budget cut said nothing about what it left out:\n%s", got)
+	}
+}
+
+// A short grid beside the article is still data: a two-row spec table or a
+// one-entry release table carries content the article does not, and dropping it
+// left it in neither the body nor the appendix.
+func TestLocalFetchKeepsAShortGridBesideTheArticle(t *testing.T) {
+	readme := strings.Repeat("This is the body of the page. ", 20)
+	for name, table := range map[string]string{
+		"header_one_row":     `<table><thead><tr><th>Release</th><th>Date</th></tr></thead><tr><td>2.0</td><td>2026-11-01</td></tr></table>`,
+		"headerless_two_row": `<table><tr><td>Download</td><td>https://example.test/dl</td></tr><tr><td>Mirror</td><td>https://mirror.test/dl</td></tr></table>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><main><article><h1>A post</h1><p>` + readme + `</p></article>` +
+				`<div class="release">` + table + `</div></main></body></html>`
+			got := fetchLocalPage(t, page)
+			if !strings.Contains(got, "| --- |") {
+				t.Errorf("a short data grid was dropped: it reached neither the body nor the appendix\n%s", got)
+			}
+		})
+	}
+}
+
+// collectLocalLinks asks the chrome question once per element rather than once
+// per anchor. Asking it per anchor made the walk superlinear: each call walks the
+// ancestors, and an <aside> ancestor scans its own subtree, so a sidebar holding
+// a few thousand archived links cost O(anchors × subtree). A blog's archive list
+// is exactly that shape, and it is the shape the link appendix exists for.
+//
+// The bound is the walk's own growth rather than a wall-clock constant: doubling
+// the links must not more than triple the time. A quadratic walk quadruples it.
+// The absolute ceilings keep a machine that is merely slow from failing the test
+// while still catching the runaway case, which used to take minutes.
+func TestLocalFetchCollectsALargeArchiveInLinearTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test")
+	}
+	measure := func(count int) time.Duration {
+		var links strings.Builder
+		for i := 0; i < count; i++ {
+			n := strconv.Itoa(i)
+			links.WriteString(`<li><a href="/archive/` + n + `">Archived entry ` + n + `</a></li>`)
+		}
+		readme := strings.Repeat("This is the article body. ", 30)
+		page := `<html><body><main><article><h1>A post</h1><p>` + readme + `</p></article>` +
+			`<aside class="archive"><ul>` + links.String() + `</ul></aside></main></body></html>`
+		pageURL, err := url.Parse("http://example.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := extractLocalHTML([]byte(page), pageURL); err != nil {
+			t.Fatalf("extract %d links: %v", count, err)
+		}
+		return time.Since(start)
+	}
+
+	// The first call also pays for parsing its own page, which is linear too, so
+	// both measurements are warm after a small throwaway extraction.
+	measure(10)
+	small := measure(3000)
+	large := measure(6000)
+	if large > time.Second {
+		t.Errorf("6000 archived links took %s, which no linear walk needs", large)
+	}
+	// Doubling the anchors must not more than triple the time. The floor keeps
+	// timer noise on a fast machine from turning a sub-millisecond reading into
+	// a ratio.
+	if small > 20*time.Millisecond && large > 3*small {
+		t.Errorf("doubling the links took %s from %s, so collection is not linear", large, small)
 	}
 }
 
