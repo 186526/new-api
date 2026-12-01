@@ -89,9 +89,27 @@ func assertReadinessClosed(t *testing.T, contents []byte, now time.Time) {
 	}
 }
 
-func TestReadinessRemainsDisabledWithValidDocument(t *testing.T) {
+func TestReadinessDefaultsToAllCapabilitiesWithoutDocument(t *testing.T) {
 	previousRole := common.ServerRole
-	common.ServerRole = common.ServerRoleAll
+	t.Cleanup(func() { common.ServerRole = previousRole })
+	t.Setenv("POD_UID", "")
+	t.Setenv(ReadinessPathEnv, "")
+	want := ReadinessState{EnableKeys: true, ConfigureRestore: true, RestoreDispatch: true}
+	for _, role := range []string{common.ServerRoleAdmin, common.ServerRoleProxy, common.ServerRoleAll} {
+		t.Run(role, func(t *testing.T) {
+			common.ServerRole = role
+			if got := Readiness(); got != want {
+				t.Fatalf("Readiness = %+v, want %+v", got, want)
+			}
+			if !ResponseRestoreReady() {
+				t.Fatal("response restoration is not ready")
+			}
+		})
+	}
+}
+
+func TestReadinessFollowsDocumentRoleWithValidDocument(t *testing.T) {
+	previousRole := common.ServerRole
 	t.Cleanup(func() { common.ServerRole = previousRole })
 	t.Setenv("POD_UID", "fixture-pod")
 	path := filepath.Join(t.TempDir(), "readiness.json")
@@ -100,6 +118,51 @@ func TestReadinessRemainsDisabledWithValidDocument(t *testing.T) {
 	if err := os.WriteFile(path, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, test := range []struct {
+		name, role string
+		want       ReadinessState
+	}{
+		{"admin", common.ServerRoleAdmin, ReadinessState{EnableKeys: true, ConfigureRestore: true}},
+		{"proxy", common.ServerRoleProxy, ReadinessState{RestoreDispatch: true}},
+		{"all", common.ServerRoleAll, ReadinessState{EnableKeys: true, ConfigureRestore: true, RestoreDispatch: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			common.ServerRole = test.role
+			if got := Readiness(); got != test.want {
+				t.Fatalf("Readiness = %+v, want %+v", got, test.want)
+			}
+			if got := ResponseRestoreReady(); got != test.want.RestoreDispatch {
+				t.Fatalf("ResponseRestoreReady = %v, want %v", got, test.want.RestoreDispatch)
+			}
+		})
+	}
+}
+
+func TestReadinessStaysClosedWhenDocumentIsUnreadable(t *testing.T) {
+	previousRole := common.ServerRole
+	common.ServerRole = common.ServerRoleAll
+	t.Cleanup(func() { common.ServerRole = previousRole })
+	t.Setenv("POD_UID", "fixture-pod")
+	directory := t.TempDir()
+
+	t.Run("missing file", func(t *testing.T) {
+		t.Setenv(ReadinessPathEnv, filepath.Join(directory, "absent.json"))
+		assertReadinessClosesAll(t)
+	})
+
+	t.Run("expired document", func(t *testing.T) {
+		path := filepath.Join(directory, "expired.json")
+		t.Setenv(ReadinessPathEnv, path)
+		contents := encodeReadinessFixture(t, readinessFixture(time.Now().Add(-time.Minute)))
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertReadinessClosesAll(t)
+	})
+}
+
+func assertReadinessClosesAll(t *testing.T) {
+	t.Helper()
 	if got := Readiness(); got != (ReadinessState{}) {
 		t.Fatalf("Readiness = %+v, want all capabilities disabled", got)
 	}
