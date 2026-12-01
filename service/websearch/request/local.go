@@ -1597,7 +1597,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		// A container separates what it holds into blocks. Without this a listing
 		// entry rendered as one line: "标题 10月 27, 2026 阅读时长: 3 分钟分类".
 		ensureLocalBlankLine(out)
-		writeChildNodes()
+		writeLocalContainerChildren(out, node, base, link)
 		ensureLocalBlankLine(out)
 	default:
 		writeChildNodes()
@@ -1608,6 +1608,48 @@ func writeLocalChildren(out *strings.Builder, node *html.Node, base *url.URL, li
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		walkLocalMarkdown(out, child, base, link)
 	}
+}
+
+// writeLocalContainerChildren writes the children of a block container, keeping
+// one anchor from running into the one beside it. A container's layout may
+// separate a row of links by CSS alone, so the source holds no whitespace between
+// them: blog.186526.xyz's pagination strip is the live example, and it came out as
+// "1[2](…)[3](…)[4](…)", which reads as one word.
+//
+// Only two anchors are separated. The rule reads the element and the writer's
+// tail, not a tag or a class name, and it leaves text beside an anchor as written:
+// prose runs across inline elements without spaces by design, and a comma after a
+// link must stay attached to it. An anchor that writes nothing — the disabled
+// pagination button holding only an icon — is skipped when the neighbour is
+// decided, so the anchors on either side of it are separated by their own rule.
+func writeLocalContainerChildren(out *strings.Builder, node *html.Node, base *url.URL, link string) {
+	anchorBefore := false
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		anchor := child.Type == html.ElementNode && child.Data == "a"
+		if anchor && anchorBefore && localEndsFlush(out) {
+			out.WriteString(" ")
+		}
+		before := out.Len()
+		walkLocalMarkdown(out, child, base, link)
+		if out.Len() > before {
+			anchorBefore = anchor
+		}
+	}
+}
+
+// localEndsFlush reports whether the last thing written ends a word, which is
+// where a separator is needed. A run of whitespace, or a line break a block
+// child ended with, already separates what comes next.
+func localEndsFlush(out *strings.Builder) bool {
+	text := out.String()
+	if text == "" {
+		return false
+	}
+	switch text[len(text)-1] {
+	case ' ', '\t', '\n':
+		return false
+	}
+	return true
 }
 
 // localLinkText writes text as a markdown link when it has a target. Text that
