@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 
 	"github.com/andybalholm/brotli"
+	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -990,5 +992,142 @@ func TestLocalFetchAppendsNoAppendixWhenTheBodyHasTheLinks(t *testing.T) {
 	got := fetchLocalPage(t, page)
 	if strings.Contains(got, "## Links") {
 		t.Errorf("a page without extra links got an appendix:\n%s", got)
+	}
+}
+
+// The document title is the page's <title>, not a line of its rendered body: the
+// body is markdown, and the title is read from the document before any subtree
+// is chosen.
+func TestLocalFetchReportsTheDocumentTitle(t *testing.T) {
+	page := `<html><head><title>A post &amp; its notes</title></head><body><article>
+<h1>A post &amp; its notes</h1><p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "A post & its notes" {
+		t.Fatalf("title = %q, want %q", upstream.Title, "A post & its notes")
+	}
+	if !strings.Contains(string(upstream.Body), "This is the body of the page.") {
+		t.Fatalf("the title replaced the body:\n%s", upstream.Body)
+	}
+}
+
+// A page without a <title> reports no title, and its body is unchanged by the
+// title work.
+func TestLocalFetchWithoutATitleReportsNone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body><article><p>` +
+			strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "" {
+		t.Fatalf("title = %q, want empty", upstream.Title)
+	}
+	if !strings.Contains(string(upstream.Body), "This is the body of the page.") {
+		t.Fatalf("the body was lost:\n%s", upstream.Body)
+	}
+}
+
+// A site that puts its name after the page name does not become the title: the
+// suffix is dropped only when it names the page's host, so a dash inside a page
+// name survives.
+func TestLocalDocumentTitleDropsOnlyTheHostSuffix(t *testing.T) {
+	cases := []struct {
+		name     string
+		rawTitle string
+		host     string
+		want     string
+	}{
+		{name: "bare domain after the page name", rawTitle: "BGP communities - sunoaki.net", host: "sunoaki.net", want: "BGP communities"},
+		{name: "the site's own label", rawTitle: "A post | blog", host: "blog.example.com", want: "A post"},
+		{name: "a dash inside the page name is kept", rawTitle: "Export - Import policy", host: "example.com", want: "Export - Import policy"},
+		{name: "no separator at all", rawTitle: "just a title", host: "example.com", want: "just a title"},
+		{name: "a suffix that is another site", rawTitle: "A post - other-site.example", host: "example.com", want: "A post - other-site.example"},
+		// A suffix that merely starts with the host's first label is not the
+		// site's name: "news roundup" says what the post is about.
+		{name: "a suffix starting with a subdomain label", rawTitle: "Postgres 17 - news roundup", host: "news.ycombinator.com", want: "Postgres 17 - news roundup"},
+		{name: "another suffix starting with a subdomain label", rawTitle: "Install guide - docs for v2", host: "docs.example.com", want: "Install guide - docs for v2"},
+		{name: "a suffix starting with the domain word", rawTitle: "Release 1.0 - example roundup", host: "example.com", want: "Release 1.0 - example roundup"},
+		{name: "the label alone is still the site name", rawTitle: "A post | blog", host: "blog.example.com", want: "A post"},
+		{name: "the bare domain followed by a word is still the site name", rawTitle: "AS47778 - sunoaki.net blog", host: "sunoaki.net", want: "AS47778"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(`<html><head><title>` + testCase.rawTitle + `</title></head><body></body></html>`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pageURL, err := url.Parse("https://" + testCase.host + "/a/page")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := localDocumentTitle(doc, pageURL); got != testCase.want {
+				t.Fatalf("title = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// An inline SVG icon carries its own <title>, which is a label for the icon
+// rather than the name of the page. Only the document's <head> names the page.
+func TestLocalFetchIgnoresAnInlineSVGTitle(t *testing.T) {
+	page := `<html><body><article>
+<button><svg><title>Close icon</title><path d="M0 0"/></svg></button>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "" {
+		t.Fatalf("title = %q, want empty: an icon label is not the page title", upstream.Title)
+	}
+	if !strings.Contains(string(upstream.Body), "This is the body of the page.") {
+		t.Fatalf("the body was lost:\n%s", upstream.Body)
+	}
+}
+
+// A fragment with no <head> at all must not panic the title lookup.
+func TestLocalDocumentTitleWithoutAHeadDoesNotPanic(t *testing.T) {
+	for name, markup := range map[string]string{
+		"fragment":     `<p>a lone paragraph</p>`,
+		"inline svg":   `<svg><title>Close icon</title></svg><p>a paragraph</p>`,
+		"empty":        ``,
+		"html no head": `<html><body><p>a paragraph</p></body></html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(markup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pageURL, err := url.Parse("https://example.com/a/page")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := localDocumentTitle(doc, pageURL); got != "" {
+				t.Fatalf("title = %q, want empty", got)
+			}
+		})
 	}
 }

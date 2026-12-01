@@ -34,11 +34,17 @@ type Query struct {
 // Upstream is one raw answer. Family names the parser that reads Body; it is the
 // requester's Name(), not the contract, because the wire shape is the provider's
 // own.
+//
+// Title is the document title a requester learned while fetching the page. A
+// page fetched in process is rendered to markdown, which no longer holds the
+// <title> element the title came from, so the title travels beside the body
+// rather than inside it.
 type Upstream struct {
 	Family     string
 	StatusCode int
 	Header     http.Header
 	Body       []byte
+	Title      string
 	Cached     bool
 }
 

@@ -585,21 +585,24 @@ func TestLocalParseSearchIsUnsupported(t *testing.T) {
 	}
 }
 
-func TestLocalParseFetchReadsTheTitleFromTheBody(t *testing.T) {
-	body := []byte("<!doctype html><html><head><title>  Page\n  Title </title></head><body><p>hi</p></body></html>")
+// The local fetcher hands back markdown, which holds no <title> element to read
+// a title from. It reports the page title beside the body instead, so the parser
+// passes the body through and leaves the title to the caller.
+func TestLocalParseFetchPassesTheBodyThrough(t *testing.T) {
+	body := []byte("# Page Title\n\nhi")
 	page, err := parserFor(t, "local").ParseFetch(body)
 	if err != nil {
 		t.Fatalf("ParseFetch: %v", err)
 	}
-	if page.Title != "Page Title" {
-		t.Errorf("title = %q, want %q", page.Title, "Page Title")
+	if page.Title != "" {
+		t.Errorf("title = %q, want empty: the title comes from the fetcher", page.Title)
 	}
 	if page.Content != string(body) {
 		t.Errorf("content = %q, want the body unchanged", page.Content)
 	}
 }
 
-func TestLocalParseFetchWithoutATitleKeepsItEmpty(t *testing.T) {
+func TestLocalParseFetchKeepsAPlainBodyWithoutATitle(t *testing.T) {
 	page, err := parserFor(t, "local").ParseFetch([]byte("plain text, no markup"))
 	if err != nil {
 		t.Fatalf("ParseFetch: %v", err)

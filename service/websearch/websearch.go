@@ -317,6 +317,12 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 	if err != nil {
 		return answer, err
 	}
+	// A page fetched in process is rendered to markdown, which no longer holds
+	// the <title> the title came from, so the fetcher reports it beside the
+	// body. A parser that read a title of its own keeps it.
+	if page.Title == "" {
+		page.Title = upstream.Title
+	}
 	parsed := abstract.Fetch{
 		Page:       page,
 		StatusCode: upstream.StatusCode,
