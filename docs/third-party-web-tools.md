@@ -62,6 +62,8 @@ Local Fetch 直接读取目标站点返回的 HTML，再用内置的提取器转
 
 文档站的结构会保留：`<nav>` 中名字命中目录或分页（`toc`、`contents`、`pagination`、`pager` 等）的导航作为正文块输出，其中的链接写成 Markdown 链接；正文之外的归档、分类、标签云等入口在正文之后以 `## Links` 附录列出，最多 40 条。
 
+页面标题取自 `<title>`，写在 `/v1/tools/fetch` 的 `title` 字段。标题里跟在页面名之后、且名称命中该页面主机名的站点后缀会被去掉，例如 `AS47778 BGP communities - sunoaki.net` 返回 `AS47778 BGP communities`；不命中主机名的后缀原样保留，所以 `Export - Import policy` 不会被截断。`/moonshot.service/v1/fetch` 返回的 Markdown 以 `# <标题>` 开头，正文第一行已经是一级标题（`# ` 或 `===` 下划线形式）时不重复添加；没有 `<title>` 的页面不添加标题行。
+
 ## 响应解析须区分外层完成状态、工具结果和正文
 
 - **Gemini Developer API / Vertex AI。** GenerateContent 按 `candidates[]` 分开处理：`groundingMetadata.groundingChunks[].web.{uri,title}` 提供来源；`groundingSupports[].groundingChunkIndices` 指向同一候选项的原始 chunks 数组，应先解析索引，再过滤或去重。`segment.partIndex` 指向 `content.parts[]`；`startIndex` 和 `endIndex` 是该 part 内的字节偏移，分别包含和不包含边界。`segment.text` 是回答片段，不是网页摘录。没有候选项时检查 `promptFeedback.blockReason`；有候选项时区分 `finishReason`（例如 `SAFETY`、`RECITATION`、`MAX_TOKENS`）和是否存在可用来源。`urlContextMetadata.urlMetadata[]` 按 `retrievedUrl` 读取 `urlRetrievalStatus`：两份 REST 参考均列出 `URL_RETRIEVAL_STATUS_{UNSPECIFIED,SUCCESS,ERROR}`，Developer API 另列 `URL_RETRIEVAL_STATUS_PAYWALL`、`URL_RETRIEVAL_STATUS_UNSAFE`。缺失、未知或非 `SUCCESS` 的状态不得当作检索成功；`SUCCESS` 只确认模型取到了内容，没有正文响应字段。[Gemini REST](https://ai.google.dev/api/generate-content) · [Vertex REST](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/GenerateContentResponse)

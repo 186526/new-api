@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 
 	"github.com/andybalholm/brotli"
+	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -990,5 +992,86 @@ func TestLocalFetchAppendsNoAppendixWhenTheBodyHasTheLinks(t *testing.T) {
 	got := fetchLocalPage(t, page)
 	if strings.Contains(got, "## Links") {
 		t.Errorf("a page without extra links got an appendix:\n%s", got)
+	}
+}
+
+// The document title is the page's <title>, not a line of its rendered body: the
+// body is markdown, and the title is read from the document before any subtree
+// is chosen.
+func TestLocalFetchReportsTheDocumentTitle(t *testing.T) {
+	page := `<html><head><title>A post &amp; its notes</title></head><body><article>
+<h1>A post &amp; its notes</h1><p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "A post & its notes" {
+		t.Fatalf("title = %q, want %q", upstream.Title, "A post & its notes")
+	}
+	if !strings.Contains(string(upstream.Body), "This is the body of the page.") {
+		t.Fatalf("the title replaced the body:\n%s", upstream.Body)
+	}
+}
+
+// A page without a <title> reports no title, and its body is unchanged by the
+// title work.
+func TestLocalFetchWithoutATitleReportsNone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body><article><p>` +
+			strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "" {
+		t.Fatalf("title = %q, want empty", upstream.Title)
+	}
+	if !strings.Contains(string(upstream.Body), "This is the body of the page.") {
+		t.Fatalf("the body was lost:\n%s", upstream.Body)
+	}
+}
+
+// A site that puts its name after the page name does not become the title: the
+// suffix is dropped only when it names the page's host, so a dash inside a page
+// name survives.
+func TestLocalDocumentTitleDropsOnlyTheHostSuffix(t *testing.T) {
+	cases := []struct {
+		name     string
+		rawTitle string
+		host     string
+		want     string
+	}{
+		{name: "bare domain after the page name", rawTitle: "BGP communities - sunoaki.net", host: "sunoaki.net", want: "BGP communities"},
+		{name: "the site's own label", rawTitle: "A post | blog", host: "blog.example.com", want: "A post"},
+		{name: "a dash inside the page name is kept", rawTitle: "Export - Import policy", host: "example.com", want: "Export - Import policy"},
+		{name: "no separator at all", rawTitle: "just a title", host: "example.com", want: "just a title"},
+		{name: "a suffix that is another site", rawTitle: "A post - other-site.example", host: "example.com", want: "A post - other-site.example"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(`<html><head><title>` + testCase.rawTitle + `</title></head><body></body></html>`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pageURL, err := url.Parse("https://" + testCase.host + "/a/page")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := localDocumentTitle(doc, pageURL); got != testCase.want {
+				t.Fatalf("title = %q, want %q", got, testCase.want)
+			}
+		})
 	}
 }

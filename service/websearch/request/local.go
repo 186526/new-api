@@ -591,14 +591,17 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 	limit := websearch_setting.Get().LocalFetchMaxBytes
 	key := CacheKeyFor(websearch_setting.ProviderLocal, fmt.Sprintf("%d\x00%s", limit, strings.TrimSpace(query.URL)))
 	entry, cached, err := forwardCached(ctx, forwardSubject("", query.URL), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func() (forwardEntry, error) {
-		text, err := r.extract(ctx, query.URL, int64(limit))
+		page, err := r.extract(ctx, query.URL, int64(limit))
 		if err != nil {
 			return forwardEntry{}, err
 		}
+		// The title is stored beside the body, so a cache hit answers with the
+		// title the page was read with instead of losing it.
 		return forwardEntry{
 			StatusCode:  http.StatusOK,
 			ContentType: "text/markdown; charset=utf-8",
-			Body:        []byte(text),
+			Body:        []byte(page.Content),
+			Title:       page.Title,
 		}, nil
 	})
 	if err != nil {
@@ -608,6 +611,7 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
 		Body:       entry.Body,
+		Title:      entry.Title,
 		Cached:     cached,
 	}, nil
 }
@@ -640,10 +644,10 @@ func (r localRequester) httpClient() *http.Client {
 	return &http.Client{Timeout: localFetchTimeout}
 }
 
-func (r localRequester) extract(ctx context.Context, target string, limit int64) (string, error) {
+func (r localRequester) extract(ctx context.Context, target string, limit int64) (localPage, error) {
 	parsed, err := url.Parse(strings.TrimSpace(target))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
+		return localPage{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, localFetchTimeout)
@@ -651,7 +655,7 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return "", notSent(err)
+		return localPage{}, notSent(err)
 	}
 	for _, header := range localRequestHeaders {
 		req.Header.Set(header[0], header[1])
@@ -660,7 +664,7 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return localPage{}, err
 	}
 	defer resp.Body.Close()
 
@@ -669,12 +673,12 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 		// message: a caller tells "this page does not exist" from "this host
 		// cannot be reached" only by the status, and both used to read as one
 		// gateway error.
-		return "", localFetchStatusError{URL: parsed.String(), StatusCode: resp.StatusCode}
+		return localPage{}, localFetchStatusError{URL: parsed.String(), StatusCode: resp.StatusCode}
 	}
 
 	body, err := readLocalBody(resp, limit)
 	if err != nil {
-		return "", err
+		return localPage{}, err
 	}
 
 	switch mediaType := common.MediaTypeOf(resp.Header.Get("Content-Type")); {
@@ -683,12 +687,19 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	case mediaType == "text/plain" || mediaType == "text/markdown":
 		text := capLocalText(string(body))
 		if strings.TrimSpace(text) == "" {
-			return "", abstract.ErrEmptyContent
+			return localPage{}, abstract.ErrEmptyContent
 		}
-		return text, nil
+		return localPage{Content: text}, nil
 	default:
-		return "", fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
+		return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
 	}
+}
+
+// localPage is one page the in-process fetcher read: its body rendered as
+// markdown, and the document title the body no longer carries.
+type localPage struct {
+	Title   string
+	Content string
 }
 
 // localUserAgent is the agent the fetch names itself with. An operator value
@@ -750,15 +761,19 @@ func localDecompress(encoding string, body io.Reader) (io.Reader, error) {
 // small: it drops the elements that never hold an article body, picks the
 // densest container the page marks as one, removes the named chrome blocks
 // inside it, and renders the text of what remains.
-func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
+func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("websearch: parse html: %w", err)
+		return localPage{}, fmt.Errorf("websearch: parse html: %w", err)
 	}
+
+	// The title is read from the document, before any subtree is chosen or
+	// pruned: <title> sits in <head>, which is never part of the body.
+	title := localDocumentTitle(doc, pageURL)
 
 	root := findLocalContentRoot(doc)
 	if root == nil {
-		return "", abstract.ErrEmptyContent
+		return localPage{}, abstract.ErrEmptyContent
 	}
 	// The page's links are collected before any chrome is pruned: the archive,
 	// category and tag links a blog keeps in its sidebar are exactly the blocks
@@ -775,12 +790,74 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (string, error) {
 	renderLocalNode(&out, root, pageURL)
 	content := capLocalText(renderLocalMarkdown(out.String()))
 	if content == "" {
-		return "", abstract.ErrEmptyContent
+		return localPage{}, abstract.ErrEmptyContent
 	}
 	if appendix := renderLocalLinkAppendix(pageLinks, content); appendix != "" {
 		content = strings.TrimSpace(content) + "\n\n" + appendix
 	}
-	return content, nil
+	return localPage{Title: title, Content: content}, nil
+}
+
+// localTitleSeparators are what a page puts between its own name and the site's
+// in <title>. They are the separators a sitemap plugin writes by default.
+var localTitleSeparators = []string{" | ", " - ", " — ", " – ", " · ", " :: "}
+
+// localDocumentTitle reads the page's <title> as the name of the document.
+//
+// A page writes "<page name> <separator> <site name>", so the site suffix is
+// dropped: a document titled "AS47778 - sunoaki.net" is about AS47778 rather
+// than about the site it lives on. The suffix is removed only when it names the
+// page's own host, which keeps a title that merely holds a dash whole: "Export -
+// Import policy" survives because "Import policy" is not a host name.
+func localDocumentTitle(doc *html.Node, pageURL *url.URL) string {
+	title := collapseLocalSpace(localNodeText(findFirstLocalNode(doc, "title")))
+	if title == "" {
+		return ""
+	}
+	if pageURL == nil {
+		return title
+	}
+	// The split is at the rightmost separator, so a page name that holds one
+	// itself ("Export - Import - Example Blog") keeps it.
+	host := strings.TrimPrefix(strings.ToLower(pageURL.Hostname()), "www.")
+	splitAt, separator := -1, ""
+	for _, candidate := range localTitleSeparators {
+		if index := strings.LastIndex(title, candidate); index > splitAt {
+			splitAt, separator = index, candidate
+		}
+	}
+	if splitAt < 0 {
+		return title
+	}
+	if !localHostMatchesSiteName(host, title[splitAt+len(separator):]) {
+		return title
+	}
+	if name := strings.TrimSpace(title[:splitAt]); name != "" {
+		return name
+	}
+	return title
+}
+
+// localHostMatchesSiteName reports whether a title suffix names the page's host.
+// A site names itself in a title by its bare domain ("sunoaki.net"), by the
+// domain followed by what it does ("sunoaki.net blog"), or by the label alone
+// ("GitHub"), and a title's site part is matched against all of them.
+func localHostMatchesSiteName(host, site string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(site))
+	if normalized == "" {
+		return false
+	}
+	if host == normalized {
+		return true
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) > 1 {
+		bare := strings.Join(labels[len(labels)-2:], ".")
+		if normalized == bare || strings.HasPrefix(normalized, bare+" ") {
+			return true
+		}
+	}
+	return normalized == labels[0] || strings.HasPrefix(normalized, labels[0]+" ")
 }
 
 // localContentLinksHref reports whether the rendered body already links this

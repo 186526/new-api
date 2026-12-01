@@ -18,7 +18,7 @@ func localRequesterFor(server *httptest.Server) localRequester {
 	return localRequester{client: server.Client()}
 }
 
-const localPage = `<!DOCTYPE html>
+const localPageFixture = `<!DOCTYPE html>
 <html><head><title>An article</title><script>stealEverything()</script></head>
 <body><nav>menu</nav>
 <article><h1>An article</h1><p>The body a caller asked for.</p>
@@ -28,7 +28,7 @@ const localPage = `<!DOCTYPE html>
 func TestLocalFetchReturnsExtractedBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(localPage))
+		_, _ = w.Write([]byte(localPageFixture))
 	}))
 	t.Cleanup(server.Close)
 
@@ -89,7 +89,7 @@ func TestLocalFetchServesASecondCallFromTheCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(localPage))
+		_, _ = w.Write([]byte(localPageFixture))
 	}))
 	t.Cleanup(server.Close)
 
@@ -114,5 +114,60 @@ func TestLocalFetchServesASecondCallFromTheCache(t *testing.T) {
 	}
 	if string(second.Body) != string(first.Body) {
 		t.Fatalf("the cached body differs from the fetched one")
+	}
+}
+
+// The extractor hands the renderer markdown, which holds no <title> element, so
+// the page's title cannot be read back out of the body. The fetcher reports it
+// beside the body instead, and that is what the tools/fetch contract writes.
+func TestLocalFetchReportsThePageTitle(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>An article</title></head>` +
+			`<body><article><h1>An article</h1><p>The body a caller asked for.</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "An article" {
+		t.Fatalf("title = %q, want %q\nbody:\n%s", upstream.Title, "An article", upstream.Body)
+	}
+	if !strings.Contains(string(upstream.Body), "The body a caller asked for.") {
+		t.Fatalf("the body was lost:\n%s", upstream.Body)
+	}
+}
+
+// The title the page states is the title the client reads, and it survives the
+// fetch cache: the entry stores it beside the body, so the second call answers
+// with the same title as the first.
+func TestLocalFetchKeepsTheTitleAcrossACacheHit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Cached page</title></head>` +
+			`<body><article><p>The body a caller asked for.</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	requester := localRequesterFor(server)
+	query := Query{URL: server.URL + "/titled"}
+	first, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, query)
+	if err != nil {
+		t.Fatalf("first fetch: %v", err)
+	}
+	second, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, query)
+	if err != nil {
+		t.Fatalf("second fetch: %v", err)
+	}
+	if first.Title != "Cached page" {
+		t.Fatalf("first title = %q, want %q", first.Title, "Cached page")
+	}
+	if !second.Cached {
+		t.Fatal("the second fetch reported a cache miss")
+	}
+	if second.Title != first.Title {
+		t.Fatalf("cached title = %q, want %q", second.Title, first.Title)
 	}
 }

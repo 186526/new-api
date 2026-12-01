@@ -24,7 +24,10 @@ import (
 )
 
 const (
-	forwardCacheNamespace = "websearch:forward:v3"
+	// forwardCacheNamespace carries a version because forwardEntry is what the
+	// cache serializes: an entry written by a build whose forwardEntry had
+	// fewer fields would be read back with the new ones unset.
+	forwardCacheNamespace = "websearch:forward:v4"
 	forwardCacheCapacity  = 5000
 	// forwardResponseLimit caps one upstream body. Every provider this package
 	// speaks to answers with a search result list or one extracted page, so 8
@@ -39,6 +42,7 @@ type forwardEntry struct {
 	StatusCode  int         `json:"status_code"`
 	ContentType string      `json:"content_type"`
 	Body        []byte      `json:"body"`
+	Title       string      `json:"title"`
 	Header      http.Header `json:"header"`
 }
 
@@ -180,6 +184,7 @@ func entryUpstream(entry forwardEntry, cached bool) Upstream {
 		StatusCode: entry.StatusCode,
 		Header:     entry.Header,
 		Body:       entry.Body,
+		Title:      entry.Title,
 		Cached:     cached,
 	}
 }

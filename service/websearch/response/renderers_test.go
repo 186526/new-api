@@ -382,3 +382,80 @@ func TestRenderersRefuseTheOtherAnswerHalf(t *testing.T) {
 		}
 	}
 }
+
+// The moonshot fetch answer is markdown a reader reads, so it opens with the
+// page's title as a level-1 heading. A body that already opens with one keeps
+// the structure it was extracted with.
+func TestMoonshotFetchOpensWithThePageTitle(t *testing.T) {
+	cases := []struct {
+		name string
+		page abstract.Page
+		want string
+	}{
+		{
+			name: "a body without a heading gets the title",
+			page: abstract.Page{Title: "An article", Content: "Some prose."},
+			want: "# An article\n\nSome prose.",
+		},
+		{
+			name: "an ATX level-1 heading is not repeated",
+			page: abstract.Page{Title: "An article", Content: "# An article\n\nSome prose."},
+			want: "# An article\n\nSome prose.",
+		},
+		{
+			name: "a setext level-1 heading is not repeated",
+			page: abstract.Page{Title: "An article", Content: "An article\n==========\n\nSome prose."},
+			want: "An article\n==========\n\nSome prose.",
+		},
+		{
+			name: "leading blank lines do not hide the heading",
+			page: abstract.Page{Title: "An article", Content: "\n\n# An article\n\nSome prose."},
+			want: "\n\n# An article\n\nSome prose.",
+		},
+		{
+			name: "a level-2 heading does not stand in for the title",
+			page: abstract.Page{Title: "An article", Content: "## Section\n\nSome prose."},
+			want: "# An article\n\n## Section\n\nSome prose.",
+		},
+		{
+			name: "a page without a title is left alone",
+			page: abstract.Page{Content: "Some prose."},
+			want: "Some prose.",
+		},
+		{
+			name: "a title alone is the whole answer",
+			page: abstract.Page{Title: "An article"},
+			want: "# An article",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{Page: testCase.page})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.want {
+				t.Fatalf("RenderFetch =\n%q\nwant\n%q", body, testCase.want)
+			}
+		})
+	}
+}
+
+// A native moonshot answer is the upstream's own document. The client asked for
+// it as it arrived, so the title is not written above it even when it carries
+// one of its own.
+func TestMoonshotFetchNativeAnswerKeepsItsBytes(t *testing.T) {
+	raw := []byte("Some prose with no heading.")
+	body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+		Page:        abstract.Page{Title: "An article", Content: "Some prose with no heading."},
+		Raw:         raw,
+		RawContract: abstract.ContractMoonshotFetch,
+	})
+	if err != nil {
+		t.Fatalf("RenderFetch returned %v", err)
+	}
+	if string(body) != string(raw) {
+		t.Fatalf("RenderFetch = %q, want the native bytes %q", body, raw)
+	}
+}
