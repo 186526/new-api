@@ -26,9 +26,11 @@ type Config struct {
 }
 
 type Scopes struct {
-	UserMessages bool `json:"user_messages"`
-	ToolIO       bool `json:"tool_io"`
-	SystemPrompt bool `json:"system_prompt"`
+	UserMessages      bool `json:"user_messages"`
+	ToolIO            bool `json:"tool_io"`
+	SystemPrompt      bool `json:"system_prompt"`
+	AssistantMessages bool `json:"assistant_messages"`
+	ToolDefinitions   bool `json:"tool_definitions"`
 }
 
 type CustomRule struct {
@@ -99,7 +101,7 @@ func Compile(cfg Config, maxRules int, allowRestore bool) (*Policy, error) {
 	if cfg.Strategy != "typed_placeholder" && cfg.Strategy != "mask" && cfg.Strategy != "hmac_short" {
 		return invalid("strategy", "unsupported_strategy", "unsupported strategy")
 	}
-	if !cfg.Scopes.UserMessages && !cfg.Scopes.ToolIO && !cfg.Scopes.SystemPrompt {
+	if !cfg.Scopes.UserMessages && !cfg.Scopes.ToolIO && !cfg.Scopes.SystemPrompt && !cfg.Scopes.AssistantMessages && !cfg.Scopes.ToolDefinitions {
 		return invalid("scopes", "scope_required", "select at least one scope")
 	}
 	if len(cfg.BuiltinRules)+len(cfg.CustomRules) == 0 {

@@ -33,6 +33,9 @@ const (
 	toolScope
 	systemScope
 	toolPayloadScope
+	assistantScope
+	toolDefinitionScope
+	toolSchemaMapScope
 )
 
 func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
@@ -248,7 +251,7 @@ func (s *Session) CheckURLComponent(target string) error {
 }
 
 func objectScope(value map[string]any, active scope) scope {
-	if active == toolScope || active == systemScope {
+	if active == toolScope || active == systemScope || active == toolDefinitionScope || active == toolSchemaMapScope {
 		return active
 	}
 	var role, tag string
@@ -271,9 +274,41 @@ func objectScope(value map[string]any, active scope) scope {
 	case "system", "developer":
 		return systemScope
 	case "assistant", "model":
-		return noScope
+		return assistantScope
 	}
 	return active
+}
+
+// isToolDefinitionNameMapKey reports the schema keywords whose object maps
+// caller-chosen names to subschemas. The names are data, not keywords, so the
+// map must not be matched against the contract keys.
+func isToolDefinitionNameMapKey(field string) bool {
+	switch field {
+	case "properties", "$defs", "definitions", "patternproperties", "dependentschemas":
+		return true
+	}
+	return false
+}
+
+// isToolDefinitionContractKey reports the tool-definition keys that are shared
+// verbatim between the caller and the tool executor. Rewriting any of them
+// breaks the call, so they are neither redacted nor descended into.
+func isToolDefinitionContractKey(field string) bool {
+	switch field {
+	case "name", "title", "$id", "$ref", "$schema",
+		"type", "format", "pattern",
+		"required", "enum", "const", "default", "examples",
+		"deprecated", "readonly", "writeonly",
+		"id", "$anchor", "$dynamicref", "$dynamicanchor", "$vocabulary",
+		"dependentrequired", "dependencies", "discriminator", "allowedfunctionnames":
+		// These carry identifier values, not free text: rewriting one makes the
+		// schema reference an attribute, function or definition that does not
+		// exist. A draft-04 "dependencies" value may also carry a subschema; it
+		// is left unredacted on purpose, because keeping its names in step with
+		// the rest of the schema matters more than redacting that rare case.
+		return true
+	}
+	return false
 }
 
 func fieldScope(format Format, active scope, parent, field string) scope {
@@ -288,6 +323,22 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 			return userScope
 		}
 		return noScope
+	}
+	if active == toolSchemaMapScope {
+		return toolDefinitionScope
+	}
+	if active == toolDefinitionScope {
+		if isToolDefinitionNameMapKey(field) {
+			return toolSchemaMapScope
+		}
+		if isToolDefinitionContractKey(field) {
+			return noScope
+		}
+		// Everything else descends: JSON Schema keeps growing container
+		// keywords, and the identifiers that must stay verbatim are exactly the
+		// contract keys above. Map keys are never rewritten, so property names
+		// and $defs names survive even when they carry PII.
+		return toolDefinitionScope
 	}
 	if active == toolPayloadScope {
 		return toolPayloadScope
@@ -320,6 +371,8 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 	switch field {
 	case "system", "instructions", "systeminstruction", "system_instruction":
 		return systemScope
+	case "tools", "tool_config", "toolconfig", "functiondeclarations", "function_declarations":
+		return toolDefinitionScope
 	case "tool_calls", "function_call", "functioncall", "functionresponse", "function_call_output", "function_response", "arguments", "tool_result":
 		return toolScope
 	case "input":
@@ -347,6 +400,10 @@ func (s *Session) enabled(active scope) bool {
 		return s.policy.scopes.ToolIO
 	case systemScope:
 		return s.policy.scopes.SystemPrompt
+	case assistantScope:
+		return s.policy.scopes.AssistantMessages
+	case toolDefinitionScope:
+		return s.policy.scopes.ToolDefinitions
 	}
 	return false
 }
