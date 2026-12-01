@@ -20,7 +20,8 @@ var mistralToolCallIdRegexp = regexp.MustCompile("^[a-zA-Z0-9]{9}$")
 // members Mistral rejects. The upstream prompt cache is keyed on the request
 // body, so rebuilding the request with this struct's member order and defaults
 // misses the cache on every call, and an uncached prompt is billed at ten times
-// the input rate.
+// the input rate. It is therefore the conversion for a request the relay
+// forwards as the client wrote it, which is the plain chat entry only.
 //
 // The rewritten members are: a tool_calls[].id or tool_call_id that is not nine
 // alphanumerics, a role of "developer", which becomes "system", the content of a
@@ -40,9 +41,11 @@ func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest, le
 }
 
 // requestTypedOpenAI2Mistral rewrites a request the adaptor built itself, which
-// is what a Claude-format request becomes before it reaches Mistral. The stored
-// body cannot be reused there: on /v1/messages it holds the Claude document the
-// client sent, so the conversion of that document would be ignored.
+// is what a Claude-format request and a bridged Responses or Gemini request
+// become before they reach Mistral. The stored body cannot be reused there: on
+// /v1/messages it holds the Claude document the client sent and on a bridged
+// attempt the Responses or Gemini one, so reading it as a chat request would
+// ignore the conversion.
 func requestTypedOpenAI2Mistral(request *dto.GeneralOpenAIRequest, ledger bodyLedger) ([]byte, error) {
 	raw, err := common.Marshal(request)
 	if err != nil {

@@ -1,6 +1,7 @@
 package mistral
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -201,4 +202,106 @@ func TestConvertOpenAIRequestReadsTheParsedRequestWhenTheStoredBodyIsEmpty(t *te
 	if !strings.Contains(string(body), `"content":"hi"`) {
 		t.Errorf("converted body = %s, want the parsed request's message", body)
 	}
+}
+
+// A bridged request reaches this converter with the chat object the bridge
+// converted, while the stored body still holds the client's Responses or Gemini
+// document. Reading the stored body there leaves no messages array, which is the
+// 400 convert_request_failed a /v1/responses request on a Mistral channel used
+// to answer.
+func TestConvertOpenAIRequestReadsTheConvertedRequestOnABridgedAttempt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "mistral-large-latest",
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	for name, stored := range map[string]string{
+		"responses document": `{"model":"mistral-large-latest","input":[{"role":"user","content":[{"type":"input_text","text":"ping"}]}]}`,
+		"gemini document":    `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := clientBodyForTest(t, stored)
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:           &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"},
+				ProtocolBridgeApplied: types.RelayFormatOpenAIResponses,
+			}
+
+			converted, err := (&Adaptor{}).ConvertOpenAIRequest(c, info, request)
+			if err != nil {
+				t.Fatalf("ConvertOpenAIRequest() error = %v, want the converted request object", err)
+			}
+
+			body, ok := converted.([]byte)
+			if !ok {
+				t.Fatalf("ConvertOpenAIRequest() = %T, want []byte", converted)
+			}
+			var decoded map[string]json.RawMessage
+			if err := common.Unmarshal(body, &decoded); err != nil {
+				t.Fatalf("unmarshal converted body %s: %v", body, err)
+			}
+			var messages []dto.Message
+			if err := common.Unmarshal(decoded["messages"], &messages); err != nil {
+				t.Fatalf("unmarshal messages %s: %v", decoded["messages"], err)
+			}
+			if len(messages) != 1 || messages[0].Role != "user" {
+				t.Errorf("messages = %+v, want the converted request's single user turn", messages)
+			}
+			if _, ok := decoded["input"]; ok {
+				t.Errorf("converted body = %s, want the stored %s dropped", body, name)
+			}
+			if _, ok := decoded["contents"]; ok {
+				t.Errorf("converted body = %s, want the stored %s dropped", body, name)
+			}
+		})
+	}
+}
+
+// A chat request that did not go through the bridge keeps the stored body byte
+// for byte. The upstream prompt cache is keyed on the request body, so the
+// converted body must be the client's own bytes with only the members Mistral
+// rejects rewritten; the expected body here is built by the pre-existing
+// requestOpenAI2Mistral path the unbridged branch has to keep using.
+func TestConvertOpenAIRequestKeepsTheStoredBodyOnAnUnbridgedChatRequest(t *testing.T) {
+	stored := `{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"temperature":0.25,"prompt_cache_key":"a1b2c3"}`
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "deepseek-v4-1-flash-1017",
+		Messages: []dto.Message{{Role: "user", Content: "rebuilt"}},
+	}
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ApiKey:         "mstrl_test_key_123",
+		ChannelSetting: dto.ChannelSettings{MistralBillingLedger: "api"},
+	}}
+
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, stored), info, request)
+	if err != nil {
+		t.Fatalf("ConvertOpenAIRequest() error = %v", err)
+	}
+	body, ok := converted.([]byte)
+	if !ok {
+		t.Fatalf("ConvertOpenAIRequest() = %T, want []byte", converted)
+	}
+
+	want, err := requestOpenAI2Mistral(clientBodyForTest(t, stored), attributedRequestForTest(t, request), requestBodyLedger(info))
+	if err != nil {
+		t.Fatalf("build the expected unbridged body: %v", err)
+	}
+	if !bytes.Equal(body, want) {
+		t.Errorf("converted body = %s, want the unbridged conversion %s", body, want)
+	}
+	for _, member := range []string{`"prompt_cache_key":"a1b2c3"`, `"temperature":0.25`, `"content":"hi"`} {
+		if !strings.Contains(string(body), member) {
+			t.Errorf("converted body = %s, want the client's %s kept", body, member)
+		}
+	}
+}
+
+// attributedRequestForTest runs the attribution the adaptor runs before the
+// body is built, so the expected body matches what ConvertOpenAIRequest builds.
+func attributedRequestForTest(t *testing.T, request *dto.GeneralOpenAIRequest) *dto.GeneralOpenAIRequest {
+	t.Helper()
+	attributed, err := attributedRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"}})
+	if err != nil {
+		t.Fatalf("attribute the request: %v", err)
+	}
+	return attributed
 }
