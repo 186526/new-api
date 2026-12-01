@@ -444,6 +444,61 @@ func TestRequestRedactionToolDefinitionKeepsSensitivePropertyNames(t *testing.T)
 	}
 }
 
+func TestRequestRedactionLegacyFunctionsArray(t *testing.T) {
+	body := []byte(`{"model":"fixture","messages":[{"role":"user","content":"hello"}],"functions":[{"name":"lookup","description":"contact support@example.invalid","parameters":{"type":"object","properties":{"q":{"type":"string","description":"query owner@example.invalid","enum":["admin@example.invalid"]}},"required":["q"]}}]}`)
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if strings.Contains(text, "support@example.invalid") || strings.Contains(text, "owner@example.invalid") {
+		t.Error("legacy functions[] descriptions were not redacted")
+	}
+	definition := decodeRedactionFixture(t, out)["functions"].([]any)[0].(map[string]any)
+	if definition["name"] != "lookup" {
+		t.Error("legacy function name was rewritten")
+	}
+	parameters := definition["parameters"].(map[string]any)
+	if !reflect.DeepEqual(parameters["required"], []any{"q"}) {
+		t.Error("legacy function required list was rewritten")
+	}
+	property := parameters["properties"].(map[string]any)["q"].(map[string]any)
+	if property["type"] != "string" || !reflect.DeepEqual(property["enum"], []any{"admin@example.invalid"}) {
+		t.Error("legacy function parameter schema shape was mutated")
+	}
+	if !strings.Contains(text, "admin@example.invalid") {
+		t.Error("legacy function enum value must be preserved")
+	}
+}
+
+func TestRequestRedactionLegacyFunctionsArrayDefaultKeepsText(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"functions":[{"name":"lookup","description":"contact support@example.invalid","parameters":{"type":"object","properties":{"q":{"type":"string","description":"query owner@example.invalid"}}}}]}`)
+	out, err := mustRedactionSession(t, DefaultConfig()).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{"support@example.invalid", "owner@example.invalid"} {
+		if !strings.Contains(string(out), keep) {
+			t.Errorf("default configuration must preserve %q", keep)
+		}
+	}
+}
+
+func TestRequestRedactionLegacyFunctionsKeyOutsideRoot(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":"hello","metadata":{"functions":[{"name":"lookup","description":"nested@example.invalid"}]}}]}`)
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "nested@example.invalid") {
+		t.Error("a nested functions key is payload, not a tool definition, and must stay verbatim")
+	}
+}
+
 func TestRequestRedactionToolDefinitionKitchenSink(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Scopes.ToolDefinitions = true
