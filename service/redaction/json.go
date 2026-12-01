@@ -298,7 +298,14 @@ func isToolDefinitionContractKey(field string) bool {
 	case "name", "title", "$id", "$ref", "$schema",
 		"type", "format", "pattern",
 		"required", "enum", "const", "default", "examples",
-		"deprecated", "readonly", "writeonly":
+		"deprecated", "readonly", "writeonly",
+		"id", "$anchor", "$dynamicref", "$dynamicanchor", "$vocabulary",
+		"dependentrequired", "dependencies", "discriminator", "allowedfunctionnames":
+		// These carry identifier values, not free text: rewriting one makes the
+		// schema reference an attribute, function or definition that does not
+		// exist. A draft-04 "dependencies" value may also carry a subschema; it
+		// is left unredacted on purpose, because keeping its names in step with
+		// the rest of the schema matters more than redacting that rare case.
 		return true
 	}
 	return false

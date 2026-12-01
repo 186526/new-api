@@ -579,6 +579,62 @@ func kitchenSinkSchema() string {
 	}`
 }
 
+func TestRequestRedactionToolDefinitionProtectedIdentifiers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{
+		"name":"resolve@example.invalid","description":"tool@example.invalid",
+		"parameters":{
+			"type":"object",
+			"description":"root@example.invalid",
+			"properties":{
+				"a@example.invalid":{"type":"string","description":"owner@example.invalid"},
+				"b@example.invalid":{"type":"string"}
+			},
+			"dependentRequired":{"a@example.invalid":["b@example.invalid"]},
+			"dependencies":{"a@example.invalid":["b@example.invalid"]},
+			"discriminator":{"propertyName":"kind@example.invalid","mapping":{"a@example.invalid":"#/components/schemas/ref@example.invalid"}},
+			"id":"https://schema@example.invalid/s","$anchor":"anchor@example.invalid","$dynamicRef":"dynamic@example.invalid",
+			"if":{"type":"object","description":"if@example.invalid"}
+		}
+	}}],"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":["resolve@example.invalid"],"description":"config@example.invalid"}}}`)
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := decodeRedactionFixture(t, out)
+	parameters := document["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
+	encoded := encodeRedactionFixture(t, parameters)
+	for _, kept := range []string{
+		`"dependentRequired":{"a@example.invalid":["b@example.invalid"]}`,
+		`"dependencies":{"a@example.invalid":["b@example.invalid"]}`,
+		`"discriminator":{"mapping":{"a@example.invalid":"#/components/schemas/ref@example.invalid"},"propertyName":"kind@example.invalid"}`,
+		`"id":"https://schema@example.invalid/s"`,
+		`"$anchor":"anchor@example.invalid"`,
+		`"$dynamicRef":"dynamic@example.invalid"`,
+		`"a@example.invalid":{"description"`,
+	} {
+		if !strings.Contains(encoded, kept) {
+			t.Errorf("identifier value was rewritten: %q", kept)
+		}
+	}
+	for _, redacted := range []string{"root@example.invalid", "owner@example.invalid", "if@example.invalid", "tool@example.invalid"} {
+		if strings.Contains(encodeRedactionFixture(t, document), redacted) {
+			t.Errorf("sibling description was not redacted: %q", redacted)
+		}
+	}
+	callingConfig := document["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
+	if !reflect.DeepEqual(callingConfig["allowedFunctionNames"], []any{"resolve@example.invalid"}) {
+		t.Error("Gemini allowedFunctionNames was rewritten")
+	}
+	if strings.Contains(callingConfig["description"].(string), "config@example.invalid") {
+		t.Error("description next to allowedFunctionNames was not redacted")
+	}
+	if document["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["name"] != "resolve@example.invalid" {
+		t.Error("tool name was rewritten")
+	}
+}
+
 func TestRequestRedactionGeminiAssistantAndToolDefinitions(t *testing.T) {
 	body := []byte(`{"contents":[{"role":"model","parts":[{"text":"model@example.invalid"}]}],"tools":[{"functionDeclarations":[{"name":"fixture_call","description":"call support@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","enum":["enum@example.invalid"]}},"required":["owner"]}}]}]}`)
 	session := mustRedactionSession(t, DefaultConfig())
