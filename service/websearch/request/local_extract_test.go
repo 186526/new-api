@@ -609,6 +609,147 @@ func TestLocalFetchKeepsADataTable(t *testing.T) {
 	}
 }
 
+// localRepoFileTree builds the file listing a repository landing page carries:
+// a data table beside the README, one row per file, each name a link into the
+// tree. It is the shape github.com writes, written here without GitHub's class
+// names so the rules that keep it cannot lean on them.
+func localRepoFileTree(count int) string {
+	var rows strings.Builder
+	for i := 1; i <= count; i++ {
+		name := "dir" + strconv.Itoa(i)
+		rows.WriteString(`<tr><td><a href="/owner/repo/tree/main/` + name + `">` + name + `</a></td>` +
+			`<td>a commit message for ` + name + `</td><td>2026-11-0` + strconv.Itoa(i%9+1) + `</td></tr>`)
+	}
+	return `<table><thead><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead>` +
+		`<tbody>` + rows.String() + `</tbody></table>`
+}
+
+// A repository landing page holds two things a reader came for: the README and
+// the listing of the files in the repository. The README sits in <article>, the
+// listing in a table beside it, and the table was discarded with the container
+// that lost the choice: a fetch of github.com/sunoaki/vpp answered with the
+// README alone.
+func TestLocalFetchKeepsADataTableBesideTheArticle(t *testing.T) {
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body><main>
+<div class="tree">` + localRepoFileTree(6) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article>
+</main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "The README") {
+		t.Fatalf("the article was not chosen:\n%s", got)
+	}
+	for _, wanted := range []string{
+		"| Name | Last commit message | Last commit date |",
+		"| dir1 | a commit message for dir1 | 2026-11-02 |",
+		"| dir6 | a commit message for dir6 | 2026-11-07 |",
+	} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("the file listing was dropped with the article's container: %q missing\n%s", wanted, got)
+		}
+	}
+}
+
+// The table is kept once and only beside the chosen container: a table that is
+// part of the rendered body must not be written a second time, and the link
+// appendix must not be used as the route for the listing's addresses.
+func TestLocalFetchWritesADataTableBesideTheArticleOnce(t *testing.T) {
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body><main>
+<div class="tree">` + localRepoFileTree(3) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p>
+<table><tr><th>Version</th><th>Date</th></tr><tr><td>1.0</td><td>2026-11-01</td></tr></table>
+</article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if count := strings.Count(got, "| dir1 | a commit message for dir1 | 2026-11-02 |"); count != 1 {
+		t.Errorf("the listing was written %d times, want once:\n%s", count, got)
+	}
+	if count := strings.Count(got, "| 1.0 | 2026-11-01 |"); count != 1 {
+		t.Errorf("the article's own table was written %d times, want once:\n%s", count, got)
+	}
+}
+
+// The listing is the page's data, not its chrome, so the nav budget must not
+// spend its whole allowance on the header before reaching it. A page whose
+// masthead links far more than the scan limit is the shape github.com has: 85
+// anchors ahead of the file table, and an appendix of site navigation.
+func TestLocalFetchAppendsTheListingLinksNotTheMasthead(t *testing.T) {
+	var masthead strings.Builder
+	for i := 1; i <= 320; i++ {
+		masthead.WriteString(`<li><a href="/site/menu/` + strconv.Itoa(i) + `">Site menu entry ` + strconv.Itoa(i) + `</a></li>`)
+	}
+	readme := strings.Repeat("This is the README body of the repository. ", 20)
+	page := `<html><body>
+<header class="masthead"><ul>` + masthead.String() + `</ul></header>
+<main><div class="tree">` + localRepoFileTree(6) + `</div>
+<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "Site menu entry 1") {
+		t.Errorf("the masthead was not collected at all, so the fixture proves nothing:\n%s", got)
+	}
+	if !strings.Contains(got, "](http://") || !strings.Contains(got, "/tree/main/dir1)") {
+		t.Errorf("the listing's links never reached the appendix:\n%s", got)
+	}
+	for _, wanted := range []string{"/tree/main/dir1)", "/tree/main/dir6)"} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("a listing link %q was crowded out by the masthead:\n%s", wanted, got)
+		}
+	}
+}
+
+// A page that is nothing but a masthead still answers with its article alone:
+// the table rule keeps a grid that holds data, and the link budget keeps the
+// chrome, so neither may turn a navigation page into a listing.
+func TestLocalFetchStillTrimsAPureNavigationPage(t *testing.T) {
+	var masthead strings.Builder
+	for i := 1; i <= 320; i++ {
+		masthead.WriteString(`<li><a href="/site/menu/` + strconv.Itoa(i) + `">Site menu entry ` + strconv.Itoa(i) + `</a></li>`)
+	}
+	readme := strings.Repeat("This is the body of the page. ", 20)
+	page := `<html><body>
+<nav class="masthead"><ul>` + masthead.String() + `</ul></nav>
+<footer class="site-footer"><table>
+<tr><th>Follow</th><th>Contact</th></tr>
+<tr><td>Mastodon</td><td>press</td></tr>
+<tr><td>RSS</td><td>jobs</td></tr>
+<tr><td>Newsletter</td><td>support</td></tr>
+</table></footer>
+<main><div class="sidebar"><table>
+<tr><th>Tag</th><th>Count</th></tr>
+<tr><td>go</td><td>41</td></tr>
+<tr><td>html</td><td>12</td></tr>
+<tr><td>css</td><td>7</td></tr>
+</table></div>
+<article><h1>A post</h1><p>` + readme + `</p></article></main></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if !strings.Contains(got, "This is the body of the page.") {
+		t.Fatalf("the article was dropped:\n%s", got)
+	}
+	for _, unwanted := range []string{"| Follow | Contact |", "| Mastodon | press |", "| Tag | Count |", "| go | 41 |"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a footer table was written beside the article: %q\n%s", unwanted, got)
+		}
+	}
+	lines := strings.Split(got, "\n")
+	appendix := 0
+	for index, line := range lines {
+		if line != "## Links" {
+			continue
+		}
+		appendix = len(lines) - index - 1
+	}
+	if appendix > localMaxAppendedLinks+2 {
+		t.Errorf("the appendix holds %d lines, so the masthead crowded out its own budget:\n%s", appendix, got)
+	}
+	if !strings.Contains(got, "[Site menu entry 1](") {
+		t.Errorf("the masthead was trimmed to nothing, so the fixture proves nothing:\n%s", got)
+	}
+}
+
 // encodeGBK writes the text as a GBK page body, the encoding people.com.cn and
 // most older Chinese sites serve.
 func encodeGBK(t *testing.T, text string) []byte {
@@ -735,7 +876,7 @@ func TestLocalFetchPrefersTheArticleOverADenserMain(t *testing.T) {
 	chrome := strings.Repeat(`<div class="file-row"><a href="/tree/main/a">Folder a</a> <span>Latest commit</span></div>`, 40)
 	readme := strings.Repeat("This is the README body of the repository. ", 20)
 	page := `<html><body><main><div id="repo-chrome">` + chrome + `</div>
-<article class="markdown-body"><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
+<article><h1>The README</h1><p>` + readme + `</p></article></main></body></html>`
 
 	got := fetchLocalBody(t, page)
 	if !strings.Contains(got, "The README") {
