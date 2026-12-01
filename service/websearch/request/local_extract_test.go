@@ -204,6 +204,151 @@ func TestLocalFetchSkipsHiddenSubtrees(t *testing.T) {
 	}
 }
 
+// An accessibility skip link is the first thing a page ships: an anchor kept out
+// of sight until it takes focus, whose href is a bare fragment. VitePress writes
+// it as <a href="#VPContent" class="VPSkipLink visually-hidden">Skip to
+// content</a>, and reading it as body text opened sunoaki.net's BGP-community
+// page with "Skip to content" ahead of the page title. The text is the page's
+// own but is not meant to be read; the link is no target either.
+func TestLocalFetchSkipsAnAccessibilitySkipLink(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><div id="app"><div class="Layout">
+<span tabindex="-1" data-v-0b0ada53></span>
+<a href="#VPContent" class="VPSkipLink visually-hidden" data-v-0b0ada53>Skip to content</a>
+<div class="VPContent has-sidebar" id="VPContent"><main><div class="VPDoc">
+<h1>AS47778 BGP communities</h1>
+<p>` + long + `</p>
+</div></main></div>
+</div></div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "Skip to content") {
+		t.Fatalf("the skip link reached the extracted text as its opening line:\n%s", got)
+	}
+	if !strings.Contains(got, "AS47778 BGP communities") {
+		t.Errorf("the page title was dropped:\n%s", got)
+	}
+}
+
+// The pattern each site uses to hide its skip link is the same one it uses to
+// hide an icon-only label, and that label sits inside a link a reader can use.
+// The rule keys on both halves: a visually-hidden name and a link that stays on
+// this page. WordPress, Bootstrap/Tailwind and Drupal each name the first kind.
+func TestLocalFetchSkipsANamedSkipLink(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	for name, skipLink := range map[string]string{
+		"wordpress": `<a class="screen-reader-text skip-link" href="#content">Skip to content</a>`,
+		"bootstrap": `<a class="visually-hidden visually-hidden-focusable" href="#main">Skip to main content</a>`,
+		// Bootstrap's own skip link names only the focusable variant.
+		"bootstrap_focusable_only": `<a class="visually-hidden-focusable" href="#content">Skip to main content</a>`,
+		// Tailwind ships focus:not-sr-only beside sr-only, and the paired sr-only
+		// is the class that hides the text; a breakpoint prefix is read past.
+		"tailwind":       `<a class="sr-only focus:not-sr-only" href="#content">Jump to main content</a>`,
+		"tailwind_md":    `<a class="md:sr-only" href="#content">Jump to main content</a>`,
+		"drupal":         `<a class="visually-hidden" href="#main-content">Skip to main content</a>`,
+		"uppercase_name": `<a class="Visually-Hidden" href="#main-content">Skip to main content</a>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><div id="app">` + skipLink + `<main id="main"><div class="content">
+<h1>A page</h1><p>` + long + `</p></div></main></div></body></html>`
+
+			got := fetchLocalBody(t, page)
+			for _, unwanted := range []string{"Skip to content", "Skip to main content", "Jump to main content"} {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("the skip link reached the extracted text: %q\n%s", unwanted, got)
+				}
+			}
+			if !strings.Contains(got, "This is the body of the page.") {
+				t.Errorf("the article body was dropped with the skip link:\n%s", got)
+			}
+		})
+	}
+}
+
+// A visually-hidden anchor whose href leaves this page is not a skip link: an
+// icon-only control carries its sole accessible name this way, and dropping it
+// would leave the control with no label at all. The anchor carries the
+// visually-hidden class itself, which is what the rule reads; with the class on
+// a child span instead, the anchor never matches and this case would pass even
+// if only the fragment half were checked.
+func TestLocalFetchKeepsAVisuallyHiddenAnchorThatLeavesThePage(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><div id="app"><div class="content"><h1>A page</h1><p>` + long + `</p>
+<p>Choose <a href="/account/settings" class="sr-only">Account settings</a> to change the password.</p>
+<p><a href="/help" class="visually-hidden">Help centre</a></p>
+</div></div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"Account settings", "Help centre"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the icon-only control lost its accessible name %q:\n%s", want, got)
+		}
+	}
+}
+
+// A fragment link in prose is a reader's own text: "see the details below" links
+// the next section, and the phrase is what the sentence is made of. It carries
+// no visually-hidden name, so the fragment half alone must not remove it.
+func TestLocalFetchKeepsAFragmentLinkInProse(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><div id="app"><div class="content"><h1>A page</h1><p>` + long + `</p>
+<p>See <a href="#details">the details below</a> for more.</p>
+<h2 id="details">Details</h2><p>Another paragraph.</p>
+</div></div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"See", "the details below", "for more."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a prose fragment link was dropped: %q missing\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "See for more.") {
+		t.Errorf("the fragment link's label was removed from the sentence:\n%s", got)
+	}
+}
+
+// A class that starts with a convention's name is the site's own helper rather
+// than the convention itself: sr-only-note and visually-hidden-caption are names
+// a site invents, and the label under one is ordinary text. Only the convention
+// and Bootstrap's focusable variant match.
+func TestLocalFetchKeepsALabelUnderAConventionLikeClassName(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><div id="app"><div class="content"><h1>A page</h1><p>` + long + `</p>
+<p><a href="#note" class="sr-only-note">Read the note below</a></p>
+<p><a href="#caption" class="visually-hidden-caption">The caption below</a></p>
+<p><a href="#alt" class="screen-reader-text-alt">The alternative below</a></p>
+</div></div></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"Read the note below", "The caption below", "The alternative below"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a label under a site's own helper class was dropped: %q missing\n%s", want, got)
+		}
+	}
+}
+
+// A table of contents is the page's own structure: its entries point within this
+// page, and they are what a reader uses to move around the document. A page may
+// ship the entries' own names hidden — an off-canvas contents list does — and
+// they stay, because the kept nav is the page's structure rather than chrome.
+func TestLocalFetchKeepsAFragmentLinkInsideTheContents(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A document</h1><p>` + long + `</p>
+<nav id="TableOfContents">
+<a href="#first">First section</a>
+<a href="#second"><span class="visually-hidden">Section two: </span>Second section</a>
+<a href="#third" class="visually-hidden">Third section</a>
+</nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, want := range []string{"[First section](#first)", "](#second)", "Second section", "[Third section](#third)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a contents entry was dropped: %q missing\n%s", want, got)
+		}
+	}
+}
+
 // A target that answered with its own status keeps it, so a caller tells a
 // mistyped URL from a host that could not be reached.
 func TestLocalFetchReportsTheStatusTheTargetAnswered(t *testing.T) {

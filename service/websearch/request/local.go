@@ -524,6 +524,72 @@ func FetchAnswerStatus(err error) (int, bool) {
 	return 0, false
 }
 
+// localVisuallyHiddenNames are the class and id names a page uses to hide text
+// from sight while keeping it for readers of the markup. Every one of them is a
+// library convention rather than a site's own choice: VitePress and Bootstrap
+// write visually-hidden, Tailwind writes sr-only, WordPress writes
+// screen-reader-text, and Drupal writes element-invisible.
+var localVisuallyHiddenNames = []string{
+	"visuallyhidden", "sronly", "screenreadertext", "assistivetext",
+	"elementinvisible",
+}
+
+// localVisuallyHiddenSuffix is the one suffix a convention carries as a name of
+// its own. Bootstrap publishes its skip link as visually-hidden-focusable, the
+// class that shows the hidden text once it takes focus. Sites do name their own
+// helpers after a convention, with sr-only-note or visually-hidden-caption, and
+// a label under such a class is ordinary text, so only these two forms match.
+const localVisuallyHiddenSuffix = "focusable"
+
+// localVisuallyHiddenNamed reports whether a node's class or id is one of the
+// conventions that hides text. A field is compared whole after its separators
+// are removed, so visually-hidden and visuallyhidden read the same. The part
+// before a colon names a state or a breakpoint rather than the class, so
+// md:sr-only is read as sr-only. Tailwind writes focus:not-sr-only beside
+// sr-only rather than instead of it: not-sr-only names the shown state, so the
+// paired sr-only is what matches here.
+func localVisuallyHiddenNamed(node *html.Node) bool {
+	for _, attr := range node.Attr {
+		if attr.Key != "class" && attr.Key != "id" {
+			continue
+		}
+		for _, field := range strings.Fields(strings.ToLower(attr.Val)) {
+			if index := strings.LastIndex(field, ":"); index >= 0 {
+				field = field[index+1:]
+			}
+			joined := strings.NewReplacer("-", "", "_", "").Replace(field)
+			for _, name := range localVisuallyHiddenNames {
+				if joined == name || joined == name+localVisuallyHiddenSuffix {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// localSkipLink reports whether a node is the accessibility skip link a page
+// ships ahead of its banner: an anchor that is kept out of sight until it takes
+// focus and whose href is a bare fragment. Reading it as content put "Skip to
+// content" ahead of sunoaki.net's page title.
+//
+// Both halves are required. The naming alone covers the icon-only control whose
+// accessible name is its only label, and the fragment alone covers every
+// contents entry; only a hidden anchor whose href is a bare fragment is the skip
+// link. A contents list is the page's own structure and is exempt: a page may
+// ship its entries hidden behind an off-canvas toggle, and its entries are what
+// a reader uses to move around the document.
+func localSkipLink(node *html.Node) bool {
+	if node.Data != "a" || !localVisuallyHiddenNamed(node) {
+		return false
+	}
+	href := strings.TrimSpace(localAttrValue(node, "href"))
+	if !strings.HasPrefix(href, "#") || len(href) == 1 {
+		return false
+	}
+	return !localInsideKeptNav(node)
+}
+
 // localNodeHidden reports whether a page keeps this subtree out of sight. A page
 // ships its own text for readers who cannot see the rendered result: a browser
 // upgrade notice, a login dialog and a cookie bar all sit in the markup with
@@ -532,6 +598,9 @@ func FetchAnswerStatus(err error) (int, bool) {
 func localNodeHidden(node *html.Node) bool {
 	if node.Type != html.ElementNode {
 		return false
+	}
+	if localSkipLink(node) {
+		return true
 	}
 	for _, attr := range node.Attr {
 		switch attr.Key {
