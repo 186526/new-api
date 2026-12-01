@@ -87,6 +87,11 @@ const (
 	ErrorCodePreConsumeTokenQuotaFailed ErrorCode = "pre_consume_token_quota_failed"
 )
 
+// errorCodeUnknown labels an upstream error object that named no code. It is
+// bookkeeping for GetErrorCode and never reaches a client: the error body
+// carries the code the upstream sent, or none. See describeEmptyError.
+const errorCodeUnknown ErrorCode = "unknown_error"
+
 type NewAPIError struct {
 	Err            error
 	RelayError     any
@@ -179,6 +184,26 @@ func (e *NewAPIError) SetMessage(message string) {
 	e.Err = errors.New(message)
 }
 
+// describeEmptyError writes the message of a relay error that holds no message
+// of its own: the upstream error object named none of the fields the relay
+// reads, or the error was raised without text. The ErrorType constants name
+// new-api's own error kinds and are never written here; the status code and
+// the error code describe the failure to the client instead.
+func (e *NewAPIError) describeEmptyError() string {
+	message := "the request failed"
+	if e.StatusCode >= http.StatusBadRequest && e.StatusCode <= 599 {
+		if statusText := http.StatusText(e.StatusCode); statusText != "" {
+			message = fmt.Sprintf("the request failed with status %d (%s)", e.StatusCode, statusText)
+		} else {
+			message = fmt.Sprintf("the request failed with status %d", e.StatusCode)
+		}
+	}
+	if e.errorCode != "" && e.errorCode != errorCodeUnknown {
+		message = fmt.Sprintf("%s: %s", message, e.errorCode)
+	}
+	return message
+}
+
 // ToOpenAIError masks the upstream addresses in the message; pass those of the
 // channel that produced the error, or none when no channel did.
 func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
@@ -209,7 +234,7 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 		result.Message = kitutil.MaskSensitiveInfo(result.Message, upstreamURLs...)
 	}
 	if result.Message == "" {
-		result.Message = string(e.errorType)
+		result.Message = e.describeEmptyError()
 	}
 	return result
 }
@@ -239,7 +264,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = kitutil.MaskSensitiveInfo(result.Message, upstreamURLs...)
 	}
 	if result.Message == "" {
-		result.Message = string(e.errorType)
+		result.Message = e.describeEmptyError()
 	}
 	return result
 }
@@ -319,31 +344,40 @@ func NewErrorWithStatusCode(err error, errorCode ErrorCode, statusCode int, ops 
 	return e
 }
 
+// WithOpenAIError keeps the error object the upstream sent. An object with no
+// message describes nothing, so the message is recovered from the status code
+// and the code the object does carry; the type and the code are written as the
+// upstream sent them, because a made-up pair tells the client the upstream said
+// something it never said. The Error() text reads the same description, so an
+// error logged or reported from it is never empty.
 func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
 	code, ok := openAIError.Code.(string)
 	if !ok {
 		if openAIError.Code != nil {
 			code = fmt.Sprintf("%v", openAIError.Code)
 		} else {
-			code = "unknown_error"
+			code = string(errorCodeUnknown)
 		}
-	}
-	if openAIError.Type == "" {
-		openAIError.Type = "upstream_error"
 	}
 	e := &NewAPIError{
 		RelayError: openAIError,
 		errorType:  ErrorTypeOpenAIError,
 		StatusCode: statusCode,
-		Err:        errors.New(openAIError.Message),
 		errorCode:  ErrorCode(code),
 	}
 	// OpenRouter
 	if len(openAIError.Metadata) > 0 {
-		openAIError.Message = fmt.Sprintf("%s (%s)", openAIError.Message, openAIError.Metadata)
 		e.Metadata = openAIError.Metadata
+		if openAIError.Message != "" {
+			openAIError.Message = fmt.Sprintf("%s (%s)", openAIError.Message, openAIError.Metadata)
+		}
 		e.RelayError = openAIError
-		e.Err = errors.New(openAIError.Message)
+	}
+	e.Err = errors.New(openAIError.Message)
+	if openAIError.Message == "" {
+		// The description is stored apart from the relay error, so the object
+		// the client reads stays the one the upstream sent.
+		e.Err = errors.New(e.describeEmptyError())
 	}
 	for _, op := range ops {
 		op(e)
