@@ -93,6 +93,18 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	return nil
 }
 
+// ConvertOpenAIRequest turns a chat request into the chat body Mistral accepts.
+// On a plain /v1/chat/completions request the client's stored body is forwarded
+// and only the members Mistral rejects are rewritten, which is what keeps the
+// upstream prompt cache matching.
+//
+// A bridged request is converted from the request object instead. On
+// /v1/responses and on the Gemini entry the stored body is the client's own
+// Responses or Gemini document, so reading it as a chat request leaves no
+// messages array and the conversion fails with "unexpected end of JSON input".
+// info.ProtocolBridgeApplied is set by relay/protocol_bridge.go only on an
+// attempt the bridge converted, so the plain chat entry keeps its existing
+// body byte for byte.
 func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (any, error) {
 	if request == nil {
 		return nil, errors.New("request is nil")
@@ -102,7 +114,12 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	body, err := requestOpenAI2Mistral(c, request, ledger)
+	var body []byte
+	if info != nil && info.ProtocolBridgeApplied != "" {
+		body, err = requestTypedOpenAI2Mistral(request, ledger)
+	} else {
+		body, err = requestOpenAI2Mistral(c, request, ledger)
+	}
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
