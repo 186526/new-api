@@ -1170,6 +1170,141 @@ func TestLocalFetchKeepsPaginationAndArchiveLinks(t *testing.T) {
 	}
 }
 
+// A pagination strip is a row of anchors with no whitespace between them in the
+// source: the layout separates them by CSS, so the markup runs them together.
+// blog.186526.xyz is the live example, and its strip came out as
+// "1[2](https://blog.186526.xyz/page/2/)[3](…)[4](…)", which reads as one word.
+// Each page number is a separate unit a reader clicks.
+func TestLocalFetchSeparatesAdjacentPageLinks(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A listing</h1><p>` + long + `</p>
+<nav class=pagination role=navigation aria-label=pagination>
+<a class="page-link disabled" aria-disabled=true><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+</a><a class="page-link current" aria-label="Page 1" aria-current=page>1
+</a><a class=page-link href=/page/2/ aria-label="Page 2">2
+</a><a class=page-link href=/page/3/ aria-label="Page 3">3
+</a><a class=page-link href=/page/4/ aria-label="Page 4">4
+</a><a class=page-link href=/page/2/ aria-label="Next page"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+
+	// The current page has no href, so it is written as its bare label. That
+	// label must not run into the first link.
+	index := strings.Index(got, "[2](http")
+	if index < 0 {
+		t.Fatalf("the second page's link was dropped:\n%s", got)
+	}
+	if !localPrecededBySpace(got, index) {
+		t.Errorf("the current page number runs into the first link:\n%s", got)
+	}
+	if before := strings.TrimRight(got[:index], " \t\n"); !strings.HasSuffix(before, "1") {
+		t.Errorf("the page number is not a unit of its own: %q precedes the first link\n%s", before, got)
+	}
+	for _, link := range []string{"[3](http", "[4](http"} {
+		index := strings.Index(got, link)
+		if index < 0 {
+			t.Fatalf("%q was dropped:\n%s", link, got)
+		}
+		if !localPrecededBySpace(got, index) {
+			t.Errorf("%q runs into the page number before it:\n%s", link, got)
+		}
+	}
+	// The disabled anchor and the next-page anchor hold only an svg, so they add
+	// no label at all; a separator must not turn them into an empty link.
+	if strings.Contains(got, "[](") || strings.Contains(got, "![](") {
+		t.Errorf("an anchor holding only an icon was written as an empty label:\n%s", got)
+	}
+}
+
+// localPrecededBySpace reports whether the text ending at index ends a word: the
+// character before it is whitespace, which is what keeps one unit from being read
+// as part of the previous one.
+func localPrecededBySpace(text string, index int) bool {
+	if index <= 0 || index > len(text) {
+		return false
+	}
+	switch text[index-1] {
+	case ' ', '\t', '\n':
+		return true
+	}
+	return false
+}
+
+// The separator is a property of the container's output, not of a nav: a row of
+// links is written by a definition list or a contents list too, and the page
+// names none of them in a way the extractor could match on.
+func TestLocalFetchSeparatesAdjacentLinksInAnyContainer(t *testing.T) {
+	long := strings.Repeat("This is the body of the page. ", 40)
+	page := `<html><body><main><article><h1>A listing</h1><p>` + long + `</p>
+<dl><dt>Where</dt><dd><a href="/here">here</a><a href="/there">there</a></dd></dl>
+<nav id="TableOfContents"><a href="#first">First</a><a href="#second">Second</a></nav>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, link := range []string{"[here](http", "[there](http", "[First](#first)", "[Second](#second)"} {
+		index := strings.Index(got, link)
+		if index < 0 {
+			t.Fatalf("%q was dropped:\n%s", link, got)
+		}
+		if !localPrecededBySpace(got, index) {
+			t.Errorf("%q runs into the link before it:\n%s", link, got)
+		}
+	}
+}
+
+// A listing page titles each entry with a link, so the heading wraps the anchor
+// rather than sitting beside it. Folding the heading's subtree into one text run
+// wrote the title and dropped its address: blog.186526.xyz's index came out as
+// "## 即使过了做梦的年纪" with no way to reach the post.
+func TestLocalFetchKeepsTheLinkInsideAHeading(t *testing.T) {
+	page := `<html><body><main><section class="article-list"><article>
+<header class="article-header">
+<header class="article-category"><a href="/categories/essay/">随笔</a></header>
+<div class="article-title-wrapper"><h2 class="article-title"><a href="/post/time-lapse/">即使过了做梦的年纪</a></h2></div>
+<footer class="article-meta"><time>10月 27, 2026</time></footer>
+</header></article>
+<article>
+<h2 class="article-title"><a href="/post/source-based-routing/">在 Linux Router 上配置源进源出</a></h2>
+</article></section></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	for _, wanted := range []string{
+		"## [即使过了做梦的年纪](http://",
+		"/post/time-lapse/",
+		"## [在 Linux Router 上配置源进源出](http://",
+		"/post/source-based-routing/",
+	} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("%q missing: the heading's link was folded away\n%s", wanted, got)
+		}
+	}
+	if !strings.Contains(got, "10月 27, 2026") {
+		t.Errorf("the date line was lost:\n%s", got)
+	}
+}
+
+// A heading holds more than a link: the sentence around it is plain text, and
+// wrapping the whole heading in one label would give that text the link's target.
+// Only the anchor keeps the address.
+func TestLocalFetchLinksOnlyTheAnchorInsideAHeading(t *testing.T) {
+	page := `<html><body><main><article><h1>A post</h1>
+<h2>Read <a href="/elsewhere/">this note</a> first</h2>
+<p>` + strings.Repeat("The body of the post. ", 20) + `</p></article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "## Read [this note](http://") {
+		t.Errorf("the heading's anchor lost its target:\n%s", got)
+	}
+	if strings.Contains(got, "[Read this note first]") {
+		t.Errorf("the whole heading was wrapped in the anchor's target:\n%s", got)
+	}
+	if !strings.Contains(got, "first") {
+		t.Errorf("the heading lost the text after its anchor:\n%s", got)
+	}
+}
+
 // The page's own structure is kept while the site menu is dropped, both named
 // by their attributes: kubernetes.io uses id=TableOfContents, others aria-label.
 func TestLocalFetchClassifiesNavsByName(t *testing.T) {
