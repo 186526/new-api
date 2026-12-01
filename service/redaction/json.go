@@ -279,6 +279,31 @@ func objectScope(value map[string]any, active scope) scope {
 	return active
 }
 
+// isToolDefinitionNameMapKey reports the schema keywords whose object maps
+// caller-chosen names to subschemas. The names are data, not keywords, so the
+// map must not be matched against the contract keys.
+func isToolDefinitionNameMapKey(field string) bool {
+	switch field {
+	case "properties", "$defs", "definitions", "patternproperties", "dependentschemas":
+		return true
+	}
+	return false
+}
+
+// isToolDefinitionContractKey reports the tool-definition keys that are shared
+// verbatim between the caller and the tool executor. Rewriting any of them
+// breaks the call, so they are neither redacted nor descended into.
+func isToolDefinitionContractKey(field string) bool {
+	switch field {
+	case "name", "title", "$id", "$ref", "$schema",
+		"type", "format", "pattern",
+		"required", "enum", "const", "default", "examples",
+		"deprecated", "readonly", "writeonly":
+		return true
+	}
+	return false
+}
+
 func fieldScope(format Format, active scope, parent, field string) scope {
 	if format == Search {
 		if parent == "" {
@@ -296,20 +321,17 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 		return toolDefinitionScope
 	}
 	if active == toolDefinitionScope {
-		switch field {
-		case "description":
-			return toolDefinitionScope
-		case "function", "functiondeclarations", "function_declarations", "parameters", "inputschema", "input_schema":
-			return toolDefinitionScope
-		case "properties", "$defs", "definitions":
+		if isToolDefinitionNameMapKey(field) {
 			return toolSchemaMapScope
-		case "items", "anyof", "oneof", "allof", "additionalproperties":
-			return toolDefinitionScope
 		}
-		// Property names and $defs keys carry PII but stay verbatim: the caller
-		// and the tool executor share the schema as a contract, so renaming one
-		// breaks the call. Only the description of a definition is redacted.
-		return noScope
+		if isToolDefinitionContractKey(field) {
+			return noScope
+		}
+		// Everything else descends: JSON Schema keeps growing container
+		// keywords, and the identifiers that must stay verbatim are exactly the
+		// contract keys above. Map keys are never rewritten, so property names
+		// and $defs names survive even when they carry PII.
+		return toolDefinitionScope
 	}
 	if active == toolPayloadScope {
 		return toolPayloadScope

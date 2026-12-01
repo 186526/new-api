@@ -354,7 +354,7 @@ func TestRequestRedactionToolDefinitionSchemaContainers(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Scopes.ToolDefinitions = true
 	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{
-		"contacts":{"type":"array","description":"contact@example.invalid","items":{"type":"object","description":"list@example.invalid","properties":{"mail":{"type":"string","description":"mail@example.invalid","enum":["enum@example.invalid"]}},"required":["mail"]}},
+		"contacts":{"type":"array","description":"contact@example.invalid","items":{"type":"object","description":"list@example.invalid","properties":{"mail":{"type":"string","description":"mailbox@example.invalid","enum":["enum@example.invalid"]}},"required":["mail"]}},
 		"owner":{"description":"owner@example.invalid","anyOf":[{"type":"string","description":"any@example.invalid"},{"type":"number"}]}
 	},"additionalProperties":{"type":"string","description":"extra@example.invalid"},"$defs":{"contact":{"type":"string","description":"defs@example.invalid"}}}}}]}`)
 	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
@@ -362,7 +362,7 @@ func TestRequestRedactionToolDefinitionSchemaContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(out)
-	for _, leaked := range []string{"contact@example.invalid", "list@example.invalid", "mail@example.invalid", "any@example.invalid", "extra@example.invalid", "defs@example.invalid"} {
+	for _, leaked := range []string{"contact@example.invalid", "list@example.invalid", "mailbox@example.invalid", "any@example.invalid", "extra@example.invalid", "defs@example.invalid"} {
 		if strings.Contains(text, leaked) {
 			t.Errorf("schema container description was not redacted: %q", leaked)
 		}
@@ -442,6 +442,141 @@ func TestRequestRedactionToolDefinitionKeepsSensitivePropertyNames(t *testing.T)
 	if strings.Contains(property["description"].(string), "owner@example.invalid") {
 		t.Error("the description of a PII-named property was not redacted")
 	}
+}
+
+func TestRequestRedactionToolDefinitionKitchenSink(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	for _, test := range []struct {
+		name   string
+		format Format
+		body   string
+		schema func(t *testing.T, document map[string]any) map[string]any
+	}{
+		{
+			name:   "chat parameters",
+			format: Chat,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{` + kitchenSinkTool("parameters") + `}}]}`,
+			schema: kitchenSinkChatSchema("parameters"),
+		},
+		{
+			name:   "chat parametersJsonSchema",
+			format: Chat,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{` + kitchenSinkTool("parametersJsonSchema") + `}}]}`,
+			schema: kitchenSinkChatSchema("parametersJsonSchema"),
+		},
+		{
+			name:   "chat parameters_json_schema",
+			format: Chat,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{` + kitchenSinkTool("parameters_json_schema") + `}}]}`,
+			schema: kitchenSinkChatSchema("parameters_json_schema"),
+		},
+		{
+			name:   "claude input_schema",
+			format: Claude,
+			body:   `{"messages":[{"role":"user","content":"hello"}],"tools":[{` + kitchenSinkTool("input_schema") + `}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)["input_schema"].(map[string]any)
+			},
+		},
+		{
+			name:   "gemini parameters",
+			format: Gemini,
+			body:   `{"contents":[{"parts":[{"text":"hello"}]}],"tools":[{"functionDeclarations":[{` + kitchenSinkTool("parameters") + `}]}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)["functionDeclarations"].([]any)[0].(map[string]any)["parameters"].(map[string]any)
+			},
+		},
+		{
+			name:   "gemini parametersJsonSchema",
+			format: Gemini,
+			body:   `{"contents":[{"parts":[{"text":"hello"}]}],"tools":[{"functionDeclarations":[{` + kitchenSinkTool("parametersJsonSchema") + `}]}]}`,
+			schema: func(t *testing.T, document map[string]any) map[string]any {
+				return document["tools"].([]any)[0].(map[string]any)["functionDeclarations"].([]any)[0].(map[string]any)["parametersJsonSchema"].(map[string]any)
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := mustRedactionSession(t, cfg).RewriteJSON([]byte(test.body), test.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			structure := test.schema(t, decodeRedactionFixture(t, out))
+			encoded := encodeRedactionFixture(t, structure)
+			for _, marker := range []string{
+				"root@example.invalid", "defs@example.invalid",
+				"owner@example.invalid", "items@example.invalid", "mailbox@example.invalid",
+				"prefix@example.invalid", "contains@example.invalid", "patternprop@example.invalid",
+				"additional@example.invalid", "unevaluated@example.invalid", "propertynames@example.invalid",
+				"dependent@example.invalid", "if@example.invalid", "then@example.invalid", "else@example.invalid",
+				"not@example.invalid", "anyof@example.invalid", "oneof@example.invalid", "allof@example.invalid",
+			} {
+				if strings.Contains(encoded, marker) {
+					t.Errorf("description was not redacted: %q", marker)
+				}
+			}
+			for _, kept := range []string{
+				`"title":"tool-title"`, `"$schema":"https://json-schema.org/draft/2020-12/schema"`,
+				`"$id":"https://example.invalid/schema.json"`, `"format":"email@example.invalid"`,
+				`"pattern":"pat@example.invalid"`, `"enum":["enum@example.invalid"]`,
+				`"const":"const@example.invalid"`, `"default":"def@example.invalid"`,
+				`"examples":["ex@example.invalid"]`, `"required":["owner"]`, `"contact":`,
+				`"collision@example.invalid"`, `"itemscollision@example.invalid"`,
+				`"ifcollision@example.invalid"`, `"desccollision@example.invalid"`,
+			} {
+				if !strings.Contains(encoded, kept) {
+					t.Errorf("contract value was rewritten: %q", kept)
+				}
+			}
+			if redacted := strings.Count(encoded, "EMAIL_"); redacted < 19 {
+				t.Errorf("expected at least 19 redacted descriptions, got %d", redacted)
+			}
+		})
+	}
+}
+
+func kitchenSinkTool(schemaKey string) string {
+	return `"name":"lookup","description":"tool@example.invalid","` + schemaKey + `":` + kitchenSinkSchema()
+}
+
+func kitchenSinkChatSchema(schemaKey string) func(t *testing.T, document map[string]any) map[string]any {
+	return func(t *testing.T, document map[string]any) map[string]any {
+		return document["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)[schemaKey].(map[string]any)
+	}
+}
+
+func kitchenSinkSchema() string {
+	return `{
+		"type":"object",
+		"title":"tool-title",
+		"description":"root@example.invalid",
+		"$schema":"https://json-schema.org/draft/2020-12/schema",
+		"$id":"https://example.invalid/schema.json",
+		"$defs":{"contact":{"type":"string","description":"defs@example.invalid"}},
+		"properties":{
+			"owner":{"type":"string","format":"email@example.invalid","pattern":"pat@example.invalid","description":"owner@example.invalid","enum":["enum@example.invalid"],"const":"const@example.invalid","default":"def@example.invalid","examples":["ex@example.invalid"]},
+			"properties":{"type":"string","enum":["collision@example.invalid"],"const":"collisionconst@example.invalid"},
+			"items":{"type":"string","enum":["itemscollision@example.invalid"]},
+			"if":{"type":"string","const":"ifcollision@example.invalid"},
+			"description":{"type":"string","const":"desccollision@example.invalid"}
+		},
+		"required":["owner"],
+		"items":{"type":"object","description":"items@example.invalid","properties":{"mail":{"type":"string","description":"mailbox@example.invalid"}}},
+		"prefixItems":[{"type":"string","description":"prefix@example.invalid"}],
+		"contains":{"type":"string","description":"contains@example.invalid"},
+		"patternProperties":{"^x":{"type":"string","description":"patternprop@example.invalid"}},
+		"additionalProperties":{"type":"string","description":"additional@example.invalid"},
+		"unevaluatedProperties":{"type":"string","description":"unevaluated@example.invalid"},
+		"propertyNames":{"type":"string","description":"propertynames@example.invalid"},
+		"dependentSchemas":{"owner":{"type":"object","description":"dependent@example.invalid"}},
+		"if":{"type":"object","description":"if@example.invalid"},
+		"then":{"type":"object","description":"then@example.invalid"},
+		"else":{"type":"object","description":"else@example.invalid"},
+		"not":{"type":"object","description":"not@example.invalid"},
+		"anyOf":[{"type":"string","description":"anyof@example.invalid"}],
+		"oneOf":[{"type":"string","description":"oneof@example.invalid"}],
+		"allOf":[{"type":"string","description":"allof@example.invalid"}]
+	}`
 }
 
 func TestRequestRedactionGeminiAssistantAndToolDefinitions(t *testing.T) {
