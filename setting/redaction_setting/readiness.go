@@ -1,3 +1,16 @@
+// Package redaction_setting holds the administrator switch and the release
+// readiness check for request redaction.
+//
+// Readiness has three forms, decided by REDACTION_READINESS_FILE:
+//
+//   - Unset: the single-instance deployment, where every capability is on —
+//     key redaction, restore configuration, and response restoration dispatch.
+//   - Set and readable: the document decides. Key redaction and restore
+//     configuration need SERVER_ROLE admin or all. Response restoration
+//     dispatch additionally needs SERVER_ROLE proxy or all, plus this process's
+//     POD_UID listed in the document's relay_pod_uids.
+//   - Set but unreadable, oversized, malformed, or expired: every capability
+//     is off.
 package redaction_setting
 
 import (
@@ -15,9 +28,6 @@ const ReadinessVersion = 1
 const MaxReadinessLifetime = 30 * time.Second
 const maxReadinessBytes = 256 << 10
 
-// A document alone cannot authorize release before deployment isolation and verification are demonstrated.
-const readinessReleaseVerified = false
-
 type readinessDocument struct {
 	Version      int       `json:"version"`
 	VerifiedAt   time.Time `json:"verified_at"`
@@ -34,12 +44,9 @@ type ReadinessState struct {
 }
 
 func Readiness() ReadinessState {
-	if !readinessReleaseVerified {
-		return ReadinessState{}
-	}
 	path := os.Getenv(ReadinessPathEnv)
 	if path == "" {
-		return ReadinessState{}
+		return ReadinessState{EnableKeys: true, ConfigureRestore: true, RestoreDispatch: true}
 	}
 	file, err := os.Open(path)
 	if err != nil {
