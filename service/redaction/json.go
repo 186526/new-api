@@ -35,6 +35,7 @@ const (
 	toolPayloadScope
 	assistantScope
 	toolDefinitionScope
+	toolSchemaMapScope
 )
 
 func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
@@ -250,7 +251,7 @@ func (s *Session) CheckURLComponent(target string) error {
 }
 
 func objectScope(value map[string]any, active scope) scope {
-	if active == toolScope || active == systemScope || active == toolDefinitionScope {
+	if active == toolScope || active == systemScope || active == toolDefinitionScope || active == toolSchemaMapScope {
 		return active
 	}
 	var role, tag string
@@ -291,16 +292,23 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 		}
 		return noScope
 	}
+	if active == toolSchemaMapScope {
+		return toolDefinitionScope
+	}
 	if active == toolDefinitionScope {
-		if parent == "properties" {
-			return toolDefinitionScope
-		}
 		switch field {
 		case "description":
 			return toolDefinitionScope
-		case "function", "functiondeclarations", "function_declarations", "parameters", "inputschema", "input_schema", "properties":
+		case "function", "functiondeclarations", "function_declarations", "parameters", "inputschema", "input_schema":
+			return toolDefinitionScope
+		case "properties", "$defs", "definitions":
+			return toolSchemaMapScope
+		case "items", "anyof", "oneof", "allof", "additionalproperties":
 			return toolDefinitionScope
 		}
+		// Property names and $defs keys carry PII but stay verbatim: the caller
+		// and the tool executor share the schema as a contract, so renaming one
+		// breaks the call. Only the description of a definition is redacted.
 		return noScope
 	}
 	if active == toolPayloadScope {

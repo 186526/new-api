@@ -350,6 +350,100 @@ func TestRequestRedactionToolDefinitionKeepsRoleObjects(t *testing.T) {
 	}
 }
 
+func TestRequestRedactionToolDefinitionSchemaContainers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{
+		"contacts":{"type":"array","description":"contact@example.invalid","items":{"type":"object","description":"list@example.invalid","properties":{"mail":{"type":"string","description":"mail@example.invalid","enum":["enum@example.invalid"]}},"required":["mail"]}},
+		"owner":{"description":"owner@example.invalid","anyOf":[{"type":"string","description":"any@example.invalid"},{"type":"number"}]}
+	},"additionalProperties":{"type":"string","description":"extra@example.invalid"},"$defs":{"contact":{"type":"string","description":"defs@example.invalid"}}}}}]}`)
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, leaked := range []string{"contact@example.invalid", "list@example.invalid", "mail@example.invalid", "any@example.invalid", "extra@example.invalid", "defs@example.invalid"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("schema container description was not redacted: %q", leaked)
+		}
+	}
+	parameters := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
+	properties := parameters["properties"].(map[string]any)
+	items := properties["contacts"].(map[string]any)["items"].(map[string]any)
+	if items["type"] != "object" || !reflect.DeepEqual(items["required"], []any{"mail"}) {
+		t.Error("array item schema shape was mutated")
+	}
+	if !reflect.DeepEqual(items["properties"].(map[string]any)["mail"].(map[string]any)["enum"], []any{"enum@example.invalid"}) {
+		t.Error("array item enum was mutated")
+	}
+	if additional, ok := parameters["additionalProperties"].(map[string]any); !ok || additional["type"] != "string" || strings.Contains(additional["description"].(string), "extra@example.invalid") {
+		t.Error("additionalProperties schema was mutated")
+	}
+}
+
+func TestRequestRedactionToolDefinitionPropertyNameCollision(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{
+		"properties":{"type":"string","description":"prop@example.invalid","enum":["enum@example.invalid"],"const":"const@example.invalid","default":"def@example.invalid","examples":["ex@example.invalid"],"pattern":"pat@example.invalid","format":"email@example.invalid"},
+		"items":{"type":"string","description":"item@example.invalid","enum":["itemenum@example.invalid"],"const":"itemconst@example.invalid","default":"itemdef@example.invalid","examples":["itemex@example.invalid"],"pattern":"itempat@example.invalid","format":"itemformat@example.invalid"}
+	}}}}]}`)
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, redacted := range []string{"prop@example.invalid", "item@example.invalid"} {
+		if strings.Contains(text, redacted) {
+			t.Errorf("property description was not redacted: %q", redacted)
+		}
+	}
+	properties := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)["properties"].(map[string]any)
+	for name, fixture := range map[string][2]string{
+		"properties": {"enum@example.invalid", "const@example.invalid"},
+		"items":      {"itemenum@example.invalid", "itemconst@example.invalid"},
+	} {
+		property := properties[name].(map[string]any)
+		if !reflect.DeepEqual(property["enum"], []any{fixture[0]}) {
+			t.Errorf("property named %q lost its enum", name)
+		}
+		if property["const"] != fixture[1] {
+			t.Errorf("property named %q lost its const", name)
+		}
+		if property["type"] != "string" {
+			t.Errorf("property named %q lost its type", name)
+		}
+		for _, keyword := range []string{"default", "examples", "pattern", "format"} {
+			value, present := property[keyword]
+			if !present || value == nil {
+				t.Errorf("property named %q lost keyword %q", name, keyword)
+				continue
+			}
+			if strings.Contains(encodeRedactionFixture(t, value), "EMAIL_") {
+				t.Errorf("property named %q had keyword %q rewritten: %v", name, keyword, value)
+			}
+		}
+	}
+}
+
+func TestRequestRedactionToolDefinitionKeepsSensitivePropertyNames(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","description":"tool@example.invalid","parameters":{"type":"object","properties":{"a@example.invalid":{"type":"string","description":"owner@example.invalid"}}}}}]}`)
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)["properties"].(map[string]any)
+	property, ok := properties["a@example.invalid"].(map[string]any)
+	if !ok {
+		t.Fatal("a property name carrying PII must stay verbatim: the schema is a shared contract")
+	}
+	if strings.Contains(property["description"].(string), "owner@example.invalid") {
+		t.Error("the description of a PII-named property was not redacted")
+	}
+}
+
 func TestRequestRedactionGeminiAssistantAndToolDefinitions(t *testing.T) {
 	body := []byte(`{"contents":[{"role":"model","parts":[{"text":"model@example.invalid"}]}],"tools":[{"functionDeclarations":[{"name":"fixture_call","description":"call support@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","enum":["enum@example.invalid"]}},"required":["owner"]}}]}]}`)
 	session := mustRedactionSession(t, DefaultConfig())
@@ -418,6 +512,15 @@ func mustRedactionSession(t *testing.T, cfg Config) *Session {
 		t.Fatal(err)
 	}
 	return session
+}
+
+func encodeRedactionFixture(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 func decodeRedactionFixture(t *testing.T, body []byte) map[string]any {
