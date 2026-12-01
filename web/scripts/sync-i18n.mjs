@@ -21,7 +21,13 @@ import path from 'node:path'
 
 // This script is executed from the web/ package root (see package.json script).
 const LOCALES_DIR = path.resolve('src/i18n/locales')
-const FALLBACK_COMPARE_LOCALE = 'en' // used for "still English" detection only
+const BASE_LOCALE = 'en' // the source language, and the only authority on the key set
+const REPORTS_DIR = path.join(LOCALES_DIR, '_reports')
+
+// i18next plural categories. A variant key belongs to the locale that owns the
+// plural rule, so only the stem takes part in key-set comparison.
+const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/
+
 const OBFUSCATED_KEYS = [
   {
     runtime: ['footer', 'new' + 'api', 'projectAttributionSuffix'].join('.'),
@@ -132,10 +138,6 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'Zhipu GLM',
 ])
 
-function isPlainObject(v) {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 function stableStringify(obj) {
   let text = JSON.stringify(obj, null, 2)
   for (const key of OBFUSCATED_KEYS) {
@@ -144,75 +146,106 @@ function stableStringify(obj) {
   return `${text}\n`
 }
 
-function countLeafKeys(obj) {
-  if (Array.isArray(obj)) return obj.length
-  if (!isPlainObject(obj)) return 0
-  let count = 0
-  for (const k of Object.keys(obj)) {
-    const v = obj[k]
-    if (isPlainObject(v) || Array.isArray(v)) count += countLeafKeys(v)
-    else count += 1
+function serializeEntry(key, value) {
+  let keyToken = JSON.stringify(key)
+  for (const obfuscated of OBFUSCATED_KEYS) {
+    keyToken = keyToken.replaceAll(
+      `"${obfuscated.runtime}"`,
+      `"${obfuscated.serialized}"`
+    )
   }
-  return count
+  return `    ${keyToken}: ${JSON.stringify(value)}`
 }
 
-function reorderLikeBase(
-  base,
-  target,
-  fill,
-  extras,
-  missing,
-  currentPath = []
-) {
-  // If base is an object, we keep base's key order and recurse.
-  if (isPlainObject(base)) {
-    const out = {}
-    const t = isPlainObject(target) ? target : {}
-    const f = isPlainObject(fill) ? fill : {}
+function stemOf(key) {
+  return key.replace(PLURAL_SUFFIX, '')
+}
 
-    for (const key of Object.keys(base)) {
-      const nextPath = [...currentPath, key]
-      if (Object.hasOwn(t, key)) {
-        out[key] = reorderLikeBase(
-          base[key],
-          t[key],
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      } else {
-        missing.push(nextPath.join('.'))
-        out[key] = reorderLikeBase(
-          base[key],
-          undefined,
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      }
-    }
+function pluralCategoriesOf(locale) {
+  return new Intl.PluralRules(locale).resolvedOptions().pluralCategories
+}
 
-    for (const key of Object.keys(t)) {
-      if (!Object.hasOwn(base, key)) {
-        const nextPath = [...currentPath, key].join('.')
-        extras[nextPath] = t[key]
-      }
-    }
+// A plural family is filled with the categories the target locale actually uses,
+// so a language with a single form never receives another language's `_few`/`_many`
+// variants. The English value of the same category, or of `_other`, is the placeholder.
+function missingEntriesFor({
+  locale,
+  baseKeys,
+  baseTranslation,
+  targetStems,
+}) {
+  const categories = pluralCategoriesOf(locale)
+  const families = new Map()
 
-    return out
+  for (const key of baseKeys) {
+    const stem = stemOf(key)
+    if (targetStems.has(stem)) continue
+    if (!families.has(stem)) families.set(stem, [])
+    families.get(stem).push(key)
   }
 
-  // For arrays: prefer target if it's also an array; otherwise use base.
-  if (Array.isArray(base)) {
-    if (Array.isArray(target)) return target
-    if (Array.isArray(fill)) return fill
-    return base
+  const entries = []
+  for (const [stem, baseFamilyKeys] of families) {
+    const ownVariants = baseFamilyKeys.filter((key) => key !== stem)
+    if (ownVariants.length === 0) {
+      entries.push([stem, baseTranslation[stem]])
+      continue
+    }
+    for (const category of categories) {
+      const variantKey = `${stem}_${category}`
+      const placeholder =
+        baseTranslation[variantKey] ??
+        baseTranslation[`${stem}_other`] ??
+        baseTranslation[stem]
+      entries.push([variantKey, placeholder])
+    }
+  }
+  return entries
+}
+
+// Reading the key order from the raw text instead of the parsed object matters:
+// JavaScript hoists integer-like keys ("360", "1000") to the front of an object,
+// so re-serializing would silently reorder those entries.
+function readKeyOrder(raw) {
+  return [...raw.matchAll(/^ {4}"((?:[^"\\]|\\.)*)":/gm)].map((match) =>
+    JSON.parse(`"${match[1]}"`)
+  )
+}
+
+function readTranslation(raw, filename) {
+  const json = JSON.parse(raw)
+  const translation = json?.translation
+  if (
+    typeof translation !== 'object' ||
+    translation === null ||
+    Array.isArray(translation)
+  ) {
+    throw new Error(`${filename} has no "translation" object.`)
+  }
+  for (const [key, value] of Object.entries(translation)) {
+    if (typeof value !== 'string') {
+      throw new Error(`${filename} has a non-string value at "${key}".`)
+    }
+  }
+  return translation
+}
+
+// Appends entries after the last existing key, leaving every other line untouched.
+function appendEntries(raw, entries) {
+  if (entries.length === 0) return raw
+
+  const blockEnd = raw.lastIndexOf('\n  }')
+  if (blockEnd < 0) {
+    throw new Error('Could not locate the end of the "translation" object.')
   }
 
-  // For primitives: prefer target if defined, else base.
-  return target === undefined ? (fill ?? base) : target
+  const head = raw.slice(0, blockEnd)
+  const trimmed = head.trimEnd()
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1)
+  const needsComma = !lastLine.endsWith('{') && !lastLine.endsWith(',')
+
+  const lines = entries.map(([key, value]) => serializeEntry(key, value))
+  return `${trimmed}${needsComma ? ',' : ''}\n${lines.join(',\n')}${raw.slice(blockEnd)}`
 }
 
 function isLikelyUntranslated({ locale, baseValue, value }) {
@@ -261,111 +294,111 @@ async function main() {
     .map((e) => e.name)
     .sort((a, b) => a.localeCompare(b))
 
-  // Auto-pick base locale as the one with the most leaf keys under translation (most "rich").
-  const parsedByLocale = {}
+  const baseFilename = `${BASE_LOCALE}.json`
+  if (!localeFiles.includes(baseFilename)) {
+    throw new Error(`Base locale ${baseFilename} not found.`)
+  }
+
+  const rawByLocale = {}
+  const translationByLocale = {}
   for (const filename of localeFiles) {
     const locale = filename.replace(/\.json$/i, '')
     const raw = await fs.readFile(path.join(LOCALES_DIR, filename), 'utf8')
-    parsedByLocale[locale] = JSON.parse(raw)
+    rawByLocale[locale] = raw
+    translationByLocale[locale] = readTranslation(raw, filename)
   }
 
-  const baseLocale = Object.keys(parsedByLocale)
-    .map((locale) => {
-      const json = parsedByLocale[locale]
-      const trans = json?.translation ?? {}
-      return { locale, score: countLeafKeys(trans) }
-    })
-    .sort(
-      (a, b) => b.score - a.score || a.locale.localeCompare(b.locale)
-    )[0]?.locale
+  const baseTranslation = translationByLocale[BASE_LOCALE]
+  const baseKeys = readKeyOrder(rawByLocale[BASE_LOCALE])
+  const baseStems = new Set(baseKeys.map(stemOf))
 
-  if (!baseLocale) throw new Error('No locale files found.')
-
-  const baseFile = `${baseLocale}.json`
-  const baseJson = parsedByLocale[baseLocale]
-
-  const compareJson = parsedByLocale[FALLBACK_COMPARE_LOCALE] ?? baseJson
+  await fs.mkdir(REPORTS_DIR, { recursive: true })
 
   const report = {
-    base: baseFile,
+    base: baseFilename,
     locales: {},
   }
 
-  const extrasDir = path.join(LOCALES_DIR, '_extras')
-  const reportsDir = path.join(LOCALES_DIR, '_reports')
-  await fs.mkdir(extrasDir, { recursive: true })
-  await fs.mkdir(reportsDir, { recursive: true })
-
   for (const filename of localeFiles) {
     const locale = filename.replace(/\.json$/i, '')
-    const full = path.join(LOCALES_DIR, filename)
-    const json = parsedByLocale[locale]
+    const keys = readKeyOrder(rawByLocale[locale])
+    const stems = new Set(keys.map(stemOf))
 
-    const extras = {}
-    const missing = []
-    const fixed = reorderLikeBase(baseJson, json, compareJson, extras, missing)
+    const extraKeys = keys.filter((key) => !baseStems.has(stemOf(key)))
+    const missingEntries =
+      locale === BASE_LOCALE
+        ? []
+        : missingEntriesFor({
+            locale,
+            baseKeys,
+            baseTranslation,
+            targetStems: stems,
+          })
 
-    // Untranslated scan (translation namespace only)
+    // Fill only missing keys, using the English value as a placeholder.
+    // Existing values are never rewritten.
+    const filled =
+      locale === BASE_LOCALE
+        ? rawByLocale[locale]
+        : appendEntries(rawByLocale[locale], missingEntries)
+
+    if (filled !== rawByLocale[locale]) {
+      await fs.writeFile(path.join(LOCALES_DIR, filename), filled, 'utf8')
+    }
+
+    const filledTranslation = readTranslation(filled, filename)
     const untranslated = {}
-    const compareTrans = compareJson?.translation ?? {}
-    const trans = fixed?.translation ?? {}
-    if (
-      isPlainObject(compareTrans) &&
-      isPlainObject(trans) &&
-      locale !== FALLBACK_COMPARE_LOCALE &&
-      locale !== baseLocale
-    ) {
-      for (const k of Object.keys(compareTrans)) {
-        const baseValue = compareTrans[k]
-        const value = trans[k]
-        if (isLikelyUntranslated({ locale, baseValue, value })) {
-          untranslated[k] = value
+    if (locale !== BASE_LOCALE) {
+      for (const key of Object.keys(baseTranslation)) {
+        if (
+          isLikelyUntranslated({
+            locale,
+            baseValue: baseTranslation[key],
+            value: filledTranslation[key],
+          })
+        ) {
+          untranslated[key] = filledTranslation[key]
         }
       }
     }
 
     report.locales[locale] = {
       file: filename,
-      missingCount: missing.length,
-      extrasCount: Object.keys(extras).length,
+      missing: missingEntries.map(([key]) => key),
+      extras: extraKeys,
+      missingCount: missingEntries.length,
+      extrasCount: extraKeys.length,
       untranslatedCount: Object.keys(untranslated).length,
     }
 
-    if (Object.keys(extras).length > 0) {
-      await fs.writeFile(
-        path.join(extrasDir, `${locale}.extras.json`),
-        stableStringify(extras),
-        'utf8'
-      )
-    } else {
-      await fs.rm(path.join(extrasDir, `${locale}.extras.json`), {
-        force: true,
-      })
-    }
     if (Object.keys(untranslated).length > 0) {
       await fs.writeFile(
-        path.join(reportsDir, `${locale}.untranslated.json`),
+        path.join(REPORTS_DIR, `${locale}.untranslated.json`),
         stableStringify(untranslated),
         'utf8'
       )
     } else {
-      await fs.rm(path.join(reportsDir, `${locale}.untranslated.json`), {
+      await fs.rm(path.join(REPORTS_DIR, `${locale}.untranslated.json`), {
         force: true,
       })
     }
 
-    // Rewrite locale file in base order (even for en to normalize formatting)
-    await fs.writeFile(full, stableStringify(fixed), 'utf8')
+    const summary = [
+      `${locale}: ${missingEntries.length} missing`,
+      `${extraKeys.length} extra`,
+      `${Object.keys(untranslated).length} untranslated`,
+    ].join(', ')
+    console.log(`  ${summary}`)
   }
 
   await fs.writeFile(
-    path.join(reportsDir, '_sync-report.json'),
+    path.join(REPORTS_DIR, '_sync-report.json'),
     stableStringify(report),
     'utf8'
   )
 
   console.log(
-    `i18n sync done. Report: ${path.join(reportsDir, '_sync-report.json')}`
+    `i18n sync done. Report: ${path.join(REPORTS_DIR, '_sync-report.json')}`
   )
 }
 
