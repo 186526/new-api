@@ -182,6 +182,8 @@
     "Request fields": "Trường trong yêu cầu",
     "User messages": "Tin nhắn người dùng",
     "Tool inputs and outputs": "Đầu vào và đầu ra của công cụ",
+    "Assistant messages": "Tin nhắn của trợ lý",
+    "Tool definitions": "Định nghĩa công cụ",
     "Restore supported personal information in responses": "Khôi phục thông tin cá nhân được hỗ trợ trong phản hồi",
     "Allowlist, one entry per line": "Danh sách cho phép, mỗi dòng một mục",
     "Custom RE2 rules": "Quy tắc RE2 tùy chỉnh",

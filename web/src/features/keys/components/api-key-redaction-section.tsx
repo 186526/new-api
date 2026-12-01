@@ -527,6 +527,8 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                             ['user_messages', t('User messages')],
                             ['tool_io', t('Tool inputs and outputs')],
                             ['system_prompt', t('System prompt')],
+                            ['assistant_messages', t('Assistant messages')],
+                            ['tool_definitions', t('Tool definitions')],
                           ] as const
                         ).map(([scope, label]) => (
                           <label

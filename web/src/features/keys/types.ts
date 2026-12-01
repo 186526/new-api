@@ -43,6 +43,8 @@ export const redactionConfigSchema = z.object({
     user_messages: z.boolean(),
     tool_io: z.boolean(),
     system_prompt: z.boolean(),
+    assistant_messages: z.boolean().optional().default(false),
+    tool_definitions: z.boolean().optional().default(false),
   }),
   allowlist: z.array(z.string().max(128)).max(50),
   custom_rules: z
@@ -70,6 +72,8 @@ export const apiKeySchema = z.object({
       user_messages: z.boolean(),
       tool_io: z.boolean(),
       system_prompt: z.boolean(),
+      assistant_messages: z.boolean().optional(),
+      tool_definitions: z.boolean().optional(),
     }),
   }).optional(),
   redaction_config: redactionConfigSchema.optional(),

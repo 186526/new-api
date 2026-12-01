@@ -182,6 +182,8 @@
     "Request fields": "リクエストフィールド",
     "User messages": "ユーザーメッセージ",
     "Tool inputs and outputs": "ツールの入出力",
+    "Assistant messages": "アシスタントメッセージ",
+    "Tool definitions": "ツール定義",
     "Restore supported personal information in responses": "対応する個人情報を応答で復元する",
     "Allowlist, one entry per line": "許可リスト、1 行に 1 項目",
     "Custom RE2 rules": "カスタム RE2 ルール",

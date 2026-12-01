@@ -186,6 +186,8 @@
     "Request fields": "Request fields",
     "User messages": "User messages",
     "Tool inputs and outputs": "Tool inputs and outputs",
+    "Assistant messages": "Assistant messages",
+    "Tool definitions": "Tool definitions",
     "Restore supported personal information in responses": "Restore supported personal information in responses",
     "Allowlist, one entry per line": "Allowlist, one entry per line",
     "Custom RE2 rules": "Custom RE2 rules",

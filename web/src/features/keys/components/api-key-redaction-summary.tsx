@@ -13,6 +13,8 @@ export function ApiKeyRedactionSummary(props: { apiKey: ApiKey }) {
     scopes?.user_messages && t('User messages'),
     scopes?.tool_io && t('Tool inputs and outputs'),
     scopes?.system_prompt && t('System prompt'),
+    scopes?.assistant_messages && t('Assistant messages'),
+    scopes?.tool_definitions && t('Tool definitions'),
   ].filter(Boolean)
   return (
     <div className='flex flex-wrap items-center gap-1'>

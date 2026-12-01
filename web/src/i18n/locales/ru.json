@@ -190,6 +190,8 @@
     "Request fields": "Поля запроса",
     "User messages": "Сообщения пользователя",
     "Tool inputs and outputs": "Входные и выходные данные инструментов",
+    "Assistant messages": "Сообщения ассистента",
+    "Tool definitions": "Определения инструментов",
     "Restore supported personal information in responses": "Восстанавливать поддерживаемые персональные данные в ответах",
     "Allowlist, one entry per line": "Список исключений, один элемент на строку",
     "Custom RE2 rules": "Пользовательские правила RE2",
