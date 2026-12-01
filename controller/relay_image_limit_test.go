@@ -17,9 +17,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -481,6 +483,24 @@ func imageCeilingGateway(t *testing.T, upstreamURL string, relayFormat types.Rel
 	return httptest.NewServer(engine)
 }
 
+// imageCeilingGatewayOnChannel is imageCeilingGateway on the given channel id,
+// so a case that asserts on what the relay learned for a channel does not share
+// that entry with the cases that use the default one.
+func imageCeilingGatewayOnChannel(t *testing.T, upstreamURL string, relayFormat types.RelayFormat, channelId int) *httptest.Server {
+	t.Helper()
+	path := "/v1/chat/completions"
+	if relayFormat == types.RelayFormatClaude {
+		path = "/v1/messages"
+	}
+	engine := gin.New()
+	engine.POST(path, func(c *gin.Context) {
+		selectDistributorChannel(c, upstreamURL, 0)
+		common.SetContextKey(c, constant.ContextKeyChannelId, channelId)
+		Relay(c, relayFormat)
+	})
+	return httptest.NewServer(engine)
+}
+
 func postImageCeiling(t *testing.T, gatewayURL string, relayFormat types.RelayFormat, body string) (int, []byte) {
 	t.Helper()
 	path := "/v1/chat/completions"
@@ -598,6 +618,118 @@ const claudeImageCeilingReply = `{"type":"error","error":{"type":"invalid_reques
 // into a stream: an event named for the error, then the envelope on its data
 // line.
 const claudeImageCeilingStreamReply = "event: error\ndata: " + claudeImageCeilingReply + "\n\n"
+
+// imageCeilingLearningChannelSequence hands each invocation of the
+// learned-ceiling case a channel id no earlier invocation used. The learned
+// ceiling is kept in a process-wide store keyed by channel and model, so a
+// fixed id — and the case's own name, which repeats when the test binary runs it
+// more than once — would hand a later invocation the value an earlier one
+// stored. This case must start from nothing for its assertion on the second
+// request to mean anything.
+var imageCeilingLearningChannelSequence atomic.Int32
+
+// imageCeilingLearningChannelId returns the channel id of this invocation.
+func imageCeilingLearningChannelId() int {
+	return int(imageCeilingLearningChannelSequence.Add(1)) + imageCeilingLearningChannelBase
+}
+
+const imageCeilingLearningChannelBase = 4344
+
+// imageCeilingCountingUpstream answers with a chat completion and keeps the
+// image count of every request body it receives, so a test can assert what the
+// relay actually sent rather than what it meant to send. The body is the one
+// the Mistral adaptor wrote, so the images are counted the way the upstream
+// reads them.
+type imageCeilingCountingUpstream struct {
+	server *httptest.Server
+	// images receives one count per attempt; it is buffered so the handler
+	// never blocks when a case reads the count after the request returned.
+	images chan int
+}
+
+func newImageCeilingCountingUpstream(t *testing.T) *imageCeilingCountingUpstream {
+	t.Helper()
+	upstream := &imageCeilingCountingUpstream{images: make(chan int, 4)}
+	upstream.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// The body is parsed the way the relay parses it, so an evicted image
+		// counts once as the placeholder text that replaced it.
+		var request dto.GeneralOpenAIRequest
+		if err := common.Unmarshal(raw, &request); err != nil {
+			t.Errorf("the upstream could not read the request body: %v", err)
+			return
+		}
+		upstream.images <- relaycommon.RequestImageCount(types.RelayFormatOpenAI, &request)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"img-limit","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	t.Cleanup(upstream.server.Close)
+	return upstream
+}
+
+// publishEvictionForUpstreamCeiling turns eviction on and leaves evict_max_images
+// at zero, which is the setting the upstream ceiling is learned under.
+func publishEvictionForUpstreamCeiling(t *testing.T) {
+	t.Helper()
+	previous := image_compression_setting.Get()
+	t.Cleanup(func() { image_compression_setting.Publish(previous) })
+	settings := image_compression_setting.Defaults()
+	settings.Enabled = false
+	settings.EvictEnabled = true
+	settings.EvictMaxImages = 0
+	settings.EvictKeepNewest = 2
+	settings.EvictLowWatermarkPercent = 60
+	image_compression_setting.Publish(settings)
+}
+
+// TestRelayLearnsTheUpstreamImageCeiling drives the production wiring of the
+// learned ceiling end to end: a channel with no image limit of its own, eviction
+// on and evict_max_images at zero. The first request carries 22 images and the
+// upstream refuses it naming 8, so the retry loop must record that ceiling. The
+// second request of the same channel and model is then evicted locally towards
+// the learned limit, which the upstream observes by the smaller count it
+// receives.
+//
+// This covers controller/relay.go's RecordUpstreamImageCeiling call: without it
+// the store stays empty for this channel and model, and the assertion on what
+// was learned fails. The second request is kept because it also covers the
+// read side of the same store end to end.
+func TestRelayLearnsTheUpstreamImageCeiling(t *testing.T) {
+	cleanup := allowImageCeilingRelay(t)
+	defer cleanup()
+	publishEvictionForUpstreamCeiling(t)
+	channelID := imageCeilingLearningChannelId()
+	require.Zero(t, relay.UpstreamImageCeiling(channelID, "mistral-large-latest"),
+		"the case starts with nothing learned for its own channel")
+
+	refusing := newImageCeilingUpstream(t, http.StatusBadRequest, imageCeilingReply)
+	gateway := imageCeilingGatewayOnChannel(t, refusing.server.URL, types.RelayFormatOpenAI, channelID)
+	defer gateway.Close()
+
+	statusCode, payload := postImageCeiling(t, gateway.URL, types.RelayFormatOpenAI, imageLimitRelayBody(t, 22))
+	require.Equal(t, http.StatusBadRequest, statusCode, "response body: %s", payload)
+	require.Equal(t, int32(1), refusing.attempts.Load())
+	require.Equal(t, 8, relay.UpstreamImageCeiling(channelID, "mistral-large-latest"),
+		"the retry loop records the ceiling the upstream named")
+
+	serving := newImageCeilingCountingUpstream(t)
+	second := imageCeilingGatewayOnChannel(t, serving.server.URL, types.RelayFormatOpenAI, channelID)
+	defer second.Close()
+
+	statusCode, payload = postImageCeiling(t, second.URL, types.RelayFormatOpenAI, imageLimitRelayBody(t, 22))
+	require.Equal(t, http.StatusOK, statusCode, "response body: %s", payload)
+	select {
+	case images := <-serving.images:
+		require.Positive(t, images, "the request keeps images rather than being emptied")
+		require.LessOrEqual(t, images, 8, "the request is evicted to the learned ceiling before it is sent")
+	default:
+		t.Fatal("the second request did not reach the upstream")
+	}
+}
 
 // TestRelayTranslatesAClaudeEnvelopeImageCeiling covers a Claude client whose
 // upstream answers the image ceiling inside the error envelope of the Messages

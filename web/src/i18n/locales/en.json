@@ -478,7 +478,7 @@
     "Enable image eviction": "Enable image eviction",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.",
     "Image limit": "Image limit",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "Applied when the channel sets no limit of its own. 0 follows the channel limit.",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.",
     "Keep newest images": "Keep newest images",
     "The newest images are never evicted.": "The newest images are never evicted.",
     "Low watermark (%)": "Low watermark (%)",

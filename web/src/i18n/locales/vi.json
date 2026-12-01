@@ -474,7 +474,7 @@
     "Enable image eviction": "Bật loại bỏ ảnh",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "Thay ảnh cũ nhất bằng văn bản thay thế trước khi yêu cầu vượt giới hạn, để ứng dụng khách giữ cuộc trò chuyện thay vì bắt đầu lại.",
     "Image limit": "Giới hạn ảnh",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "Dùng khi kênh không đặt giới hạn riêng. 0 nghĩa là theo giới hạn của kênh.",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "Dùng khi kênh không đặt giới hạn riêng. 0 nghĩa là theo thượng nguồn: giới hạn của kênh trước, rồi mức trần thượng nguồn báo gần nhất.",
     "Keep newest images": "Giữ ảnh mới nhất",
     "The newest images are never evicted.": "Các ảnh mới nhất không bao giờ bị loại bỏ.",
     "Low watermark (%)": "Ngưỡng thấp (%)",

@@ -35,7 +35,11 @@ type Settings struct {
 	ExcludeModelPatterns string `json:"exclude_model_patterns"`
 	ThresholdEnabled     bool   `json:"threshold_enabled"`
 
-	EvictEnabled             bool   `json:"evict_enabled"`
+	EvictEnabled bool `json:"evict_enabled"`
+	// EvictMaxImages is the image count eviction works towards when the channel
+	// sets no limit of its own. Zero means follow the upstream: the ceiling the
+	// upstream wrote in its last image refusal of the channel and model, and no
+	// eviction until it has refused one.
 	EvictMaxImages           int    `json:"evict_max_images"`
 	EvictKeepNewest          int    `json:"evict_keep_newest"`
 	EvictLowWatermarkPercent int    `json:"evict_low_watermark_percent"`

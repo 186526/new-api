@@ -72,12 +72,20 @@ func TestImagePreprocessingSurvivesRetryToPassthrough(t *testing.T) {
 // the test asks and compression off, so an evicted body is not also compressed.
 func evictionSettings(t *testing.T, evict bool, keepNewest int) {
 	t.Helper()
+	publishEvictionSettings(t, evict, keepNewest, 20)
+}
+
+// publishEvictionSettings is evictionSettings with the global eviction ceiling
+// under the caller's control, so a case can leave it at zero and make the
+// target follow the upstream.
+func publishEvictionSettings(t *testing.T, evict bool, keepNewest, maxImages int) {
+	t.Helper()
 	previous := image_compression_setting.Get()
 	t.Cleanup(func() { image_compression_setting.Publish(previous) })
 	settings := image_compression_setting.Defaults()
 	settings.Enabled = false
 	settings.EvictEnabled = evict
-	settings.EvictMaxImages = 20
+	settings.EvictMaxImages = maxImages
 	settings.EvictKeepNewest = keepNewest
 	settings.EvictLowWatermarkPercent = 60
 	image_compression_setting.Publish(settings)
@@ -260,6 +268,94 @@ func TestEvictionFallsBackToTheGlobalCeiling(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.Greater(t, info.ImageCompression.Evicted, 0)
 	require.LessOrEqual(t, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request), 20)
+}
+
+// TestEvictionFollowsTheUpstreamCeiling covers a zero evict_max_images with no
+// channel limit, which is the production case: nothing is learned yet, so the
+// first request carries its images and the upstream refuses it. The refusal
+// names 20, and the next request of the same channel and model is evicted down
+// to 20 instead of being sent again.
+func TestEvictionFollowsTheUpstreamCeiling(t *testing.T) {
+	publishEvictionSettings(t, true, 2, 0)
+	clearUpstreamImageCeilings(t)
+	channel := upstreamImageCeilingTestChannel
+
+	request, raw := evictionChatBody(t, 22, "look")
+	ctx := evictionContext(t, raw, dto.ChannelSettings{})
+	common.SetContextKey(ctx, constant.ContextKeyChannelId, channel)
+	info := evictionInfo(request)
+	processing := NewRequestPreprocessing(info)
+	defer processing.Close()
+
+	restore, apiErr := processing.ApplyForAttempt(ctx, info)
+	require.Nil(t, apiErr, "no target is known yet, so the request keeps its images")
+	require.Nil(t, info.ImageCompression, "nothing was evicted and compression is off")
+	require.Equal(t, 22, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request))
+	require.Zero(t, UpstreamImageCeiling(channel, imageLimitTestModel))
+	restore()
+
+	RecordUpstreamImageCeiling(channel, imageLimitTestModel, upstreamImageCeilingRefusal(20))
+	require.Equal(t, 20, UpstreamImageCeiling(channel, imageLimitTestModel))
+
+	// The same request, sent again after the refusal: the learned ceiling now
+	// drives the pass, and the body goes out within it.
+	followUp := NewRequestPreprocessing(info)
+	defer followUp.Close()
+	restore, apiErr = followUp.ApplyForAttempt(ctx, info)
+	defer restore()
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.ImageCompression)
+	require.Greater(t, info.ImageCompression.Evicted, 0)
+	require.Equal(t, 12, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request),
+		"22 images are retired down to the low watermark of 20")
+}
+
+// TestEvictionKeepsAChannelLimitOverTheLearnedCeiling covers the precedence: a
+// channel that configures its own limit is not moved by what the upstream wrote
+// last time.
+func TestEvictionKeepsAChannelLimitOverTheLearnedCeiling(t *testing.T) {
+	publishEvictionSettings(t, true, 2, 0)
+	clearUpstreamImageCeilings(t)
+	channel := upstreamImageCeilingTestChannel
+	RecordUpstreamImageCeiling(channel, imageLimitTestModel, upstreamImageCeilingRefusal(8))
+
+	request, raw := evictionChatBody(t, 22, "look")
+	ctx := evictionContext(t, raw, dto.ChannelSettings{MaxImagesPerRequest: 20})
+	common.SetContextKey(ctx, constant.ContextKeyChannelId, channel)
+	info := evictionInfo(request)
+	processing := NewRequestPreprocessing(info)
+	defer processing.Close()
+
+	restore, apiErr := processing.ApplyForAttempt(ctx, info)
+	defer restore()
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.ImageCompression)
+	require.Equal(t, 12, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request),
+		"the channel limit of 20 decides, not the learned ceiling of 8")
+}
+
+// TestEvictionKeepsANonZeroGlobalCeilingOverTheLearnedCeiling keeps the setting
+// meaningful after the store exists: an operator who measured a limit of their
+// own is not overridden by what the upstream last said.
+func TestEvictionKeepsANonZeroGlobalCeilingOverTheLearnedCeiling(t *testing.T) {
+	publishEvictionSettings(t, true, 2, 20)
+	clearUpstreamImageCeilings(t)
+	channel := upstreamImageCeilingTestChannel
+	RecordUpstreamImageCeiling(channel, imageLimitTestModel, upstreamImageCeilingRefusal(8))
+
+	request, raw := evictionChatBody(t, 22, "look")
+	ctx := evictionContext(t, raw, dto.ChannelSettings{})
+	common.SetContextKey(ctx, constant.ContextKeyChannelId, channel)
+	info := evictionInfo(request)
+	processing := NewRequestPreprocessing(info)
+	defer processing.Close()
+
+	restore, apiErr := processing.ApplyForAttempt(ctx, info)
+	defer restore()
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.ImageCompression)
+	require.Equal(t, 12, relaycommon.RequestImageCount(types.RelayFormatOpenAI, info.Request),
+		"the global ceiling of 20 decides, not the learned ceiling of 8")
 }
 
 // TestEvictionCarriesAnImageOnlyOpeningTurn covers the cascade risk: the

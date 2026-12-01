@@ -474,7 +474,7 @@
     "Enable image eviction": "画像の退避を有効にする",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "リクエストが上限を超える前に最も古い画像をテキストのプレースホルダーに置き換え、クライアントが会話をやり直さずに続けられるようにします。",
     "Image limit": "画像上限",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "チャネル独自の上限がない場合に適用されます。0 はチャネルの上限に従います。",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "チャネル独自の上限がない場合に適用されます。0 は上流に従います。まずチャネルの上限、次に上流が最後に通知した上限を使用します。",
     "Keep newest images": "残す最新画像数",
     "The newest images are never evicted.": "最新の画像は退避されません。",
     "Low watermark (%)": "下限水位（%）",

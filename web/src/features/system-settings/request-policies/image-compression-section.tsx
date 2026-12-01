@@ -585,7 +585,7 @@ export function ImageCompressionSection(props: Props) {
                     'evict_max_images',
                     t('Image limit'),
                     t(
-                      'Applied when the channel sets no limit of its own. 0 follows the channel limit.'
+                      'Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.'
                     ),
                   ],
                   [

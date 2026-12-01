@@ -474,7 +474,7 @@
     "Enable image eviction": "啟用圖片淘汰",
     "Replace the oldest images with a text placeholder before the request exceeds the limit, so the client keeps its conversation instead of starting over.": "在請求超出上限之前，把最早的圖片替換為文字佔位，讓用戶端繼續使用原對話，而不必重新開始。",
     "Image limit": "圖片上限",
-    "Applied when the channel sets no limit of its own. 0 follows the channel limit.": "渠道未單獨設定上限時使用。0 表示跟隨渠道上限。",
+    "Applied when the channel sets no limit of its own. 0 follows the upstream: the channel limit first, then the ceiling the upstream last reported.": "渠道未單獨設定上限時使用。0 表示跟隨上游：先看渠道上限，再看上游最近一次回報的上限。",
     "Keep newest images": "保護最新張數",
     "The newest images are never evicted.": "最新的圖片不會被淘汰。",
     "Low watermark (%)": "低水位（%）",
