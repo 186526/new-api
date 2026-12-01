@@ -3,6 +3,7 @@ package redaction
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -174,4 +175,174 @@ func TestRequestRedactionInvalidRuleDoesNotEchoPattern(t *testing.T) {
 	if !errors.As(err, &field) || field.Field != "custom_rules.0.pattern" || strings.Contains(err.Error(), "PRIVATE") {
 		t.Fatal("unsafe validation error")
 	}
+}
+
+func TestRequestRedactionDefaultScopesKeepAssistantAndToolDefinitions(t *testing.T) {
+	session := mustRedactionSession(t, DefaultConfig())
+	body := []byte(`{"model":"fixture","messages":[
+		{"role":"system","content":"system@example.invalid"},
+		{"role":"user","content":"user@example.invalid"},
+		{"role":"assistant","content":"assistant@example.invalid"}
+	],"tools":[{"type":"function","function":{"name":"lookup","description":"contact support@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","description":"owner@example.invalid","enum":["admin@example.invalid"]}},"required":["owner"]}}}]}`)
+	out, err := session.RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, keep := range []string{"system@example.invalid", "assistant@example.invalid", "support@example.invalid", "owner@example.invalid", "admin@example.invalid"} {
+		if !strings.Contains(text, keep) {
+			t.Errorf("default scopes must preserve %q", keep)
+		}
+	}
+	if strings.Contains(text, "user@example.invalid") {
+		t.Error("user content must stay redacted by default")
+	}
+	tools := decodeRedactionFixture(t, out)["tools"].([]any)
+	function := tools[0].(map[string]any)["function"].(map[string]any)
+	if function["name"] != "lookup" || function["description"] != "contact support@example.invalid" {
+		t.Error("default scopes must keep the tool definition intact")
+	}
+}
+
+func TestRequestRedactionAssistantMessagesScope(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"assistant","content":"assistant@example.invalid","tool_calls":[{"function":{"name":"lookup","arguments":"{\"owner\":\"call@example.invalid\"}"}}]}]}`)
+	cfg := DefaultConfig()
+	cfg.Scopes.AssistantMessages = true
+	cfg.Scopes.ToolIO = false
+	out, err := mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if strings.Contains(text, "assistant@example.invalid") {
+		t.Error("assistant content was not redacted")
+	}
+	if !strings.Contains(text, "call@example.invalid") || !strings.Contains(text, `"name":"lookup"`) {
+		t.Error("assistant tool_calls must stay under the tool_io scope")
+	}
+
+	cfg = DefaultConfig()
+	cfg.Scopes.AssistantMessages = false
+	out, err = mustRedactionSession(t, cfg).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = string(out)
+	if !strings.Contains(text, "assistant@example.invalid") {
+		t.Error("assistant_messages must stay opt-in")
+	}
+	if strings.Contains(text, "call@example.invalid") {
+		t.Error("tool_io must redact arguments regardless of the assistant scope")
+	}
+}
+
+func TestRequestRedactionToolDefinitionsScope(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes.ToolDefinitions = true
+	session := mustRedactionSession(t, cfg)
+	body := []byte(`{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"support@example.invalid","description":"contact support@example.invalid","parameters":{"type":"object","properties":{"owner@example.invalid":{"type":"string","description":"owner@example.invalid","enum":["admin@example.invalid"]}},"required":["owner@example.invalid"]}}}]}`)
+	out, err := session.RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if strings.Contains(text, "contact support@example.invalid") {
+		t.Error("tool description was not redacted")
+	}
+	for _, keep := range []string{`"support@example.invalid"`, `"owner@example.invalid"`, `"admin@example.invalid"`} {
+		if !strings.Contains(text, keep) {
+			t.Errorf("tool definition identifier must be preserved: %q", keep)
+		}
+	}
+	function := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if function["name"] != "support@example.invalid" {
+		t.Error("tool name was rewritten")
+	}
+	parameters := function["parameters"].(map[string]any)
+	if !reflect.DeepEqual(parameters["required"], []any{"owner@example.invalid"}) {
+		t.Error("required list was rewritten")
+	}
+	property := parameters["properties"].(map[string]any)["owner@example.invalid"].(map[string]any)
+	if property["description"] != "owner@example.invalid" || !reflect.DeepEqual(property["enum"], []any{"admin@example.invalid"}) {
+		t.Error("parameter property was rewritten")
+	}
+}
+
+func TestRequestRedactionGeminiAssistantAndToolDefinitions(t *testing.T) {
+	body := []byte(`{"contents":[{"role":"model","parts":[{"text":"model@example.invalid"}]}],"tools":[{"functionDeclarations":[{"name":"fixture_call","description":"call support@example.invalid","parameters":{"type":"object","properties":{"owner":{"type":"string","enum":["enum@example.invalid"]}},"required":["owner"]}}]}]}`)
+	session := mustRedactionSession(t, DefaultConfig())
+	out, err := session.RewriteJSON(body, Gemini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, "model@example.invalid") || !strings.Contains(text, "support@example.invalid") {
+		t.Fatal("default scopes must not redact assistant or tool definitions")
+	}
+
+	cfg := DefaultConfig()
+	cfg.Scopes.AssistantMessages = true
+	cfg.Scopes.ToolDefinitions = true
+	out, err = mustRedactionSession(t, cfg).RewriteJSON(body, Gemini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = string(out)
+	if strings.Contains(text, "model@example.invalid") {
+		t.Error("Gemini model text was not redacted")
+	}
+	if strings.Contains(text, "call support@example.invalid") {
+		t.Error("Gemini function declaration description was not redacted")
+	}
+	declaration := decodeRedactionFixture(t, out)["tools"].([]any)[0].(map[string]any)["functionDeclarations"].([]any)[0].(map[string]any)
+	if declaration["name"] != "fixture_call" {
+		t.Error("Gemini function declaration name was rewritten")
+	}
+	parameters := declaration["parameters"].(map[string]any)
+	if !reflect.DeepEqual(parameters["required"], []any{"owner"}) {
+		t.Error("Gemini required list was rewritten")
+	}
+	if property := parameters["properties"].(map[string]any)["owner"].(map[string]any); property["type"] != "string" || !reflect.DeepEqual(property["enum"], []any{"enum@example.invalid"}) {
+		t.Error("Gemini parameter property was rewritten")
+	}
+}
+
+func TestRequestRedactionRequiresAnyScope(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Scopes = Scopes{AssistantMessages: true}
+	if _, err := Compile(cfg, 10, false); err != nil {
+		t.Fatalf("assistant_messages alone must be a valid scope: %v", err)
+	}
+	cfg.Scopes = Scopes{ToolDefinitions: true}
+	if _, err := Compile(cfg, 10, false); err != nil {
+		t.Fatalf("tool_definitions alone must be a valid scope: %v", err)
+	}
+	cfg.Scopes = Scopes{}
+	_, err := Compile(cfg, 10, false)
+	var field *FieldError
+	if !errors.As(err, &field) || field.Field != "scopes" || field.MessageKey != "redaction.scope_required" {
+		t.Fatalf("empty scopes must be rejected: %v", err)
+	}
+}
+
+func mustRedactionSession(t *testing.T, cfg Config) *Session {
+	t.Helper()
+	policy, err := Compile(cfg, 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := policy.NewSession(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func decodeRedactionFixture(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	var document map[string]any
+	if err := json.Unmarshal(body, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document
 }

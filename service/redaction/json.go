@@ -33,6 +33,8 @@ const (
 	toolScope
 	systemScope
 	toolPayloadScope
+	assistantScope
+	toolDefinitionScope
 )
 
 func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
@@ -248,7 +250,7 @@ func (s *Session) CheckURLComponent(target string) error {
 }
 
 func objectScope(value map[string]any, active scope) scope {
-	if active == toolScope || active == systemScope {
+	if active == toolScope || active == systemScope || active == toolDefinitionScope {
 		return active
 	}
 	var role, tag string
@@ -271,7 +273,7 @@ func objectScope(value map[string]any, active scope) scope {
 	case "system", "developer":
 		return systemScope
 	case "assistant", "model":
-		return noScope
+		return assistantScope
 	}
 	return active
 }
@@ -286,6 +288,15 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 		}
 		if parent == "search_query" && field == "q" {
 			return userScope
+		}
+		return noScope
+	}
+	if active == toolDefinitionScope {
+		switch field {
+		case "description":
+			return toolDefinitionScope
+		case "function", "functiondeclarations", "function_declarations":
+			return toolDefinitionScope
 		}
 		return noScope
 	}
@@ -320,6 +331,8 @@ func fieldScope(format Format, active scope, parent, field string) scope {
 	switch field {
 	case "system", "instructions", "systeminstruction", "system_instruction":
 		return systemScope
+	case "tools", "tool_config", "toolconfig", "functiondeclarations", "function_declarations":
+		return toolDefinitionScope
 	case "tool_calls", "function_call", "functioncall", "functionresponse", "function_call_output", "function_response", "arguments", "tool_result":
 		return toolScope
 	case "input":
@@ -347,6 +360,10 @@ func (s *Session) enabled(active scope) bool {
 		return s.policy.scopes.ToolIO
 	case systemScope:
 		return s.policy.scopes.SystemPrompt
+	case assistantScope:
+		return s.policy.scopes.AssistantMessages
+	case toolDefinitionScope:
+		return s.policy.scopes.ToolDefinitions
 	}
 	return false
 }
