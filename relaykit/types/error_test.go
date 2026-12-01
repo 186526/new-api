@@ -165,3 +165,25 @@ func TestWithOpenAIErrorKeepsAnEmptyObjectDescribable(t *testing.T) {
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error(), "the log text is the same description")
 	assert.Equal(t, ErrorCode("bad_response_status_code"), apiErr.GetErrorCode(), "the code beside the description is the local one")
 }
+
+// TestWithOpenAIErrorKeepsMetadataOutOfTheClientSentence covers an OpenRouter
+// reply that sends metadata beside an error object whose message is only the
+// name of an internal error type. The metadata is kept for the caller and the
+// log, and the sentence a client reads is settled before it is read: gluing the
+// metadata onto the name would hide it from the check and publish it anyway.
+func TestWithOpenAIErrorKeepsMetadataOutOfTheClientSentence(t *testing.T) {
+	metadata := json.RawMessage(`{"provider_name":"openrouter"}`)
+	apiErr := WithOpenAIError(OpenAIError{
+		Message:  string(ErrorTypeOpenAIError),
+		Type:     string(ErrorTypeUpstreamError),
+		Metadata: metadata,
+	}, http.StatusBadGateway)
+
+	openAIError := apiErr.ToOpenAIError()
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", openAIError.Message, "the internal name is not the client sentence")
+	assert.Equal(t, ErrorCode("bad_response_status_code"), openAIError.Code)
+	assert.Equal(t, metadata, apiErr.Metadata, "the metadata is kept for the caller")
+	assert.NotContains(t, openAIError.Message, "provider_name", "the metadata is not glued onto the client sentence")
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error())
+	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.ToClaudeError().Message, "the Claude envelope reads the same sentence, not the metadata")
+}

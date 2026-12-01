@@ -380,6 +380,14 @@ func NewErrorWithStatusCode(err error, errorCode ErrorCode, statusCode int, ops 
 // client the upstream said something it never said. The object stored in
 // RelayError is the one this function accepted, so ToOpenAIError and
 // ToClaudeError publish exactly it.
+//
+// The message is settled before the metadata is read, and the metadata never
+// becomes part of it: the metadata an OpenRouter reply carries beside its error
+// is kept on the error and published to a TypeSafe caller as the document the
+// upstream sent, while the sentence stays the one a client reads. Gluing it on
+// would turn an internal type name into a readable sentence and hide it from
+// the check above, and ToClaudeError publishes Error() as its message, so the
+// metadata would reach the client through that format too.
 func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
 	code, ok := openAIError.Code.(string)
 	if !ok {
@@ -395,13 +403,6 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		StatusCode: statusCode,
 		errorCode:  ErrorCode(code),
 	}
-	if len(openAIError.Metadata) > 0 {
-		e.Metadata = openAIError.Metadata
-		if openAIError.Message != "" {
-			openAIError.Message = fmt.Sprintf("%s (%s)", openAIError.Message, openAIError.Metadata)
-		}
-		e.RelayError = openAIError
-	}
 	if openAIError.Message == "" || namesAnErrorType(openAIError.Message) {
 		// The object describes no failure a client could read: it named no
 		// message, or the only message it carries is the name of an internal
@@ -410,7 +411,6 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		e.errorCode = ErrorCodeBadResponseStatusCode
 		openAIError.Message = e.describeEmptyError()
 		openAIError.Code = e.errorCode
-		e.RelayError = openAIError
 	} else if openAIError.Code == nil {
 		// A sentence with no code beside it leaves the frame reading
 		// `"code":null`, so the local code of the failure is written there. The
@@ -419,8 +419,11 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 			e.errorCode = ErrorCodeBadResponseStatusCode
 		}
 		openAIError.Code = e.errorCode
-		e.RelayError = openAIError
 	}
+	if len(openAIError.Metadata) > 0 {
+		e.Metadata = openAIError.Metadata
+	}
+	e.RelayError = openAIError
 	e.Err = errors.New(openAIError.Message)
 	for _, op := range ops {
 		op(e)

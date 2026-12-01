@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,4 +257,57 @@ func streamsCloseTheWayAnAnswerEnds(t *testing.T, relayFormat types.RelayFormat,
 	return strings.Count(body, "chunk-two-before-ceiling") == 1 &&
 		!strings.Contains(body, "[DONE]") &&
 		strings.Index(body, "chunk-one") < strings.Index(body, "chunk-two-before-ceiling")
+}
+
+// streamErrorRetryAction is the decision the controller makes for the error a
+// handler read from a stream. The context holds nothing the decision reads, and
+// the budget is the full one, so anything but "stop" would resend the request.
+func streamErrorRetryAction(apiErr *types.NewAPIError) string {
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	return service.DecideRelayRetry(context, apiErr, 2).Action
+}
+
+// TestOaiStreamHandlerStopsTheRetryLoopOnAStreamError covers the error a frame
+// read after the headers were committed raises. The client already holds the
+// headers and the chunks before the frame, so a retry would append a second
+// answer into the stream it is reading: the error must skip the retry loop,
+// whatever status and code it carries.
+func TestOaiStreamHandlerStopsTheRetryLoopOnAStreamError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name  string
+		frame string
+	}{
+		{name: "an object the relay cannot read", frame: `{"error":{}}`},
+		{name: "an object with a sentence and a code the retry loop sends again", frame: `{"error":{"message":"Invalid model: mistral-tiny-1","type":"invalid_request_error","code":"1002"}}`},
+		{name: "the internal name a proxy wraps the frame as", frame: `{"error":{"message":"openai_error","type":"upstream_error","param":"","code":null}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder, apiErr := newOaiStreamHandlerContext(t, types.RelayFormatOpenAI, openAITextChunk("before-the-error")+openAIEvent(tc.frame))
+			require.NotNil(t, apiErr, "the frame reaches the controller as an error: %s", recorder.Body.String())
+
+			assert.True(t, types.IsSkipRetryError(apiErr), "the error skips the retry loop")
+			assert.Equal(t, "stop", streamErrorRetryAction(apiErr), "a full budget still sends nothing a second time")
+		})
+	}
+}
+
+// TestOaiStreamHandlerKeepsAHealthyStreamWithAFalsyErrorField covers a chunk
+// that leaves the error field unset in the ways a lax upstream writes it. None
+// of these names a failure, so the chunk keeps the path it always took and the
+// answer reaches the client whole.
+func TestOaiStreamHandlerKeepsAHealthyStreamWithAFalsyErrorField(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, field := range []string{`null`, `false`, `0`, `""`, `"   "`} {
+		t.Run(field, func(t *testing.T) {
+			stream := openAITextChunk("chunk-one") + openAIEvent(`{"choices":[],"error":`+field+`}`) + openAIEvent("[DONE]")
+
+			recorder, apiErr := newOaiStreamHandlerContext(t, types.RelayFormatOpenAI, stream)
+
+			assert.Nil(t, apiErr, "no failure is read from the chunk: %s", recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), "chunk-one", "the answer reaches the client")
+			assert.Contains(t, recorder.Body.String(), "[DONE]", "the stream ends the way the upstream ended it")
+		})
+	}
 }
