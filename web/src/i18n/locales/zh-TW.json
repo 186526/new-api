@@ -182,6 +182,8 @@
     "Request fields": "請求欄位",
     "User messages": "使用者訊息",
     "Tool inputs and outputs": "工具輸入與輸出",
+    "Assistant messages": "助手訊息",
+    "Tool definitions": "工具定義",
     "Restore supported personal information in responses": "在回應中還原支援的個人資料",
     "Allowlist, one entry per line": "允許清單，每行一項",
     "Custom RE2 rules": "自訂 RE2 規則",

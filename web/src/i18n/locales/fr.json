@@ -188,6 +188,8 @@
     "Request fields": "Champs de la requête",
     "User messages": "Messages de l’utilisateur",
     "Tool inputs and outputs": "Entrées et sorties des outils",
+    "Assistant messages": "Messages de l'assistant",
+    "Tool definitions": "Définitions d'outils",
     "Restore supported personal information in responses": "Restaurer les données personnelles prises en charge dans les réponses",
     "Allowlist, one entry per line": "Liste d’autorisation, une entrée par ligne",
     "Custom RE2 rules": "Règles RE2 personnalisées",

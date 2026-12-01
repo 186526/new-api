@@ -21,7 +21,7 @@ import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useForm, type SubmitErrorHandler } from 'react-hook-form'
+import { useForm, type Resolver, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -220,7 +220,7 @@ export function ApiKeysMutateDrawer({
   )
 
   const form = useForm<ApiKeyFormValues>({
-    resolver: zodResolver(schema),
+    resolver: zodResolver(schema) as unknown as Resolver<ApiKeyFormValues>,
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
   })
 

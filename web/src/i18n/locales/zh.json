@@ -182,6 +182,8 @@
     "Request fields": "请求字段",
     "User messages": "用户消息",
     "Tool inputs and outputs": "工具输入和输出",
+    "Assistant messages": "助手消息",
+    "Tool definitions": "工具定义",
     "Restore supported personal information in responses": "在响应中还原受支持的个人信息",
     "Allowlist, one entry per line": "允许列表，每行一项",
     "Custom RE2 rules": "自定义 RE2 规则",
