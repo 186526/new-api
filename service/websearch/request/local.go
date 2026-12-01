@@ -1000,9 +1000,18 @@ type localCollectedLink struct {
 	Href string
 }
 
-// collectLocalLinks gathers the page's links, one per absolute address. The text
-// is the anchor's own text; a card whose only label is an image takes the
-// image's alt.
+// localLinkGroups are the page's links split by where they sit: the ones outside
+// the page's chrome, which are the links the page itself offers, and the ones
+// inside it, which are the site's menu, sidebar and footer. The split is what
+// lets the appendix show the two apart instead of one flat list.
+type localLinkGroups struct {
+	Page   []localCollectedLink
+	Chrome []localCollectedLink
+}
+
+// collectLocalLinks gathers the page's links, one per absolute address, in the
+// two groups described by localLinkGroups. The text is the anchor's own text; a
+// card whose only label is an image takes the image's alt.
 //
 // The links outside the page's chrome are collected first, and the ones inside
 // it only with what is left of the budget. Document order alone spends the whole
@@ -1016,7 +1025,7 @@ type localCollectedLink struct {
 // few thousand archived links beside its article cost O(anchors × subtree) and
 // two passes of it. Asking it once per element, and only while the answer is
 // still no, is what keeps the walk linear.
-func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollectedLink {
+func collectLocalLinks(doc *html.Node, base *url.URL, limit int) localLinkGroups {
 	bodyLinks := make([]localCollectedLink, 0, limit)
 	chromeLinks := make([]localCollectedLink, 0, limit)
 	bodySeen := make(map[string]bool, limit)
@@ -1048,23 +1057,31 @@ func collectLocalLinks(doc *html.Node, base *url.URL, limit int) []localCollecte
 	}
 	walk(doc, false)
 
-	// The two buckets are merged in the order they were collected, which is the
-	// order the two passes produced: body links first, chrome with what is left.
-	// The merge carries the dedupe the two passes used to share, so an address
-	// the body already carries is not appended a second time as a chrome link.
-	links := make([]localCollectedLink, 0, limit)
-	seen := make(map[string]bool, limit)
-	for _, collected := range [][]localCollectedLink{bodyLinks, chromeLinks} {
-		for _, link := range collected {
-			if len(links) >= limit {
-				return links
-			}
-			if seen[link.Href] {
-				continue
-			}
-			seen[link.Href] = true
-			links = append(links, link)
+	// The two buckets are merged with the dedupe the two passes used to share, so
+	// an address the body already carries is not collected a second time as a
+	// chrome link. Each bucket keeps its own order and its own budget: the groups
+	// are what the appendix shows apart, so the chrome's share must not thin the
+	// page's links. The appendix applies its total budget when it renders them.
+	seen := make(map[string]bool, 2*limit)
+	return localLinkGroups{
+		Page:   mergeLocalLinks(bodyLinks, seen, limit),
+		Chrome: mergeLocalLinks(chromeLinks, seen, limit),
+	}
+}
+
+// mergeLocalLinks appends the addresses of one bucket that no earlier bucket
+// carries, up to the budget.
+func mergeLocalLinks(collected []localCollectedLink, seen map[string]bool, limit int) []localCollectedLink {
+	links := make([]localCollectedLink, 0, len(collected))
+	for _, link := range collected {
+		if len(links) >= limit {
+			break
 		}
+		if seen[link.Href] {
+			continue
+		}
+		seen[link.Href] = true
+		links = append(links, link)
 	}
 	return links
 }
@@ -1115,35 +1132,183 @@ func localImageAlt(node *html.Node) string {
 	return collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
 }
 
-// renderLocalLinkAppendix writes the links the body does not already carry. A
-// page whose body links everything it has needs no appendix, and a page with no
-// links needs none either.
-func renderLocalLinkAppendix(links []localCollectedLink, content string) string {
-	var missing []localCollectedLink
-	for _, link := range links {
-		if localContentLinksHref(content, link.Href) {
-			continue
-		}
-		missing = append(missing, link)
-	}
-	if len(missing) == 0 {
+// localNavigationHeading names the group the site's own links sit under. The
+// appendix's first group has no heading of its own: it continues the section
+// `## Links` opened, so the page's links read as the page's and the navigation
+// reads as something else.
+const localNavigationHeading = "### Site navigation"
+
+// renderLocalLinkAppendix writes the links the body does not already carry, the
+// page's own links first and the site's navigation under a heading of its own. A
+// page whose body links everything it has needs no appendix, and so does a page
+// with no links.
+//
+// The split is what collectLocalLinks already knows: a blog index put its
+// categories, tag cloud, archive years and footer credits in one flat list with
+// the links to its posts, and a reader could not tell which entries were the
+// page.
+func renderLocalLinkAppendix(groups localLinkGroups, content string) string {
+	page, navigation := missingLocalLinks(groups, content)
+	if len(page) == 0 && len(navigation) == 0 {
 		return ""
 	}
-	var out strings.Builder
-	out.WriteString("## Links\n\n")
-	shown := missing
-	truncated := 0
-	if len(shown) > localMaxAppendedLinks {
-		truncated = len(shown) - localMaxAppendedLinks
-		shown = shown[:localMaxAppendedLinks]
+	// The appendix is one budget, spent on the page's own links first: a site
+	// map's chrome must not crowd out the entries the page itself offers, which
+	// is the same rule collection already applies to the two buckets.
+	budget := localMaxAppendedLinks
+	shownPage := page
+	if len(shownPage) > budget {
+		shownPage = shownPage[:budget]
 	}
-	for _, link := range shown {
+	budget -= len(shownPage)
+	shownNavigation := navigation
+	if len(shownNavigation) > budget {
+		shownNavigation = shownNavigation[:budget]
+	}
+	// Every entry the budget left out is counted, whichever group it is in. A
+	// truncated navigation group that lost its whole section reports its loss
+	// beside the page's own, because the appendix is one list and a marker that
+	// counts only part of what is missing reads as a complete one.
+	droppedPage := len(page) - len(shownPage)
+	droppedNavigation := len(navigation) - len(shownNavigation)
+
+	var out strings.Builder
+	if len(shownPage) > 0 {
+		pageMarker := droppedPage
+		if len(shownNavigation) == 0 {
+			pageMarker += droppedNavigation
+			droppedNavigation = 0
+		}
+		out.WriteString("## Links\n\n")
+		writeLocalLinkBullets(&out, shownPage, pageMarker)
+	}
+	if len(shownNavigation) > 0 {
+		// A page whose own links are all already in the body has no first group.
+		// Writing `## Links` and then nothing under it would open a section the
+		// reader looks to for entries, so the navigation heading takes its place.
+		if len(shownPage) > 0 {
+			out.WriteString("\n" + localNavigationHeading + "\n\n")
+		} else {
+			out.WriteString("## Site navigation\n\n")
+		}
+		writeLocalLinkBullets(&out, shownNavigation, droppedNavigation)
+	}
+	return strings.TrimRight(out.String(), "\n")
+}
+
+// missingLocalLinks keeps the links the rendered body does not already carry,
+// split by the group each belongs to. A label two links share is told apart by
+// the address each one goes to, so a reader sees that the category 随笔 and the
+// post 随笔 are two targets rather than a duplicate. The labels are counted
+// across every collected link, not only the appended ones: the post 随笔 is
+// rendered in the body as a heading, and the category 随笔 below it would read
+// as the same entry written twice.
+func missingLocalLinks(groups localLinkGroups, content string) (page, navigation []localCollectedLink) {
+	// The count is taken before the body's own links are removed, because those
+	// are the ones a label in the appendix may still be mistaken for.
+	counted := make(map[string]int, len(groups.Page)+len(groups.Chrome))
+	for _, link := range groups.Page {
+		counted[link.Text]++
+	}
+	for _, link := range groups.Chrome {
+		counted[link.Text]++
+	}
+
+	// The target each shared label carries is resolved across both groups, since
+	// two links of one label may sit in different ones.
+	all := append(append([]localCollectedLink{}, groups.Page...), groups.Chrome...)
+	targets := localLinkTargets(all, counted)
+
+	missing := func(links []localCollectedLink, offset int) []localCollectedLink {
+		var kept []localCollectedLink
+		for index, link := range links {
+			if localContentLinksHref(content, link.Href) {
+				continue
+			}
+			if target := targets[offset+index]; counted[link.Text] > 1 {
+				link.Text = link.Text + " (" + escapeLocalLinkLabel(target) + ")"
+			}
+			kept = append(kept, link)
+		}
+		return kept
+	}
+	return missing(groups.Page, 0), missing(groups.Chrome, len(groups.Page))
+}
+
+// writeLocalLinkBullets writes one group of the appendix. truncated counts the
+// entries its budget left out, so a summarised list never reads as a whole one.
+func writeLocalLinkBullets(out *strings.Builder, links []localCollectedLink, truncated int) {
+	for _, link := range links {
 		out.WriteString("- [" + link.Text + "](" + link.Href + ")\n")
 	}
 	if truncated > 0 {
 		out.WriteString(fmt.Sprintf("- … %d more links\n", truncated))
 	}
-	return strings.TrimRight(out.String(), "\n")
+}
+
+// localLinkTargets names the target each link leads to, for the ones that share a
+// label with another link. Two links whose targets still read the same once the
+// query and the fragment are dropped carry the whole address instead, because a
+// pagination strip's `Next?page=1` and `Next?page=2` are two pages of the
+// listing and would otherwise both read as "/list".
+func localLinkTargets(links []localCollectedLink, counted map[string]int) []string {
+	targets := make([]string, len(links))
+	groups := make(map[string][]int, len(links))
+	for index, link := range links {
+		targets[index] = localLinkLabelTarget(link.Href)
+		if counted[link.Text] > 1 {
+			groups[targets[index]] = append(groups[targets[index]], index)
+		}
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		for _, index := range indexes {
+			targets[index] = links[index].Href
+		}
+	}
+	return targets
+}
+
+// localLinkLabelEscaper keeps a label the appendix writes from ending the link
+// text early. A bracket closes it, and the extension refuses the text when the
+// parens it holds are unbalanced, so those are escaped too. The backslash goes
+// first, so a path that already holds one is not read as the start of an escape.
+var localLinkLabelEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"[", `\[`,
+	"]", `\]`,
+	"(", `\(`,
+	")", `\)`,
+)
+
+// escapeLocalLinkLabel writes text that sits inside the brackets of a markdown
+// link, where an unescaped bracket or paren ends the label.
+func escapeLocalLinkLabel(text string) string {
+	return localLinkLabelEscaper.Replace(text)
+}
+
+// localLinkLabelTarget names the target an address leads to, which is what tells
+// two links of the same label apart: a category and a post both called 随笔 read
+// as "/categories/随笔/" and "/post/essays/".
+//
+// The path is written as the site names it rather than as the address encodes
+// it, so a Chinese category reads in Chinese. url.Parse decodes the path already,
+// and decoding it a second time would turn a path's literal %25 into %. The query
+// and the fragment are left out: the two entries differ by the page they open,
+// and a fragment is not a page. An address with no path is the site's front page,
+// which the host names.
+func localLinkLabelTarget(href string) string {
+	parsed, err := url.Parse(strings.TrimSpace(href))
+	if err != nil {
+		return href
+	}
+	path := parsed.Path
+	if path == "" || path == "/" {
+		return parsed.Host
+	}
+	return path
 }
 
 // collectLocalTablesBesideTheBody gathers the data tables the chosen container
