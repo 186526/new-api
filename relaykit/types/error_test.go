@@ -46,7 +46,7 @@ func TestEmptyUpstreamErrorIsNotWrittenAsTheClientMessage(t *testing.T) {
 	assert.NotEqual(t, string(ErrorTypeOpenAIError), openAIError.Message, "the message is not the internal error type")
 	assert.NotEmpty(t, openAIError.Message, "the client reads a message")
 	assert.NotEqual(t, string(ErrorTypeUpstreamError), openAIError.Type, "the empty type is not replaced with a made-up upstream type")
-	assert.Nil(t, openAIError.Code, "the empty code is not replaced with a made-up code")
+	assert.Equal(t, ErrorCodeBadResponseStatusCode, openAIError.Code, "the frame names the failure instead of reading code null")
 }
 
 func TestEmptyUpstreamErrorSerializesToAReadableBody(t *testing.T) {
@@ -153,14 +153,15 @@ func TestWithOpenAIErrorKeepsARealUpstreamDescription(t *testing.T) {
 
 // TestWithOpenAIErrorKeepsAnEmptyObjectDescribable covers the OpenRouter
 // metadata an upstream sends beside an error object with no message: the
-// metadata is kept where the relay logs it and is not glued onto an empty
-// message, and the description still names the status.
+// metadata is kept where the relay logs it and is not glued onto the sentence a
+// client reads, and the object itself carries the description of the status.
 func TestWithOpenAIErrorKeepsAnEmptyObjectDescribable(t *testing.T) {
 	apiErr := WithOpenAIError(OpenAIError{Metadata: json.RawMessage(`{"provider_name":"openrouter"}`)}, http.StatusBadGateway)
 
 	openAIError := apiErr.ToOpenAIError()
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", openAIError.Message)
+	assert.Equal(t, ErrorCode("bad_response_status_code"), openAIError.Code, "the client reads the local code of the description")
 	assert.Equal(t, json.RawMessage(`{"provider_name":"openrouter"}`), apiErr.Metadata)
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error(), "the log text is the same description")
-	assert.Equal(t, ErrorCode("unknown_error"), apiErr.GetErrorCode(), "an unnamed code is bookkeeping only")
+	assert.Equal(t, ErrorCode("bad_response_status_code"), apiErr.GetErrorCode(), "the code beside the description is the local one")
 }

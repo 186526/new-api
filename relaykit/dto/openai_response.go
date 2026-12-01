@@ -682,3 +682,14 @@ func GetOpenAIError(errorField any) *types.OpenAIError {
 		}
 	}
 }
+
+// NamesAnUpstreamError reports whether an error object the relay read describes
+// a failure a client can act on. An object that names no message and no type is
+// what a stream frame like `{"error":{}}` carries; it must not be published as
+// an error frame of its own.
+func NamesAnUpstreamError(openAIError *types.OpenAIError) bool {
+	if openAIError == nil {
+		return false
+	}
+	return openAIError.Message != "" || openAIError.Type != ""
+}

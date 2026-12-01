@@ -92,6 +92,20 @@ const (
 // carries the code the upstream sent, or none. See describeEmptyError.
 const errorCodeUnknown ErrorCode = "unknown_error"
 
+// namesAnErrorType reports whether a message is only the name of one of the
+// ErrorType values. A proxy that wraps an error frame it cannot read reports the
+// enum name it wraps as, so such a message describes nothing to a client and is
+// read the same way as an empty one.
+func namesAnErrorType(message string) bool {
+	switch ErrorType(strings.TrimSpace(message)) {
+	case ErrorTypeNewAPIError, ErrorTypeOpenAIError, ErrorTypeClaudeError,
+		ErrorTypeMidjourneyError, ErrorTypeGeminiError, ErrorTypeRerankError,
+		ErrorTypeUpstreamError:
+		return true
+	}
+	return false
+}
+
 type NewAPIError struct {
 	Err            error
 	RelayError     any
@@ -198,7 +212,7 @@ func (e *NewAPIError) describeEmptyError() string {
 			message = fmt.Sprintf("the request failed with status %d", e.StatusCode)
 		}
 	}
-	if e.errorCode != "" && e.errorCode != errorCodeUnknown {
+	if e.errorCode != "" && e.errorCode != errorCodeUnknown && e.errorCode != ErrorCodeBadResponseStatusCode {
 		message = fmt.Sprintf("%s: %s", message, e.errorCode)
 	}
 	return message
@@ -247,7 +261,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
 			result = ClaudeError{
 				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+				Type:    claudeErrorTypeOf(openAIError.Code),
 			}
 		}
 	case ErrorTypeClaudeError:
@@ -267,6 +281,20 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = e.describeEmptyError()
 	}
 	return result
+}
+
+// claudeErrorTypeOf names the Claude error type of an OpenAI error's code. The
+// code is what a client of that format reads as the type, so a code the relay
+// never received leaves the type empty rather than spelling out the unset value.
+func claudeErrorTypeOf(code any) string {
+	switch value := code.(type) {
+	case string:
+		return value
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%v", value)
+	}
 }
 
 type NewAPIErrorOptions func(*NewAPIError)
@@ -344,12 +372,14 @@ func NewErrorWithStatusCode(err error, errorCode ErrorCode, statusCode int, ops 
 	return e
 }
 
-// WithOpenAIError keeps the error object the upstream sent. An object with no
-// message describes nothing, so the message is recovered from the status code
-// and the code the object does carry; the type and the code are written as the
-// upstream sent them, because a made-up pair tells the client the upstream said
-// something it never said. The Error() text reads the same description, so an
-// error logged or reported from it is never empty.
+// WithOpenAIError keeps the error object the upstream sent. An object that
+// names no readable message is described by its status code, and one that names
+// no code as well carries the local code of that description, because an empty
+// frame leaves a calling proxy nothing to report but the internal type it wraps
+// the frame as. A type is only what the upstream wrote: a made-up pair tells the
+// client the upstream said something it never said. The object stored in
+// RelayError is the one this function accepted, so ToOpenAIError and
+// ToClaudeError publish exactly it.
 func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
 	code, ok := openAIError.Code.(string)
 	if !ok {
@@ -365,7 +395,6 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		StatusCode: statusCode,
 		errorCode:  ErrorCode(code),
 	}
-	// OpenRouter
 	if len(openAIError.Metadata) > 0 {
 		e.Metadata = openAIError.Metadata
 		if openAIError.Message != "" {
@@ -373,21 +402,38 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		}
 		e.RelayError = openAIError
 	}
-	e.Err = errors.New(openAIError.Message)
-	if openAIError.Message == "" {
-		// The description is stored apart from the relay error, so the object
-		// the client reads stays the one the upstream sent.
-		e.Err = errors.New(e.describeEmptyError())
+	if openAIError.Message == "" || namesAnErrorType(openAIError.Message) {
+		// The object describes no failure a client could read: it named no
+		// message, or the only message it carries is the name of an internal
+		// error type, which is what a proxy wraps such a frame as. The
+		// description of the status code becomes its message and its code.
+		e.errorCode = ErrorCodeBadResponseStatusCode
+		openAIError.Message = e.describeEmptyError()
+		openAIError.Code = e.errorCode
+		e.RelayError = openAIError
+	} else if openAIError.Code == nil {
+		// A sentence with no code beside it leaves the frame reading
+		// `"code":null`, so the local code of the failure is written there. The
+		// sentence the upstream wrote is kept as it is.
+		if e.errorCode == errorCodeUnknown {
+			e.errorCode = ErrorCodeBadResponseStatusCode
+		}
+		openAIError.Code = e.errorCode
+		e.RelayError = openAIError
 	}
+	e.Err = errors.New(openAIError.Message)
 	for _, op := range ops {
 		op(e)
 	}
 	return e
 }
 
+// WithClaudeError keeps the error object the upstream sent, under the same rule
+// as WithOpenAIError: an object with no message is described by its status
+// code, and a type the upstream did not write is left empty.
 func WithClaudeError(claudeError ClaudeError, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
-	if claudeError.Type == "" {
-		claudeError.Type = "upstream_error"
+	if claudeError.Message == "" {
+		claudeError.Message = (&NewAPIError{StatusCode: statusCode}).describeEmptyError()
 	}
 	e := &NewAPIError{
 		RelayError: claudeError,
