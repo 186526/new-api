@@ -19,6 +19,11 @@ func SetTaskPluginProtocolRouter(router *gin.Engine) {
 					panic(err)
 				}
 				router.Handle(method, operation.Path, handlers...)
+				// Some Responses clients are given a base URL without the
+				// version segment, so the same contract answers at /responses.
+				if protocol.Name == "openai_responses" && operation.Name == "create" {
+					router.Handle(method, "/responses", handlers...)
+				}
 			}
 		}
 	}
