@@ -6,7 +6,9 @@ Per-region wallet quota leases and the processes that grant, report and fold spe
 
 - `REGION_LEASE_ENABLED` enables leases; `REGION` alone only labels the instance.
 - Token quota is a per-token cap, not money, so it stays on shared Redis accounting.
-- Region mode turns the trust bypass off; wallet checks never fall back to the database.
+- Region mode turns the trust bypass off. Spending never falls back to the database row: `reserveRegionQuota` draws only from the lease.
+- Reading a balance is separate from spending it. `GetUserQuota` answers the shared wallet (signed ledger, then the row); it must not answer from a lease. A lease that has not been granted yet reads as zero, and a zero balance refuses the request before `spendRegionLease` can ask the admin for one, so answering from the lease deadlocks the only path that would fill it.
+- `GetUserSpendableQuota` is the one read that returns the lease remainder in region mode. Only a path that admits the request and charges it at settlement may use it (Midjourney); everything that pre-consumes gates on `GetUserQuota`.
 - Local lease only: `Available = Granted − Reported − localSpent`, with `Σ outstanding ≤ central balance`. A dry spend asks the admin for another chunk.
 - Spend reports `TotalSpent − LastReported`, deduplicated by sequence number in `region_quota_events`.
 - `region:<region>:active` marks subjects that spent; `region:<region>:dirty` those needing a top-up.

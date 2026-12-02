@@ -642,6 +642,17 @@ func RegionAvailable(region string, subjectType string, subjectID string) (int, 
 	return available, err
 }
 
+// GetUserSpendableQuota answers what the user may spend right now. Under region
+// leases that is the lease remainder, not the wallet: a path that admits a
+// request here and charges it only at settlement must gate on the quota the
+// settlement draws from. Every path that pre-consumes uses GetUserQuota.
+func GetUserSpendableQuota(id int) (int, error) {
+	if RegionEnabled() {
+		return regionLeaseAvailable(RegionSubjectUser, strconv.Itoa(id))
+	}
+	return GetUserQuota(id, false)
+}
+
 // RegisterRegion records a region so the admin keeps its leases topped up.
 func RegisterRegion(region string) error {
 	return common.RDB.SAdd(context.Background(), "pool:regions", region).Err()

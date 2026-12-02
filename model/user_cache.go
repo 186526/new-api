@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -365,10 +364,9 @@ func getUserGroupCache(userId int) (string, error) {
 
 // getUserQuotaCache answers the wallet balance from the cache, which reports the
 // signed ledger's balance rather than the Quota mirror (see cacheGetUserBase).
+// It never answers from a region lease: a lease that has not been granted yet
+// would read as a zero balance and block the very request that asks for one.
 func getUserQuotaCache(userId int) (int, error) {
-	if RegionEnabled() {
-		return regionLeaseAvailable(RegionSubjectUser, strconv.Itoa(userId))
-	}
 	cache, err := GetUserCache(userId)
 	if err != nil {
 		return 0, err
