@@ -55,7 +55,9 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |
 | `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
-| `Dockerfile` | exposes port 9090 |
+| `Dockerfile` | exposes port 9090; the `web` stage serves the dashboard from OpenResty |
+| `docker/web-nginx.conf` | OpenResty config for the dashboard: hides `Server`, and answers writes to paths the ingress did not route with JSON 404 instead of nginx's HTML 405 |
+| `router/task-plugin-protocol-router.go` | registers host protocol routes; also answers `POST /responses` as the versionless alias of `POST /v1/responses` |
 | `web/src/routes/__root.tsx`, `web/src/routes/_authenticated/route.tsx`, `web/src/routes/(auth)/sign-in.tsx`, `web/src/features/auth/auth-layout.tsx` | sign-in gate for anonymous visitors |
 | `web/src/features/channels/**` | balance source selector for OpenAI channels; Antigravity channel type, key validation, credential refresh and the usage dialog; usage dialogs for Mistral channels and for Command Code balance sources |
 | `web/src/features/api-docs/`, `web/src/routes/docs/` | the `/docs` API reference page: one section per protocol the relay serves, each with its `base_url`, authentication, endpoint table and a runnable curl and Python example. The base address and model list come from `/api/status` and `/api/pricing` rather than being written into the page |

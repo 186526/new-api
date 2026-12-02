@@ -42,9 +42,11 @@ EXPOSE 3000 9090
 WORKDIR /data
 ENTRYPOINT ["/new-api"]
 
-# The dashboard image: static files behind nginx. It needs no API code and no
-# database access, and the ingress sends only the API prefixes to the backend.
-FROM nginx:1.29-alpine@sha256:3bcf852aed06467cf075c6105892e4d5a6ebbbafa0ce22d35062db9e90ddef4c AS web
+# The dashboard image: static files behind OpenResty. It needs no API code and
+# no database access, and the ingress sends only the API prefixes to the
+# backend. OpenResty ships headers-more, which the config uses to drop the
+# Server header entirely.
+FROM openresty/openresty:alpine@sha256:67f5110f14e1f51038f0adc19505a01b6868588692d22e291ccb3dd1dfcbeb04 AS web
 
 COPY docker/web-nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /build/web/dist /usr/share/nginx/html
