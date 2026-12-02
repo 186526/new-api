@@ -138,6 +138,9 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 		{name: "Sub2API", channelType: constant.ChannelTypeSub2API, apiType: constant.APITypeSub2API, want: true},
 		{name: "New API", channelType: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI, want: true},
 		{name: "Anthropic", channelType: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, want: false},
+		{name: "Custom", channelType: constant.ChannelTypeCustom, apiType: constant.APITypeOpenAI, want: false},
+		{name: "VLLM", channelType: constant.ChannelTypeVLLM, apiType: constant.APITypeAdvancedCustom, want: false},
+		{name: "SGLang", channelType: constant.ChannelTypeSGLang, apiType: constant.APITypeAdvancedCustom, want: false},
 	}
 
 	for _, test := range tests {

@@ -101,6 +101,16 @@ func ChannelType2APIType(channelType int) (int, bool) {
 }
 
 func SupportsResponsesCompact(channelType, apiType int) bool {
+	// A Custom channel's base URL is the exact upstream endpoint; the adaptor
+	// forwards it unchanged and cannot append /responses/compact.
+	if channelType == constant.ChannelTypeCustom {
+		return false
+	}
+	// VLLM and SGLang serve the preset route table only. Their defaults have no
+	// compact route, so the advanced-custom adaptor would reject the path.
+	if preset := GetAdvancedCustomPreset(channelType); preset != nil {
+		return preset.SupportsPathForModel("/v1/responses/compact", "")
+	}
 	switch apiType {
 	case constant.APITypeOpenAI,
 		constant.APITypeCodex,

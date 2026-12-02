@@ -193,6 +193,12 @@ func TestProtocolBridgeDeclinesTheDirectionsItMustNotTake(t *testing.T) {
 		info.ChannelSetting.PassThroughBodyEnabled = true
 		assert.Nil(t, enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses))
 	})
+	t.Run("responses compaction", func(t *testing.T) {
+		_, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+		info.RelayMode = relayconstant.RelayModeResponsesCompact
+		_, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses)
+		assert.False(t, ok, "compaction is its own endpoint and must not be bridged to chat")
+	})
 	t.Run("direction the adaptor serves itself", func(t *testing.T) {
 		c, info, _ := bridgeTestContext(t, constant.ChannelTypeMoonshot, types.RelayFormatClaude, "kimi-k2")
 		assert.Nil(t, enterProtocolBridge(c, info, types.RelayFormatClaude),

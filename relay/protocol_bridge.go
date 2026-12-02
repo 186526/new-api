@@ -101,6 +101,11 @@ func bridgeTarget(info *relaycommon.RelayInfo, inbound types.RelayFormat) (types
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		return "", false
 	}
+	// Compaction is its own upstream endpoint. Bridging it to chat would send
+	// a full conversation instead of compacting the history.
+	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
+		return "", false
+	}
 	native, ok := nativeRelayFormatForRequest(info)
 	if !ok || native == inbound {
 		return "", false
