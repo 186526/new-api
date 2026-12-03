@@ -3,6 +3,8 @@ package mistral
 import (
 	"net/http"
 	"strings"
+
+	"github.com/QuantumNous/new-api/constant"
 )
 
 var ModelList = []string{
@@ -23,11 +25,11 @@ const (
 	// ledger a key belongs to; it only selects the Vibe CLI User-Agent below.
 	mistralVibeAPIKeyPrefix = "mstrl_"
 	// mistralVibeVersion is the Vibe CLI release the request picture copies.
-	mistralVibeVersion = "3.2.0"
-	// mistralVibeUserAgent is the User-Agent the Vibe CLI sends for model
-	// calls. Every plan-key request is written with it, whatever the client
-	// says, so all harnesses reach the upstream with the same request picture.
-	mistralVibeUserAgent = "mistral-client-python/Mistral-Vibe/" + mistralVibeVersion
+	// Every plan-key request is written with its User-Agent, whatever the
+	// client says, so all harnesses reach the upstream with the same request
+	// picture. The upstream probe sends the same value.
+	mistralVibeVersion   = constant.MistralVibeVersion
+	mistralVibeUserAgent = constant.MistralVibeUserAgent
 )
 
 // ApplyUpstreamUserAgent makes a Vibe plan key's upstream requests look like

@@ -874,3 +874,23 @@ func TestChannelSettingsRejectsOutOfRangeImpersonationAndNegativeAmount(t *testi
 	require.Error(t, (&ChannelSettings{AntigravityClientImpersonation: -1}).ValidateHTTPTransport())
 	require.Error(t, (&ChannelSettings{MistralMonthlyLimitUSD: -1}).ValidateHTTPTransport())
 }
+
+func TestChannelSettingsMistralAffinityMode(t *testing.T) {
+	require.NoError(t, (&ChannelSettings{}).ValidateHTTPTransport())
+	require.NoError(t, (&ChannelSettings{MistralAffinityMode: ""}).ValidateHTTPTransport())
+	require.NoError(t, (&ChannelSettings{MistralAffinityMode: " token "}).ValidateHTTPTransport())
+	require.NoError(t, (&ChannelSettings{MistralAffinityMode: "SESSION"}).ValidateHTTPTransport())
+
+	err := (&ChannelSettings{MistralAffinityMode: "conversation"}).ValidateHTTPTransport()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mistral_affinity_mode")
+
+	assert.False(t, ChannelSettings{}.UsesSessionAffinity())
+	assert.False(t, ChannelSettings{MistralAffinityMode: MistralAffinityToken}.UsesSessionAffinity())
+	assert.True(t, ChannelSettings{MistralAffinityMode: MistralAffinitySession}.UsesSessionAffinity())
+	assert.True(t, ChannelSettings{MistralAffinityMode: " Session "}.UsesSessionAffinity())
+
+	encoded, err := json.Marshal(ChannelSettings{MistralAffinityMode: MistralAffinitySession})
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"mistral_affinity_mode":"session"`)
+}

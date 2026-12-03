@@ -82,6 +82,25 @@ func prepareServerToolBilling(c *gin.Context, tool, chat *relaycommon.RelayInfo,
 	return service.PreConsumeBilling(c, target, chat)
 }
 
+// settleCanceledRequestBilling keeps the reservation of a request whose client
+// disconnected while the upstream call was in flight. The upstream accepted the
+// work, so the request is charged at the reserved amount instead of refunded; a
+// free refund would let a client end every call after dispatch and pay nothing.
+// It answers true when the reservation was handled here.
+func settleCanceledRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info == nil || !info.ClientCanceledUpstream || info.Billing == nil {
+		return false
+	}
+	quota := info.Billing.GetPreConsumedQuota()
+	if quota <= 0 {
+		return false
+	}
+	if err := info.Billing.Settle(quota); err != nil {
+		logger.LogError(c, fmt.Sprintf("failed to settle the reservation of a client-canceled request: %s", err.Error()))
+	}
+	return true
+}
+
 // RefundFailedRequestBilling applies the common final-failure policy after all
 // eligible attempts have ended. A settled BillingSession never refunds again.
 func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) *types.NewAPIError {
@@ -89,6 +108,10 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 		return nil
 	}
 	apiErr = service.NormalizeViolationFeeError(apiErr)
+	if settleCanceledRequestBilling(c, info) {
+		service.ChargeViolationFeeIfNeeded(c, info, apiErr)
+		return apiErr
+	}
 	service.RefundRequestBilling(c, info)
 	service.ChargeViolationFeeIfNeeded(c, info, apiErr)
 	return apiErr

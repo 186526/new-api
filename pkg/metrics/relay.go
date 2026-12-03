@@ -26,6 +26,17 @@ var (
 		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60},
 	}, []string{"channel", "model"})
 
+	upstreamHeaderSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "newapi_upstream_header_seconds",
+		Help:    "Time from request start to upstream response headers, by the channel that served it.",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300},
+	}, []string{"channel", "model", "stream"})
+
+	mistralAffinitySourceTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "newapi_mistral_affinity_source_total",
+		Help: "Mistral requests by the source of their x-affinity value.",
+	}, []string{"source"})
+
 	upstreamAttemptsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "newapi_upstream_attempts_total",
 		Help: "Upstream channel attempts, counting every retry.",
@@ -96,6 +107,11 @@ type RelayResult struct {
 	Latency     time.Duration
 	Ttft        time.Duration
 	HasTtft     bool
+	// HeaderDuration is the time from request start to the upstream response
+	// headers of the attempt that served the request. HasHeaderDuration is
+	// false when the request never received headers.
+	HeaderDuration    time.Duration
+	HasHeaderDuration bool
 	// OutputTokens is the completion token count the settlement recorded. It is
 	// zero when the upstream reported no usage, and such a request is left out
 	// of the token throughput.
@@ -118,6 +134,9 @@ func ObserveRelay(result RelayResult) {
 	relayDurationSeconds.WithLabelValues(channel, model, stream).Observe(result.Latency.Seconds())
 	if result.HasTtft {
 		relayTtftSeconds.WithLabelValues(channel, model).Observe(result.Ttft.Seconds())
+	}
+	if result.HasHeaderDuration {
+		upstreamHeaderSeconds.WithLabelValues(channel, model, stream).Observe(result.HeaderDuration.Seconds())
 	}
 	if result.OutputTokens > 0 {
 		relayOutputTokensTotal.WithLabelValues(channel, model, stream).Add(float64(result.OutputTokens))
@@ -154,4 +173,14 @@ func ObserveUpstreamAttempt(attempt UpstreamAttempt) {
 	channel := labelName(attempt.ChannelName, attempt.ChannelID)
 	upstreamAttemptsTotal.WithLabelValues(attempt.Model, channel, attempt.Outcome).Inc()
 	upstreamDurationSeconds.WithLabelValues(channel, attempt.Model, attempt.Outcome).Observe(attempt.Duration.Seconds())
+}
+
+// ObserveMistralAffinitySource counts where a Mistral request's x-affinity
+// value came from, so the share of traffic covered by the session mode is
+// visible without reading individual logs.
+func ObserveMistralAffinitySource(source string) {
+	if source == "" {
+		return
+	}
+	mistralAffinitySourceTotal.WithLabelValues(source).Inc()
 }

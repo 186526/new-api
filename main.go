@@ -144,6 +144,7 @@ func main() {
 	// loop visits every Mistral channel and refreshes its allowance.
 	if common.RunsAdmin() {
 		go controller.StartMistralBalanceRefresh(controller.MistralBalanceRefreshInterval)
+		go service.StartMistralProbe()
 	}
 
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day

@@ -98,6 +98,7 @@ export interface ChannelSettings {
   prefer_ipv4?: boolean
   mistral_billing_ledger?: 'auto' | 'vibe' | 'api'
   mistral_monthly_limit_usd?: number
+  mistral_affinity_mode?: 'token' | 'session'
   antigravity_client_impersonation?: 0 | 1 | 2 | 3
 }
 

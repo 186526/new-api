@@ -30,6 +30,8 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		relayRequestsTotal, relayDurationSeconds, relayTtftSeconds,
+		upstreamHeaderSeconds, mistralAffinitySourceTotal,
+		upstreamProbeSeconds, upstreamProbeEnvoySeconds, upstreamProbeStatusTotal,
 		upstreamAttemptsTotal, upstreamDurationSeconds, userRequestsTotal,
 		relayOutputTokensTotal, relayGenerationSecondsTotal, relayRequestTps,
 		relayRequestBodyBytes,

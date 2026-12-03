@@ -8071,6 +8071,8 @@
     "Monthly plan amount (USD)": "Monthly plan amount (USD)",
     "Read from the plan": "Read from the plan",
     "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.",
+    "Affinity routing": "Affinity routing",
+    "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.": "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.",
     "Response Compact": "Response Compact",
     "Tools Search": "Tools Search",
     "Tools Fetch": "Tools Fetch",

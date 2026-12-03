@@ -101,6 +101,7 @@ const CONFIGURATION_BLOCKS = {
       'prefer_ipv4',
       'mistral_billing_ledger',
       'mistral_monthly_limit_usd',
+      'mistral_affinity_mode',
       'antigravity_client_impersonation',
       'disable_task_polling_sleep',
     ],
@@ -214,6 +215,7 @@ export function getChannelConfigurationState(
       (values.mistral_billing_ledger != null &&
         values.mistral_billing_ledger !== 'auto') ||
       Boolean(values.mistral_monthly_limit_usd) ||
+      values.mistral_affinity_mode != null ||
       Boolean(values.antigravity_client_impersonation) ||
       values.disable_task_polling_sleep
     ),

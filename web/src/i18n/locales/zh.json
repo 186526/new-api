@@ -8067,6 +8067,8 @@
     "Monthly plan amount (USD)": "月度套餐金额（美元）",
     "Read from the plan": "读取套餐金额",
     "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "仅在上游未返回套餐金额时使用。留空则保留上游返回的金额。",
+    "Affinity routing": "亲和路由",
+    "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.": "令牌模式为每个调用方令牌固定一条上游路由。会话模式根据会话中的首条用户消息生成路由，让同一会话的每一轮都落到同一上游分片；请求没有历史记录时回退到令牌。",
     "Response Compact": "响应压缩",
     "Tools Search": "工具搜索",
     "Tools Fetch": "工具抓取",

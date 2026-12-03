@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
 )
@@ -242,5 +243,115 @@ func TestDeterministicUUIDIsStableAndShaped(t *testing.T) {
 	}
 	if !uuidShape.MatchString(first) {
 		t.Errorf("id = %q, want a UUID shape", first)
+	}
+}
+
+func TestExplicitVibeIdentityKeepsClientPriority(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		hints      vibeRequestHints
+		want       string
+		wantSource string
+	}{
+		{
+			name:       "client header wins over every stored value",
+			hints:      vibeRequestHints{affinityHeader: "header", metadataSessionID: "meta", promptCacheKey: "cache"},
+			want:       "header",
+			wantSource: "client_header",
+		},
+		{
+			name:       "metadata session id",
+			hints:      vibeRequestHints{metadataSessionID: "meta", codexSessionID: "codex"},
+			want:       "meta",
+			wantSource: "metadata_session",
+		},
+		{
+			name:       "codex session header",
+			hints:      vibeRequestHints{codexSessionID: "codex", clientMetadataSessionID: "client-meta"},
+			want:       "codex",
+			wantSource: "codex_header",
+		},
+		{
+			name:       "client metadata",
+			hints:      vibeRequestHints{clientMetadataSessionID: "client-meta", promptCacheKey: "cache"},
+			want:       "client-meta",
+			wantSource: "client_metadata",
+		},
+		{
+			name:       "prompt cache key",
+			hints:      vibeRequestHints{promptCacheKey: "cache", legacySessionHeader: "legacy"},
+			want:       "cache",
+			wantSource: "prompt_cache_key",
+		},
+		{
+			name:       "legacy session header",
+			hints:      vibeRequestHints{legacySessionHeader: "legacy"},
+			want:       "legacy",
+			wantSource: "legacy_header",
+		},
+		{
+			name:  "no identity source",
+			hints: vibeRequestHints{},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, source := explicitVibeIdentity(test.hints)
+			if got != test.want || source != test.wantSource {
+				t.Errorf("explicitVibeIdentity() = %q/%q, want %q/%q", got, source, test.want, test.wantSource)
+			}
+		})
+	}
+}
+
+func TestSessionAffinityFollowsTheConversationOpening(t *testing.T) {
+	info := profileInfoForTest(42)
+	info.ChannelSetting = dto.ChannelSettings{MistralAffinityMode: dto.MistralAffinitySession}
+
+	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"assistant","content":"reply"},{"role":"user","content":"next"}]}`), nil, info)
+	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"user","content":"another turn"}]}`), nil, info)
+	other := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"different"},{"role":"user","content":"another turn"}]}`), nil, info)
+
+	want := deterministicUUID("newapi-affinity", "token:42", "opening")
+	if first.Affinity != want {
+		t.Errorf("Affinity = %q, want the opening-derived route %q", first.Affinity, want)
+	}
+	if first.Affinity != second.Affinity {
+		t.Errorf("Affinity changed within one conversation: %q vs %q", first.Affinity, second.Affinity)
+	}
+	if first.Affinity == other.Affinity {
+		t.Error("two conversations of one caller landed on the same route")
+	}
+	if info.MistralAffinitySource != "conversation_fallback" {
+		t.Errorf("affinity source = %q, want conversation_fallback", info.MistralAffinitySource)
+	}
+}
+
+func TestSessionAffinityFallsBackToTokenForTheFirstTurn(t *testing.T) {
+	info := profileInfoForTest(42)
+	info.ChannelSetting = dto.ChannelSettings{MistralAffinityMode: dto.MistralAffinitySession}
+
+	identity := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"hello"}]}`), nil, info)
+
+	if want := deterministicUUID("newapi-affinity", "token:42", ""); identity.Affinity != want {
+		t.Errorf("Affinity = %q, want the caller route %q", identity.Affinity, want)
+	}
+	if info.MistralAffinitySource != "token_fallback" {
+		t.Errorf("affinity source = %q, want token_fallback", info.MistralAffinitySource)
+	}
+}
+
+func TestSessionAffinityLeavesAClientRouteAlone(t *testing.T) {
+	c := profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"user","content":"next"}]}`)
+	c.Request.Header.Set("x-affinity", "client-route")
+	info := profileInfoForTest(42)
+	info.ChannelSetting = dto.ChannelSettings{MistralAffinityMode: dto.MistralAffinitySession}
+
+	identity := resolveVibeRequestIdentity(c, nil, info)
+
+	if identity.Affinity != "client-route" {
+		t.Errorf("Affinity = %q, want the client's own route", identity.Affinity)
+	}
+	if info.MistralAffinitySource != "client_header" {
+		t.Errorf("affinity source = %q, want client_header", info.MistralAffinitySource)
 	}
 }

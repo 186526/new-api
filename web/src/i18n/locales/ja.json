@@ -8067,6 +8067,8 @@
     "Monthly plan amount (USD)": "月額プラン金額（USD）",
     "Read from the plan": "プランから読み取る",
     "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "上流がプラン金額を返さない場合にのみ使用します。空欄では返された金額を保持します。",
+    "Affinity routing": "アフィニティルーティング",
+    "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.": "トークンモードでは呼び出し元トークンごとに上流ルートを固定します。セッションモードでは会話の最初のユーザーメッセージからルートを決め、同じ会話の各ターンが同じ上流シャードに届くようにします。履歴がないリクエストはトークンにフォールバックします。",
     "Response Compact": "レスポンス圧縮",
     "Tools Search": "ツール検索",
     "Tools Fetch": "ツール取得",

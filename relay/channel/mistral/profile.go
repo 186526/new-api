@@ -40,6 +40,7 @@ type vibeRequestHints struct {
 	firstUserText           string
 	lastUserText            string
 	lastIsToolResult        bool
+	messageCount            int
 }
 
 const (
@@ -65,18 +66,20 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 		CallType: inferredCallType(hints.lastIsToolResult),
 	}
 	caller := callerIdentity(info)
-	explicit := firstNonEmptyString(
-		hints.affinityHeader,
-		hints.metadataSessionID,
-		hints.codexSessionID,
-		hints.clientMetadataSessionID,
-		hints.promptCacheKey,
-		hints.legacySessionHeader,
-	)
+	explicit, affinitySource := explicitVibeIdentity(hints)
 
 	identity.Affinity = explicit
 	if identity.Affinity == "" && caller != "" {
-		identity.Affinity = deterministicUUID("newapi-affinity", caller, "")
+		if info.ChannelSetting.UsesSessionAffinity() && conversationHasHistory(hints) && hints.firstUserText != "" {
+			identity.Affinity = deterministicUUID("newapi-affinity", caller, hints.firstUserText)
+			affinitySource = "conversation_fallback"
+		} else {
+			identity.Affinity = deterministicUUID("newapi-affinity", caller, "")
+			affinitySource = "token_fallback"
+		}
+	}
+	if affinitySource != "" {
+		info.MistralAffinitySource = affinitySource
 	}
 
 	switch {
@@ -86,8 +89,10 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 		identity.SessionID = hints.metadataSessionID
 	case explicit != "":
 		identity.SessionID = explicit
-	case caller != "":
-		identity.SessionID = deterministicUUID("newapi-session", caller, hints.firstUserText+"\x00"+hints.userIdentity)
+	case identity.Affinity != "":
+		// A synthesized identity describes one conversation, so the metadata
+		// session id and the cache route name the same value.
+		identity.SessionID = identity.Affinity
 	}
 
 	if identity.SessionID != "" && hints.lastUserText != "" {
@@ -149,6 +154,35 @@ func mergeMistralMetadata(raw json.RawMessage, profile map[string]string) (json.
 		}
 	}
 	return encodeMistralMetadata(metadata)
+}
+
+// explicitVibeIdentity returns the first identity the client itself supplied,
+// together with the name of the field it came from. A client-provided value is
+// never replaced by a derived one.
+func explicitVibeIdentity(hints vibeRequestHints) (identity, source string) {
+	switch {
+	case hints.affinityHeader != "":
+		return hints.affinityHeader, "client_header"
+	case hints.metadataSessionID != "":
+		return hints.metadataSessionID, "metadata_session"
+	case hints.codexSessionID != "":
+		return hints.codexSessionID, "codex_header"
+	case hints.clientMetadataSessionID != "":
+		return hints.clientMetadataSessionID, "client_metadata"
+	case hints.promptCacheKey != "":
+		return hints.promptCacheKey, "prompt_cache_key"
+	case hints.legacySessionHeader != "":
+		return hints.legacySessionHeader, "legacy_header"
+	default:
+		return "", ""
+	}
+}
+
+// conversationHasHistory reports whether the request carries more than the
+// current turn. Only a conversation with history has a stable first user
+// message to derive a session route from.
+func conversationHasHistory(hints vibeRequestHints) bool {
+	return hints.messageCount > 1
 }
 
 func inferredCallType(lastIsToolResult bool) string {
@@ -250,7 +284,7 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 			if hints.userIdentity == "" {
 				hints.userIdentity = strings.TrimSpace(jsonString(members["user"]))
 			}
-			hints.firstUserText, hints.lastUserText, hints.lastIsToolResult = conversationHints(members)
+			hints.firstUserText, hints.lastUserText, hints.lastIsToolResult, hints.messageCount = conversationHints(members)
 		}
 	}
 
@@ -261,6 +295,9 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 		}
 		hints.promptCacheKey = firstNonEmptyString(hints.promptCacheKey, strings.TrimSpace(request.PromptCacheKey))
 		hints.userIdentity = firstNonEmptyString(hints.userIdentity, strings.TrimSpace(jsonString(request.User)))
+		if hints.messageCount == 0 {
+			hints.messageCount = len(request.Messages)
+		}
 		if hints.firstUserText == "" && hints.lastUserText == "" {
 			hints.firstUserText, hints.lastUserText = requestUserTexts(request.Messages)
 			hints.lastIsToolResult = lastRequestMessageIsToolResult(request.Messages)
@@ -303,28 +340,28 @@ func clientMetadataIdentity(raw json.RawMessage) string {
 	)
 }
 
-func conversationHints(members map[string]json.RawMessage) (firstUserText, lastUserText string, lastIsToolResult bool) {
+func conversationHints(members map[string]json.RawMessage) (firstUserText, lastUserText string, lastIsToolResult bool, messageCount int) {
 	if messages, ok := members["messages"]; ok && kitutil.GetJsonType(messages) == "array" {
 		var items []json.RawMessage
 		if common.Unmarshal(messages, &items) == nil {
 			first, last := userTexts(items)
-			return first, last, lastItemIsToolResult(items)
+			return first, last, lastItemIsToolResult(items), len(items)
 		}
 	}
 	input, ok := members["input"]
 	if !ok {
-		return "", "", false
+		return "", "", false, 0
 	}
 	if kitutil.GetJsonType(input) == "string" {
 		text := jsonString(input)
-		return text, text, false
+		return text, text, false, 1
 	}
 	var items []json.RawMessage
 	if kitutil.GetJsonType(input) == "array" && common.Unmarshal(input, &items) == nil {
 		first, last := userTexts(items)
-		return first, last, lastItemIsToolResult(items)
+		return first, last, lastItemIsToolResult(items), len(items)
 	}
-	return "", "", false
+	return "", "", false, 0
 }
 
 func userTexts(items []json.RawMessage) (firstUserText, lastUserText string) {

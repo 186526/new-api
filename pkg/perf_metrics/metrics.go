@@ -63,23 +63,31 @@ func RecordRelayResult(ctx context.Context, info *relaycommon.RelayInfo, apiErr 
 	if hasTtft {
 		ttft = info.FirstResponseTime.Sub(info.StartTime)
 	}
+	hasHeader := !info.UpstreamHeaderTime.IsZero()
+	headerDuration := time.Duration(0)
+	if hasHeader {
+		headerDuration = info.UpstreamHeaderTime.Sub(info.StartTime)
+	}
 	latency := now.Sub(info.StartTime)
 	if !info.IsChannelTest {
 		appmetrics.ObserveRelay(appmetrics.RelayResult{
-			UserID:           info.UserId,
-			Username:         labels.Username,
-			ChannelID:        labels.ChannelID,
-			ChannelName:      labels.ChannelName,
-			Model:            info.OriginModelName,
-			Group:            info.UsingGroup,
-			Stream:           info.IsStream,
-			Outcome:          string(outcome),
-			Latency:          latency,
-			Ttft:             ttft,
-			HasTtft:          hasTtft,
-			OutputTokens:     info.PerformanceOutputTokens,
-			RequestBodyBytes: labels.RequestBodyBytes,
+			UserID:            info.UserId,
+			Username:          labels.Username,
+			ChannelID:         labels.ChannelID,
+			ChannelName:       labels.ChannelName,
+			Model:             info.OriginModelName,
+			Group:             info.UsingGroup,
+			Stream:            info.IsStream,
+			Outcome:           string(outcome),
+			Latency:           latency,
+			Ttft:              ttft,
+			HasTtft:           hasTtft,
+			HeaderDuration:    headerDuration,
+			HasHeaderDuration: hasHeader,
+			OutputTokens:      info.PerformanceOutputTokens,
+			RequestBodyBytes:  labels.RequestBodyBytes,
 		})
+		appmetrics.ObserveMistralAffinitySource(info.MistralAffinitySource)
 	}
 	if !perf_metrics_setting.GetSetting().Enabled {
 		return

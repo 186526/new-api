@@ -202,6 +202,21 @@ export function readMistralBillingLedger(
   return vibeAttribution === false ? 'api' : 'auto'
 }
 
+export type MistralAffinityMode = 'token' | 'session'
+
+/** Reads the stored affinity mode; an absent or unknown value means unset, which routes by token. */
+export function readMistralAffinityMode(
+  value: unknown
+): MistralAffinityMode | undefined {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (normalized === 'token' || normalized === 'session') {
+    return normalized
+  }
+  return undefined
+}
+
 function isJsonObjectValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -400,6 +415,7 @@ const baseChannelFormSchema = z
     disable_task_polling_sleep: z.boolean().optional(),
     mistral_billing_ledger: z.enum(['auto', 'vibe', 'api']).optional(), // Mistral: the allowance a request draws from
     mistral_monthly_limit_usd: z.number().min(0).optional(), // Mistral: plan amount used when the ledger reports none
+    mistral_affinity_mode: z.enum(['token', 'session']).optional(), // Mistral: how the upstream cache route is derived
     antigravity_client_impersonation: z
       .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
       .optional(), // Antigravity: how much of the CLI request shape to reproduce
@@ -690,6 +706,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   disable_task_polling_sleep: false,
   mistral_billing_ledger: 'auto' as 'auto' | 'vibe' | 'api',
   mistral_monthly_limit_usd: undefined,
+  mistral_affinity_mode: undefined,
   antigravity_client_impersonation: 0,
   websearch_provider: undefined,
   antigravity_web_search_model: '',
@@ -739,6 +756,7 @@ export function transformChannelToFormDefaults(
     websearch_cache_ttl_seconds: undefined as number | undefined,
     websearch_fetch_cache_ttl_seconds: undefined as number | undefined,
     mistral_monthly_limit_usd: undefined as number | undefined,
+    mistral_affinity_mode: undefined as MistralAffinityMode | undefined,
     antigravity_client_impersonation: 0 as AntigravityImpersonationLevel,
   }
 
@@ -788,6 +806,9 @@ export function transformChannelToFormDefaults(
         ),
         mistral_monthly_limit_usd: readOptionalAmount(
           parsed.mistral_monthly_limit_usd
+        ),
+        mistral_affinity_mode: readMistralAffinityMode(
+          parsed.mistral_affinity_mode
         ),
         antigravity_client_impersonation: readAntigravityImpersonationLevel(
           parsed.antigravity_client_impersonation
@@ -993,6 +1014,9 @@ export function buildSettingJSON(
     if (monthlyLimit !== undefined) {
       settingObj.mistral_monthly_limit_usd = monthlyLimit
     }
+    // An empty string is unset, which the backend routes by caller token.
+    settingObj.mistral_affinity_mode =
+      readMistralAffinityMode(formData.mistral_affinity_mode) ?? ''
   }
 
   // Only an Antigravity channel reproduces the CLI's request shape; level 0
@@ -1164,6 +1188,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
   // The impersonation level belongs to setting only.
   delete settingsObj.antigravity_client_impersonation
+  // The affinity mode belongs to setting only.
+  delete settingsObj.mistral_affinity_mode
 
   // Upstream model update settings (for model-fetchable channel types)
   if (MODEL_FETCHABLE_TYPES.has(formData.type)) {

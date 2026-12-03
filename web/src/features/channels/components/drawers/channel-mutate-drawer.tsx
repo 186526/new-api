@@ -238,6 +238,7 @@ import {
   type PassthroughKind,
 } from '../dialogs/passthrough-warning-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { MistralAffinityModeSetting } from '../mistral-affinity-mode-setting'
 import { MistralBillingLedgerSetting } from '../mistral-billing-ledger-setting'
 import {
   ModelMappingBatchDialog,
@@ -328,6 +329,7 @@ const SENSITIVE_FORM_FIELDS = [
   'prefer_ipv4',
   'mistral_billing_ledger',
   'mistral_monthly_limit_usd',
+  'mistral_affinity_mode',
   'antigravity_client_impersonation',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
@@ -2383,6 +2385,13 @@ export function ChannelMutateDrawer({
 
   const mistralBillingLedgerFields = (
     <MistralBillingLedgerSetting
+      channelType={currentType}
+      disabled={sensitiveLocked || isSubmitting}
+    />
+  )
+
+  const mistralAffinityModeFields = (
+    <MistralAffinityModeSetting
       channelType={currentType}
       disabled={sensitiveLocked || isSubmitting}
     />
@@ -5086,6 +5095,7 @@ export function ChannelMutateDrawer({
                 {tlsInsecureSkipVerifyFields}
                 {preferIPv4Fields}
                 {mistralBillingLedgerFields}
+                {mistralAffinityModeFields}
                 {antigravityImpersonationFields}
               </fieldset>
             </div>

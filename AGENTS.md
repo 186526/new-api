@@ -50,7 +50,7 @@ Rows here are short facts; the rule files above hold the reasoning.
 
 | Path | Purpose |
 | --- | --- |
-| `main.go` | starts and shuts down the metrics server; starts the five-minute Command Code balance refresher, the five-minute Antigravity quota refresher, the ten-minute Antigravity credential refresher and the five-minute Mistral allowance refresher, plus the `CHANNEL_UPDATE_FREQUENCY` channel-balance refresh that runs once at startup |
+| `main.go` | starts and shuts down the metrics server; starts the five-minute Command Code balance refresher, the five-minute Antigravity quota refresher, the ten-minute Antigravity credential refresher, the five-minute Mistral allowance refresher and the one-minute Mistral upstream probe, plus the `CHANNEL_UPDATE_FREQUENCY` channel-balance refresh that runs once at startup |
 | `model/log.go` | settlement and task-billing metrics; resolves the user and channel names |
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |

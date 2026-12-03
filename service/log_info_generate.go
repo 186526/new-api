@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/base64"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -91,8 +92,68 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 
 	AppendChannelAffinityAdminInfo(ctx, other)
+	appendUpstreamWireAdminInfo(relayInfo, other)
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
 		other.SetAdmin("request_policy", events)
+	}
+}
+
+// appendUpstreamWireAdminInfo records the connection phases of the successful
+// upstream attempt. DNS, connect and TLS are durations; the body-written and
+// first-byte values are offsets from the request start, so they can be compared
+// directly with upstream_header_ms.
+func appendUpstreamWireAdminInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	if relayInfo == nil || other == nil {
+		return
+	}
+	if trace := relayInfo.UpstreamWireTrace; trace != nil {
+		if !trace.DNSStart.IsZero() && !trace.DNSDone.IsZero() {
+			other.SetAdmin("upstream_dns_ms", trace.DNSDone.Sub(trace.DNSStart).Milliseconds())
+		}
+		if !trace.ConnectStart.IsZero() && !trace.ConnectDone.IsZero() {
+			other.SetAdmin("upstream_connect_ms", trace.ConnectDone.Sub(trace.ConnectStart).Milliseconds())
+		}
+		if !trace.TLSStart.IsZero() && !trace.TLSDone.IsZero() {
+			other.SetAdmin("upstream_tls_ms", trace.TLSDone.Sub(trace.TLSStart).Milliseconds())
+		}
+		if !trace.BodyWritten.IsZero() {
+			other.SetAdmin("upstream_body_written_ms", trace.BodyWritten.Sub(relayInfo.StartTime).Milliseconds())
+		}
+		if !trace.FirstByte.IsZero() {
+			other.SetAdmin("upstream_first_byte_ms", trace.FirstByte.Sub(relayInfo.StartTime).Milliseconds())
+		}
+		if trace.ConnectAttempts > 0 {
+			other.SetAdmin("upstream_connect_attempts", trace.ConnectAttempts)
+		}
+		if trace.ConnReused {
+			other.SetAdmin("upstream_conn_reused", true)
+		}
+		if trace.RemoteAddr != "" {
+			other.SetAdmin("upstream_remote_addr", trace.RemoteAddr)
+		}
+		if trace.Proto != "" {
+			other.SetAdmin("upstream_http_proto", trace.Proto)
+		}
+	}
+	if relayInfo.ClientCanceledUpstream {
+		other.SetAdmin("client_canceled_upstream", true)
+	}
+	if len(relayInfo.UpstreamResponseHeaders) > 0 {
+		other.SetAdmin("upstream_response_headers", relayInfo.UpstreamResponseHeaders)
+		for key, value := range relayInfo.UpstreamResponseHeaders {
+			if key != "x-envoy-upstream-service-time" && key != "x-kong-upstream-latency" {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil {
+				continue
+			}
+			if key == "x-envoy-upstream-service-time" {
+				other.SetAdmin("upstream_envoy_service_ms", parsed)
+			} else {
+				other.SetAdmin("upstream_kong_latency_ms", parsed)
+			}
+		}
 	}
 }
 
@@ -110,6 +171,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if !relayInfo.UpstreamHeaderTime.IsZero() {
 		other.SetPublic("upstream_header_ms", float64(relayInfo.UpstreamHeaderTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
+		if relayInfo.FirstResponseTime.After(relayInfo.UpstreamHeaderTime) {
+			other.SetAdmin("upstream_header_to_first_token_ms", relayInfo.FirstResponseTime.Sub(relayInfo.UpstreamHeaderTime).Milliseconds())
+		}
 	}
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)

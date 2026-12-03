@@ -59,6 +59,8 @@ Files: `controller/relay.go`, `common/gin.go`, `pkg/metrics/relay.go`.
 
 - The request body size comes from the bytes `GetBodyStorage` recorded (`common.GetRequestBodyBytes`), because a streamed request reports `Content-Length: -1` and would be sized from nothing.
 - The histogram buckets are whole kilobytes, so the `le` label reads as an exact size.
+- `DoApiRequest` and `DoFormRequest` build the upstream request with the client's own context, so a client disconnect cancels the upstream call. `relay/channel/upstream_trace.go` attaches an `httptrace` to each attempt recording DNS, connect, TLS, body-written and first-byte times; `commitUpstreamTrace` copies the successful attempt's phases to `RelayInfo.UpstreamWireTrace`. The log writer emits them as admin fields (`upstream_dns_ms`, `upstream_connect_ms`, `upstream_tls_ms`, `upstream_body_written_ms`, `upstream_first_byte_ms`, connect attempts, reuse, remote address and HTTP protocol), plus `upstream_header_to_first_token_ms`, which separates the wait for headers from the wait for the first token. `diagnosticUpstreamHeaders` keeps only `x-envoy-upstream-service-time`, `x-kong-upstream-latency`, `x-kong-request-id`, `mistral-correlation-id` and `cf-ray`, truncated to 128 bytes; quota and cookie headers never reach a log.
+- `newapi_upstream_header_seconds{channel,model,stream}` is the wait from request start to upstream response headers, so it can be compared with `frt` (`upstream_header_to_first_token_ms`) to tell an upstream queue wait from generation. `newapi_mistral_affinity_source_total{source}` counts where a Mistral `x-affinity` came from.
 
 ## WebSocket username label
 

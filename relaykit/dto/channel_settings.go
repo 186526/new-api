@@ -67,6 +67,12 @@ type ChannelSettings struct {
 	// monthly allowance whose report carries no initial_budget. Zero leaves the
 	// channel without a plan amount.
 	MistralMonthlyLimitUSD float64 `json:"mistral_monthly_limit_usd,omitempty"`
+	// MistralAffinityMode selects how x-affinity is derived when the client
+	// provides no stable session id. Empty and "token" keep the caller-derived
+	// cache route; "session" derives it from the conversation's opening text,
+	// so separate conversations of one caller spread across upstream shards
+	// while every turn of a conversation keeps its route.
+	MistralAffinityMode string `json:"mistral_affinity_mode,omitempty"`
 	// MaxImagesPerRequest holds the upstream's per-request image limit, which is
 	// how many images one request may carry. A request carrying more image
 	// occurrences is refused locally with context_length_exceeded, so the client
@@ -217,6 +223,21 @@ func (s ChannelSettings) MistralMonthlyLimit() float64 {
 	return s.MistralMonthlyLimitUSD
 }
 
+// UsesSessionAffinity reports whether the channel derives x-affinity from the
+// conversation instead of the caller identity. An unset mode keeps the caller
+// route, which is how every Mistral channel behaved before this setting.
+func (s ChannelSettings) UsesSessionAffinity() bool {
+	return strings.EqualFold(strings.TrimSpace(s.MistralAffinityMode), MistralAffinitySession)
+}
+
+const (
+	// MistralAffinityToken keeps one cache route per relay token.
+	MistralAffinityToken = "token"
+	// MistralAffinitySession keeps one cache route per conversation, falling
+	// back to the relay token when the request carries no conversation history.
+	MistralAffinitySession = "session"
+)
+
 // AntigravityImpersonationLevel returns how much of the Antigravity CLI's
 // request shape the channel reproduces: 0 sends the plain request, and each
 // higher level adds the wrapping, the system instruction and then the resource
@@ -323,6 +344,11 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	case "", VibeLedgerSettingAuto, string(LedgerVibe), string(LedgerAPI):
 	default:
 		return fmt.Errorf("invalid mistral_billing_ledger: %s", s.MistralBillingLedger)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.MistralAffinityMode)) {
+	case "", MistralAffinityToken, MistralAffinitySession:
+	default:
+		return fmt.Errorf("invalid mistral_affinity_mode: %s", s.MistralAffinityMode)
 	}
 	if s.MistralMonthlyLimitUSD < 0 {
 		return fmt.Errorf("invalid mistral_monthly_limit_usd: %v", s.MistralMonthlyLimitUSD)

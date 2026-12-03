@@ -8067,6 +8067,8 @@
     "Monthly plan amount (USD)": "Số tiền gói hàng tháng (USD)",
     "Read from the plan": "Đọc từ gói",
     "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Chỉ dùng khi dịch vụ thượng nguồn không trả về số tiền gói. Để trống sẽ giữ số tiền đã trả về.",
+    "Affinity routing": "Định tuyến cố định",
+    "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.": "Chế độ token giữ một tuyến thượng nguồn cho mỗi token của bên gọi. Chế độ phiên suy ra tuyến từ tin nhắn người dùng đầu tiên của cuộc hội thoại để mỗi lượt đến cùng một phân đoạn thượng nguồn, và quay về token khi không có lịch sử.",
     "Response Compact": "Phản hồi thu gọn",
     "Tools Search": "Tìm kiếm công cụ",
     "Tools Fetch": "Lấy dữ liệu công cụ",

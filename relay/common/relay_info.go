@@ -81,6 +81,24 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// UpstreamWireTrace records when each connection phase of the successful
+// upstream attempt finished. Absolute times let the log writer derive the
+// offset from RelayInfo.StartTime, which includes earlier failed attempts.
+type UpstreamWireTrace struct {
+	DNSStart        time.Time
+	DNSDone         time.Time
+	ConnectStart    time.Time
+	ConnectDone     time.Time
+	TLSStart        time.Time
+	TLSDone         time.Time
+	BodyWritten     time.Time
+	FirstByte       time.Time
+	ConnectAttempts int
+	ConnReused      bool
+	RemoteAddr      string
+	Proto           string
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -96,7 +114,21 @@ type RelayInfo struct {
 	// timed out waiting for headers from one that timed out waiting for the
 	// first byte.
 	UpstreamHeaderTime time.Time
-	isFirstResponse    bool
+	// UpstreamWireTrace records the connection phases of the attempt that
+	// produced the response headers. Nil when no trace was attached or the
+	// attempt failed before the first byte.
+	UpstreamWireTrace *UpstreamWireTrace
+	// UpstreamResponseHeaders holds the diagnostic headers of the successful
+	// attempt. The log writer keeps only the keys it knows how to redact.
+	UpstreamResponseHeaders map[string]string
+	// ClientCanceledUpstream is set when the client's own context canceled the
+	// upstream request before response headers arrived. The billing path settles
+	// the pre-consumed input estimate instead of refunding it.
+	ClientCanceledUpstream bool
+	// MistralAffinitySource names where a Mistral request's x-affinity value
+	// came from (client header, metadata, session fallback or token fallback).
+	MistralAffinitySource string
+	isFirstResponse       bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
