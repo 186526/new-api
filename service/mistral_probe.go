@@ -72,6 +72,7 @@ func probeMistralChannel(channel *model.Channel) {
 	if modelName == "" {
 		modelName = mistralProbeFallbackModel
 	}
+	modelName = resolveProbeModel(channel, modelName)
 	settings := channel.GetSetting()
 	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
 	if err != nil {
@@ -152,6 +153,28 @@ func sendMistralProbe(ctx context.Context, client *http.Client, baseURL string, 
 		}
 	}
 	return result
+}
+
+// resolveProbeModel follows the channel's model_mapping, so the probe names the
+// model the upstream serves rather than the client-facing alias. The relay
+// applies the same mapping before it calls the upstream.
+func resolveProbeModel(channel *model.Channel, modelName string) string {
+	raw := strings.TrimSpace(channel.GetModelMapping())
+	if raw == "" {
+		return modelName
+	}
+	var mapping map[string]string
+	if err := common.Unmarshal([]byte(raw), &mapping); err != nil {
+		return modelName
+	}
+	for range 8 {
+		mapped, ok := mapping[modelName]
+		if !ok || mapped == "" || mapped == modelName {
+			break
+		}
+		modelName = mapped
+	}
+	return modelName
 }
 
 func firstProbeModel(models string) string {

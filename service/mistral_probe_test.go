@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 )
 
 func TestSendMistralProbeSendsTheVibeRequestPicture(t *testing.T) {
@@ -106,5 +107,23 @@ func TestFirstProbeModelFallsBackPastEmptyEntries(t *testing.T) {
 	}
 	if got := firstProbeModel("  "); got != "" {
 		t.Errorf("firstProbeModel = %q, want an empty result", got)
+	}
+}
+
+func TestResolveProbeModelFollowsTheChannelMapping(t *testing.T) {
+	mapping := `{"deepseek-v4.1-flash":"deepseek-v4-1-flash-1017","alias":"deepseek-v4.1-flash"}`
+	channel := &model.Channel{ModelMapping: &mapping}
+
+	if got := resolveProbeModel(channel, "deepseek-v4.1-flash"); got != "deepseek-v4-1-flash-1017" {
+		t.Errorf("resolveProbeModel = %q, want the mapped model", got)
+	}
+	if got := resolveProbeModel(channel, "alias"); got != "deepseek-v4-1-flash-1017" {
+		t.Errorf("resolveProbeModel = %q, want the chain followed to its end", got)
+	}
+	if got := resolveProbeModel(channel, "unmapped-model"); got != "unmapped-model" {
+		t.Errorf("resolveProbeModel = %q, want the model unchanged", got)
+	}
+	if got := resolveProbeModel(&model.Channel{}, "deepseek-v4.1-flash"); got != "deepseek-v4.1-flash" {
+		t.Errorf("resolveProbeModel = %q, want the model unchanged without a mapping", got)
 	}
 }
