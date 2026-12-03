@@ -929,6 +929,18 @@ func normalizeResponsesWSCreateEvent(message []byte, event responsesWSCreateEven
 	}
 	delete(raw, "generate")
 	delete(raw, "stream_id")
+	// A compaction item the relay itself produced carries a readable summary in
+	// its blob. Replacing it here keeps both the forwarded body and the typed
+	// request free of the private blob, in the same shape the HTTP entry builds.
+	if input, ok := raw["input"]; ok {
+		expanded, changed, err := dto.ExpandResponsesInput(input)
+		if err != nil {
+			return create, err
+		}
+		if changed {
+			raw["input"] = expanded
+		}
+	}
 	payload, err := common.Marshal(raw)
 	if err != nil {
 		return create, err

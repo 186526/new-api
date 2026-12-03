@@ -8073,6 +8073,9 @@
     "Alpha Search": "Tìm kiếm Alpha",
     "System One": "System One",
     "Enable Protocol Bridge": "Bật cầu nối giao thức",
-    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Khi tắt, mô hình chỉ hiển thị bốn giao thức văn bản cố định theo kênh; các mục nén, tìm kiếm và lấy dữ liệu sẽ biến mất."
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Khi tắt, mô hình chỉ hiển thị bốn giao thức văn bản cố định theo kênh; các mục nén, tìm kiếm và lấy dữ liệu sẽ biến mất.",
+    "Responses compaction": "Nén Responses",
+    "Chat summary": "Tóm tắt bằng Chat",
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Khi thượng nguồn không có endpoint nén, một lần gọi Chat sẽ tạo bản tóm tắt."
   }
 }

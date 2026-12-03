@@ -8073,6 +8073,9 @@
     "Alpha Search": "Alpha 搜尋",
     "System One": "System One",
     "Enable Protocol Bridge": "啟用協議橋接",
-    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "關閉後，模型只顯示依頻道固定的四種文字協議，壓縮、搜尋與擷取條目不再出現。"
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "關閉後，模型只顯示依頻道固定的四種文字協議，壓縮、搜尋與擷取條目不再出現。",
+    "Responses compaction": "Responses 壓縮",
+    "Chat summary": "Chat 摘要",
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上游沒有壓縮介面時，用一次 Chat 呼叫產生摘要。"
   }
 }

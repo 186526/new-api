@@ -168,8 +168,15 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		messages = append(messages, dto.Message{Role: "user", Content: input})
 		return messages, nil
 	case "array":
+		// A compaction item this relay wrote holds its summary in the blob, which
+		// no message converter reads. Expand it here so this path drops nothing
+		// even when the body did not pass the HTTP validators.
+		input, _, err := dto.ExpandResponsesInput(req.Input)
+		if err != nil {
+			return nil, err
+		}
 		var items []map[string]any
-		if err := kitutil.Unmarshal(req.Input, &items); err != nil {
+		if err := kitutil.Unmarshal(input, &items); err != nil {
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		// Chat Completions keeps one assistant turn as one message carrying both

@@ -54,6 +54,7 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `model/log.go` | settlement and task-billing metrics; resolves the user and channel names |
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |
+| `relay/responses_compaction_chat.go`, `relaykit/dto/openai_compaction_items.go` | answers `POST /v1/responses/compact` on a channel without a compact endpoint with one Chat completion, and expands the `newapi:v1:` summary blob into a user message before any conversion |
 | `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
 | `Dockerfile` | exposes port 9090; the `web` stage serves the dashboard from OpenResty |
 | `docker/web-nginx.conf` | OpenResty config for the dashboard: hides `Server`, and answers writes to paths the ingress did not route with JSON 404 instead of nginx's HTML 405 |

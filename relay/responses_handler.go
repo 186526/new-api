@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -18,26 +19,18 @@ import (
 
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	var responsesReq *dto.OpenAIResponsesRequest
+	var compactionReq *dto.OpenAIResponsesCompactionRequest
 	switch req := info.Request.(type) {
 	case *dto.OpenAIResponsesRequest:
 		responsesReq = req
 	case *dto.OpenAIResponsesCompactionRequest:
+		compactionReq = req
 		// Only fields documented for POST /v1/responses/compact are forwarded:
 		// model, input, instructions, previous_response_id, prompt_cache_key,
 		// prompt_cache_options, prompt_cache_retention, service_tier.
 		// Undocumented Codex-parity fields (tools, reasoning, text) are parsed
 		// for client compatibility but intentionally not sent upstream.
-		responsesReq = &dto.OpenAIResponsesRequest{
-			Model:                req.Model,
-			Input:                req.Input,
-			Instructions:         req.Instructions,
-			PreviousResponseID:   req.PreviousResponseID,
-			ParallelToolCalls:    req.ParallelToolCalls,
-			ServiceTier:          req.ServiceTier,
-			PromptCacheKey:       req.PromptCacheKey,
-			PromptCacheOptions:   req.PromptCacheOptions,
-			PromptCacheRetention: req.PromptCacheRetention,
-		}
+		responsesReq = responsesRequestFromCompaction(req)
 	default:
 		return types.NewErrorWithStatusCode(
 			fmt.Errorf("invalid request type, expected dto.OpenAIResponsesRequest or dto.OpenAIResponsesCompactionRequest, got %T", info.Request),
@@ -45,6 +38,18 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			http.StatusBadRequest,
 			types.ErrOptionWithSkipRetry(),
 		)
+	}
+
+	// A channel without a compact endpoint can still answer one by summarizing the
+	// conversation with a Chat completion. The setting is off by default, so a
+	// channel keeps the native endpoint (and its 400) unless an administrator
+	// opted into the Chat fallback. The channel settings live on the attempt's
+	// channel meta, which the handler attaches before reading them.
+	if compactionReq != nil {
+		info.InitChannelMeta(c)
+		if info.ChannelSetting.UsesChatCompaction() && !common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
+			return responsesCompactionViaChat(c, info, compactionReq)
+		}
 	}
 
 	adaptor, requestBody, closer, apiErr := PrepareResponsesRequest(c, info, responsesReq)
@@ -120,6 +125,22 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	ConsumeResponsesQuota(c, info, usageDto)
 	return nil
+}
+
+// responsesRequestFromCompaction projects the documented compact fields onto the
+// Responses request the upstream convertor reads.
+func responsesRequestFromCompaction(req *dto.OpenAIResponsesCompactionRequest) *dto.OpenAIResponsesRequest {
+	return &dto.OpenAIResponsesRequest{
+		Model:                req.Model,
+		Input:                req.Input,
+		Instructions:         req.Instructions,
+		PreviousResponseID:   req.PreviousResponseID,
+		ParallelToolCalls:    req.ParallelToolCalls,
+		ServiceTier:          req.ServiceTier,
+		PromptCacheKey:       req.PromptCacheKey,
+		PromptCacheOptions:   req.PromptCacheOptions,
+		PromptCacheRetention: req.PromptCacheRetention,
+	}
 }
 
 // ConsumeResponsesQuota applies the same settlement dispatch to HTTP and

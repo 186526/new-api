@@ -153,7 +153,26 @@ func GetAndValidateResponsesRequest(c *gin.Context) (*dto.OpenAIResponsesRequest
 	if ExceedsMaxTokensLimit(request.MaxOutputTokens) {
 		return nil, errors.New("max_output_tokens is invalid")
 	}
+	if err := expandResponsesInput(request); err != nil {
+		return nil, err
+	}
 	return request, nil
+}
+
+// expandResponsesInput replaces a compaction item this relay produced with the
+// summary it carries, before the request body is converted or priced. Every
+// entry that reads a Responses body goes through the validators here, so the
+// expansion reaches the type-converted request, the token estimate and the
+// upstream body at once.
+func expandResponsesInput(request *dto.OpenAIResponsesRequest) error {
+	expanded, changed, err := dto.ExpandResponsesInput(request.Input)
+	if err != nil {
+		return err
+	}
+	if changed {
+		request.Input = expanded
+	}
+	return nil
 }
 
 func GetAndValidateAlphaSearchRequest(c *gin.Context) (*dto.AlphaSearchRequest, error) {
@@ -290,6 +309,13 @@ func GetAndValidateResponsesCompactionRequest(c *gin.Context) (*dto.OpenAIRespon
 	}
 	if request.Model == "" {
 		return nil, errors.New("model is required")
+	}
+	expanded, changed, err := dto.ExpandResponsesInput(request.Input)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		request.Input = expanded
 	}
 	return request, nil
 }

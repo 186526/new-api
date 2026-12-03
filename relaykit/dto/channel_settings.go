@@ -104,6 +104,26 @@ type ChannelSettings struct {
 	// each higher level adds the wrapping, the system instruction and then the
 	// resource sections of the next one. Accepted values are 0-3.
 	AntigravityClientImpersonation int `json:"antigravity_client_impersonation,omitempty"`
+	// ResponsesCompaction selects how /v1/responses/compact is served on a
+	// channel whose upstream has no native compaction endpoint. Empty and
+	// "native" keep the native endpoint; "chat" summarizes the conversation
+	// through one Chat completion instead.
+	ResponsesCompaction string `json:"responses_compaction,omitempty"`
+}
+
+const (
+	// ResponsesCompactionNative serves compaction on the channel's own compact
+	// endpoint, which is what every channel did before this setting existed.
+	ResponsesCompactionNative = "native"
+	// ResponsesCompactionChat serves compaction through one Chat completion on a
+	// channel whose upstream has no compact endpoint.
+	ResponsesCompactionChat = "chat"
+)
+
+// UsesChatCompaction reports whether the channel answers a compact request
+// through a Chat completion. An unset value is native.
+func (s ChannelSettings) UsesChatCompaction() bool {
+	return strings.EqualFold(strings.TrimSpace(s.ResponsesCompaction), ResponsesCompactionChat)
 }
 
 // WebSearchProvider names the search and fetch providers a channel can be
@@ -306,6 +326,11 @@ func (s *ChannelSettings) ValidateHTTPTransport() error {
 	}
 	if s.AntigravityClientImpersonation < 0 || s.AntigravityClientImpersonation > 3 {
 		return fmt.Errorf("invalid antigravity_client_impersonation: %d", s.AntigravityClientImpersonation)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ResponsesCompaction)) {
+	case "", ResponsesCompactionNative, ResponsesCompactionChat:
+	default:
+		return fmt.Errorf("invalid responses_compaction: %s", s.ResponsesCompaction)
 	}
 	return nil
 }

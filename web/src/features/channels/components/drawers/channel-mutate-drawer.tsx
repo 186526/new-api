@@ -250,6 +250,7 @@ import {
 } from '../model-mapping-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
+import { ResponsesCompactionSetting } from '../responses-compaction-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import { WebSearchSetting } from '../websearch-setting'
 import {
@@ -329,6 +330,7 @@ const SENSITIVE_FORM_FIELDS = [
   'antigravity_client_impersonation',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
+  'responses_compaction',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
@@ -5006,6 +5008,10 @@ export function ChannelMutateDrawer({
                 className='space-y-4 disabled:opacity-60'
               >
                 <ResponsesWebSocketSetting
+                  channelType={currentType}
+                  disabled={sensitiveLocked || isSubmitting}
+                />
+                <ResponsesCompactionSetting
                   channelType={currentType}
                   disabled={sensitiveLocked || isSubmitting}
                 />

@@ -259,7 +259,7 @@ func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.G
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}
 	request.Model, request.ReasoningEffort = original.Model, original.ReasoningEffort
-	restore, err := installSearchBody(c, raw)
+	restore, err := installRequestBody(c, raw)
 	if err != nil {
 		return nil, nil, newConvertRequestFailedError(c, info, err)
 	}
@@ -270,7 +270,7 @@ func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.G
 	info.SendResponseCount = 0
 	info.VendorToolUsage = nil
 	round.adaptor.Init(info)
-	reply := &searchReply{ResponseWriter: c.Writer, header: make(http.Header), status: http.StatusOK}
+	reply := newSearchReply(c.Writer)
 	c.Writer = reply
 	defer func() { c.Writer = reply.ResponseWriter }()
 	usage, apiErr := round.run(c, info, &request)
@@ -311,9 +311,11 @@ func estimateServerSearchRound(c *gin.Context, info *relaycommon.RelayInfo, raw 
 	return nil
 }
 
+// installRequestBody replaces the request body with raw for one round, so a
+// handler that rewrites the body can let the adaptor read the rewritten version.
 // Only the newly allocated storage belongs to this round. Restoring the original
 // body also lets retry select a different channel before any tool executes.
-func installSearchBody(c *gin.Context, raw []byte) (func(), error) {
+func installRequestBody(c *gin.Context, raw []byte) (func(), error) {
 	storage, err := common.CreateBodyStorage(raw)
 	if err != nil {
 		return nil, err
@@ -377,30 +379,15 @@ func searchResponseCalls(raw []byte) ([]dto.ToolCallRequest, json.RawMessage, er
 	return selected, assistant, nil
 }
 
+// searchReply buffers one server-search round's answer, bounded by
+// maxSearchReplyBytes so a runaway upstream cannot exhaust memory before the
+// round is rejected.
 type searchReply struct {
-	gin.ResponseWriter
-	buffer bytes.Buffer
-	header http.Header
-	status int
-	size   int
+	bufferedResponseWriter
 }
 
-func (reply *searchReply) Header() http.Header                   { return reply.header }
-func (reply *searchReply) Status() int                           { return reply.status }
-func (reply *searchReply) Size() int                             { return reply.size }
-func (reply *searchReply) Written() bool                         { return reply.size > 0 }
-func (reply *searchReply) WriteHeaderNow()                       {}
-func (reply *searchReply) Flush()                                {}
-func (reply *searchReply) WriteHeader(status int)                { reply.status = status }
-func (reply *searchReply) Bytes() []byte                         { return reply.buffer.Bytes() }
-func (reply *searchReply) WriteString(value string) (int, error) { return reply.Write([]byte(value)) }
-func (reply *searchReply) Write(value []byte) (int, error) {
-	if len(value) > maxSearchReplyBytes-reply.size {
-		return 0, errors.New("buffered server search reply exceeds the size limit")
-	}
-	written, err := reply.buffer.Write(value)
-	reply.size += written
-	return written, err
+func newSearchReply(underlying gin.ResponseWriter) *searchReply {
+	return &searchReply{bufferedResponseWriter: *newBufferedResponseWriter(underlying, maxSearchReplyBytes)}
 }
 
 func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply) *types.NewAPIError {

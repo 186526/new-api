@@ -8077,6 +8077,9 @@
     "Alpha Search": "Alpha Search",
     "System One": "System One",
     "Enable Protocol Bridge": "Enable Protocol Bridge",
-    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear."
+    "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.",
+    "Responses compaction": "Responses compaction",
+    "Chat summary": "Chat summary",
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint."
   }
 }

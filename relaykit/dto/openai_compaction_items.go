@@ -1,0 +1,175 @@
+package dto
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// CompactionContentPrefix marks a compaction blob this relay produced. Any other
+// encrypted_content value belongs to the upstream and is forwarded unchanged.
+const CompactionContentPrefix = "newapi:v1:"
+
+// CompactionItemType is the Responses output item a compact endpoint returns for
+// its summary.
+const CompactionItemType = "compaction"
+
+const (
+	compactionItemIDPrefix = "cmp_"
+	compactionItemIDBytes  = 16
+)
+
+// EncodeCompactionContent wraps a summary in the relay's own compaction blob.
+func EncodeCompactionContent(summary string) string {
+	return CompactionContentPrefix + base64.StdEncoding.EncodeToString([]byte(summary))
+}
+
+// DecodeCompactionContent reads a blob this relay produced. ok is false both for
+// an upstream blob and for a corrupt one; callers that must tell the two apart
+// use decodeCompactionContentState.
+func DecodeCompactionContent(encrypted string) (summary string, ok bool) {
+	summary, state := decodeCompactionContentState(encrypted)
+	return summary, state == compactionContentDecoded
+}
+
+type compactionContentState int
+
+const (
+	compactionContentNotLocal compactionContentState = iota
+	compactionContentDecoded
+	compactionContentCorrupt
+)
+
+func decodeCompactionContentState(encrypted string) (string, compactionContentState) {
+	encoded, found := strings.CutPrefix(encrypted, CompactionContentPrefix)
+	if !found {
+		return "", compactionContentNotLocal
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", compactionContentCorrupt
+	}
+	return string(decoded), compactionContentDecoded
+}
+
+// NewCompactionItemID is the id a compact response shares between its message
+// and its compaction item.
+func NewCompactionItemID() string {
+	var raw [compactionItemIDBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return compactionItemIDPrefix
+	}
+	return compactionItemIDPrefix + hex.EncodeToString(raw[:])
+}
+
+// ExpandResponsesInput replaces every compaction item this relay produced with
+// the summary it carries, so a converter that reads messages sees the text.
+// A blob that is not ours is forwarded unchanged; one whose base64 does not
+// decode is dropped rather than failing the request. When a readable message
+// already carries the same summary the compaction item is dropped instead of
+// duplicated. changed reports whether the returned bytes differ from raw.
+func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
+	if !isJSONArray(raw) {
+		return raw, false, nil
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
+	}
+
+	readableText := strings.Builder{}
+	for _, item := range items {
+		readableText.WriteString(responsesItemText(item))
+	}
+	existing := readableText.String()
+
+	inserted := make(map[string]bool, 2)
+	expanded := make([]map[string]any, 0, len(items))
+	changed := false
+	for _, item := range items {
+		encrypted, isCompaction := compactionContent(item)
+		if !isCompaction {
+			expanded = append(expanded, item)
+			continue
+		}
+		summary, state := decodeCompactionContentState(encrypted)
+		switch state {
+		case compactionContentNotLocal:
+			expanded = append(expanded, item)
+			continue
+		case compactionContentCorrupt:
+			changed = true
+			continue
+		}
+		trimmed := strings.TrimSpace(summary)
+		// An empty summary carries nothing a model can read, and a summary the
+		// input already spells out in a message would be read twice.
+		if trimmed == "" || strings.Contains(existing, summary) || inserted[summary] {
+			changed = true
+			continue
+		}
+		inserted[summary] = true
+		expanded = append(expanded, compactionSummaryMessage(summary))
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	encoded, err := json.Marshal(expanded)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to encode expanded responses input: %w", err)
+	}
+	return encoded, true, nil
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return strings.HasPrefix(trimmed, "[")
+}
+
+// compactionContent reports the encrypted_content of a compaction item.
+func compactionContent(item map[string]any) (string, bool) {
+	itemType, _ := item["type"].(string)
+	if strings.TrimSpace(itemType) != CompactionItemType {
+		return "", false
+	}
+	encrypted, _ := item["encrypted_content"].(string)
+	return encrypted, true
+}
+
+func compactionSummaryMessage(summary string) map[string]any {
+	return map[string]any{
+		"type": "message",
+		"role": "user",
+		"content": []any{
+			map[string]any{"type": "input_text", "text": summary},
+		},
+	}
+}
+
+// responsesItemText concatenates the readable text of one Responses input item.
+func responsesItemText(item map[string]any) string {
+	switch content := item["content"].(type) {
+	case string:
+		return content
+	case []any:
+		var text strings.Builder
+		for _, part := range content {
+			partMap, ok := part.(map[string]any)
+			if !ok {
+				continue
+			}
+			partType, _ := partMap["type"].(string)
+			switch partType {
+			case "input_text", "output_text", "text":
+				value, _ := partMap["text"].(string)
+				text.WriteString(value)
+			}
+		}
+		return text.String()
+	}
+	return ""
+}

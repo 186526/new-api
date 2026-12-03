@@ -28,6 +28,7 @@ import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
 import { createChannelFormSchema, type ChannelFormValues } from './channel-form'
 import { parseModelsString } from './model-mapping-validation'
 import { supportsResponsesWebSocket } from './responses-websocket'
+import { supportsResponsesCompactionMode } from './responses-compaction'
 import {
   CODEX_SEARCH_MAPPING_REQUIRED,
   isToolModel,
@@ -68,6 +69,7 @@ const CONFIGURATION_BLOCKS = {
       'thinking_to_content',
       'pass_through_body_enabled',
       'responses_websocket_enabled',
+      'responses_compaction',
       'ollama_openai_chat',
       'system_prompt',
       'system_prompt_override',
@@ -181,6 +183,8 @@ export function getChannelConfigurationState(
         values.pass_through_body_enabled) ||
       (supportsResponsesWebSocket(values.type) &&
         values.responses_websocket_enabled) ||
+      (supportsResponsesCompactionMode(values.type) &&
+        values.responses_compaction === 'chat') ||
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
       values.system_prompt?.trim() ||
       values.system_prompt_override
