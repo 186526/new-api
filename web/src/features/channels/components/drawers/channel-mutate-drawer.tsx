@@ -325,6 +325,7 @@ const SENSITIVE_FORM_FIELDS = [
   'response_header_timeout_retry_seconds',
   'max_images_per_request',
   'tls_insecure_skip_verify',
+  'prefer_ipv4',
   'mistral_billing_ledger',
   'mistral_monthly_limit_usd',
   'antigravity_client_impersonation',
@@ -2339,6 +2340,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'Accept upstream certificates that fail validation, such as self-signed ones. Only enable for trusted internal upstreams.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const preferIPv4Fields = (
+    <FormField
+      control={form.control}
+      name='prefer_ipv4'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Prefer IPv4')}</FormLabel>
+            <FormDescription>
+              {t(
+                'Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.'
               )}
             </FormDescription>
           </div>
@@ -5057,6 +5084,7 @@ export function ChannelMutateDrawer({
                 {responseHeaderTimeoutRetryFields}
                 {maxImagesPerRequestFields}
                 {tlsInsecureSkipVerifyFields}
+                {preferIPv4Fields}
                 {mistralBillingLedgerFields}
                 {antigravityImpersonationFields}
               </fieldset>

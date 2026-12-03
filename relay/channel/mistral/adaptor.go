@@ -40,7 +40,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
-	converted, err = attributedRequest(converted, info)
+	converted, err = attributedRequest(c, converted, info)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -90,6 +90,11 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	channel.SetupApiRequestHeader(info, c, req)
 	req.Set("Authorization", "Bearer "+info.ApiKey)
 	ApplyUpstreamUserAgent(info.ApiKey, *req)
+	// x-affinity routes the prompt cache to the same upstream node; it does not
+	// affect billing, so every Mistral request may carry it.
+	if affinity := resolveVibeRequestIdentity(c, nil, info).Affinity; affinity != "" {
+		req.Set("x-affinity", affinity)
+	}
 	return nil
 }
 
@@ -110,7 +115,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 	ledger := requestBodyLedger(info)
-	request, err := attributedRequest(request, info)
+	request, err := attributedRequest(c, request, info)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}

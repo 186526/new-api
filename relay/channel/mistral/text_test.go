@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
@@ -460,6 +461,43 @@ func assertMetadataIsAcceptedByUpstream(t *testing.T, encoded []byte) {
 		if err := common.Unmarshal(value, &text); err != nil || text == "" {
 			t.Errorf("metadata[%q] = %s, which the upstream rejects with 422 %q", key, value, "Input should be a valid string")
 		}
+	}
+}
+
+// The request picture is metadata only. Two conversions of the same
+// conversation under different session identities must keep the messages
+// member byte-identical, so the upstream prompt cache still sees the same
+// prompt prefix.
+func TestVibeProfileDoesNotChangeTheMessages(t *testing.T) {
+	body := `{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"second"}]}`
+	convert := func(tokenID int) (messages []byte, metadata map[string]string) {
+		c := clientBodyForTest(t, body)
+		info := &relaycommon.RelayInfo{TokenId: tokenID, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_profile_key"}}
+		request := &dto.GeneralOpenAIRequest{Model: "m"}
+		attributed, err := attributedRequest(c, request, info)
+		if err != nil {
+			t.Fatalf("attributedRequest() error: %v", err)
+		}
+		encoded, err := requestOpenAI2Mistral(c, attributed, bodyLedgerVibe)
+		if err != nil {
+			t.Fatalf("requestOpenAI2Mistral() error: %v", err)
+		}
+		members, _ := decodedForTest(t, encoded)
+		decoded, ok := decodedMetadataOfTest(t, encoded)
+		if !ok {
+			t.Fatal("converted body carries no metadata")
+		}
+		return members["messages"], decoded
+	}
+
+	firstMessages, firstMetadata := convert(1)
+	secondMessages, secondMetadata := convert(2)
+
+	if !bytes.Equal(firstMessages, secondMessages) {
+		t.Errorf("messages changed with the session identity:\n%s\n%s", firstMessages, secondMessages)
+	}
+	if firstMetadata["session_id"] == secondMetadata["session_id"] {
+		t.Error("session_id did not differ between the two callers; the profile was not applied")
 	}
 }
 

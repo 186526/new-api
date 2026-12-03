@@ -44,6 +44,9 @@ type ChannelSettings struct {
 	// TLSInsecureSkipVerify accepts upstream certificates that fail
 	// verification, such as self-signed ones, for this channel only.
 	TLSInsecureSkipVerify bool `json:"tls_insecure_skip_verify,omitempty"`
+	// PreferIPv4 dials the upstream over IPv4 first and falls back to the
+	// transport's normal dialer after a short timeout. Off by default.
+	PreferIPv4 bool `json:"prefer_ipv4,omitempty"`
 	// BalanceSource selects the upstream API that reports the channel balance.
 	// An empty value keeps the OpenAI billing endpoints; BalanceSourceCommandCode
 	// reads Command Code's /alpha/billing/credits.

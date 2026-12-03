@@ -17,6 +17,8 @@ type HTTPTransportPolicy struct {
 	Protocol              string // dto.HTTPProtocolAuto or dto.HTTPProtocolHTTP1
 	Shards                int    // 1..dto.MaxHTTP2ConnectionShards
 	TLSInsecureSkipVerify bool
+	// PreferIPv4 wraps the dialer to try IPv4 before the normal addresses.
+	PreferIPv4 bool
 	// ResponseHeaderTimeoutSeconds overrides the global header wait when set.
 	ResponseHeaderTimeoutSeconds int
 	// ResponseHeaderTimeoutRetrySeconds overrides the header wait of a second
@@ -38,6 +40,7 @@ func defaultHTTPTransportPolicy() HTTPTransportPolicy {
 func NormalizeHTTPTransportPolicy(settings dto.ChannelSettings) HTTPTransportPolicy {
 	policy := defaultHTTPTransportPolicy()
 	policy.TLSInsecureSkipVerify = settings.TLSInsecureSkipVerify
+	policy.PreferIPv4 = settings.PreferIPv4
 	policy.ResponseHeaderTimeoutSeconds = settings.ResponseHeaderTimeoutSeconds
 	policy.ResponseHeaderTimeoutRetrySeconds = settings.ResponseHeaderTimeoutRetrySeconds
 
@@ -121,7 +124,7 @@ func warnHTTPTransportPolicyOnce(field, value string) {
 }
 
 func (p HTTPTransportPolicy) cacheKeyPart() string {
-	return fmt.Sprintf("%s|%d|%t|%d", p.Protocol, p.Shards, p.TLSInsecureSkipVerify, p.ResponseHeaderTimeoutSeconds)
+	return fmt.Sprintf("%s|%d|%t|%t|%d", p.Protocol, p.Shards, p.TLSInsecureSkipVerify, p.PreferIPv4, p.ResponseHeaderTimeoutSeconds)
 }
 
 func (p HTTPTransportPolicy) String() string {

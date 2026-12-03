@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -585,6 +587,82 @@ func TestHTTPTransportPolicyRetryBudget(t *testing.T) {
 	assert.Equal(t, dto.MaxResponseHeaderTimeoutSeconds, clamped.ResponseHeaderTimeoutRetrySeconds)
 	invalid := dto.ChannelSettings{ResponseHeaderTimeoutRetrySeconds: -1}
 	assert.Error(t, invalid.ValidateHTTPTransport())
+}
+
+func TestPreferIPv4DialFallsBackToOriginalNetwork(t *testing.T) {
+	var dialed []string
+	transport := &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		dialed = append(dialed, network+" "+address)
+		if network == "tcp4" {
+			return nil, errors.New("no IPv4 route")
+		}
+		return nil, nil
+	}}
+	applyPreferIPv4Dial(transport)
+
+	conn, err := transport.DialContext(context.Background(), "tcp", "api.example:443")
+
+	require.NoError(t, err)
+	assert.Nil(t, conn)
+	assert.Equal(t, []string{"tcp4 api.example:443", "tcp api.example:443"}, dialed)
+}
+
+func TestPreferIPv4DialSkipsFallbackWhenIPv4Connects(t *testing.T) {
+	var dialed []string
+	transport := &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		dialed = append(dialed, network+" "+address)
+		return nil, nil
+	}}
+	applyPreferIPv4Dial(transport)
+
+	_, err := transport.DialContext(context.Background(), "tcp", "api.example:443")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tcp4 api.example:443"}, dialed)
+}
+
+func TestPreferIPv4DialLeavesNonTCPNetworksAlone(t *testing.T) {
+	var dialed []string
+	transport := &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		dialed = append(dialed, network)
+		return nil, nil
+	}}
+	applyPreferIPv4Dial(transport)
+
+	_, err := transport.DialContext(context.Background(), "unix", "/tmp/upstream.sock")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"unix"}, dialed)
+}
+
+func TestHTTP1TransportAppliesPreferIPv4Dial(t *testing.T) {
+	var dialed []string
+	factory := func() *http.Transport {
+		return &http.Transport{DialContext: func(_ context.Context, network, _ string) (net.Conn, error) {
+			dialed = append(dialed, network)
+			if network == "tcp4" {
+				return nil, errors.New("no IPv4 route")
+			}
+			return nil, nil
+		}}
+	}
+	policy := HTTPTransportPolicy{Protocol: dto.HTTPProtocolHTTP1, Shards: 1, PreferIPv4: true}
+	client := newHTTPClientFromTransportFactory(policy, factory)
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok)
+
+	_, err := transport.DialContext(context.Background(), "tcp", "api.example:443")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tcp4", "tcp"}, dialed)
+}
+
+func TestHTTPTransportPolicyCacheKeyIncludesPreferIPv4(t *testing.T) {
+	plain := NormalizeHTTPTransportPolicy(dto.ChannelSettings{})
+	preferred := NormalizeHTTPTransportPolicy(dto.ChannelSettings{PreferIPv4: true})
+	assert.False(t, plain.PreferIPv4)
+	assert.True(t, preferred.PreferIPv4)
+	assert.NotEqual(t, plain.cacheKeyPart(), preferred.cacheKeyPart())
 }
 
 func TestHTTP2TransportProbesIdleConnections(t *testing.T) {

@@ -137,12 +137,57 @@ func TestConvertOpenAIResponsesRequestRefusesTheProtocol(t *testing.T) {
 
 func TestSetupRequestHeaderUsesVibeUserAgentForPlanKeys(t *testing.T) {
 	header := setupHeaderForAPIKey(t, "mstrl_test_key_123")
-	if got := header.Get("User-Agent"); got != mistralVibeUserAgent {
-		t.Errorf("User-Agent = %q, want %q", got, mistralVibeUserAgent)
+	if got := header.Get("User-Agent"); got != "mistral-client-python/Mistral-Vibe/3.2.0" {
+		t.Errorf("User-Agent = %q, want the pinned Vibe 3.2.0 agent", got)
 	}
 	if got := header.Get("Authorization"); got != "Bearer mstrl_test_key_123" {
 		t.Errorf("Authorization = %q, want the bearer key", got)
 	}
+}
+
+func TestSetupRequestHeaderForwardsClientAffinity(t *testing.T) {
+	header := setupHeaderWithRequest(t, "mstrl_test_key_123", nil, map[string]string{"x-affinity": "root-session"})
+	if got := header.Get("x-affinity"); got != "root-session" {
+		t.Errorf("x-affinity = %q, want the client's root id", got)
+	}
+}
+
+func TestSetupRequestHeaderDerivesAffinityFromCodexSession(t *testing.T) {
+	header := setupHeaderWithRequest(t, "mstrl_test_key_123", nil, map[string]string{"Session_id": "codex-session"})
+	if got := header.Get("x-affinity"); got != "codex-session" {
+		t.Errorf("x-affinity = %q, want the Codex session id", got)
+	}
+}
+
+func TestSetupRequestHeaderKeepsAffinityStableForOneCaller(t *testing.T) {
+	info := &relaycommon.RelayInfo{TokenId: 42, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"}}
+	first := setupHeaderWithRequest(t, "mstrl_test_key_123", info, nil).Get("x-affinity")
+	second := setupHeaderWithRequest(t, "mstrl_test_key_123", info, nil).Get("x-affinity")
+
+	if !uuidShape.MatchString(first) {
+		t.Errorf("x-affinity = %q, want a UUID-shaped id", first)
+	}
+	if first != second {
+		t.Errorf("x-affinity changed between calls: %q vs %q", first, second)
+	}
+}
+
+func setupHeaderWithRequest(t *testing.T, apiKey string, info *relaycommon.RelayInfo, headers map[string]string) http.Header {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	for name, value := range headers {
+		c.Request.Header.Set(name, value)
+	}
+	if info == nil {
+		info = &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: apiKey}}
+	}
+	header := http.Header{}
+	if err := (&Adaptor{}).SetupRequestHeader(c, &header, info); err != nil {
+		t.Fatalf("SetupRequestHeader() error: %v", err)
+	}
+	return header
 }
 
 func TestSetupRequestHeaderKeepsDefaultUserAgentForAPIKeys(t *testing.T) {
@@ -299,7 +344,7 @@ func TestConvertOpenAIRequestKeepsTheStoredBodyOnAnUnbridgedChatRequest(t *testi
 // body is built, so the expected body matches what ConvertOpenAIRequest builds.
 func attributedRequestForTest(t *testing.T, request *dto.GeneralOpenAIRequest) *dto.GeneralOpenAIRequest {
 	t.Helper()
-	attributed, err := attributedRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"}})
+	attributed, err := attributedRequest(nil, request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"}})
 	if err != nil {
 		t.Fatalf("attribute the request: %v", err)
 	}

@@ -98,6 +98,7 @@ const CONFIGURATION_BLOCKS = {
       'response_header_timeout_retry_seconds',
       'max_images_per_request',
       'tls_insecure_skip_verify',
+      'prefer_ipv4',
       'mistral_billing_ledger',
       'mistral_monthly_limit_usd',
       'antigravity_client_impersonation',
@@ -209,6 +210,7 @@ export function getChannelConfigurationState(
       Boolean(values.response_header_timeout_retry_seconds) ||
       Boolean(values.max_images_per_request) ||
       values.tls_insecure_skip_verify ||
+      values.prefer_ipv4 ||
       (values.mistral_billing_ledger != null &&
         values.mistral_billing_ledger !== 'auto') ||
       Boolean(values.mistral_monthly_limit_usd) ||

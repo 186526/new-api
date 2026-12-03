@@ -17,6 +17,7 @@ Files: `service/http_transport_policy.go`, `service/http_transport_sharded.go`, 
 
 - `response_header_timeout_seconds` (or `RELAY_RESPONSE_HEADER_TIMEOUT`) covers the first attempt; `response_header_timeout_retry_seconds` (or `RELAY_RESPONSE_HEADER_TIMEOUT_RETRY`) covers later attempts. The total silence of a retried request therefore stays inside the edge timeout.
 - `applyHTTPTransportPolicy` also sets `HTTP2.SendPingTimeout` (15s) and `HTTP2.PingTimeout` (5s), so an idle HTTP/2 connection is probed and a dead one is dropped instead of parking every multiplexed request until the header timeout.
+- `prefer_ipv4` wraps the transport dialer before the HTTP/1 early return, so both protocol paths get it. A `tcp` or `tcp4` dial first tries `tcp4` with a 300ms budget and then dials again with the original network and context; every other network goes straight to the original dialer. The wrapper keeps a SOCKS5 dialer in place instead of replacing it, and `HTTPTransportPolicy.cacheKeyPart` includes the flag so channels that differ share no client. It removes the slower IPv6 path and its jitter; it does not shorten the time an upstream spends queueing a request.
 
 ## Gemini streams always end on a chunk carrying finish_reason
 

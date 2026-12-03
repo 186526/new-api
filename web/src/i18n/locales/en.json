@@ -8080,6 +8080,8 @@
     "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.",
     "Responses compaction": "Responses compaction",
     "Chat summary": "Chat summary",
-    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint."
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.",
+    "Prefer IPv4": "Prefer IPv4",
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout."
   }
 }

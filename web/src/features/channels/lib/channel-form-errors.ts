@@ -47,6 +47,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'response_header_timeout_retry_seconds',
   'max_images_per_request',
   'tls_insecure_skip_verify',
+  'prefer_ipv4',
   'mistral_monthly_limit_usd',
   'antigravity_client_impersonation',
   'system_prompt',

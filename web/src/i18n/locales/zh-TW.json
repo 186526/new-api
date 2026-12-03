@@ -8076,6 +8076,8 @@
     "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "關閉後，模型只顯示依頻道固定的四種文字協議，壓縮、搜尋與擷取條目不再出現。",
     "Responses compaction": "Responses 壓縮",
     "Chat summary": "Chat 摘要",
-    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上游沒有壓縮介面時，用一次 Chat 呼叫產生摘要。"
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上游沒有壓縮介面時，用一次 Chat 呼叫產生摘要。",
+    "Prefer IPv4": "優先使用 IPv4",
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "先透過 IPv4 連線上游，短暫逾時後再回退到其他位址。"
   }
 }

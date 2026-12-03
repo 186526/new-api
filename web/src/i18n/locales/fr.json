@@ -8082,6 +8082,8 @@
     "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "Désactivé, les modèles n’exposent que les quatre protocoles texte du tableau fixe par canal ; les entrées compact, recherche et récupération disparaissent.",
     "Responses compaction": "Compaction Responses",
     "Chat summary": "Résumé par Chat",
-    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Le résumé par Chat répond aux requêtes de compaction par un appel Chat lorsque l'amont n'a pas d'endpoint de compaction."
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Le résumé par Chat répond aux requêtes de compaction par un appel Chat lorsque l'amont n'a pas d'endpoint de compaction.",
+    "Prefer IPv4": "Préférer IPv4",
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Se connecter d'abord à l'amont en IPv4, puis basculer vers ses autres adresses après un court délai."
   }
 }

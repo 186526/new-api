@@ -6,6 +6,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+
+	"github.com/gin-gonic/gin"
 )
 
 // mistralVibeCallSource tags a request as Vibe Code traffic. Mistral decides
@@ -157,6 +159,21 @@ func encodeMistralMetadata(metadata map[string]string) (json.RawMessage, error) 
 // use it, so a Claude-format request is attributed like a chat one and reaches
 // the upstream in the form Mistral accepts either way. The ledger is read from
 // the process state when the channel leaves the choice to the relay.
-func attributedRequest(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
+//
+// On the Vibe ledger the request picture of a Vibe CLI call is filled in as
+// well: the session identity and the launch context a non-Vibe client does not
+// know. Every field the client already wrote keeps its value.
+func attributedRequest(c *gin.Context, request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
+	if request == nil {
+		return nil, nil
+	}
+	if info != nil && !info.IsChannelTest && tagsVibeAllowance(info) {
+		profile := buildVibeRequestMetadata(c, request, info)
+		merged, err := mergeMistralMetadata(request.Metadata, profile)
+		if err != nil {
+			return nil, err
+		}
+		request.Metadata = merged
+	}
 	return ApplyVibeAttribution(request, tagsVibeAllowance(info))
 }

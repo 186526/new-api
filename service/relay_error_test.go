@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +25,22 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRelayErrorHandlerKeepsMistralValidationDetail(t *testing.T) {
+	body := `{"object":"error","message":{"detail":[{"loc":["body","temperature"],"msg":"Input should be less than or equal to 1.5","input":3}]},"type":"invalid_request_error","raw_status_code":422}`
+	response := &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	apiErr := RelayErrorHandler(context.Background(), response, true)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode)
+	assert.Contains(t, apiErr.Error(), "temperature")
+	assert.Contains(t, apiErr.Error(), "Input should be less than or equal to 1.5")
+}
 
 func TestDecideRelayRetryStopsAfterServerSearch(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())

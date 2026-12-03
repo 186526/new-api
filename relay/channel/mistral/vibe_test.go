@@ -166,9 +166,6 @@ func TestConvertOpenAIRequestCleansADirtyBodyMetadata(t *testing.T) {
 	}
 
 	metadata := requestMetadata(t, converted)
-	if len(metadata) != 4 {
-		t.Fatalf("metadata = %v, want trace, streaming and the two tags", metadata)
-	}
 	for key, want := range map[string]string{
 		"trace":       "42",
 		"streaming":   "true",
@@ -184,6 +181,9 @@ func TestConvertOpenAIRequestCleansADirtyBodyMetadata(t *testing.T) {
 	}
 	if _, ok := metadata["gone"]; ok {
 		t.Errorf("metadata = %v, want the null member dropped", metadata)
+	}
+	if got := metadata["host_kind"]; got != "local" {
+		t.Errorf("host_kind = %v, want the Vibe picture's %q", got, "local")
 	}
 }
 

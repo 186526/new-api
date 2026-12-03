@@ -22,10 +22,12 @@ const (
 	// draw from the same two allowances, so the prefix says nothing about which
 	// ledger a key belongs to; it only selects the Vibe CLI User-Agent below.
 	mistralVibeAPIKeyPrefix = "mstrl_"
+	// mistralVibeVersion is the Vibe CLI release the request picture copies.
+	mistralVibeVersion = "3.2.0"
 	// mistralVibeUserAgent is the User-Agent the Vibe CLI sends for model
-	// calls. Relayed plan-key traffic uses it so it looks like Vibe CLI traffic
-	// to the upstream.
-	mistralVibeUserAgent = "mistral-client-python/Mistral-Vibe/3.0.4"
+	// calls. Every plan-key request is written with it, whatever the client
+	// says, so all harnesses reach the upstream with the same request picture.
+	mistralVibeUserAgent = "mistral-client-python/Mistral-Vibe/" + mistralVibeVersion
 )
 
 // ApplyUpstreamUserAgent makes a Vibe plan key's upstream requests look like

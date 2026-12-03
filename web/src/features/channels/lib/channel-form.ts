@@ -375,6 +375,7 @@ const baseChannelFormSchema = z
     response_header_timeout_retry_seconds: z.number().int().optional(),
     max_images_per_request: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
+    prefer_ipv4: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
     responses_compaction: z.enum(['native', 'chat']).optional(),
@@ -664,6 +665,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   http2_connection_shards: 1,
   max_images_per_request: undefined,
   tls_insecure_skip_verify: false,
+  prefer_ipv4: false,
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   responses_compaction: 'native' as 'native' | 'chat',
@@ -721,6 +723,7 @@ export function transformChannelToFormDefaults(
     http2_connection_shards: 1,
     max_images_per_request: undefined as number | undefined,
     tls_insecure_skip_verify: false,
+    prefer_ipv4: false,
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     responses_compaction: 'native' as 'native' | 'chat',
@@ -767,6 +770,7 @@ export function transformChannelToFormDefaults(
           parsed.max_images_per_request
         ),
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
+        prefer_ipv4: parsed.prefer_ipv4 === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
@@ -968,6 +972,9 @@ export function buildSettingJSON(
   }
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  }
+  if (formData.prefer_ipv4 === true) {
+    settingObj.prefer_ipv4 = true
   }
   const imageLimit = readChannelImageLimit(formData.max_images_per_request)
   if (imageLimit !== undefined) {

@@ -95,6 +95,7 @@ export interface ChannelSettings {
   http2_connection_shards?: number
   max_images_per_request?: number
   tls_insecure_skip_verify?: boolean
+  prefer_ipv4?: boolean
   mistral_billing_ledger?: 'auto' | 'vibe' | 'api'
   mistral_monthly_limit_usd?: number
   antigravity_client_impersonation?: 0 | 1 | 2 | 3

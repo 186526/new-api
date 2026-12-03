@@ -8076,6 +8076,8 @@
     "When off, models advertise only the four text protocols from the fixed per-channel endpoint table; compact, search and fetch entries disappear.": "無効にすると、モデルはチャネルごとに固定された 4 つのテキストプロトコルのみを表示し、圧縮・検索・取得のエントリは表示されません。",
     "Responses compaction": "Responses 圧縮",
     "Chat summary": "Chat 要約",
-    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上流に圧縮エンドポイントがない場合、Chat 呼び出し 1 回で要約します。"
+    "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上流に圧縮エンドポイントがない場合、Chat 呼び出し 1 回で要約します。",
+    "Prefer IPv4": "IPv4 を優先",
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "まず IPv4 で上流に接続し、短いタイムアウト後に他のアドレスへフォールバックします。"
   }
 }

@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -20,6 +22,9 @@ const (
 	// http2PingTimeout is how long the client waits for the PING ACK before it
 	// closes the connection.
 	http2PingTimeout = 5 * time.Second
+	// preferIPv4DialBudget is how long an IPv4 connection attempt may take
+	// before the dialer falls back to the transport's normal address order.
+	preferIPv4DialBudget = 300 * time.Millisecond
 )
 
 // shardedRoundTripper fans requests for each origin across N independent
@@ -129,6 +134,9 @@ func applyHTTPTransportPolicy(transport *http.Transport, policy HTTPTransportPol
 	if policy.ResponseHeaderTimeoutSeconds > 0 {
 		transport.ResponseHeaderTimeout = time.Duration(policy.ResponseHeaderTimeoutSeconds) * time.Second
 	}
+	if policy.PreferIPv4 {
+		applyPreferIPv4Dial(transport)
+	}
 	if policy.Protocol == dto.HTTPProtocolHTTP1 {
 		applyHTTP1Force(transport)
 		return
@@ -136,6 +144,32 @@ func applyHTTPTransportPolicy(transport *http.Transport, policy HTTPTransportPol
 	transport.ForceAttemptHTTP2 = true
 	transport.DisableKeepAlives = false
 	applyHTTP2HealthCheck(transport)
+}
+
+// applyPreferIPv4Dial wraps the transport's dialer so a TCP connection tries
+// IPv4 first. If that attempt does not connect within preferIPv4DialBudget,
+// the wrapper dials again with the transport's original registry order. The
+// wrapper stays in place for every new connection of the transport.
+func applyPreferIPv4Dial(transport *http.Transport) {
+	if transport == nil {
+		return
+	}
+	dial := transport.DialContext
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		dial = dialer.DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" && network != "tcp4" {
+			return dial(ctx, network, address)
+		}
+		ipv4Ctx, cancel := context.WithTimeout(ctx, preferIPv4DialBudget)
+		defer cancel()
+		if conn, err := dial(ipv4Ctx, "tcp4", address); err == nil {
+			return conn, nil
+		}
+		return dial(ctx, network, address)
+	}
 }
 
 // applyHTTP2HealthCheck makes the HTTP/2 client probe an idle connection.
