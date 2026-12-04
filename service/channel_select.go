@@ -434,8 +434,23 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			if group, decisionErr := selectBuiltinTools(c, retry, modelName, policy); decisionErr != nil || group != "" {
 				return nil, group, decisionErr
 			}
+			// A model that no group serves at all is not a capacity problem:
+			// answer 404 so a client can tell a typo from a temporarily
+			// unavailable group. A builtin-tools contract has no channel by
+			// design, so it keeps the 503 the fallback answers with.
+			status, messageID := http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+			if policy.contract == "" {
+				status, messageID = http.StatusNotFound, i18n.MsgDistributorModelNotFound
+				groups := []string{usingGroup}
+				if usingGroup == "auto" {
+					groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+				}
+				if configured, configErr := model.IsModelConfiguredForGroups(groups, modelName); configErr != nil || configured {
+					status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+				}
+			}
 			return nil, selectGroup, &ChannelSelectError{
-				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+				StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
 				Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 			}
 		}
