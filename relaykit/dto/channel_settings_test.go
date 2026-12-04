@@ -885,7 +885,7 @@ func TestChannelSettingsMistralAffinityMode(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mistral_affinity_mode")
 
-	assert.False(t, ChannelSettings{}.UsesSessionAffinity())
+	assert.True(t, ChannelSettings{}.UsesSessionAffinity())
 	assert.False(t, ChannelSettings{MistralAffinityMode: MistralAffinityToken}.UsesSessionAffinity())
 	assert.True(t, ChannelSettings{MistralAffinityMode: MistralAffinitySession}.UsesSessionAffinity())
 	assert.True(t, ChannelSettings{MistralAffinityMode: " Session "}.UsesSessionAffinity())

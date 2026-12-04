@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { FieldErrors, FieldPath } from 'react-hook-form'
 
 import {
+  CHANNEL_TYPE_MISTRAL,
   CHANNEL_TYPE_OLLAMA,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
@@ -215,7 +216,8 @@ export function getChannelConfigurationState(
       (values.mistral_billing_ledger != null &&
         values.mistral_billing_ledger !== 'auto') ||
       Boolean(values.mistral_monthly_limit_usd) ||
-      values.mistral_affinity_mode != null ||
+      (values.type === CHANNEL_TYPE_MISTRAL &&
+        values.mistral_affinity_mode === 'token') ||
       Boolean(values.antigravity_client_impersonation) ||
       values.disable_task_polling_sleep
     ),

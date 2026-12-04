@@ -706,7 +706,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   disable_task_polling_sleep: false,
   mistral_billing_ledger: 'auto' as 'auto' | 'vibe' | 'api',
   mistral_monthly_limit_usd: undefined,
-  mistral_affinity_mode: undefined,
+  mistral_affinity_mode: 'session' as MistralAffinityMode,
   antigravity_client_impersonation: 0,
   websearch_provider: undefined,
   antigravity_web_search_model: '',
@@ -756,7 +756,7 @@ export function transformChannelToFormDefaults(
     websearch_cache_ttl_seconds: undefined as number | undefined,
     websearch_fetch_cache_ttl_seconds: undefined as number | undefined,
     mistral_monthly_limit_usd: undefined as number | undefined,
-    mistral_affinity_mode: undefined as MistralAffinityMode | undefined,
+    mistral_affinity_mode: 'session' as MistralAffinityMode,
     antigravity_client_impersonation: 0 as AntigravityImpersonationLevel,
   }
 
@@ -807,9 +807,8 @@ export function transformChannelToFormDefaults(
         mistral_monthly_limit_usd: readOptionalAmount(
           parsed.mistral_monthly_limit_usd
         ),
-        mistral_affinity_mode: readMistralAffinityMode(
-          parsed.mistral_affinity_mode
-        ),
+        mistral_affinity_mode:
+          readMistralAffinityMode(parsed.mistral_affinity_mode) ?? 'session',
         antigravity_client_impersonation: readAntigravityImpersonationLevel(
           parsed.antigravity_client_impersonation
         ),
@@ -1014,9 +1013,9 @@ export function buildSettingJSON(
     if (monthlyLimit !== undefined) {
       settingObj.mistral_monthly_limit_usd = monthlyLimit
     }
-    // An empty string is unset, which the backend routes by caller token.
+    // Session is the default, so an untouched selector still states it.
     settingObj.mistral_affinity_mode =
-      readMistralAffinityMode(formData.mistral_affinity_mode) ?? ''
+      readMistralAffinityMode(formData.mistral_affinity_mode) ?? 'session'
   }
 
   // Only an Antigravity channel reproduces the CLI's request shape; level 0

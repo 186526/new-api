@@ -69,6 +69,22 @@ test('an absent, empty or unknown stored route reads as unset', () => {
   expect(readMistralAffinityMode('unexpected')).toBeUndefined()
 })
 
+test('an absent stored route opens on the session default', () => {
+  const channel = createMistralChannel({})
+
+  expect(transformChannelToFormDefaults(channel).mistral_affinity_mode).toBe(
+    'session'
+  )
+})
+
+test('a stored token route reads back as token', () => {
+  const channel = createMistralChannel({ mistral_affinity_mode: 'token' })
+
+  expect(transformChannelToFormDefaults(channel).mistral_affinity_mode).toBe(
+    'token'
+  )
+})
+
 test.each(['token', 'session'] as const)(
   'a Mistral channel writes the %s route',
   (mode) => {
@@ -80,12 +96,12 @@ test.each(['token', 'session'] as const)(
   }
 )
 
-test('a Mistral channel with no chosen route writes an empty string', () => {
+test('a Mistral channel with no chosen route writes the session default', () => {
   const setting = JSON.parse(
     buildSettingJSON(formValues({ mistral_affinity_mode: undefined }))
   )
 
-  expect(setting.mistral_affinity_mode).toBe('')
+  expect(setting.mistral_affinity_mode).toBe('session')
 })
 
 test('a channel of another type stores no affinity route', () => {
@@ -96,13 +112,13 @@ test('a channel of another type stores no affinity route', () => {
   expect(setting).not.toHaveProperty('mistral_affinity_mode')
 })
 
-test('an untouched channel keeps the empty route through edit and save', () => {
+test('an untouched channel keeps the session route through edit and save', () => {
   const channel = createMistralChannel({})
 
   const values = transformChannelToFormDefaults(channel)
   const payload = transformFormDataToUpdatePayload(values, channel.id)
 
   expect(JSON.parse(String(payload.setting))).toMatchObject({
-    mistral_affinity_mode: '',
+    mistral_affinity_mode: 'session',
   })
 })

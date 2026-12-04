@@ -62,7 +62,7 @@ export function MistralAffinityModeSetting(props: {
           <Select
             disabled={props.disabled}
             items={items}
-            value={field.value ?? 'token'}
+            value={field.value ?? 'session'}
             onValueChange={field.onChange}
           >
             <FormControl>

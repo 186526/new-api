@@ -68,10 +68,10 @@ type ChannelSettings struct {
 	// channel without a plan amount.
 	MistralMonthlyLimitUSD float64 `json:"mistral_monthly_limit_usd,omitempty"`
 	// MistralAffinityMode selects how x-affinity is derived when the client
-	// provides no stable session id. Empty and "token" keep the caller-derived
-	// cache route; "session" derives it from the conversation's opening text,
-	// so separate conversations of one caller spread across upstream shards
-	// while every turn of a conversation keeps its route.
+	// provides no stable session id. Empty and "session" derive it from the
+	// conversation's opening text, so separate conversations of one caller
+	// spread across upstream shards while every turn of a conversation keeps
+	// its route; "token" keeps one caller-derived cache route.
 	MistralAffinityMode string `json:"mistral_affinity_mode,omitempty"`
 	// MaxImagesPerRequest holds the upstream's per-request image limit, which is
 	// how many images one request may carry. A request carrying more image
@@ -224,10 +224,10 @@ func (s ChannelSettings) MistralMonthlyLimit() float64 {
 }
 
 // UsesSessionAffinity reports whether the channel derives x-affinity from the
-// conversation instead of the caller identity. An unset mode keeps the caller
-// route, which is how every Mistral channel behaved before this setting.
+// conversation instead of the caller identity. Session is the default, so only
+// an explicit token mode keeps the caller route.
 func (s ChannelSettings) UsesSessionAffinity() bool {
-	return strings.EqualFold(strings.TrimSpace(s.MistralAffinityMode), MistralAffinitySession)
+	return !strings.EqualFold(strings.TrimSpace(s.MistralAffinityMode), MistralAffinityToken)
 }
 
 const (

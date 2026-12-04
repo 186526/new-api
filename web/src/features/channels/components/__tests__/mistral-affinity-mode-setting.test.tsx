@@ -55,12 +55,12 @@ function SettingsForm(props: {
 }
 
 describe('Mistral affinity mode setting', () => {
-  test('Mistral channels show the selector and default to the token route', () => {
+  test('Mistral channels show the selector and default to the session route', () => {
     render(<SettingsForm channelType={CHANNEL_TYPE_MISTRAL} onSave={vi.fn()} />)
 
     expect(
       screen.getByRole('combobox', { name: 'Affinity routing' })
-    ).toHaveTextContent('Token')
+    ).toHaveTextContent('Session')
   })
 
   test('non-Mistral channels hide the selector and omit the setting', async () => {
@@ -85,6 +85,7 @@ describe('Mistral affinity mode setting', () => {
     render(
       <SettingsForm
         channelType={CHANNEL_TYPE_MISTRAL}
+        defaultValues={{ mistral_affinity_mode: 'token' }}
         onSave={(values) => saved.push(values)}
       />
     )

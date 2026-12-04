@@ -97,9 +97,13 @@ func TestResolveVibeRequestIdentityReadsLegacySessionHeader(t *testing.T) {
 	}
 }
 
-func TestResolveVibeRequestIdentityFallsBackToCallerIdentity(t *testing.T) {
-	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, profileInfoForTest(42))
-	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`), nil, profileInfoForTest(42))
+func TestResolveVibeRequestIdentityTokenModeKeepsCallerIdentity(t *testing.T) {
+	firstInfo := profileInfoForTest(42)
+	firstInfo.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
+	secondInfo := profileInfoForTest(42)
+	secondInfo.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
+	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, firstInfo)
+	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`), nil, secondInfo)
 
 	if !uuidShape.MatchString(first.Affinity) {
 		t.Errorf("Affinity = %q, want a UUID-shaped id", first.Affinity)
@@ -112,6 +116,32 @@ func TestResolveVibeRequestIdentityFallsBackToCallerIdentity(t *testing.T) {
 	}
 	if first.MessageID == second.MessageID {
 		t.Error("MessageID did not change with a new user message")
+	}
+}
+
+func TestResolveVibeRequestIdentityDefaultsToConversationRoute(t *testing.T) {
+	firstInfo := profileInfoForTest(42)
+	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`), nil, firstInfo)
+	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"four"}]}`), nil, profileInfoForTest(42))
+	otherConversation := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"other"},{"role":"assistant","content":"reply"},{"role":"user","content":"more"}]}`), nil, profileInfoForTest(42))
+
+	if first.Affinity == "" || first.Affinity != second.Affinity {
+		t.Errorf("Affinity changed within one conversation: %q vs %q", first.Affinity, second.Affinity)
+	}
+	if first.Affinity == otherConversation.Affinity {
+		t.Errorf("separate conversations share the route %q", first.Affinity)
+	}
+	if firstInfo.MistralAffinitySource != "conversation_fallback" {
+		t.Errorf("MistralAffinitySource = %q, want conversation_fallback", firstInfo.MistralAffinitySource)
+	}
+
+	singleTurn := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, profileInfoForTest(42))
+	tokenInfo := profileInfoForTest(42)
+	tokenInfo.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
+	tokenTurn := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, tokenInfo)
+
+	if singleTurn.Affinity == "" || singleTurn.Affinity != tokenTurn.Affinity {
+		t.Errorf("single-turn Affinity = %q, want the token route %q", singleTurn.Affinity, tokenTurn.Affinity)
 	}
 }
 
