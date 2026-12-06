@@ -1115,6 +1115,10 @@ func ConvOptionsFor(channelType int, otherSettings dto.ChannelOtherSettings, has
 	return options
 }
 
+func (info *RelayInfo) IsFirstResponsePending() bool {
+	return info != nil && info.isFirstResponse
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.isFirstResponse {
 		info.FirstResponseTime = time.Now()
