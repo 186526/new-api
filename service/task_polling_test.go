@@ -870,6 +870,10 @@ func TestSweepTimedOutTasksAtTheDefaultDeadline(t *testing.T) {
 	assert.EqualValues(t, model.TaskStatusFailure, reloadedStuck.Status)
 	assert.Equal(t, "Task timed out", reloadedStuck.FailReason)
 	assert.Equal(t, initialQuota+taskQuota, getUserQuota(t, userID))
+	assert.Zero(t, reloadedStuck.Quota)
+	sweepTimedOutTasks(context.Background())
+	assert.Equal(t, initialQuota+taskQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, 1, countLogs(t), "a timed out task is refunded only once")
 }
 
 type scriptedPollingAdaptor struct {
