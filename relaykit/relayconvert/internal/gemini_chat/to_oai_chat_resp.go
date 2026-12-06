@@ -262,8 +262,7 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			appended++
 			lastWasText = text
 		}
-		isTools := false
-		if candidate.FinishReason != nil {
+		if candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 			choice.FinishReason = geminiFinishReasonPointer(*candidate.FinishReason)
 		}
 		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
@@ -279,7 +278,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					content.WriteByte(')')
 				}
 			} else if part.FunctionCall != nil {
-				isTools = true
 				if call := geminiResponseToolCall(&part); call != nil {
 					call.SetIndex(len(choice.Delta.ToolCalls))
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
@@ -315,9 +313,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 		}
 		if reasoning.Len() > 0 {
 			choice.Delta.SetReasoningContent(reasoning.String())
-		}
-		if isTools {
-			choice.FinishReason = &types.FinishReasonToolCalls
 		}
 		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, content.String())
 		choices = append(choices, choice)
