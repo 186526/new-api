@@ -157,6 +157,33 @@ func changeCommittedSubscriptionUsage(tx *gorm.DB, sub *UserSubscription, delta 
 	return nil
 }
 
+// settleCommittedSubscriptionUsage applies a settlement delta and returns the
+// amount actually written. A positive delta that exceeds the remaining
+// allowance fills the subscription to AmountTotal and logs the uncovered part,
+// so a large final delta does not leave the plan unexhausted and every later
+// request free. Reservations and refunds keep using
+// changeCommittedSubscriptionUsage, which stays strict.
+func settleCommittedSubscriptionUsage(tx *gorm.DB, sub *UserSubscription, delta int64) (int64, error) {
+	if delta <= 0 {
+		if err := changeCommittedSubscriptionUsage(tx, sub, delta); err != nil {
+			return 0, err
+		}
+		return delta, nil
+	}
+	limit := int64(math.MaxInt64)
+	if sub.AmountTotal > 0 {
+		limit = sub.AmountTotal
+	}
+	charge := min(delta, max(limit-max(sub.AmountUsed, 0), 0))
+	if err := changeCommittedSubscriptionUsage(tx, sub, charge); err != nil {
+		return 0, err
+	}
+	if charge < delta {
+		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", sub.Id, delta-charge))
+	}
+	return charge, nil
+}
+
 func (op sqlSubscriptionDebit) Settle(actual int) error {
 	if actual < 0 || actual > common.MaxQuota || op.UserID <= 0 || op.SubscriptionID <= 0 {
 		return errors.New("invalid subscription settlement")
@@ -183,7 +210,7 @@ func (op sqlSubscriptionDebit) Settle(actual int) error {
 			if sub.UserId != op.UserID || sub.Status != "active" || sub.EndTime <= now || sub.QuotaGeneration != base.SubscriptionGeneration {
 				return errSubscriptionQuotaPeriodChanged
 			}
-			if err := changeCommittedSubscriptionUsage(tx, &sub, int64(delta)); err != nil {
+			if _, err := settleCommittedSubscriptionUsage(tx, &sub, int64(delta)); err != nil {
 				return err
 			}
 		}

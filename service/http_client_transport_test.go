@@ -674,5 +674,7 @@ func TestHTTP2TransportProbesIdleConnections(t *testing.T) {
 
 	http1 := newRelayHTTPTransport()
 	applyHTTPTransportPolicy(http1, HTTPTransportPolicy{Protocol: dto.HTTPProtocolHTTP1, Shards: 1})
-	assert.Zero(t, http1.HTTP2.SendPingTimeout, "an HTTP/1-only transport must not enable the HTTP/2 probe")
+	if http1.HTTP2 != nil {
+		assert.Zero(t, http1.HTTP2.SendPingTimeout, "an HTTP/1-only transport must not enable the HTTP/2 probe")
+	}
 }
