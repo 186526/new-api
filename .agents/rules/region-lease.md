@@ -11,7 +11,7 @@ Per-region wallet quota leases and the processes that grant, report and fold spe
 - `GetUserSpendableQuota` is the one read that returns the lease remainder in region mode. Only a path that admits the request and charges it at settlement may use it (Midjourney); everything that pre-consumes gates on `GetUserQuota`.
 - Local lease only: `Available = Granted − Reported − localSpent`, with `Σ outstanding ≤ central balance`. A dry spend asks the admin for another chunk.
 - Spend reports `TotalSpent − LastReported`. A batch is keyed by `(region, subject type, subject id, seq)` in `region_quota_events`; folding it stamps `applied_at` instead of deleting the row, so a region that re-delivers a batch whose acknowledgement it never saw is a no-op rather than a second charge. The row is the deduplication record and must stay.
-- A grant writes the whole lease hash when it is absent. `region:<region>:<type>:<id>` must carry `Available`, `TotalSpent`, `LastReported`, `Granted` and `Epoch`; a hash missing `TotalSpent` makes the report script answer "nothing to report" and freezes that subject's reporting.
+- A grant writes the whole lease hash when it is absent. `region:<region>:<type>:<id>` must carry `Available`, `TotalSpent`, `LastReported`, `Granted` and `Epoch`; a hash missing `TotalSpent` makes the report script answer "nothing to report" and freezes that subject's reporting. `Granted` mirrors the pool key's cumulative grant, because a claw-back subtracts `LastReported` from it; two out-of-order grants may reach the script, so it keeps the larger total.
 - `region:<region>:active` marks subjects that spent; `region:<region>:dirty` those needing a top-up.
 
 ## Shared-Redis ledger signature

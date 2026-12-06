@@ -65,7 +65,9 @@ func TestRegionBatchIsChargedOncePerSequence(t *testing.T) {
 }
 
 // A grant into an empty region hash must leave every field the spend and
-// report scripts read, or the subject's spend can never be reported.
+// report scripts read, or the subject's spend can never be reported. Granted
+// mirrors the pool key's cumulative total so a later claw-back cannot read a
+// lease larger than it granted.
 func TestRegionGrantWritesACompleteLeaseHash(t *testing.T) {
 	openRegionBatchFixture(t)
 	_, err := GrantRegionLease("test", RegionSubjectUser, "1", 50)
@@ -75,12 +77,35 @@ func TestRegionGrantWritesACompleteLeaseHash(t *testing.T) {
 	require.Equal(t, "50", values["Available"])
 	require.Equal(t, "0", values["TotalSpent"])
 	require.Equal(t, "0", values["LastReported"])
-	for _, field := range []string{"Granted", "Epoch"} {
-		require.Contains(t, values, field)
-	}
+	require.Equal(t, "50", values["Granted"])
+	require.Equal(t, "0", values["Epoch"])
+
+	pool, err := common.RDB.HGetAll(context.Background(), poolRegionKey("test", RegionSubjectUser, "1")).Result()
+	require.NoError(t, err)
+	require.Equal(t, values["Granted"], pool["Granted"])
+
 	report, err := NextRegionReport("test", RegionSubjectUser, "1")
 	require.NoError(t, err)
 	require.Nil(t, report)
+}
+
+// A second grant keeps the lease's Granted equal to the pool's running total
+// instead of leaving it at the first chunk.
+func TestRegionGrantTracksTheCumulativePoolTotal(t *testing.T) {
+	openRegionBatchFixture(t)
+	_, err := GrantRegionLease("test", RegionSubjectUser, "1", 30)
+	require.NoError(t, err)
+	_, err = GrantRegionLease("test", RegionSubjectUser, "1", 20)
+	require.NoError(t, err)
+
+	values, err := common.RDB.HGetAll(context.Background(), regionSubjectKey("test", RegionSubjectUser, "1")).Result()
+	require.NoError(t, err)
+	require.Equal(t, "50", values["Available"])
+	require.Equal(t, "50", values["Granted"])
+
+	pool, err := common.RDB.HGetAll(context.Background(), poolRegionKey("test", RegionSubjectUser, "1")).Result()
+	require.NoError(t, err)
+	require.Equal(t, "50", pool["Granted"])
 }
 
 // A hash left behind by the old grant path carries Available but no

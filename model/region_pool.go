@@ -155,13 +155,22 @@ return 1`
 // regionGrantScript raises a subject's lease for a granted chunk. A hash that
 // does not exist yet is written whole: spending and reporting both read fields
 // that a partial hash would leave missing, and a hash carrying only the field
-// being incremented would freeze that subject's report path for good.
+// being incremented would freeze that subject's report path for good. Granted
+// mirrors the pool key's cumulative grant, so a claw-back that computes
+// Granted - LastReported never reads a lease larger than it granted. Two grants
+// can reach this script out of order, so the larger total wins; the pool key is
+// monotonic and a smaller value would rewind the mirror.
 const regionGrantScript = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
   redis.call('HSET', KEYS[1], 'Available', 0, 'TotalSpent', 0, 'LastReported', 0,
     'Granted', 0, 'Epoch', 0)
 end
 redis.call('HINCRBY', KEYS[1], 'Available', tonumber(ARGV[1]))
+local cumulative = tonumber(ARGV[2])
+local known = tonumber(redis.call('HGET', KEYS[1], 'Granted') or '0')
+if cumulative > known then
+  redis.call('HSET', KEYS[1], 'Granted', cumulative)
+end
 return 1`
 
 // regionHydrateScript returns the quota a region may still spend, installing or
@@ -580,12 +589,13 @@ func GrantRegionLease(region string, subjectType string, subjectID string, amoun
 		return 0, err
 	}
 	leaseKey := poolRegionKey(region, subjectType, subjectID)
-	if err := common.RDB.HIncrBy(ctx, leaseKey, "Granted", int64(granted)).Err(); err != nil {
+	cumulative, err := common.RDB.HIncrBy(ctx, leaseKey, "Granted", int64(granted)).Result()
+	if err != nil {
 		common.RDB.HIncrBy(ctx, outstandingKey, "Total", -int64(granted))
 		return 0, err
 	}
 	if err := common.RDB.Eval(ctx, regionGrantScript,
-		[]string{regionSubjectKey(region, subjectType, subjectID)}, granted).Err(); err != nil {
+		[]string{regionSubjectKey(region, subjectType, subjectID)}, granted, cumulative).Err(); err != nil {
 		common.RDB.HIncrBy(ctx, outstandingKey, "Total", -int64(granted))
 		common.RDB.HIncrBy(ctx, leaseKey, "Granted", -int64(granted))
 		return 0, err
