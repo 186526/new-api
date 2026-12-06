@@ -205,10 +205,123 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 		}
 		quota.AddTool(tool.Info, price, channelID)
 	}
-	if len(answer.Body) > maxToolResultBytes {
-		return `{"error":"server tool result is too large"}`, nil
+	return string(limitToolResult(answer.Body)), nil
+}
+
+const tooLargeToolResult = `{"error":"server tool result is too large"}`
+
+// limitToolResult keeps a tool result inside maxToolResultBytes instead of
+// dropping the whole call. A search keeps the leading hits that fit, a fetched
+// page keeps the part of its body that fits, and the model always reads
+// well-formed JSON rather than one sentence saying the answer was too large.
+func limitToolResult(body []byte) []byte {
+	if len(body) <= maxToolResultBytes {
+		return body
 	}
-	return string(answer.Body), nil
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(body, &document); err != nil {
+		return []byte(tooLargeToolResult)
+	}
+	if raw, ok := document["results"]; ok {
+		if limited, ok := limitSearchResults(document, raw); ok {
+			return limited
+		}
+	}
+	if raw, ok := document["content"]; ok && gjson.ParseBytes(raw).Type == gjson.String {
+		if limited, ok := shortenMember(document, "content"); ok {
+			return limited
+		}
+	}
+	return []byte(tooLargeToolResult)
+}
+
+// limitSearchResults keeps as many leading hits as the budget holds. When not
+// even the first hit fits, that hit is kept with its text shortened, because a
+// single long page body must not cost the model every result.
+func limitSearchResults(document map[string]json.RawMessage, raw json.RawMessage) ([]byte, bool) {
+	var hits []json.RawMessage
+	if err := json.Unmarshal(raw, &hits); err != nil {
+		return nil, false
+	}
+	var kept []json.RawMessage
+	var limited []byte
+	for _, hit := range hits {
+		candidate := append(kept[:len(kept):len(kept)], hit)
+		encoded, ok := encodeResults(document, candidate)
+		if !ok {
+			break
+		}
+		kept, limited = candidate, encoded
+	}
+	if limited != nil {
+		return limited, true
+	}
+	return limitSingleHit(document, hits)
+}
+
+// limitSingleHit keeps one hit whose own text fills the budget: the content is
+// shortened first, then the summary, then the snippet, so the address and the
+// leading text survive even when a single page body is longer than the budget.
+func limitSingleHit(document map[string]json.RawMessage, hits []json.RawMessage) ([]byte, bool) {
+	if len(hits) == 0 {
+		return nil, false
+	}
+	raw, err := json.Marshal(hits[:1])
+	if err != nil {
+		return nil, false
+	}
+	document["results"] = raw
+	for _, member := range []string{"content", "summary", "snippet"} {
+		if limited, ok := shortenMember(document, "results.0."+member); ok {
+			return limited, true
+		}
+	}
+	return nil, false
+}
+
+// encodeResults writes the kept hits into the document and reports the encoded
+// form only when it fits the budget.
+func encodeResults(document map[string]json.RawMessage, results []json.RawMessage) ([]byte, bool) {
+	raw, err := json.Marshal(results)
+	if err != nil {
+		return nil, false
+	}
+	document["results"] = raw
+	encoded, err := json.Marshal(document)
+	if err != nil || len(encoded) > maxToolResultBytes {
+		return nil, false
+	}
+	return encoded, true
+}
+
+// shortenMember replaces a string member with the longest prefix of itself that
+// still fits the budget. The cut lands on a rune boundary, so the document stays
+// valid JSON and valid UTF-8.
+func shortenMember(document map[string]json.RawMessage, path string) ([]byte, bool) {
+	raw, err := json.Marshal(document)
+	if err != nil {
+		return nil, false
+	}
+	value := gjson.GetBytes(raw, path)
+	if value.Type != gjson.String {
+		return nil, false
+	}
+	runes := []rune(value.String())
+	var best []byte
+	low, high := 0, len(runes)
+	for low <= high {
+		mid := (low + high) / 2
+		trial, err := sjson.SetBytes(raw, path, string(runes[:mid]))
+		if err != nil {
+			return nil, false
+		}
+		if len(trial) > maxToolResultBytes {
+			high = mid - 1
+			continue
+		}
+		best, low = trial, mid+1
+	}
+	return best, best != nil
 }
 
 // serverToolErrorPayload is the tool result a failed call leaves in the

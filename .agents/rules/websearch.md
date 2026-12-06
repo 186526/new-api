@@ -28,6 +28,7 @@ Follow these rules when changing the five tool routes, provider selection, cachi
 - Billing is per round for the estimate and once at settlement: `PostTextConsumeQuota` is called a single time after the loop converges, because `BillingSession.Settle` only takes effect on the first call while each call writes a consume log.
 - The loop stops retrying through a context marker: `service.MarkServerSearchExecuted` sets it, and `DecideRelayRetry` consults it on the error path ahead of the channel-error and `skip_retry` branches (`service/relay_error.go:22-49`). An error carrying `skip_retry` does not stop a channel-error retry, because that branch is checked first.
 - A failed call is degraded, not fatal: 403 and 401 abort the request, every other failure leaves a tool result carrying the masked reason, the upstream status and the error code, plus a warning log. The reason travels to the model instead of a fixed sentence, because the model reads the tool result and an operator reads the log.
+- A successful call whose body exceeds `maxToolResultBytes` (64 KiB) is trimmed, not dropped: `limitToolResult` keeps the leading search hits that fit, and when not even the first hit fits it keeps that hit with `content`, then `summary`, then `snippet` shortened on a rune boundary. A fetch keeps the head of `content`. A body that is not JSON still degrades to `{"error":"server tool result is too large"}`. Dropping the whole body wasted a billed round and left the model without any result.
 
 ## Antigravity and Local Fetch
 

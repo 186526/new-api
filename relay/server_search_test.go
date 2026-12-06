@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -427,6 +429,89 @@ func TestPlaygroundServerSearchTracesFetchByRequestedURL(t *testing.T) {
 	require.Equal(t, "", entry.Get("results.0.title").String())
 }
 
+func TestLimitToolResultKeepsWhatFits(t *testing.T) {
+	hit := func(index, contentLength int) map[string]any {
+		return map[string]any{
+			"title": fmt.Sprintf("Hit %d", index), "url": fmt.Sprintf("https://example.test/%d", index),
+			"snippet": "snippet", "content": strings.Repeat("正文", contentLength/2),
+		}
+	}
+	encode := func(t *testing.T, value any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		require.NoError(t, err)
+		return raw
+	}
+
+	t.Run("short body is returned untouched", func(t *testing.T) {
+		body := []byte(`{"results":[{"url":"https://example.test/","title":"Hit"}]}`)
+		require.Equal(t, body, limitToolResult(body))
+	})
+
+	t.Run("search keeps the leading hits that fit", func(t *testing.T) {
+		var hits []any
+		for index := range 20 {
+			hits = append(hits, hit(index, 8<<10))
+		}
+		limited := limitToolResult(encode(t, map[string]any{"results": hits}))
+		require.LessOrEqual(t, len(limited), maxToolResultBytes)
+		results := gjson.GetBytes(limited, "results").Array()
+		require.NotEmpty(t, results)
+		require.Less(t, len(results), len(hits))
+		require.Equal(t, "https://example.test/0", results[0].Get("url").String())
+		require.Equal(t, `"Hit 0"`, results[0].Get("title").Raw)
+	})
+
+	t.Run("one oversized hit keeps its address and shortened text", func(t *testing.T) {
+		body := encode(t, map[string]any{"results": []any{hit(0, 200<<10)}})
+		limited := limitToolResult(body)
+		require.LessOrEqual(t, len(limited), maxToolResultBytes)
+		result := gjson.GetBytes(limited, "results.0")
+		require.Equal(t, "https://example.test/0", result.Get("url").String())
+		require.NotEmpty(t, result.Get("content").String())
+		require.Less(t, len(result.Get("content").String()), 200<<10)
+		require.True(t, utf8.Valid(limited))
+	})
+
+	t.Run("fetch keeps the head of the page", func(t *testing.T) {
+		body := encode(t, map[string]any{"title": "Page", "content": strings.Repeat("x", 200<<10)})
+		limited := limitToolResult(body)
+		require.LessOrEqual(t, len(limited), maxToolResultBytes)
+		require.Equal(t, "Page", gjson.GetBytes(limited, "title").String())
+		require.NotEmpty(t, gjson.GetBytes(limited, "content").String())
+	})
+
+	t.Run("a body that is not JSON degrades to the old error", func(t *testing.T) {
+		limited := limitToolResult(bytes.Repeat([]byte("x"), maxToolResultBytes+1))
+		require.Equal(t, tooLargeToolResult, string(limited))
+	})
+}
+
+func TestMistralServerSearchTruncatesOversizedResult(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, false)
+		}
+		return serverSearchFinalReply(round)
+	})
+	*fixture.toolReply = fmt.Sprintf(`{"results":[{"url":"https://weather.example/","title":"Forecast","content":%q}]}`,
+		strings.Repeat("long page body ", 8<<10))
+	_, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.chatRequests, 2)
+	_ = <-fixture.chatRequests
+	var content string
+	for _, message := range gjson.Get(<-fixture.chatRequests, "messages").Array() {
+		if message.Get("role").String() == "tool" {
+			content = message.Get("content").String()
+		}
+	}
+	require.LessOrEqual(t, len(content), maxToolResultBytes)
+	require.NotContains(t, content, "too large")
+	require.Equal(t, "https://weather.example/", gjson.Get(content, "results.0.url").String())
+	require.NotEmpty(t, gjson.Get(content, "results.0.content").String())
+}
+
 func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
 	fixture := newServerSearchFixture(t, func(round int) string {
 		if round == 0 {
@@ -485,6 +570,9 @@ type serverSearchFixture struct {
 	toolRequests  chan string
 	paramOverride map[string]any
 	configure     func(*relaycommon.RelayInfo)
+	// toolReply overrides the search answer the tool upstream returns, so a test
+	// can hand the loop a body larger than the tool result budget.
+	toolReply *string
 }
 
 func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFixture {
@@ -497,6 +585,7 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 	common.LogConsumeEnabled = true
 	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = oldLogDB, oldRedis })
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "search-test"}).Error)
+	toolReply := new(string)
 	toolRequests := make(chan string, 10)
 	toolUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -504,6 +593,10 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/tools/fetch" {
 			_, _ = io.WriteString(w, `{"title":"","content":"Fetched page body."}`)
+			return
+		}
+		if *toolReply != "" {
+			_, _ = io.WriteString(w, *toolReply)
 			return
 		}
 		_, _ = io.WriteString(w, `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`)
@@ -535,7 +628,7 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 		_, _ = io.WriteString(w, reply(round))
 	}))
 	t.Cleanup(chatUpstream.Close)
-	return serverSearchFixture{db: db, channelType: constant.ChannelTypeMistral, searchMode: dto.ServerSearchFallback, chatURL: chatUpstream.URL, chatPaths: chatPaths, chatRequests: chatRequests, toolRequests: toolRequests}
+	return serverSearchFixture{db: db, channelType: constant.ChannelTypeMistral, searchMode: dto.ServerSearchFallback, chatURL: chatUpstream.URL, chatPaths: chatPaths, chatRequests: chatRequests, toolRequests: toolRequests, toolReply: toolReply}
 }
 
 func (fixture serverSearchFixture) run(t *testing.T, body string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
