@@ -42,12 +42,13 @@ func Distribute() func(c *gin.Context) {
 			}
 		}()
 		constraints := service.GetChannelConstraints(c)
+		requestPath := common.NormalizeRelayPath(c.Request.URL.Path)
 		// A System One request arrived under the contract prefix but is sent to
 		// the upstream under its own path, so channel route declarations are
 		// matched against the path the request will use.
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
-			RequestPath: relaycommon.SystemOneUpstreamRequestPath(c.Request.URL.Path),
+			RequestPath: relaycommon.SystemOneUpstreamRequestPath(requestPath),
 		})
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
@@ -128,7 +129,7 @@ func Distribute() func(c *gin.Context) {
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  usingGroup,
-					RequestPath: c.Request.URL.Path,
+					RequestPath: requestPath,
 					Retry:       common.GetPointer(0),
 				})
 			}
