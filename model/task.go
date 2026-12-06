@@ -376,8 +376,7 @@ func unfinishedTasks(tx *gorm.DB) *gorm.DB {
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("progress != ?", "100%").
-		Scopes(unfinishedTasks).
+	err := DB.Scopes(unfinishedTasks).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -391,8 +390,8 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
-	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Scopes(unfinishedTasks).Limit(limit).Order("id").Find(&tasks).Error
+	// Upstream progress can reach 100% before the task enters a terminal state.
+	err = DB.Scopes(unfinishedTasks).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -406,7 +405,6 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 func HasUnfinishedSyncTasks() bool {
 	var id int64
 	err := DB.Model(&Task{}).
-		Where("progress != ?", "100%").
 		Scopes(unfinishedTasks).
 		Limit(1).
 		Pluck("id", &id).Error
