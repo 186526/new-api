@@ -472,9 +472,13 @@ func BuiltinToolsGroup(ctx *gin.Context) (string, bool) {
 	return group, group != ""
 }
 
+// selectBuiltinTools answers the group a global-credential fallback would serve
+// when no channel has the tool model. The session must belong to an account:
+// the console playground relays under a temporary token with no Id, and its
+// search rounds still bill the user's wallet.
 func selectBuiltinTools(ctx *gin.Context, retry *RetryParam, modelName string, policy webSearchGroupPolicy) (string, *ChannelSelectError) {
 	if !policy.settings.BuiltinFallbackEnabled || policy.contract == "" || retry.GetRetry() != 0 || len(retry.AttemptedChannelIDs) != 0 ||
-		common.GetContextKeyInt(ctx, constant.ContextKeyTokenId) <= 0 || RequestPolicy(ctx).SessionMode == "strict" {
+		common.GetContextKeyInt(ctx, constant.ContextKeyUserId) <= 0 || RequestPolicy(ctx).SessionMode == "strict" {
 		return "", nil
 	}
 	filters := GetChannelConstraints(ctx).Filters

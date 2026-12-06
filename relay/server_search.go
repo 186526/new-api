@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -143,7 +144,9 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 			types.ErrOptionWithSkipRetry()(apiErr)
 			return "", apiErr
 		}
-		return `{"error":"server tool is unavailable or its arguments are invalid"}`, nil
+		logger.LogWarn(c, common.LogText("server tool %s authorization failed: status_code=%d code=%s message=%s",
+			call.Function.Name, apiErr.StatusCode, apiErr.GetErrorCode(), apiErr.MaskSensitiveError(common.UpstreamAddresses(c)...)))
+		return serverToolErrorPayload(c, apiErr), nil
 	}
 	if err := prepareServerToolBilling(tool.Context, tool.Info, chat, quota); err != nil {
 		return "", err
@@ -155,7 +158,9 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 	service.MarkServerSearchExecuted(c)
 	answer, apiErr := tool.Execute(adaptor)
 	if apiErr != nil {
-		return `{"error":"server tool failed"}`, nil
+		logger.LogWarn(c, common.LogText("server tool %s execution failed: status_code=%d code=%s message=%s",
+			call.Function.Name, apiErr.StatusCode, apiErr.GetErrorCode(), apiErr.MaskSensitiveError(common.UpstreamAddresses(tool.Context)...)))
+		return serverToolErrorPayload(tool.Context, apiErr), nil
 	}
 	if tool.Billable(answer) {
 		price, err := service.PriceServerTool(tool.Context, tool.Info)
@@ -172,6 +177,25 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 		return `{"error":"server tool result is too large"}`, nil
 	}
 	return string(answer.Body), nil
+}
+
+// serverToolErrorPayload is the tool result a failed call leaves in the
+// conversation. The model reads it, so the reason and status travel with it
+// instead of a fixed sentence that hides why the call did not run.
+func serverToolErrorPayload(c *gin.Context, apiErr *types.NewAPIError) string {
+	message := apiErr.MaskSensitiveError(common.UpstreamAddresses(c)...)
+	if message == "" {
+		message = string(apiErr.GetErrorCode())
+	}
+	payload := map[string]any{"error": message, "status_code": apiErr.StatusCode}
+	if code := apiErr.GetErrorCode(); code != "" {
+		payload["code"] = code
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return `{"error":"server tool failed"}`
+	}
+	return string(encoded)
 }
 
 type searchBody struct {

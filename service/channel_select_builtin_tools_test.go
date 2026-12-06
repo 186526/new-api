@@ -45,8 +45,11 @@ func TestBuiltinToolsSelectionAndSimulation(t *testing.T) {
 			common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{})
 		}, status: http.StatusForbidden},
 		{name: "auth required", group: "default", configure: func(ctx *gin.Context) {
-			common.SetContextKey(ctx, constant.ContextKeyTokenId, 0)
+			common.SetContextKey(ctx, constant.ContextKeyUserId, 0)
 		}, status: http.StatusServiceUnavailable},
+		{name: "playground session", group: "default", configure: func(ctx *gin.Context) {
+			common.SetContextKey(ctx, constant.ContextKeyTokenId, 0)
+		}, status: http.StatusOK},
 		{name: "strict session", group: "default", configure: func(ctx *gin.Context) {
 			RequestPolicy(ctx).SessionMode = "strict"
 		}, status: http.StatusServiceUnavailable},
@@ -62,6 +65,7 @@ func TestBuiltinToolsSelectionAndSimulation(t *testing.T) {
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/fetch", nil)
 			common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
 			common.SetContextKey(ctx, constant.ContextKeyTokenId, 10)
+			common.SetContextKey(ctx, constant.ContextKeyUserId, 10)
 			if fixture.configure != nil {
 				fixture.configure(ctx)
 			}

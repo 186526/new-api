@@ -17,7 +17,9 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -299,6 +301,48 @@ func TestMistralServerSearchToolOnlyUsage(t *testing.T) {
 	require.Zero(t, logs[0].CompletionTokens)
 	require.Equal(t, 5000, logs[0].Quota)
 	require.Equal(t, []int{5000}, info.Billing.(*recordedSettlement).settled)
+}
+
+// TestServerSearchToolFailureKeepsTheReason pins the tool result left in the
+// conversation when the gateway cannot run a call. The console playground
+// relays under a temporary token, so with no channel serving tools-search the
+// selection answers 503; the model used to read a fixed sentence no operator
+// could diagnose, and now reads the status and error code with it.
+func TestServerSearchToolFailureKeepsTheReason(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, false)
+		}
+		return serverSearchFinalReply(round)
+	})
+	require.NoError(t, fixture.db.Where("model = ?", constant.ToolsSearchModel).Delete(&model.Ability{}).Error)
+	settings := config.GlobalConfig.Get("websearch_setting").(*websearch_setting.WebSearchSetting)
+	previous := *settings
+	t.Cleanup(func() {
+		*settings = previous
+		require.NoError(t, websearch_setting.UpdateAndSync())
+	})
+	settings.BuiltinFallbackEnabled = true
+	settings.ExaAPIKey = ""
+	require.NoError(t, websearch_setting.UpdateAndSync())
+
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+	require.Empty(t, fixture.toolRequests)
+	require.Len(t, fixture.chatRequests, 2)
+	_ = <-fixture.chatRequests
+	var content string
+	for _, message := range gjson.Get(<-fixture.chatRequests, "messages").Array() {
+		if message.Get("role").String() == "tool" {
+			content = message.Get("content").String()
+		}
+	}
+	require.NotEmpty(t, content)
+	require.NotEqual(t, `{"error":"server tool is unavailable or its arguments are invalid"}`, content)
+	require.Equal(t, int64(http.StatusServiceUnavailable), gjson.Get(content, "status_code").Int())
+	require.Equal(t, string(types.ErrorCodeModelNotFound), gjson.Get(content, "code").String())
+	require.NotEmpty(t, gjson.Get(content, "error").String())
 }
 
 func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
