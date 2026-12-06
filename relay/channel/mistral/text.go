@@ -25,9 +25,10 @@ var mistralToolCallIdRegexp = regexp.MustCompile("^[a-zA-Z0-9]{9}$")
 //
 // The rewritten members are: a tool_calls[].id or tool_call_id that is not nine
 // alphanumerics, a role of "developer", which becomes "system", the content of a
-// tool message, which becomes the string of its text parts, and the empty
-// content of an assistant message that carries tool calls, which becomes null.
-// Every other member keeps its value and its position in the body.
+// tool message, which becomes the string of its text parts, the empty content of
+// an assistant message that carries tool calls, which becomes null, and the
+// "group" and "store" members, which are dropped. Every other member keeps its
+// value.
 func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest, ledger bodyLedger) ([]byte, error) {
 	raw, err := clientRequestBody(c, request)
 	if err != nil {
@@ -96,8 +97,8 @@ func clientRequestBody(c *gin.Context, request *dto.GeneralOpenAIRequest) ([]byt
 }
 
 // mistralRequestBody parses the client body and rewrites the members Mistral
-// rejects. Each member stays a json.RawMessage, which keeps both its value and
-// its order.
+// rejects. Each member stays a json.RawMessage, which keeps its value. The map
+// is marshalled again at the end, so the top-level keys come out sorted.
 func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bodyLedger) (json.RawMessage, error) {
 	var body map[string]json.RawMessage
 	if err := common.Unmarshal(raw, &body); err != nil {
@@ -129,6 +130,14 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 		}
 		body["model"] = model
 	}
+	// Neither member is declared by Mistral, which rejects the whole request with
+	// 422 "Extra inputs are not permitted" on any member it does not know. The
+	// "group" member is the Playground's choice of a relay group, read and
+	// consumed by the distributor before the adaptor runs; "store" has no Mistral
+	// meaning at all, and a channel that does not set disable_store would
+	// otherwise forward it.
+	delete(body, "group")
+	delete(body, "store")
 	// The metadata is taken over rather than forwarded: Mistral answers 422 to
 	// the whole request as soon as one metadata value is not a non-empty string,
 	// and the allowance tag is read from the same member. The body may carry the

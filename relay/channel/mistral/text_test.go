@@ -181,6 +181,69 @@ func TestRequestOpenAI2MistralRewritesAnInvalidToolCallIdDeterministically(t *te
 	}
 }
 
+// The Playground writes the relay group into the body it sends to
+// /pg/chat/completions. The distributor reads and consumes it before the adaptor
+// runs, so it is no longer needed by the time the request is forwarded, and
+// Mistral rejects the whole request with 422 "Extra inputs are not permitted" on
+// a member it does not declare.
+func TestRequestOpenAI2MistralDropsThePlaygroundGroup(t *testing.T) {
+	body := `{"model":"m","group":"deepseek","messages":[{"role":"user","content":"hi"}],"temperature":0.2}`
+
+	encoded := conversionForTest(t, body)
+
+	converted, _ := decodedForTest(t, encoded)
+	if _, ok := converted["group"]; ok {
+		t.Errorf("converted body still carries group: %s", encoded)
+	}
+	if _, ok := converted["temperature"]; !ok {
+		t.Errorf("converted body dropped temperature: %s", encoded)
+	}
+}
+
+// The OpenAI "store" member has no Mistral meaning, and a channel that does not
+// set disable_store forwards it as the client wrote it. Mistral answers the whole
+// request with 422 "Extra inputs are not permitted" on it.
+func TestRequestOpenAI2MistralDropsStore(t *testing.T) {
+	body := `{"model":"m","store":true,"messages":[{"role":"user","content":"hi"}],"temperature":0.2}`
+
+	encoded := conversionForTest(t, body)
+
+	converted, _ := decodedForTest(t, encoded)
+	if _, ok := converted["store"]; ok {
+		t.Errorf("converted body still carries store: %s", encoded)
+	}
+	if _, ok := converted["temperature"]; !ok {
+		t.Errorf("converted body dropped temperature: %s", encoded)
+	}
+}
+
+// A bridged Responses request is rebuilt from the typed request, and that body is
+// rewritten by the same function, so a "store" member the bridge carried is
+// dropped there as well. "group" has no typed field at all: it only ever comes
+// from the stored client body.
+func TestRequestTypedOpenAI2MistralDropsStore(t *testing.T) {
+	maxTokens := uint(16)
+	request := &dto.GeneralOpenAIRequest{
+		Model:     "deepseek-v4-1-flash-1017",
+		MaxTokens: &maxTokens,
+		Store:     json.RawMessage(`true`),
+		Messages:  []dto.Message{{Role: "user", Content: "hi"}},
+	}
+
+	encoded, err := requestTypedOpenAI2Mistral(request, bodyLedgerUnchanged)
+	if err != nil {
+		t.Fatalf("convert a typed request: %v", err)
+	}
+
+	converted, _ := decodedForTest(t, encoded)
+	if _, ok := converted["store"]; ok {
+		t.Errorf("converted body still carries store: %s", encoded)
+	}
+	if _, ok := converted["max_tokens"]; !ok {
+		t.Errorf("converted body dropped max_tokens: %s", encoded)
+	}
+}
+
 // A client field the request struct does not declare, and the value of every
 // member the conversion does not rewrite, must reach Mistral as the client sent
 // it. JSON objects are read as maps, so the order is not compared here.
