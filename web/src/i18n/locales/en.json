@@ -2929,7 +2929,6 @@
     "Error establishing connection": "Error establishing connection",
     "Error Message": "Error Message",
     "Error Message (required)": "Error Message (required)",
-    "Error parsing response data": "Error parsing response data",
     "Error Type (optional)": "Error Type (optional)",
     "Estimated cost": "Estimated cost",
     "Estimated quota cost": "Estimated quota cost",
@@ -8088,6 +8087,10 @@
     "Chat summary": "Chat summary",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.",
     "Prefer IPv4": "Prefer IPv4",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout."
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.",
+    "Searched {{count}} pages_one": "Searched {{count}} page",
+    "Searched {{count}} pages_other": "Searched {{count}} pages",
+    "Read {{count}} pages_one": "Read {{count}} page",
+    "Read {{count}} pages_other": "Read {{count}} pages"
   }
 }

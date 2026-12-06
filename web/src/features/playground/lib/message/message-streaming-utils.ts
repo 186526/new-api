@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 
 import { ERROR_MESSAGES, MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
-import type { ChatCompletionResponse, Message } from '../../types'
+import type {
+  ChatCompletionResponse,
+  Message,
+  ServerToolCall,
+} from '../../types'
 import { parseThinkTags } from './message-reasoning-utils'
 import {
   completeAssistantTiming,
@@ -146,6 +150,28 @@ export function finalizeMessage(
   }
 
   return completeReasoningTiming(finalized)
+}
+
+/**
+ * Attach server-side tool trace sent by the relay before the answer.
+ * The trace always arrives in one frame, so it replaces the previous value.
+ */
+export function applyServerTools(
+  message: Message,
+  calls: ServerToolCall[]
+): Message {
+  if (message.status === MESSAGE_STATUS.ERROR) {
+    return message
+  }
+
+  return {
+    ...message,
+    serverTools: calls,
+    status:
+      message.status === MESSAGE_STATUS.LOADING
+        ? MESSAGE_STATUS.STREAMING
+        : message.status,
+  }
 }
 
 export function completeAssistantMessage(message: Message): Message {

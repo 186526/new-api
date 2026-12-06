@@ -2933,7 +2933,6 @@
     "Error establishing connection": "Ошибка при установлении соединения",
     "Error Message": "Сообщение об ошибке",
     "Error Message (required)": "Сообщение об ошибке (обязательно)",
-    "Error parsing response data": "Ошибка при разборе данных ответа",
     "Error Type (optional)": "Тип ошибки (необязательно)",
     "Estimated cost": "Примерная стоимость",
     "Estimated quota cost": "Ориентир стоимости квоты",
@@ -8092,6 +8091,14 @@
     "Chat summary": "Сводка через Chat",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Если у апстрима нет эндпоинта сжатия, сводка создаётся одним вызовом Chat.",
     "Prefer IPv4": "Предпочитать IPv4",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Сначала подключаться к вышестоящему серверу по IPv4, а после короткого тайм-аута переходить к остальным адресам."
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Сначала подключаться к вышестоящему серверу по IPv4, а после короткого тайм-аута переходить к остальным адресам.",
+    "Searched {{count}} pages_one": "Найдена {{count}} страница",
+    "Searched {{count}} pages_few": "Найдено {{count}} страницы",
+    "Searched {{count}} pages_many": "Найдено {{count}} страниц",
+    "Searched {{count}} pages_other": "Найдено {{count}} страниц",
+    "Read {{count}} pages_one": "Прочитана {{count}} страница",
+    "Read {{count}} pages_few": "Прочитано {{count}} страницы",
+    "Read {{count}} pages_many": "Прочитано {{count}} страниц",
+    "Read {{count}} pages_other": "Прочитано {{count}} страниц"
   }
 }

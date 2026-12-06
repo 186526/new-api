@@ -117,8 +117,23 @@ function getMessageSize(message: Message): number {
     0
   )
   const reasoningSize = message.reasoning?.content.length ?? 0
+  const serverToolsSize = (message.serverTools ?? []).reduce((total, call) => {
+    const resultsSize = (call.results ?? []).reduce(
+      (resultsTotal, result) =>
+        resultsTotal + result.title.length + result.url.length,
+      0
+    )
 
-  return versionsSize + reasoningSize
+    return (
+      total +
+      (call.query?.length ?? 0) +
+      (call.url?.length ?? 0) +
+      (call.error?.length ?? 0) +
+      resultsSize
+    )
+  }, 0)
+
+  return versionsSize + reasoningSize + serverToolsSize
 }
 
 function truncateText(text: string, maxLength: number): string {

@@ -28,6 +28,21 @@ export interface MessageVersion {
   content: string
 }
 
+export interface ServerToolResult {
+  title: string
+  url: string
+}
+
+export interface ServerToolCall {
+  tool: 'web_search' | 'web_fetch'
+  query?: string
+  url?: string
+  status: 'ok' | 'failed' | 'skipped'
+  results_count?: number
+  results?: ServerToolResult[]
+  error?: string
+}
+
 export interface Message {
   key: string
   from: MessageRole
@@ -37,6 +52,7 @@ export interface Message {
   completedAt?: number
   durationMs?: number
   sources?: { href: string; title: string }[]
+  serverTools?: ServerToolCall[]
   reasoning?: {
     content: string
     duration: number
@@ -103,6 +119,7 @@ export interface ChatCompletionResponse {
   object: string
   created: number
   model: string
+  newapi_server_tools?: ServerToolCall[]
   choices: Array<{
     index: number
     message: {

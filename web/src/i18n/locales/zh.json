@@ -2925,7 +2925,6 @@
     "Error establishing connection": "建立连接失败",
     "Error Message": "错误消息",
     "Error Message (required)": "错误消息（必填）",
-    "Error parsing response data": "解析响应数据失败",
     "Error Type (optional)": "错误类型（可选）",
     "Estimated cost": "预计成本",
     "Estimated quota cost": "估算配额费用",
@@ -8084,6 +8083,8 @@
     "Chat summary": "Chat 摘要",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上游没有压缩接口时，用一次 Chat 调用生成摘要。",
     "Prefer IPv4": "优先使用 IPv4",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "先通过 IPv4 连接上游，短暂超时后再回退到其他地址。"
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "先通过 IPv4 连接上游，短暂超时后再回退到其他地址。",
+    "Searched {{count}} pages_other": "搜索了 {{count}} 个网页",
+    "Read {{count}} pages_other": "阅读了 {{count}} 个网页"
   }
 }

@@ -197,3 +197,64 @@ describe('latest-wins stream request coordination', () => {
     expect(updates).toEqual(['current'])
   })
 })
+
+describe('server tool trace frames', () => {
+  test('dispatches the trace without an update', async () => {
+    const source = new FakeStreamSource()
+    const traces: unknown[] = []
+    const updates: string[] = []
+    const controller = createStreamRequestController({
+      getHeaders: () => Promise.resolve({ Authorization: 'Bearer test' }),
+      createSource: () => source,
+      setStreaming: () => undefined,
+    })
+
+    await controller.send(payload, {
+      ...noopCallbacks,
+      onUpdate: (_type, chunk) => updates.push(chunk),
+      onServerTools: (calls) => traces.push(calls),
+    })
+    source.emit(
+      'message',
+      JSON.stringify({
+        newapi_server_tools: [
+          { tool: 'web_search', query: 'weather', status: 'ok' },
+        ],
+      })
+    )
+    source.emit(
+      'message',
+      JSON.stringify({ choices: [{ delta: { content: 'Answer' } }] })
+    )
+
+    expect(traces).toEqual([
+      [{ tool: 'web_search', query: 'weather', status: 'ok' }],
+    ])
+    expect(updates).toEqual(['Answer'])
+  })
+
+  test('keeps the stream alive when a frame is not valid JSON', async () => {
+    const source = new FakeStreamSource()
+    const errors: string[] = []
+    const updates: string[] = []
+    const controller = createStreamRequestController({
+      getHeaders: () => Promise.resolve({ Authorization: 'Bearer test' }),
+      createSource: () => source,
+      setStreaming: () => undefined,
+    })
+
+    await controller.send(payload, {
+      ...noopCallbacks,
+      onUpdate: (_type, chunk) => updates.push(chunk),
+      onError: (error) => errors.push(error),
+    })
+    source.emit('message', 'data that is not json')
+    source.emit(
+      'message',
+      JSON.stringify({ choices: [{ delta: { content: 'Answer' } }] })
+    )
+
+    expect(errors).toEqual([])
+    expect(updates).toEqual(['Answer'])
+  })
+})

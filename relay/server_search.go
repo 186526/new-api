@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -85,6 +86,8 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 	c.Set(ginKeyServerSearchRound, true)
 	defer c.Set(ginKeyServerSearchRound, false)
 	clientStream := info.IsStream
+	expose := info.IsPlayground
+	trace := &serverTrace{}
 	var toolCalls int
 	originalUsage := info.ResponsesUsageInfo
 	originalEstimate := info.GetEstimatePromptTokens()
@@ -110,7 +113,7 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 		}
 		if len(calls) == 0 {
 			info.IsStream = clientStream
-			if apiErr := writeSearchReply(c, info, output); apiErr != nil {
+			if apiErr := writeSearchReply(c, info, output, trace.Entries()); apiErr != nil {
 				return apiErr
 			}
 			quota.Post(c, info)
@@ -122,7 +125,8 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 		body.messages = append(body.messages, message)
 		for callIndex, call := range calls {
 			result := `{"error":"server tool call limit reached"}`
-			if callIndex < maxToolCallsPerRound && toolCalls < maxServerToolCalls {
+			skipped := callIndex >= maxToolCallsPerRound || toolCalls >= maxServerToolCalls
+			if !skipped {
 				var apiErr *types.NewAPIError
 				result, apiErr = executeSearchCall(c, info, &quota, call)
 				if apiErr != nil {
@@ -130,11 +134,39 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 				}
 				toolCalls++
 			}
+			if expose {
+				trace.Add(serverTraceEntry(call, result, skipped))
+			}
 			entry, _ := json.Marshal(dto.Message{Role: "tool", Content: result, ToolCallId: call.ID})
 			body.messages = append(body.messages, entry)
 		}
 	}
 	return nil
+}
+
+// serverTraceEntry names the call the way the playground renders it: what was
+// asked, whether it ran, and what it found.
+func serverTraceEntry(call dto.ToolCallRequest, result string, skipped bool) serverToolTraceEntry {
+	arguments := gjson.ParseBytes([]byte(call.Function.Arguments))
+	entry := serverToolTraceEntry{
+		Tool:  call.Function.Name,
+		Query: arguments.Get("query").String(),
+		URL:   arguments.Get("url").String(),
+	}
+	if skipped {
+		entry.Status = "skipped"
+		return entry
+	}
+	results, count, errText := serverTraceOutcome(call.Function.Name, result, entry.URL)
+	if errText != "" {
+		entry.Status = "failed"
+		entry.Error = errText
+		return entry
+	}
+	entry.Status = "ok"
+	entry.Results = results
+	entry.ResultsCount = count
+	return entry
 }
 
 func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call dto.ToolCallRequest) (string, *types.NewAPIError) {
@@ -414,9 +446,13 @@ func newSearchReply(underlying gin.ResponseWriter) *searchReply {
 	return &searchReply{bufferedResponseWriter: *newBufferedResponseWriter(underlying, maxSearchReplyBytes)}
 }
 
-func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply) *types.NewAPIError {
+func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, trace []serverToolTraceEntry) *types.NewAPIError {
 	if !info.IsStream {
-		service.IOCopyBytesGracefully(c, &http.Response{Header: reply.header, StatusCode: reply.status}, reply.Bytes())
+		body := reply.Bytes()
+		if encoded, err := traceBody(body, trace); err == nil {
+			body = encoded
+		}
+		service.IOCopyBytesGracefully(c, &http.Response{Header: reply.header, StatusCode: reply.status}, body)
 		return nil
 	}
 	stream, err := searchReplySSE(reply.Bytes(), info.ShouldIncludeUsage)
@@ -433,9 +469,28 @@ func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *search
 	}
 	c.Writer.WriteHeader(reply.status)
 	info.SetFirstResponseTime()
+	if len(trace) > 0 {
+		// The trace frame goes out after the headers are committed and before the
+		// answer, so a client that only reads choices still sees the same stream.
+		_ = helper.ObjectData(c, gin.H{"newapi_server_tools": trace})
+	}
 	_, _ = c.Writer.Write(stream)
 	c.Writer.Flush()
 	return nil
+}
+
+// traceBody adds the tool trace as a top-level member of a non-streaming reply.
+// A reply that cannot be read as JSON is returned unchanged: the client's answer
+// matters more than the trace.
+func traceBody(body []byte, trace []serverToolTraceEntry) ([]byte, error) {
+	if len(trace) == 0 {
+		return body, nil
+	}
+	raw, err := json.Marshal(trace)
+	if err != nil {
+		return body, err
+	}
+	return sjson.SetRawBytes(body, "newapi_server_tools", raw)
 }
 
 func searchReplySSE(raw []byte, includeUsage bool) ([]byte, error) {

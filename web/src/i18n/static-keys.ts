@@ -624,7 +624,6 @@ export const STATIC_I18N_KEYS = [
   'An unknown error occurred',
   'Request error occurred',
   'Network connection failed or server not responding',
-  'Error parsing response data',
   'Error establishing connection',
   'Connection closed',
   'Generation was interrupted',

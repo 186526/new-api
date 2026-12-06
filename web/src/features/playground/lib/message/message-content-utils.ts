@@ -24,6 +24,7 @@ type MessageContentStateBase = {
   displayContent: string
   hasSources: boolean
   isAssistant: boolean
+  serverTools: NonNullable<Message['serverTools']>
   showLoader: boolean
   showMessageContent: boolean
   sources: NonNullable<Message['sources']>
@@ -82,6 +83,7 @@ export function getMessageContentState(
 ): MessageContentState {
   const isAssistant = message.from === MESSAGE_ROLES.ASSISTANT
   const sources = message.sources ?? []
+  const serverTools = message.serverTools ?? []
   const reasoningContent = isAssistant ? message.reasoning?.content : undefined
   const showLoader = shouldShowMessageLoader(
     message,
@@ -94,6 +96,7 @@ export function getMessageContentState(
     displayContent: getDisplayContent(message, versionContent),
     hasSources: sources.length > 0,
     isAssistant,
+    serverTools,
     showLoader,
     showMessageContent,
     sources,

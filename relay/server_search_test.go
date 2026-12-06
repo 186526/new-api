@@ -345,6 +345,88 @@ func TestServerSearchToolFailureKeepsTheReason(t *testing.T) {
 	require.NotEmpty(t, gjson.Get(content, "error").String())
 }
 
+func TestPlaygroundServerSearchExposesToolTrace(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, true)
+		}
+		return serverSearchFinalReply(round)
+	})
+	fixture.configure = func(info *relaycommon.RelayInfo) {
+		info.IsPlayground = true
+	}
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"tools":[{"type":"web_search"}],"web_search_options":{},"stream":true}`)
+	require.Nil(t, apiErr)
+
+	body := strings.TrimSpace(client.Body.String())
+	frames := strings.Split(body, "\n\n")
+	require.Greater(t, len(frames), 1)
+	// The trace is the first frame: the answer starts after it.
+	require.Equal(t, body[:strings.Index(client.Body.String(), "\n\n")], frames[0])
+	answer, traces := splitServerTrace(frames)
+	require.Len(t, traces, 1)
+	checkSearchSSEFrames(t, answer, true)
+
+	entries := traces[0].Array()
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	require.Equal(t, "web_search", entry.Get("tool").String())
+	require.Equal(t, "weather round 0 query 0", entry.Get("query").String())
+	require.Equal(t, "ok", entry.Get("status").String())
+	require.Equal(t, int64(1), entry.Get("results_count").Int())
+	require.Equal(t, "https://weather.example/", entry.Get("results.0.url").String())
+	require.Equal(t, "Forecast", entry.Get("results.0.title").String())
+	require.NotContains(t, client.Body.String(), "hidden-id")
+}
+
+func TestPlaygroundServerSearchExposesToolTraceWithoutStream(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return serverSearchToolReply(t, round, 1, true)
+		}
+		return serverSearchFinalReply(round)
+	})
+	fixture.configure = func(info *relaycommon.RelayInfo) {
+		info.IsPlayground = true
+	}
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}],"tools":[{"type":"web_search"}],"web_search_options":{},"stream":false}`)
+	require.Nil(t, apiErr)
+
+	body := client.Body.String()
+	require.Equal(t, fmt.Sprintf("%d", len(body)), client.Header().Get("Content-Length"))
+	require.Equal(t, "Final forecast", gjson.Get(body, "choices.0.message.content").String())
+	require.Len(t, gjson.Get(body, "newapi_server_tools").Array(), 1)
+	entry := gjson.Get(body, "newapi_server_tools.0")
+	require.Equal(t, "web_search", entry.Get("tool").String())
+	require.Equal(t, "ok", entry.Get("status").String())
+	require.Equal(t, "https://weather.example/", entry.Get("results.0.url").String())
+	require.NotContains(t, body, "hidden-id")
+}
+
+func TestPlaygroundServerSearchTracesFetchByRequestedURL(t *testing.T) {
+	fixture := newServerSearchFixture(t, func(round int) string {
+		if round == 0 {
+			return `{"id":"hidden-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fetch001","type":"function","function":{"name":"web_fetch","arguments":"{\"url\":\"https://example.test/page\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`
+		}
+		return serverSearchFinalReply(round)
+	})
+	fixture.configure = func(info *relaycommon.RelayInfo) {
+		info.IsPlayground = true
+	}
+	client, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Read the page?"}],"tools":[{"type":"web_fetch"}],"web_search_options":{},"stream":false}`)
+	require.Nil(t, apiErr)
+
+	entry := gjson.Get(client.Body.String(), "newapi_server_tools.0")
+	require.Equal(t, "web_fetch", entry.Get("tool").String())
+	require.Equal(t, "https://example.test/page", entry.Get("url").String())
+	require.Equal(t, "ok", entry.Get("status").String())
+	require.Equal(t, int64(1), entry.Get("results_count").Int())
+	// The fetch answer carries no address of its own; the card links to the
+	// address the model asked for even when the page reported no title.
+	require.Equal(t, "https://example.test/page", entry.Get("results.0.url").String())
+	require.Equal(t, "", entry.Get("results.0.title").String())
+}
+
 func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
 	fixture := newServerSearchFixture(t, func(round int) string {
 		if round == 0 {
@@ -379,6 +461,7 @@ func testMistralServerSearch(t *testing.T, stream, includeUsage bool) {
 	require.Contains(t, <-toolRequests, `/v1/tools/search:Bearer search-test-key:{"query":"weather tomorrow at the test site"`)
 	require.Contains(t, client.Body.String(), "Final forecast")
 	require.NotContains(t, client.Body.String(), "hidden-id")
+	require.NotContains(t, client.Body.String(), "newapi_server_tools")
 	require.NotContains(t, client.Body.String(), "tool_calls")
 	if stream {
 		checkSearchSSE(t, client, includeUsage)
@@ -419,13 +502,20 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 		body, _ := io.ReadAll(r.Body)
 		toolRequests <- r.URL.Path + ":" + r.Header.Get("Authorization") + ":" + string(body)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/tools/fetch" {
+			_, _ = io.WriteString(w, `{"title":"","content":"Fetched page body."}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`)
 	}))
 	t.Cleanup(toolUpstream.Close)
 	toolChannel := &model.Channel{Id: 52, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled,
-		Name: "search test", BaseURL: &toolUpstream.URL, Key: "search-test-key", Group: "default", Models: constant.ToolsSearchModel}
+		Name: "search test", BaseURL: &toolUpstream.URL, Key: "search-test-key", Group: "default",
+		Models: constant.ToolsSearchModel + "," + constant.ToolsFetchModel}
 	require.NoError(t, db.Create(toolChannel).Error)
-	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: constant.ToolsSearchModel, ChannelId: toolChannel.Id, Enabled: true}).Error)
+	for _, toolModel := range []string{constant.ToolsSearchModel, constant.ToolsFetchModel} {
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: toolModel, ChannelId: toolChannel.Id, Enabled: true}).Error)
+	}
 
 	chatRequests := make(chan string, 4)
 	chatPaths := make(chan string, cap(chatRequests))
@@ -487,6 +577,18 @@ func checkSearchSSE(t *testing.T, client *httptest.ResponseRecorder, includeUsag
 		count++
 	}
 	require.Len(t, frames, count)
+	checkSearchSSEFrames(t, frames, includeUsage)
+}
+
+// checkSearchSSEFrames asserts the answer frames themselves, so a caller that
+// also sends a tool trace can strip its frames first and reuse the checks.
+func checkSearchSSEFrames(t *testing.T, frames []string, includeUsage bool) {
+	t.Helper()
+	count := 4
+	if includeUsage {
+		count++
+	}
+	require.Len(t, frames, count)
 	for _, frame := range frames {
 		require.True(t, strings.HasPrefix(frame, "data: "))
 	}
@@ -505,6 +607,22 @@ func checkSearchSSE(t *testing.T, client *httptest.ResponseRecorder, includeUsag
 		require.Equal(t, int64(37), usage.Get("usage.total_tokens").Int())
 	}
 	require.Equal(t, "data: [DONE]", frames[count-1])
+}
+
+// splitServerTrace removes the tool trace frames and returns them, so the
+// remaining frames can be checked as an ordinary answer.
+func splitServerTrace(frames []string) ([]string, []gjson.Result) {
+	answer := make([]string, 0, len(frames))
+	var traces []gjson.Result
+	for _, frame := range frames {
+		payload := strings.TrimPrefix(frame, "data: ")
+		if trace := gjson.Get(payload, "newapi_server_tools"); trace.Exists() {
+			traces = append(traces, trace)
+			continue
+		}
+		answer = append(answer, frame)
+	}
+	return answer, traces
 }
 
 func serverSearchToolReply(t *testing.T, round, count int, usage bool) string {

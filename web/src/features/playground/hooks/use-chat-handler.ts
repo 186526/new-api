@@ -24,6 +24,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { sendChatCompletion } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import {
+  applyServerTools,
   applyStreamingChunk,
   buildChatCompletionPayload,
   updateAssistantMessageWithError,
@@ -35,7 +36,12 @@ import {
   isAssistantMessageFinal,
   isAssistantMessagePending,
 } from '../lib'
-import type { Message, PlaygroundConfig, ParameterEnabled } from '../types'
+import type {
+  Message,
+  PlaygroundConfig,
+  ParameterEnabled,
+  ServerToolCall,
+} from '../types'
 import { useStreamRequest } from './use-stream-request'
 
 interface UseChatHandlerOptions {
@@ -201,6 +207,20 @@ export function useChatHandler({
     [scheduleStreamFlush]
   )
 
+  // Handle server tool trace frame
+  const handleServerTools = useCallback(
+    (generation: number, calls: ServerToolCall[]) => {
+      if (generation !== requestGenerationRef.current) return
+      onMessageUpdate((prev) => {
+        if (generation !== requestGenerationRef.current) return prev
+        return updateLastAssistantMessage(prev, (message) =>
+          applyServerTools(message, calls)
+        )
+      })
+    },
+    [onMessageUpdate]
+  )
+
   // Handle stream complete
   const handleStreamComplete = useCallback(
     (generation: number) => {
@@ -259,7 +279,8 @@ export function useChatHandler({
         payload,
         (type, chunk) => handleStreamUpdate(generation, type, chunk),
         () => handleStreamComplete(generation),
-        (error, errorCode) => handleStreamError(generation, error, errorCode)
+        (error, errorCode) => handleStreamError(generation, error, errorCode),
+        (calls) => handleServerTools(generation, calls)
       )
     },
     [
@@ -268,6 +289,7 @@ export function useChatHandler({
       sendStreamRequest,
       discardPendingStreamUpdates,
       handleStreamUpdate,
+      handleServerTools,
       handleStreamComplete,
       handleStreamError,
     ]
@@ -316,7 +338,13 @@ export function useChatHandler({
               response
             )
 
-            return updatedMessage ?? message
+            if (!updatedMessage) {
+              return message
+            }
+
+            return response.newapi_server_tools?.length
+              ? applyServerTools(updatedMessage, response.newapi_server_tools)
+              : updatedMessage
           })
         })
       } catch (error: unknown) {

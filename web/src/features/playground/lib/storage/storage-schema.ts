@@ -71,6 +71,21 @@ const reasoningSchema = z.object({
   durationMs: z.number().optional(),
 })
 
+const serverToolResultSchema = z.object({
+  title: z.string(),
+  url: z.string(),
+})
+
+const serverToolCallSchema = z.object({
+  tool: z.enum(['web_search', 'web_fetch']),
+  query: z.string().optional(),
+  url: z.string().optional(),
+  status: z.enum(['ok', 'failed', 'skipped']),
+  results_count: z.number().optional(),
+  results: z.array(serverToolResultSchema).optional(),
+  error: z.string().optional(),
+})
+
 const messageSchema = z.object({
   key: z.string(),
   from: messageRoleSchema,
@@ -80,6 +95,7 @@ const messageSchema = z.object({
   completedAt: z.number().optional(),
   durationMs: z.number().optional(),
   sources: z.array(sourceSchema).optional(),
+  serverTools: z.array(serverToolCallSchema).optional(),
   reasoning: reasoningSchema.optional(),
   isReasoningStreaming: z.boolean().optional(),
   isReasoningComplete: z.boolean().optional(),

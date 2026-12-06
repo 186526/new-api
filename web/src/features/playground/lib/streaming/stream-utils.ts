@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ERROR_MESSAGES } from '../../constants'
-import type { ChatCompletionChunk } from '../../types'
+import type { ChatCompletionChunk, ServerToolCall } from '../../types'
 
 const STREAM_DONE_MESSAGE = '[DONE]'
 const STREAM_CLOSED_READY_STATE = 2
@@ -64,26 +64,38 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
   }
 }
 
-export function parseStreamMessageUpdates(data: string): StreamMessageUpdate[] {
-  const chunk = JSON.parse(data) as ChatCompletionChunk
-  const delta = chunk.choices?.[0]?.delta
+export function parseStreamFrame(data: string): {
+  updates: StreamMessageUpdate[]
+  serverTools: ServerToolCall[] | null
+} {
+  try {
+    const chunk = JSON.parse(data) as ChatCompletionChunk & {
+      newapi_server_tools?: ServerToolCall[]
+    }
+    const serverTools = Array.isArray(chunk?.newapi_server_tools)
+      ? chunk.newapi_server_tools
+      : null
+    const delta = chunk?.choices?.[0]?.delta
 
-  if (!delta) {
-    return []
+    if (!delta) {
+      return { updates: [], serverTools }
+    }
+
+    const updates: StreamMessageUpdate[] = []
+    const reasoning = delta.reasoning_content ?? delta.reasoning
+
+    if (reasoning) {
+      updates.push({ type: 'reasoning', chunk: reasoning })
+    }
+
+    if (delta.content) {
+      updates.push({ type: 'content', chunk: delta.content })
+    }
+
+    return { updates, serverTools }
+  } catch {
+    return { updates: [], serverTools: null }
   }
-
-  const updates: StreamMessageUpdate[] = []
-  const reasoning = delta.reasoning_content ?? delta.reasoning
-
-  if (reasoning) {
-    updates.push({ type: 'reasoning', chunk: reasoning })
-  }
-
-  if (delta.content) {
-    updates.push({ type: 'content', chunk: delta.content })
-  }
-
-  return updates
 }
 
 export function isStreamDoneMessage(data: string): boolean {

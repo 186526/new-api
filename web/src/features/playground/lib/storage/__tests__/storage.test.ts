@@ -107,3 +107,30 @@ test('storage calls without a signed-in user do not persist shared data', () => 
   expect(loadParameterEnabled()).toEqual({})
   expect(localStorage.length).toBe(0)
 })
+
+test('a stored server tool trace survives a save and load round trip', () => {
+  const traced: Message[] = [
+    {
+      key: 'traced-chat',
+      from: 'assistant',
+      versions: [{ id: 'traced-version', content: 'Final forecast' }],
+      status: 'complete',
+      serverTools: [
+        {
+          tool: 'web_search',
+          query: 'weather tomorrow',
+          status: 'ok',
+          results_count: 1,
+          results: [
+            { title: 'Forecast', url: 'https://weather.example/' },
+          ],
+        },
+      ],
+    },
+  ]
+  useAuthStore.getState().auth.setUser({ id: 3, username: 'C', role: 1 })
+
+  saveMessages(traced)
+
+  expect(loadMessages()).toEqual(traced)
+})

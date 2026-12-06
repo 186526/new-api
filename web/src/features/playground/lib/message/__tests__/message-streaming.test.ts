@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { parseStreamMessageUpdates } from '../../streaming/stream-utils'
+import { parseStreamFrame } from '../../streaming/stream-utils'
 import {
   applyChatCompletionResponse,
+  applyServerTools,
   applyStreamingChunk,
   completeAssistantMessage,
 } from '../message-streaming-utils'
@@ -71,7 +72,7 @@ const reasoningCases = [
 
 describe('chat completion reasoning', () => {
   test.each(reasoningCases)('streaming: $name', ({ fields, expected }) => {
-    const updates = parseStreamMessageUpdates(
+    const { updates } = parseStreamFrame(
       JSON.stringify({
         choices: [{ delta: { content: 'Answer', ...fields } }],
       })
@@ -115,7 +116,7 @@ describe('chat completion reasoning', () => {
   })
 
   test('emits reasoning before content when both occur in one delta', () => {
-    const updates = parseStreamMessageUpdates(
+    const { updates } = parseStreamFrame(
       JSON.stringify({
         choices: [{ delta: { reasoning: 'Thought', content: 'Answer' } }],
       })
@@ -125,5 +126,81 @@ describe('chat completion reasoning', () => {
       { type: 'reasoning', chunk: 'Thought' },
       { type: 'content', chunk: 'Answer' },
     ])
+  })
+})
+
+const serverTools = [
+  {
+    tool: 'web_search' as const,
+    query: 'weather tomorrow',
+    status: 'ok' as const,
+    results_count: 1,
+    results: [{ title: 'Forecast', url: 'https://weather.example/' }],
+  },
+]
+
+describe('server tool trace on the assistant message', () => {
+  test('attaches the trace and promotes a loading message to streaming', () => {
+    const message = applyServerTools(
+      createLoadingAssistantMessage(0),
+      serverTools
+    )
+
+    expect(message.serverTools).toEqual(serverTools)
+    expect(message.status).toBe('streaming')
+  })
+
+  test('keeps a completed message completed', () => {
+    const completed = completeAssistantMessage(createLoadingAssistantMessage(0))
+    const message = applyServerTools(completed, serverTools)
+
+    expect(message.status).toBe('complete')
+    expect(message.serverTools).toEqual(serverTools)
+  })
+
+  test('leaves a failed message untouched', () => {
+    const failed = {
+      ...createLoadingAssistantMessage(0),
+      status: 'error' as const,
+    }
+
+    expect(applyServerTools(failed, serverTools)).toBe(failed)
+  })
+
+  test('keeps the trace after the answer is finalized', () => {
+    const streamed = applyServerTools(
+      createLoadingAssistantMessage(0),
+      serverTools
+    )
+    const completed = completeAssistantMessage(streamed)
+
+    expect(completed.status).toBe('complete')
+    expect(completed.serverTools).toEqual(serverTools)
+  })
+
+  test('uses the trace attached by the non-streaming chat handler', () => {
+    const completed = applyChatCompletionResponse(
+      createLoadingAssistantMessage(0),
+      {
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: 0,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'Answer' },
+            finish_reason: 'stop',
+          },
+        ],
+      }
+    )
+    const withTrace = applyServerTools(
+      completed ?? createLoadingAssistantMessage(0),
+      serverTools
+    )
+
+    expect(withTrace.status).toBe('complete')
+    expect(withTrace.serverTools).toEqual(serverTools)
   })
 })

@@ -27,9 +27,9 @@ import {
   isStreamClosedReadyState,
   isStreamDoneMessage,
   parseStreamErrorDetails,
-  parseStreamMessageUpdates,
+  parseStreamFrame,
 } from '../lib'
-import type { ChatCompletionRequest } from '../types'
+import type { ChatCompletionRequest, ServerToolCall } from '../types'
 
 interface StreamEventSource {
   readyState?: number
@@ -43,6 +43,7 @@ interface StreamEventSource {
 
 interface StreamRequestCallbacks {
   onUpdate: (type: 'reasoning' | 'content', chunk: string) => void
+  onServerTools?: (calls: ServerToolCall[]) => void
   onComplete: () => void
   onError: (error: string, errorCode?: string) => void
 }
@@ -120,16 +121,14 @@ export function createStreamRequestController(
         return
       }
 
-      try {
-        const updates = parseStreamMessageUpdates(data)
+      const { updates, serverTools } = parseStreamFrame(data)
 
-        for (const update of updates) {
-          callbacks.onUpdate(update.type, update.chunk)
-        }
-      } catch (error) {
-        // eslint-disable-next-line no-console
-        console.error('Failed to parse SSE message:', error)
-        handleError(ERROR_MESSAGES.PARSE_ERROR)
+      if (serverTools?.length) {
+        callbacks.onServerTools?.(serverTools)
+      }
+
+      for (const update of updates) {
+        callbacks.onUpdate(update.type, update.chunk)
       }
     })
 
@@ -206,10 +205,12 @@ export function useStreamRequest() {
       payload: ChatCompletionRequest,
       onUpdate: (type: 'reasoning' | 'content', chunk: string) => void,
       onComplete: () => void,
-      onError: (error: string, errorCode?: string) => void
+      onError: (error: string, errorCode?: string) => void,
+      onServerTools?: (calls: ServerToolCall[]) => void
     ) =>
       controllerRef.current?.send(payload, {
         onUpdate,
+        onServerTools,
         onComplete,
         onError,
       }),

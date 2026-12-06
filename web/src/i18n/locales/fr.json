@@ -2931,7 +2931,6 @@
     "Error establishing connection": "Erreur lors de l’établissement de la connexion",
     "Error Message": "Message d'erreur",
     "Error Message (required)": "Message d'erreur (requis)",
-    "Error parsing response data": "Erreur lors de l’analyse des données de réponse",
     "Error Type (optional)": "Type d'erreur (optionnel)",
     "Estimated cost": "Coût estimé",
     "Estimated quota cost": "Coût de quota estimé",
@@ -8090,6 +8089,12 @@
     "Chat summary": "Résumé par Chat",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Le résumé par Chat répond aux requêtes de compaction par un appel Chat lorsque l'amont n'a pas d'endpoint de compaction.",
     "Prefer IPv4": "Préférer IPv4",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Se connecter d'abord à l'amont en IPv4, puis basculer vers ses autres adresses après un court délai."
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Se connecter d'abord à l'amont en IPv4, puis basculer vers ses autres adresses après un court délai.",
+    "Searched {{count}} pages_one": "{{count}} page recherchée",
+    "Searched {{count}} pages_many": "{{count}} pages recherchées",
+    "Searched {{count}} pages_other": "{{count}} pages recherchées",
+    "Read {{count}} pages_one": "{{count}} page lue",
+    "Read {{count}} pages_many": "{{count}} pages lues",
+    "Read {{count}} pages_other": "{{count}} pages lues"
   }
 }

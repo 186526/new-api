@@ -51,6 +51,7 @@ import { getMessageContentStyles } from '../../lib/message/message-styles'
 import type { Message } from '../../types'
 import { MessageError } from './message-error'
 import { MessageMetadata } from './message-metadata'
+import { PlaygroundServerTools } from './playground-server-tools'
 
 type PlaygroundMessageContentProps = {
   actions: ReactNode
@@ -61,34 +62,28 @@ type PlaygroundMessageContentProps = {
   versionContent: string
 }
 
-export function PlaygroundMessageContent({
-  actions,
-  alignment,
-  errorActions,
-  isSourceVisible = false,
-  message,
-  versionContent,
-}: PlaygroundMessageContentProps) {
+export function PlaygroundMessageContent(props: PlaygroundMessageContentProps) {
   const { t } = useTranslation()
   const {
     displayContent,
     hasReasoning,
     hasSources,
     reasoningContent,
+    serverTools,
     showLoader,
     showMessageContent,
     sources,
-  } = getMessageContentState(message, versionContent)
-  const isError = isErrorMessage(message)
+  } = getMessageContentState(props.message, props.versionContent)
+  const isError = isErrorMessage(props.message)
   const isMessageFinal =
-    message.status !== MESSAGE_STATUS.LOADING &&
-    message.status !== MESSAGE_STATUS.STREAMING
+    props.message.status !== MESSAGE_STATUS.LOADING &&
+    props.message.status !== MESSAGE_STATUS.STREAMING
 
   return (
     <div
       className={cn(
         'flex w-full min-w-0 flex-col',
-        getMessageAlignmentClass(alignment)
+        getMessageAlignmentClass(props.alignment)
       )}
     >
       {hasSources && (
@@ -106,11 +101,13 @@ export function PlaygroundMessageContent({
         </Sources>
       )}
 
+      <PlaygroundServerTools calls={serverTools} />
+
       {hasReasoning && (
         <Reasoning
           defaultOpen
-          duration={message.reasoning?.duration}
-          isStreaming={message.isReasoningStreaming}
+          duration={props.message.reasoning?.duration}
+          isStreaming={props.message.isReasoningStreaming}
         >
           <ReasoningTrigger />
           <ReasoningContent>{reasoningContent}</ReasoningContent>
@@ -128,17 +125,20 @@ export function PlaygroundMessageContent({
 
       {isError && (
         <>
-          <MessageError message={message} className='mb-2' />
-          <MessageMetadata alignment={alignment} message={message} />
-          {errorActions}
+          <MessageError message={props.message} className='mb-2' />
+          <MessageMetadata
+            alignment={props.alignment}
+            message={props.message}
+          />
+          {props.errorActions}
         </>
       )}
 
       {!isError && showMessageContent && (
         <>
-          {isSourceVisible ? (
+          {props.isSourceVisible ? (
             <CodeBlock
-              code={versionContent}
+              code={props.versionContent}
               className='my-0 group-[.is-assistant]:w-full group-[.is-assistant]:max-w-[78ch]'
               collapsedLines={24}
               defaultCollapsed={false}
@@ -158,8 +158,8 @@ export function PlaygroundMessageContent({
               <Response final={isMessageFinal}>{displayContent}</Response>
             </MessageContent>
           )}
-          <MessageMetadata alignment={alignment} message={message} />
-          {actions}
+          <MessageMetadata alignment={props.alignment} message={props.message} />
+          {props.actions}
         </>
       )}
     </div>

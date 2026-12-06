@@ -2925,7 +2925,6 @@
     "Error establishing connection": "Lỗi khi thiết lập kết nối",
     "Error Message": "Thông báo lỗi",
     "Error Message (required)": "Thông báo lỗi (bắt buộc)",
-    "Error parsing response data": "Lỗi khi phân tích dữ liệu phản hồi",
     "Error Type (optional)": "Loại lỗi (tùy chọn)",
     "Estimated cost": "Chi phí ước tính",
     "Estimated quota cost": "Ước tính chi phí hạn mức",
@@ -8084,6 +8083,8 @@
     "Chat summary": "Tóm tắt bằng Chat",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "Khi thượng nguồn không có endpoint nén, một lần gọi Chat sẽ tạo bản tóm tắt.",
     "Prefer IPv4": "Ưu tiên IPv4",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Kết nối tới máy chủ thượng nguồn qua IPv4 trước, sau đó chuyển sang các địa chỉ khác nếu hết thời gian chờ ngắn."
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Kết nối tới máy chủ thượng nguồn qua IPv4 trước, sau đó chuyển sang các địa chỉ khác nếu hết thời gian chờ ngắn.",
+    "Searched {{count}} pages_other": "Đã tìm {{count}} trang",
+    "Read {{count}} pages_other": "Đã đọc {{count}} trang"
   }
 }

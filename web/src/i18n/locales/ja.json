@@ -2925,7 +2925,6 @@
     "Error establishing connection": "接続の確立に失敗しました",
     "Error Message": "エラーメッセージ",
     "Error Message (required)": "エラーメッセージ（必須）",
-    "Error parsing response data": "レスポンスデータの解析に失敗しました",
     "Error Type (optional)": "エラータイプ（任意）",
     "Estimated cost": "推定コスト",
     "Estimated quota cost": "想定クォートコスト",
@@ -8084,6 +8083,8 @@
     "Chat summary": "Chat 要約",
     "Chat summary answers compact requests with one chat completion when the upstream has no compact endpoint.": "上流に圧縮エンドポイントがない場合、Chat 呼び出し 1 回で要約します。",
     "Prefer IPv4": "IPv4 を優先",
-    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "まず IPv4 で上流に接続し、短いタイムアウト後に他のアドレスへフォールバックします。"
+    "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "まず IPv4 で上流に接続し、短いタイムアウト後に他のアドレスへフォールバックします。",
+    "Searched {{count}} pages_other": "{{count}} 件のページを検索しました",
+    "Read {{count}} pages_other": "{{count}} 件のページを読みました"
   }
 }
