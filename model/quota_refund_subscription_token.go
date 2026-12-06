@@ -219,8 +219,12 @@ func (op SQLSubscriptionDebit) Settle(actual int) (int, error) {
 			}
 			if !subscriptionPeriodOpen(sub, base, now) {
 				applied, reason = 0, "period_closed"
-			} else if err := changeCommittedSubscriptionUsage(tx, &sub, int64(delta)); err != nil {
-				return err
+			} else {
+				written, err := settleCommittedSubscriptionUsage(tx, &sub, int64(delta))
+				if err != nil {
+					return err
+				}
+				applied = int(written)
 			}
 		}
 		if token.SubjectID != 0 {
