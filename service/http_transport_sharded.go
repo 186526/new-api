@@ -119,6 +119,9 @@ func applyHTTP1Force(transport *http.Transport) {
 	}
 	transport.ForceAttemptHTTP2 = false
 	transport.DisableKeepAlives = false
+	// A transport that was used for HTTP/2 keeps its probe settings; net/http
+	// reads HTTP2 independently of ForceAttemptHTTP2, so clear it as well.
+	transport.HTTP2 = nil
 	transport.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
 	if transport.TLSClientConfig != nil {
 		cfg := transport.TLSClientConfig.Clone()
