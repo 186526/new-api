@@ -212,7 +212,7 @@ func postJSONToAdminWithReply(path string, body []byte) ([]byte, error) {
 	if _, err := buffer.ReadFrom(response.Body); err != nil {
 		return nil, err
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("admin replied %d: %s", response.StatusCode, buffer.String())
 	}
 	return buffer.Bytes(), nil

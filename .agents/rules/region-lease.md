@@ -10,7 +10,8 @@ Per-region wallet quota leases and the processes that grant, report and fold spe
 - Reading a balance is separate from spending it. `GetUserQuota` answers the shared wallet (signed ledger, then the row); it must not answer from a lease. A lease that has not been granted yet reads as zero, and a zero balance refuses the request before `spendRegionLease` can ask the admin for one, so answering from the lease deadlocks the only path that would fill it.
 - `GetUserSpendableQuota` is the one read that returns the lease remainder in region mode. Only a path that admits the request and charges it at settlement may use it (Midjourney); everything that pre-consumes gates on `GetUserQuota`.
 - Local lease only: `Available = Granted − Reported − localSpent`, with `Σ outstanding ≤ central balance`. A dry spend asks the admin for another chunk.
-- Spend reports `TotalSpent − LastReported`, deduplicated by sequence number in `region_quota_events`.
+- Spend reports `TotalSpent − LastReported`. A batch is keyed by `(region, subject type, subject id, seq)` in `region_quota_events`; folding it stamps `applied_at` instead of deleting the row, so a region that re-delivers a batch whose acknowledgement it never saw is a no-op rather than a second charge. The row is the deduplication record and must stay.
+- A grant writes the whole lease hash when it is absent. `region:<region>:<type>:<id>` must carry `Available`, `TotalSpent`, `LastReported`, `Granted` and `Epoch`; a hash missing `TotalSpent` makes the report script answer "nothing to report" and freezes that subject's reporting.
 - `region:<region>:active` marks subjects that spent; `region:<region>:dirty` those needing a top-up.
 
 ## Shared-Redis ledger signature
@@ -41,5 +42,6 @@ The non-region path signs `Id`, `QuotaCredited`, `QuotaSpent` and the expiry. `A
 ## Region pool processes
 
 - Proxy reports every 15 seconds, persisting the batch first; admin tops up leases every 60 seconds and folds reported spend into the central balance every 30 seconds.
+- The report endpoint answers 204 No Content; the reporter accepts any 2xx. A success check that only accepted 200 treated every report as failed, left the batch pending, and re-sent it forever.
 - `/api/internal/region/lease` and `/api/internal/region/report` require `X-Region-Token` (`REGION_INTERNAL_TOKEN`) and register only with `REGION` set.
 - `newapi_region_pool_*` exports available, outstanding, unreported, exhausted, grants, reports and report lag.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Per-region quota leases.
@@ -151,19 +152,43 @@ if total == reported then
 end
 return 1`
 
-// regionHydrateScript installs a freshly computed lease only when the hash is
-// absent: a live hash already accounts for spend made after the snapshot was
-// taken. Unreported spend keeps the hash alive without a TTL.
-const regionHydrateScript = `
-if redis.call('EXISTS', KEYS[1]) == 1 then
-  return 0
+// regionGrantScript raises a subject's lease for a granted chunk. A hash that
+// does not exist yet is written whole: spending and reporting both read fields
+// that a partial hash would leave missing, and a hash carrying only the field
+// being incremented would freeze that subject's report path for good.
+const regionGrantScript = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  redis.call('HSET', KEYS[1], 'Available', 0, 'TotalSpent', 0, 'LastReported', 0,
+    'Granted', 0, 'Epoch', 0)
 end
-redis.call('HSET', KEYS[1], 'Available', ARGV[1], 'TotalSpent', 0, 'LastReported', 0,
-  'Granted', ARGV[2], 'Epoch', ARGV[3])
-if ARGV[4] ~= '0' then
-  redis.call('EXPIRE', KEYS[1], ARGV[4])
-end
+redis.call('HINCRBY', KEYS[1], 'Available', tonumber(ARGV[1]))
 return 1`
+
+// regionHydrateScript returns the quota a region may still spend, installing or
+// completing the region hash as needed. A hash that carries Available but not
+// TotalSpent was written by an older grant path; the report script skips such a
+// hash, so its spend would never reach the central balance. Completing it keeps
+// that spend reportable instead of freezing the subject. Unreported spend keeps
+// the hash alive without a TTL.
+const regionHydrateScript = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  redis.call('HSET', KEYS[1], 'Available', ARGV[1], 'TotalSpent', 0, 'LastReported', 0,
+    'Granted', ARGV[2], 'Epoch', ARGV[3])
+  if ARGV[4] ~= '0' then
+    redis.call('EXPIRE', KEYS[1], ARGV[4])
+  end
+  return tonumber(ARGV[1])
+end
+if redis.call('HEXISTS', KEYS[1], 'TotalSpent') == 0 then
+  redis.call('HSET', KEYS[1], 'TotalSpent', 0, 'LastReported', 0)
+  if redis.call('HEXISTS', KEYS[1], 'Granted') == 0 then
+    redis.call('HSET', KEYS[1], 'Granted', ARGV[2])
+  end
+  if redis.call('HEXISTS', KEYS[1], 'Epoch') == 0 then
+    redis.call('HSET', KEYS[1], 'Epoch', ARGV[3])
+  end
+end
+return tonumber(redis.call('HGET', KEYS[1], 'Available') or '0')`
 
 const regionRevokeScript = `
 local epoch = tonumber(redis.call('HGET', KEYS[1], 'Epoch') or '0')
@@ -263,24 +288,19 @@ func splitRegionMembers(members []string) [][2]string {
 }
 
 // regionLeaseAvailable returns the quota a region may still spend for a
-// subject, hydrating the region hash from its lease when it is absent.
+// subject, installing or completing the region hash when it is missing fields
+// that spending or reporting read.
 func regionLeaseAvailable(subjectType string, subjectID string) (int, error) {
 	subjectKey := regionSubjectKey(common.Region, subjectType, subjectID)
-	available, err := common.RDB.HGet(context.Background(), subjectKey, "Available").Int()
-	if err == nil {
-		return available, nil
-	}
-	if !errors.Is(err, redis.Nil) {
-		return 0, err
-	}
 	granted, reported, epoch, err := readRegionLease(subjectType, subjectID)
 	if err != nil {
 		return 0, err
 	}
-	available = max(0, granted-reported)
+	fallback := max(0, granted-reported)
 	ttl := strconv.Itoa(userCacheTTLSeconds())
-	if _, err := common.RDB.Eval(context.Background(), regionHydrateScript, []string{subjectKey},
-		available, granted, epoch, ttl).Int(); err != nil {
+	available, err := common.RDB.Eval(context.Background(), regionHydrateScript, []string{subjectKey},
+		fallback, granted, epoch, ttl).Int()
+	if err != nil {
 		return 0, err
 	}
 	return available, nil
@@ -389,7 +409,9 @@ func ackRegionReport(region string, subjectType string, subjectID string) {
 }
 
 // RegionQuotaEvent is the durable record of one reported batch. The unique key
-// makes a retried report idempotent.
+// makes a retried report idempotent; AppliedAt records when the batch was folded
+// into the central balance, so a re-delivered batch is recognised even after it
+// has been applied.
 type RegionQuotaEvent struct {
 	Id          int    `json:"id" gorm:"primaryKey"`
 	Region      string `json:"region" gorm:"size:64;uniqueIndex:idx_region_event,priority:1"`
@@ -398,6 +420,7 @@ type RegionQuotaEvent struct {
 	Seq         int64  `json:"seq" gorm:"uniqueIndex:idx_region_event,priority:4"`
 	Delta       int64  `json:"delta"`
 	CreatedAt   int64  `json:"created_at" gorm:"index"`
+	AppliedAt   int64  `json:"applied_at" gorm:"not null;default:0;index"`
 }
 
 func (RegionQuotaEvent) TableName() string {
@@ -407,84 +430,74 @@ func (RegionQuotaEvent) TableName() string {
 // ReportRegionBatch reports one batch to the admin: the event lands in the
 // database first, then the central lease's reported total moves. A crash
 // between the two only makes the next grant read a stale reported total, which
-// the periodic reconciliation repairs; a retried batch is ignored.
+// the periodic reconciliation repairs. The insert is the only place a batch
+// becomes durable, so only an insert that actually added a row may move the
+// reported total; a retried batch is ignored.
 func ReportRegionBatch(region string, subjectType string, subjectID string, seq int64, delta int64) error {
 	report := &RegionReport{Region: region, SubjectType: subjectType, SubjectID: subjectID, Seq: seq, Delta: delta}
-	if err := persistRegionReport(report); err != nil {
+	inserted, err := persistRegionReport(report)
+	if err != nil {
 		return err
+	}
+	if !inserted {
+		return nil
 	}
 	appmetrics.ObserveRegionReport(region, subjectType, delta)
 	return common.RDB.HIncrBy(context.Background(),
 		poolRegionKey(region, subjectType, subjectID), "Reported", delta).Err()
 }
 
-// RecordRegionReport stores a reported batch and moves the central lease's
-// reported total. A duplicate batch is ignored.
-func RecordRegionReport(report *RegionReport) error {
-	err := DB.Create(&RegionQuotaEvent{
+func persistRegionReport(report *RegionReport) (bool, error) {
+	result := DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&RegionQuotaEvent{
 		Region:      report.Region,
 		SubjectType: report.SubjectType,
 		SubjectID:   report.SubjectID,
 		Seq:         report.Seq,
 		Delta:       report.Delta,
 		CreatedAt:   common.GetTimestamp(),
-	}).Error
-	if err != nil && !isDuplicateKey(err) {
-		return err
+	})
+	if result.Error != nil {
+		return false, result.Error
 	}
-	return nil
+	return result.RowsAffected == 1, nil
 }
 
-func persistRegionReport(report *RegionReport) error {
-	err := DB.Create(&RegionQuotaEvent{
-		Region:      report.Region,
-		SubjectType: report.SubjectType,
-		SubjectID:   report.SubjectID,
-		Seq:         report.Seq,
-		Delta:       report.Delta,
-		CreatedAt:   common.GetTimestamp(),
-	}).Error
-	if err != nil && !isDuplicateKey(err) {
-		return err
-	}
-	return nil
-}
-
-// isDuplicateKey reports whether a unique index rejected the insert. GORM is
-// opened without TranslateError, so the driver error is matched by text.
-func isDuplicateKey(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "duplicate key") ||
-		strings.Contains(message, "unique constraint") ||
-		strings.Contains(message, "unique failed")
-}
-
-// ApplyRegionEvents folds unreported events into the central balance. Events
-// are deleted once applied, so the ledger and the balance move together.
+// ApplyRegionEvents folds reported events into the central balance. An event is
+// marked applied in the same transaction that moves the balance, so a batch can
+// only be folded once; the row is kept because a region re-delivers batches
+// whose acknowledgement it never saw, and the stored row is what makes that
+// retry a no-op instead of a second charge.
 func ApplyRegionEvents(limit int) (int, error) {
 	var events []RegionQuotaEvent
-	if err := DB.Order("id asc").Limit(limit).Find(&events).Error; err != nil {
+	if err := DB.Where("applied_at = 0").Order("id asc").Limit(limit).Find(&events).Error; err != nil {
 		return 0, err
 	}
 	applied := 0
 	for _, event := range events {
-		if err := applyRegionEvent(event); err != nil {
+		folded, err := applyRegionEvent(event)
+		if err != nil {
 			return applied, err
 		}
-		applied++
+		if folded {
+			applied++
+		}
 	}
 	return applied, nil
 }
 
-func applyRegionEvent(event RegionQuotaEvent) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
-		result := tx.Delete(&RegionQuotaEvent{}, event.Id)
-		if result.Error != nil {
-			return result.Error
+func applyRegionEvent(event RegionQuotaEvent) (bool, error) {
+	folded := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		mark := tx.Model(&RegionQuotaEvent{}).
+			Where("id = ? AND applied_at = 0", event.Id).
+			UpdateColumn("applied_at", common.GetTimestamp())
+		if mark.Error != nil {
+			return mark.Error
 		}
-		if result.RowsAffected == 0 {
+		if mark.RowsAffected == 0 {
 			return nil
 		}
+		folded = true
 		if event.Delta == 0 {
 			return nil
 		}
@@ -499,6 +512,7 @@ func applyRegionEvent(event RegionQuotaEvent) error {
 		}
 		return nil
 	})
+	return folded, err
 }
 
 // revokeRegionLease zeroes a region's remaining lease and returns the unused
@@ -570,7 +584,8 @@ func GrantRegionLease(region string, subjectType string, subjectID string, amoun
 		common.RDB.HIncrBy(ctx, outstandingKey, "Total", -int64(granted))
 		return 0, err
 	}
-	if err := common.RDB.HIncrBy(ctx, regionSubjectKey(region, subjectType, subjectID), "Available", int64(granted)).Err(); err != nil {
+	if err := common.RDB.Eval(ctx, regionGrantScript,
+		[]string{regionSubjectKey(region, subjectType, subjectID)}, granted).Err(); err != nil {
 		common.RDB.HIncrBy(ctx, outstandingKey, "Total", -int64(granted))
 		common.RDB.HIncrBy(ctx, leaseKey, "Granted", -int64(granted))
 		return 0, err
