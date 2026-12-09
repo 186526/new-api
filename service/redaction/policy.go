@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-const MaxTextBytes = 256 << 10
 const MaxPolicyBytes = 24 << 10
 
 var ErrLimit = errors.New("redaction processing limit exceeded")

@@ -44,7 +44,7 @@ type match struct {
 }
 
 func (s *Session) find(text string) ([]match, error) {
-	if len(text) > MaxTextBytes-s.scanned {
+	if len(text) > MaxScanBytes-s.scanned {
 		return nil, ErrLimit
 	}
 	s.scanned += len(text)

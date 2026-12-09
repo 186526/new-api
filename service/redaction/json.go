@@ -12,6 +12,13 @@ import (
 
 const MaxBodyBytes = 8 << 20
 
+// MaxScanBytes bounds the text one session scans in total; find stops with
+// ErrLimit once the running sum would exceed it. It shares MaxBodyBytes' value
+// so that a body small enough to read is always small enough to scan, and the
+// two move together. The same value also caps HTTP response bodies and SSE
+// events, which do not feed this budget.
+const MaxScanBytes = MaxBodyBytes
+
 var ErrSensitiveURL = errors.New("fetch target contains protected data")
 
 type Format string
@@ -154,7 +161,7 @@ func (s *Session) rewriteEmbedded(text string, format Format, depth int) (string
 	if !s.enabled(toolScope) {
 		return text, nil
 	}
-	if len(text) > MaxTextBytes-s.scanned {
+	if len(text) > MaxScanBytes-s.scanned {
 		return "", ErrLimit
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))

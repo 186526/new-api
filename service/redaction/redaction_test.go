@@ -761,6 +761,56 @@ func TestRequestRedactionRequiresAnyScope(t *testing.T) {
 	}
 }
 
+func TestRequestRedactionLargeToolConversation(t *testing.T) {
+	const email = "tool@example.invalid"
+	messages := make([]map[string]any, 0, 40)
+	for index := 0; index < 40; index++ {
+		content := strings.Repeat("x", 30<<10)
+		if index == 0 {
+			content = email + " " + content
+		}
+		messages = append(messages, map[string]any{"role": "tool", "content": content})
+	}
+	body, err := json.Marshal(map[string]any{"model": "fixture", "messages": messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) <= 256<<10 || len(body) >= MaxBodyBytes {
+		t.Fatalf("fixture body = %d bytes, want 256 KiB < body < 8 MiB", len(body))
+	}
+	out, err := mustRedactionSession(t, DefaultConfig()).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), email) || !strings.Contains(string(out), "EMAIL_") {
+		t.Fatal("large tool conversation was not redacted")
+	}
+}
+
+func TestRequestRedactionLargeSingleElement(t *testing.T) {
+	const email = "single@example.invalid"
+	body, err := json.Marshal(map[string]any{"model": "fixture", "messages": []map[string]any{
+		{"role": "user", "content": email + " " + strings.Repeat("x", 300<<10)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := mustRedactionSession(t, DefaultConfig()).RewriteJSON(body, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), email) || !strings.Contains(string(out), "EMAIL_") {
+		t.Fatal("large single element was not redacted")
+	}
+}
+
+func TestRequestRedactionRejectsOversizedBody(t *testing.T) {
+	_, err := mustRedactionSession(t, DefaultConfig()).RewriteJSON(make([]byte, MaxBodyBytes+1), Chat)
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected oversized body rejection, got %v", err)
+	}
+}
+
 func mustRedactionSession(t *testing.T, cfg Config) *Session {
 	t.Helper()
 	policy, err := Compile(cfg, 10, false)
