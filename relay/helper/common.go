@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -238,7 +240,10 @@ func FlushWriter(c *gin.Context) (err error) {
 	var writer http.ResponseWriter = c.Writer
 	for {
 		if flusher, ok := writer.(interface{ FlushError() error }); ok {
-			return flusher.FlushError()
+			if err := flusher.FlushError(); err != nil {
+				return err
+			}
+			break
 		}
 		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
@@ -246,7 +251,40 @@ func FlushWriter(c *gin.Context) (err error) {
 		}
 		writer = unwrapper.Unwrap()
 	}
+	observeFlushedBytes(c)
 	return nil
+}
+
+// responseStreamStatus returns the status the scanner published, or nil when
+// this response is not a scanned stream.
+func responseStreamStatus(c *gin.Context) *relaycommon.StreamStatus {
+	if c == nil {
+		return nil
+	}
+	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	return status
+}
+
+// observeFlushedBytes records the body size the writer reports after a
+// successful flush. Gin's writer size is the total body sent so far, so the
+// observation stays correct without tracking deltas.
+func observeFlushedBytes(c *gin.Context) {
+	status := responseStreamStatus(c)
+	if status == nil {
+		return
+	}
+	status.ObserveFlushedTotal(int64(c.Writer.Size()))
+}
+
+// markDownstreamTerminal records that a frame ending the stream a client
+// reads reached it through a successful flush.
+func markDownstreamTerminal(c *gin.Context, event string) {
+	if !relaycommon.IsDownstreamTerminalEvent(event) {
+		return
+	}
+	if status := responseStreamStatus(c); status != nil {
+		status.MarkDownstreamTerminalFlushed()
+	}
 }
 
 func requestContextDone(c *gin.Context) bool {
@@ -282,7 +320,10 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
 		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
 	}
-	_ = FlushWriter(c)
+	if err := FlushWriter(c); err != nil {
+		return err
+	}
+	markDownstreamTerminal(c, resp.Type)
 	return nil
 }
 
@@ -293,7 +334,10 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 
 	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
 	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
-	_ = FlushWriter(c)
+	if err := FlushWriter(c); err != nil {
+		return
+	}
+	markDownstreamTerminal(c, resp.Type)
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
@@ -309,7 +353,11 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
-	return FlushWriter(c)
+	if err := FlushWriter(c); err != nil {
+		return err
+	}
+	markDownstreamTerminal(c, resp.Type)
+	return nil
 }
 
 func StringData(c *gin.Context, str string) error {
@@ -322,7 +370,13 @@ func StringData(c *gin.Context, str string) error {
 	}
 
 	c.Render(-1, common.CustomEvent{Data: "data: " + str})
-	return FlushWriter(c)
+	if err := FlushWriter(c); err != nil {
+		return err
+	}
+	if name, ok := relaycommon.StreamEventName(str); ok {
+		markDownstreamTerminal(c, name)
+	}
+	return nil
 }
 
 func PingData(c *gin.Context) error {

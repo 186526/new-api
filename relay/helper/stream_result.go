@@ -26,16 +26,30 @@ func (r *StreamResult) Error(err error) {
 	if err == nil {
 		return
 	}
-	r.status.RecordError(err.Error())
 	var apiErr *types.NewAPIError
-	if errors.As(err, &apiErr) {
-		r.status.MarkFailed(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
+	if !errors.As(err, &apiErr) {
+		r.status.RecordError(err.Error())
+		return
 	}
+	// A nil *types.NewAPIError stored in the interface is not nil, and
+	// converting it would dereference the nil pointer. It still says the
+	// upstream failed, so mark the failure with no details.
+	if apiErr == nil {
+		r.status.RecordError("upstream failure without details")
+		r.status.MarkFailed("", "", 0)
+		return
+	}
+	r.status.RecordError(err.Error())
+	r.status.MarkFailed(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
 }
 
 // Stop records a fatal error and marks the stream to stop after this chunk.
 func (r *StreamResult) Stop(err error) {
 	r.Error(err)
+	var apiErr *types.NewAPIError
+	if errors.As(err, &apiErr) && apiErr == nil {
+		err = nil
+	}
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.stopped = true
 }

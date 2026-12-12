@@ -159,6 +159,15 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	// Publish the status before the first frame so the write helpers reach it
+	// through the context, and so a controller that reads it after a failure
+	// sees the same object the scanner fills in.
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	status := info.StreamStatus
+	// Wrap the body so the observation counts what the upstream actually sent,
+	// independent of the lines the scanner keeps.
+	countingBody := &countingReadCloser{ReadCloser: resp.Body}
+	resp.Body = countingBody
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -205,6 +214,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
+			status.ObserveReceivedBytes(countingBody.counted())
 
 			ticker.Stop()
 			if pingTicker != nil {
@@ -256,6 +266,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					if err != nil {
 						logger.LogError(c, common.LogText("ping data error: %s", err.Error()))
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
+						info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourcePingFailure)
+						// Stop the stream now: the client connection is no longer
+						// writable, so waiting for the main loop's timeout or the
+						// client to leave would keep reading an upstream nobody can
+						// receive.
+						stop()
 						return
 					}
 					logger.LogDebug(c, "ping data sent")
@@ -336,6 +352,15 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if data == "" {
 				continue
 			}
+			if name, ok := relaycommon.StreamEventName(data); ok {
+				status.ObserveEvent(name)
+				if relaycommon.IsProtocolTerminalEvent(name) {
+					status.MarkUpstreamTerminal(name)
+				}
+			}
+			if relaycommon.FrameCarriesUsage(data) {
+				status.MarkUpstreamUsage()
+			}
 			if data != "[DONE]" {
 				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
 					info.SetFirstResponseTime()
@@ -374,12 +399,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	select {
 	case <-ticker.C:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
+		info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceServerTimeout)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
 	case <-c.Request.Context().Done():
 		// 客户端断开：立即 cleanup 关闭上游 resp.Body，解除 scanner 阻塞并让上游停止生成，
 		// 避免为已放弃的请求继续消费上游 token。
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+		info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
 	}
 
 	cleanup()
@@ -389,9 +416,32 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if sr.done && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 		info.StreamStatus.ResolveClientCancelAsDone()
 	}
-	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
+	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() && !info.StreamStatus.MissingTerminal() {
 		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	} else {
 		logger.LogError(c, common.LogText("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	}
+}
+
+// countingReadCloser counts the bytes read through it. The scanner wraps the
+// upstream body so the observation reports what the upstream sent even when
+// the scanner stops before reading the rest of the body.
+type countingReadCloser struct {
+	io.ReadCloser
+	mu       sync.Mutex
+	received int64
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.mu.Lock()
+	r.received += int64(n)
+	r.mu.Unlock()
+	return n, err
+}
+
+func (r *countingReadCloser) counted() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.received
 }

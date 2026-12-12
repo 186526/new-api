@@ -56,6 +56,12 @@ func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiE
 	if stream.EndReason == relaycommon.StreamEndReasonClientGone && !deadlineExceeded {
 		return OutcomeIgnored
 	}
+	// A protocol that promises a typed terminal frame and never delivered one
+	// was cut short, including the path that ends on the chat [DONE] marker.
+	// The legacy RequireTerminal keeps its looser rule below.
+	if stream.TerminalIncomplete() {
+		return OutcomeFailure
+	}
 	if stream.Response == relaycommon.ResponseOutcomeIncomplete {
 		switch stream.IncompleteReason {
 		case "max_output_tokens", "max_tokens":
