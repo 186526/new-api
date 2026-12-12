@@ -1,0 +1,1125 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+/**
+ * The request half of the System One contract: the visual question model, its
+ * conversion to and from the JSON document the relay accepts, and the checks
+ * `relay/systemone_validate.go` applies before forwarding a request.
+ */
+
+export const SYSTEM_ONE_QUESTION_TYPES = [
+  'noul',
+  'choice',
+  'score',
+  'box',
+] as const
+
+export type SystemOneQuestionType = (typeof SYSTEM_ONE_QUESTION_TYPES)[number]
+
+/** Limits the upstream publishes, mirrored from `relay/systemone_validate.go`. */
+export const SYSTEM_ONE_LIMITS = {
+  choiceOptions: 255,
+  scoreLevels: 10,
+  nestingDepth: 64,
+  requestContextTokens: 64_000,
+  perQuestionContextTokens: 32_000,
+  longContextTokens: 262_000,
+} as const
+
+export const SYSTEM_ONE_IMAGES_HEADER = 'TypeSafe-Danger-Zone-Images'
+export const SYSTEM_ONE_LONG_CONTEXT_HEADER = 'TypeSafe-Danger-Zone-Long-Context'
+
+export type SystemOneChoiceOption = {
+  name: string
+  description: string
+}
+
+export type SystemOneQuestion =
+  | {
+      name: string
+      type: 'noul'
+      instructions: string
+      trueCriteria: string
+      falseCriteria: string
+    }
+  | {
+      name: string
+      type: 'choice'
+      instructions: string
+      options: SystemOneChoiceOption[]
+    }
+  | {
+      name: string
+      type: 'score'
+      instructions: string
+      levels: string[]
+    }
+  | {
+      name: string
+      type: 'box'
+      instructions: string
+    }
+
+/** An image the request attaches; `part` is the multipart field name it uses. */
+export type SystemOneVisualAsset = {
+  name: string
+  part: string
+  file: File | null
+}
+
+export type SystemOneVisualModel = {
+  model: string
+  /** The state as edited: JSON text is sent as JSON, other text as a string. */
+  state: string
+  questions: SystemOneQuestion[]
+  assets: SystemOneVisualAsset[]
+}
+
+export type SystemOneJsonObject = Record<string, unknown>
+
+export type SystemOneProblem = {
+  /** Field path the relay uses, without its leading "body". */
+  loc: (string | number)[]
+  message: string
+  type: string
+}
+
+export type VisualConversion =
+  | { ok: true; model: SystemOneVisualModel }
+  | { ok: false; reason: 'unrepresentable'; field: string }
+
+export const SYSTEM_ONE_PRESETS: {
+  id: string
+  label: string
+  model: SystemOneVisualModel
+}[] = [
+  {
+    id: 'choice-score',
+    label: 'Choice + Score',
+    model: {
+      model: '',
+      state:
+        'A queue drops messages when the consumer is slower than the producer.',
+      questions: [
+        {
+          name: 'verdict',
+          type: 'choice',
+          instructions: 'Is the queue lossy?',
+          options: [
+            { name: 'lossy', description: 'Messages can be lost.' },
+            { name: 'reliable', description: 'No message is lost.' },
+          ],
+        },
+        {
+          name: 'confidence',
+          type: 'score',
+          instructions: 'How sure are you about the verdict?',
+          levels: ['unsure', 'fairly sure', 'certain'],
+        },
+      ],
+      assets: [],
+    },
+  },
+  {
+    id: 'noul',
+    label: 'Boolean (noul)',
+    model: {
+      model: '',
+      state:
+        'The user wrote: "Please cancel my subscription immediately and refund this month."',
+      questions: [
+        {
+          name: 'wants_cancellation',
+          type: 'noul',
+          instructions: 'Is the user asking to cancel their subscription?',
+          trueCriteria: '',
+          falseCriteria: '',
+        },
+        {
+          name: 'wants_refund',
+          type: 'noul',
+          instructions: 'Is the user requesting a refund?',
+          trueCriteria: '',
+          falseCriteria: '',
+        },
+      ],
+      assets: [],
+    },
+  },
+]
+
+export function isJsonObject(value: unknown): value is SystemOneJsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function parseDocumentJson(
+  text: string
+): { ok: true; value: SystemOneJsonObject } | { ok: false } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { ok: false }
+  }
+  if (!isJsonObject(parsed)) return { ok: false }
+  return { ok: true, value: parsed }
+}
+
+/**
+ * Reads the state field as the editor writes it: text wrapped in braces or
+ * brackets is sent as the JSON document it spells, anything else as a string.
+ * The relay accepts a string, an object or an array and nothing else.
+ */
+function parseState(text: string): unknown {
+  const trimmed = text.trim()
+  const bracketed =
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  if (bracketed) {
+    try {
+      return JSON.parse(trimmed)
+    } catch {
+      return text
+    }
+  }
+  return text
+}
+
+function stateToText(state: unknown): string {
+  return typeof state === 'string' ? state : JSON.stringify(state, null, 2)
+}
+
+function textOrNull(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  return typeof value === 'string' ? value : null
+}
+
+function questionToDocument(question: SystemOneQuestion): SystemOneJsonObject {
+  const instructions = question.instructions.trim()
+  const document: SystemOneJsonObject = { type: question.type }
+  if (instructions) document.instructions = question.instructions
+
+  switch (question.type) {
+    case 'noul': {
+      const criteria: SystemOneJsonObject = {}
+      if (question.trueCriteria.trim()) {
+        criteria.true = question.trueCriteria
+      }
+      if (question.falseCriteria.trim()) {
+        criteria.false = question.falseCriteria
+      }
+      if (Object.keys(criteria).length > 0) document.criteria = criteria
+      break
+    }
+    case 'choice':
+      document.criteria = Object.fromEntries(
+        question.options.map((option) => [
+          option.name,
+          option.description.trim() ? option.description : null,
+        ])
+      )
+      break
+    case 'score':
+      document.criteria = [...question.levels]
+      break
+    case 'box':
+      break
+  }
+  return document
+}
+
+/** Builds the document the relay receives, from the visual model. */
+export function visualToDocument(model: SystemOneVisualModel): SystemOneJsonObject {
+  const questions: SystemOneJsonObject = {}
+  for (const question of model.questions) {
+    questions[question.name] = questionToDocument(question)
+  }
+  const document: SystemOneJsonObject = {
+    model: model.model,
+    state: parseState(model.state),
+    questions,
+  }
+  if (model.assets.length > 0) {
+    document.assets = Object.fromEntries(
+      model.assets.map((asset) => [asset.name, { part: asset.part }])
+    )
+  }
+  return document
+}
+
+const QUESTION_KEYS = new Set(['type', 'instructions', 'criteria'])
+const ASSET_KEYS = new Set(['type', 'part', 'format', 'data_base64'])
+const DOCUMENT_KEYS = new Set(['model', 'state', 'questions', 'assets'])
+
+/**
+ * Projects a request document onto the visual model. A document that the
+ * visual editor cannot reproduce exactly is refused rather than edited down,
+ * so switching modes never discards a field the user wrote by hand.
+ */
+export function documentToVisual(
+  value: SystemOneJsonObject,
+  files: ReadonlyMap<string, File>
+): VisualConversion {
+  for (const key of Object.keys(value)) {
+    if (!DOCUMENT_KEYS.has(key)) {
+      return { ok: false, reason: 'unrepresentable', field: key }
+    }
+  }
+  if (typeof value.model !== 'string') {
+    return { ok: false, reason: 'unrepresentable', field: 'model' }
+  }
+  if (
+    typeof value.state !== 'string' &&
+    !Array.isArray(value.state) &&
+    !isJsonObject(value.state)
+  ) {
+    return { ok: false, reason: 'unrepresentable', field: 'state' }
+  }
+  if (!isJsonObject(value.questions) || Object.keys(value.questions).length === 0) {
+    return { ok: false, reason: 'unrepresentable', field: 'questions' }
+  }
+
+  const questions: SystemOneQuestion[] = []
+  for (const [name, raw] of Object.entries(value.questions)) {
+    const question = questionFromDocument(name, raw)
+    if (!question) return { ok: false, reason: 'unrepresentable', field: name }
+    questions.push(question)
+  }
+
+  const assets: SystemOneVisualAsset[] = []
+  if (value.assets !== undefined) {
+    if (!isJsonObject(value.assets)) {
+      return { ok: false, reason: 'unrepresentable', field: 'assets' }
+    }
+    for (const [name, raw] of Object.entries(value.assets)) {
+      if (!isJsonObject(raw)) {
+        return { ok: false, reason: 'unrepresentable', field: `assets.${name}` }
+      }
+      if (Object.keys(raw).some((key) => !ASSET_KEYS.has(key))) {
+        return { ok: false, reason: 'unrepresentable', field: `assets.${name}` }
+      }
+      // The builder holds an asset as a file, so an image written inline as
+      // base64 has nowhere to go and would be dropped by the conversion.
+      if (raw.data_base64 !== undefined && raw.data_base64 !== null) {
+        return {
+          ok: false,
+          reason: 'unrepresentable',
+          field: `assets.${name}.data_base64`,
+        }
+      }
+      if (raw.type !== undefined && raw.type !== 'image') {
+        return { ok: false, reason: 'unrepresentable', field: `assets.${name}.type` }
+      }
+      const part = textOrNull(raw.part)
+      if (!part) {
+        return { ok: false, reason: 'unrepresentable', field: `assets.${name}.part` }
+      }
+      assets.push({ name, part, file: files.get(part) ?? null })
+    }
+  }
+
+  return {
+    ok: true,
+    model: {
+      model: value.model,
+      state: stateToText(value.state),
+      questions,
+      assets,
+    },
+  }
+}
+
+function questionFromDocument(
+  name: string,
+  raw: unknown
+): SystemOneQuestion | null {
+  if (!isJsonObject(raw)) return null
+  if (Object.keys(raw).some((key) => !QUESTION_KEYS.has(key))) return null
+  const instructions = textOrNull(raw.instructions) ?? ''
+  if (raw.instructions !== undefined && raw.instructions !== null && textOrNull(raw.instructions) === null) {
+    return null
+  }
+
+  switch (raw.type) {
+    case 'noul': {
+      if (raw.criteria === undefined || raw.criteria === null) {
+        return { name, type: 'noul', instructions, trueCriteria: '', falseCriteria: '' }
+      }
+      if (!isJsonObject(raw.criteria)) return null
+      if (Object.keys(raw.criteria).some((key) => key !== 'true' && key !== 'false')) {
+        return null
+      }
+      const trueCriteria = textOrNull(raw.criteria.true)
+      const falseCriteria = textOrNull(raw.criteria.false)
+      if (
+        (raw.criteria.true !== undefined && raw.criteria.true !== null && trueCriteria === null) ||
+        (raw.criteria.false !== undefined && raw.criteria.false !== null && falseCriteria === null)
+      ) {
+        return null
+      }
+      return {
+        name,
+        type: 'noul',
+        instructions,
+        trueCriteria: trueCriteria ?? '',
+        falseCriteria: falseCriteria ?? '',
+      }
+    }
+    case 'choice': {
+      if (!isJsonObject(raw.criteria)) return null
+      const options: SystemOneChoiceOption[] = []
+      for (const [optionName, description] of Object.entries(raw.criteria)) {
+        if (description !== null && typeof description !== 'string') return null
+        options.push({ name: optionName, description: description ?? '' })
+      }
+      return { name, type: 'choice', instructions, options }
+    }
+    case 'score': {
+      if (!Array.isArray(raw.criteria)) return null
+      if (raw.criteria.some((level) => typeof level !== 'string')) return null
+      return {
+        name,
+        type: 'score',
+        instructions,
+        levels: raw.criteria as string[],
+      }
+    }
+    case 'box':
+      return { name, type: 'box', instructions }
+    default:
+      return null
+  }
+}
+
+/** An empty question of the given type, named as the caller asks. */
+export function emptyQuestion(
+  type: SystemOneQuestionType,
+  name: string
+): SystemOneQuestion {
+  switch (type) {
+    case 'noul':
+      return {
+        name,
+        type,
+        instructions: '',
+        trueCriteria: '',
+        falseCriteria: '',
+      }
+    case 'choice':
+      return {
+        name,
+        type,
+        instructions: '',
+        options: [
+          { name: 'yes', description: '' },
+          { name: 'no', description: '' },
+        ],
+      }
+    case 'score':
+      return {
+        name,
+        type,
+        instructions: '',
+        levels: ['low', 'medium', 'high'],
+      }
+    case 'box':
+      return { name, type, instructions: '' }
+  }
+}
+
+/**
+ * Checks the visual model for the things a document cannot express: two
+ * questions sharing a name would collapse into one key, and two assets sharing
+ * a name or a part would make the multipart body ambiguous. Whether an asset
+ * has its image is the document's question, so it is checked there.
+ */
+export function visualModelProblems(
+  model: SystemOneVisualModel
+): SystemOneProblem[] {
+  const problems: SystemOneProblem[] = []
+  const questionNames = new Set<string>()
+  model.questions.forEach((question, index) => {
+    const name = question.name.trim()
+    if (!name) {
+      problems.push(
+        problem(
+          ['questions', String(index)],
+          'Every question needs a name.',
+          'value_error'
+        )
+      )
+    } else if (questionNames.has(name)) {
+      problems.push(
+        problem(
+          ['questions', name],
+          'Two questions share one name.',
+          'value_error'
+        )
+      )
+    }
+    questionNames.add(name)
+  })
+
+  const assetNames = new Set<string>()
+  const parts = new Set<string>()
+  for (const asset of model.assets) {
+    const name = asset.name.trim()
+    if (!name) {
+      problems.push(problem(['assets'], 'Every asset needs a name.', 'value_error'))
+    } else if (assetNames.has(name)) {
+      problems.push(
+        problem(['assets', name], 'Two assets share one name.', 'value_error')
+      )
+    }
+    const part = asset.part.trim()
+    if (!part) {
+      problems.push(
+        problem(['assets', name], 'Every asset needs a part name.', 'value_error')
+      )
+    } else if (parts.has(part)) {
+      problems.push(
+        problem(
+          ['assets', name],
+          'Two assets share one part name.',
+          'value_error'
+        )
+      )
+    }
+    assetNames.add(name)
+    parts.add(part)
+  }
+  return problems
+}
+
+function nestingDepth(value: unknown): number {
+  if (Array.isArray(value)) {
+    return 1 + Math.max(0, ...value.map((item) => nestingDepth(item)))
+  }
+  if (isJsonObject(value)) {
+    return (
+      1 + Math.max(0, ...Object.values(value).map((item) => nestingDepth(item)))
+    )
+  }
+  return 0
+}
+
+function problem(
+  loc: (string | number)[],
+  message: string,
+  type: string
+): SystemOneProblem {
+  return { loc, message, type }
+}
+
+/**
+ * Checks a request document as `relay/systemone_validate.go` does, so the
+ * builder reports a field before the request is sent. The relay still
+ * validates what it receives; this is the same rules read a second time.
+ */
+export function validateSystemOneDocument(
+  document: SystemOneJsonObject,
+  options: { longContext: boolean; imagesEnabled: boolean }
+): SystemOneProblem[] {
+  const problems: SystemOneProblem[] = []
+
+  if (typeof document.model !== 'string' || !document.model.trim()) {
+    problems.push(problem(['model'], 'Select a model.', 'missing'))
+  }
+
+  const state = document.state
+  if (state === undefined || state === null) {
+    problems.push(problem(['state'], 'State is required.', 'missing'))
+  } else if (
+    typeof state !== 'string' &&
+    !Array.isArray(state) &&
+    !isJsonObject(state)
+  ) {
+    problems.push(
+      problem(
+        ['state'],
+        'State must be a string, an object or an array.',
+        'type_error'
+      )
+    )
+  } else if (nestingDepth(state) > SYSTEM_ONE_LIMITS.nestingDepth) {
+    problems.push(
+      problem(['state'], 'Nesting exceeds the maximum of 64 levels.', 'too_deep')
+    )
+  }
+
+  const questionNames: string[] = []
+  if (document.questions === undefined || document.questions === null) {
+    problems.push(problem(['questions'], 'At least one question is required.', 'missing'))
+  } else if (!isJsonObject(document.questions)) {
+    problems.push(
+      problem(['questions'], 'Questions must be an object.', 'dict_type')
+    )
+  } else if (Object.keys(document.questions).length === 0) {
+    problems.push(
+      problem(['questions'], 'At least one question is required.', 'too_short')
+    )
+  } else {
+    for (const [name, raw] of Object.entries(document.questions)) {
+      questionNames.push(name)
+      problems.push(...validateQuestion(name, raw))
+    }
+  }
+
+  let assetCount = 0
+  if (document.assets !== undefined && document.assets !== null) {
+    if (!isJsonObject(document.assets)) {
+      problems.push(
+        problem(['assets'], 'Assets must be an object.', 'dict_type')
+      )
+    } else {
+      assetCount = Object.keys(document.assets).length
+      for (const [name, raw] of Object.entries(document.assets)) {
+        problems.push(...validateAsset(name, raw))
+      }
+    }
+  }
+
+  if (!options.imagesEnabled) {
+    if (assetCount > 0) {
+      problems.push(
+        problem(
+          ['assets'],
+          `${SYSTEM_ONE_IMAGES_HEADER} must be true to send assets.`,
+          'header_missing'
+        )
+      )
+    }
+    if (hasBoxQuestion(document.questions)) {
+      problems.push(
+        problem(
+          ['questions'],
+          `${SYSTEM_ONE_IMAGES_HEADER} must be true to ask a box question.`,
+          'header_missing'
+        )
+      )
+    }
+  }
+
+  if (problems.length > 0) return problems
+  return validateContextBudget(document, questionNames, options.longContext)
+}
+
+function hasBoxQuestion(questions: unknown): boolean {
+  if (!isJsonObject(questions)) return false
+  return Object.values(questions).some(
+    (question) => isJsonObject(question) && question.type === 'box'
+  )
+}
+
+function validateQuestion(name: string, raw: unknown): SystemOneProblem[] {
+  if (!isJsonObject(raw)) {
+    return [problem(['questions', name], 'A question must be an object.', 'dict_type')]
+  }
+  const base = ['questions', name]
+  if (raw.type === undefined || raw.type === null) {
+    return [problem([...base, 'type'], 'Field required', 'missing')]
+  }
+  if (typeof raw.type !== 'string') {
+    return [problem([...base, 'type'], 'Type must be a string.', 'string_type')]
+  }
+  if (!(SYSTEM_ONE_QUESTION_TYPES as readonly string[]).includes(raw.type)) {
+    return [
+      problem(
+        [...base, 'type'],
+        "Type must be 'noul', 'choice', 'score' or 'box'.",
+        'literal_error'
+      )
+    ]
+  }
+
+  const problems: SystemOneProblem[] = []
+  const criteria = raw.criteria
+  const hasUsableInstructions =
+    raw.instructions !== undefined &&
+    raw.instructions !== null &&
+    (typeof raw.instructions !== 'string' || raw.instructions.trim() !== '')
+
+  switch (raw.type) {
+    case 'choice': {
+      if (criteria === undefined || criteria === null) {
+        problems.push(problem([...base, 'criteria'], 'Field required', 'missing'))
+        break
+      }
+      if (!isJsonObject(criteria)) {
+        problems.push(
+          problem([...base, 'criteria'], 'Choices must be an object.', 'dict_type')
+        )
+        break
+      }
+      const count = Object.keys(criteria).length
+      if (count === 0) {
+        problems.push(
+          problem([...base, 'criteria'], 'At least one choice is required.', 'too_short')
+        )
+      }
+      if (count > SYSTEM_ONE_LIMITS.choiceOptions) {
+        problems.push(
+          problem(
+            [...base, 'criteria'],
+            'At most 255 choices are allowed.',
+            'too_long'
+          )
+        )
+      }
+      break
+    }
+    case 'score': {
+      if (criteria === undefined || criteria === null) {
+        problems.push(problem([...base, 'criteria'], 'Field required', 'missing'))
+        break
+      }
+      if (!Array.isArray(criteria)) {
+        problems.push(
+          problem([...base, 'criteria'], 'Levels must be an array.', 'list_type')
+        )
+        break
+      }
+      if (criteria.length === 0) {
+        problems.push(
+          problem([...base, 'criteria'], 'At least one level is required.', 'too_short')
+        )
+      }
+      if (criteria.length > SYSTEM_ONE_LIMITS.scoreLevels) {
+        problems.push(
+          problem([...base, 'criteria'], 'At most 10 levels are allowed.', 'too_long')
+        )
+      }
+      break
+    }
+    case 'noul': {
+      if (criteria !== undefined && criteria !== null && !isJsonObject(criteria)) {
+        problems.push(
+          problem([...base, 'criteria'], 'Criteria must be an object.', 'dict_type')
+        )
+      }
+      if (
+        (criteria === undefined || criteria === null) &&
+        !hasUsableInstructions
+      ) {
+        problems.push(
+          problem(
+            base,
+            'A noul question needs instructions or criteria.',
+            'value_error'
+          )
+        )
+      }
+      break
+    }
+    case 'box': {
+      if (!hasUsableInstructions) {
+        problems.push(problem([...base, 'instructions'], 'Field required', 'missing'))
+      }
+      break
+    }
+  }
+
+  if (nestingDepth(raw.instructions) > SYSTEM_ONE_LIMITS.nestingDepth) {
+    problems.push(
+      problem(
+        [...base, 'instructions'],
+        'Nesting exceeds the maximum of 64 levels.',
+        'too_deep'
+      )
+    )
+  }
+  if (nestingDepth(criteria) > SYSTEM_ONE_LIMITS.nestingDepth) {
+    problems.push(
+      problem(
+        [...base, 'criteria'],
+        'Nesting exceeds the maximum of 64 levels.',
+        'too_deep'
+      )
+    )
+  }
+  return problems
+}
+
+function validateAsset(name: string, raw: unknown): SystemOneProblem[] {
+  if (!isJsonObject(raw)) {
+    return [problem(['assets', name], 'An asset must be an object.', 'dict_type')]
+  }
+  const base = ['assets', name]
+  const problems: SystemOneProblem[] = []
+  if (raw.type !== undefined && raw.type !== null && raw.type !== 'image') {
+    problems.push(
+      problem([...base, 'type'], "Type must be 'image'.", 'literal_error')
+    )
+  }
+  const hasData = raw.data_base64 !== undefined && raw.data_base64 !== null
+  const hasPart = raw.part !== undefined && raw.part !== null && raw.part !== ''
+  if (hasData) {
+    if (raw.format === undefined || raw.format === null) {
+      problems.push(problem([...base, 'format'], 'Field required', 'missing'))
+    } else if (
+      typeof raw.format !== 'string' ||
+      !['png', 'jpg', 'jpeg'].includes(raw.format)
+    ) {
+      problems.push(
+        problem(
+          [...base, 'format'],
+          "Format must be 'png', 'jpg' or 'jpeg'.",
+          'literal_error'
+        )
+      )
+    }
+  } else if (!hasPart) {
+    problems.push(
+      problem(base, 'An asset needs data_base64 or part.', 'value_error')
+    )
+  }
+  return problems
+}
+
+/** The unknown-weight estimator `tokenkit.EstimateFamily` uses. */
+const ESTIMATOR_WEIGHTS = {
+  word: 1.02,
+  number: 1.55,
+  cjk: 0.85,
+  symbol: 0.4,
+  math: 2.68,
+  url: 1.0,
+  at: 2.0,
+  emoji: 2.12,
+  newline: 0.5,
+  space: 0.42,
+} as const
+
+function isCjk(code: number): boolean {
+  return (
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf)
+  )
+}
+
+function isEmoji(code: number): boolean {
+  return (
+    (code >= 0x1f300 && code <= 0x1f9ff) ||
+    (code >= 0x2600 && code <= 0x26ff) ||
+    (code >= 0x2700 && code <= 0x27bf) ||
+    (code >= 0x1fa00 && code <= 0x1faff)
+  )
+}
+
+function isMathSymbol(code: number): boolean {
+  return (
+    (code >= 0x2200 && code <= 0x22ff) ||
+    (code >= 0x2a00 && code <= 0x2aff) ||
+    (code >= 0x1d400 && code <= 0x1d7ff)
+  )
+}
+
+function isUrlDelimiter(character: string): boolean {
+  return '/:?&=;#%'.includes(character)
+}
+
+function estimateTokens(text: string): number {
+  const w = ESTIMATOR_WEIGHTS
+  let count = 0
+  let run: 'latin' | 'number' | null = null
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0
+    if (/\s/u.test(character)) {
+      run = null
+      count += character === '\n' || character === '\t' ? w.newline : w.space
+      continue
+    }
+    if (isCjk(code)) {
+      run = null
+      count += w.cjk
+      continue
+    }
+    if (isEmoji(code)) {
+      run = null
+      count += w.emoji
+      continue
+    }
+    if (/[\p{L}\p{N}]/u.test(character)) {
+      const next = /\p{N}/u.test(character) ? 'number' : 'latin'
+      if (run !== next) {
+        count += next === 'number' ? w.number : w.word
+        run = next
+      }
+      continue
+    }
+    run = null
+    if (isMathSymbol(code)) count += w.math
+    else if (character === '@') count += w.at
+    else if (isUrlDelimiter(character)) count += w.url
+    else count += w.symbol
+  }
+  return Math.ceil(count)
+}
+
+function validateContextBudget(
+  document: SystemOneJsonObject,
+  questionNames: string[],
+  longContext: boolean
+): SystemOneProblem[] {
+  const perRequest = longContext
+    ? SYSTEM_ONE_LIMITS.longContextTokens
+    : SYSTEM_ONE_LIMITS.requestContextTokens
+  const perQuestion = longContext
+    ? SYSTEM_ONE_LIMITS.longContextTokens
+    : SYSTEM_ONE_LIMITS.perQuestionContextTokens
+
+  const stateTokens = estimateTokens(JSON.stringify(document.state ?? null))
+  const questions = isJsonObject(document.questions) ? document.questions : {}
+  let total = stateTokens
+  let widest = 0
+  for (const name of questionNames) {
+    const tokens = estimateTokens(JSON.stringify(questions[name] ?? null))
+    total += tokens
+    if (tokens > widest) widest = tokens
+  }
+
+  if (total > perRequest) {
+    return [
+      problem(
+        [],
+        "The request is longer than the model's context length, so it was not sent.",
+        'max_tokens_exceeded'
+      )
+    ]
+  }
+  if (stateTokens + widest > perQuestion) {
+    return [
+      problem(
+        ['questions'],
+        'State plus one question is longer than the per-question context length.',
+        'max_tokens_exceeded'
+      )
+    ]
+  }
+  return []
+}
+
+/** Groups problems by the question or asset name each one names. */
+export function problemsByName(
+  problems: SystemOneProblem[],
+  head: 'questions' | 'assets'
+): Map<string, string[]> {
+  const grouped = new Map<string, string[]>()
+  for (const item of problems) {
+    const [field, name] = item.loc
+    if (field !== head || typeof name !== 'string') continue
+    const messages = grouped.get(name) ?? []
+    messages.push(item.message)
+    grouped.set(name, messages)
+  }
+  return grouped
+}
+
+/** The image parts a document asks for, each mapped to the asset naming it. */
+function referencedAssetParts(
+  document: SystemOneJsonObject
+): Map<string, string> {
+  const referenced = new Map<string, string>()
+  if (!isJsonObject(document.assets)) return referenced
+  for (const [name, raw] of Object.entries(document.assets)) {
+    if (!isJsonObject(raw)) continue
+    const part = textOrNull(raw.part)
+    if (part) referenced.set(part, name)
+  }
+  return referenced
+}
+
+/**
+ * The files a multipart body carries beside its document, in document order.
+ * A part the document does not name is left out, since the relay rejects a
+ * part nothing refers to.
+ */
+export function documentParts(
+  document: SystemOneJsonObject,
+  assets: SystemOneVisualAsset[]
+): { part: string; file: File }[] {
+  const held = new Map(
+    assets.flatMap((asset) =>
+      asset.file ? [[asset.part, asset.file] as const] : []
+    )
+  )
+  return [...referencedAssetParts(document).keys()].flatMap((part) => {
+    const file = held.get(part)
+    return file ? [{ part, file }] : []
+  })
+}
+
+/**
+ * Checks a document as `relay/systemone_validate.go` and
+ * `relaykit/systemone/multipart.go` do, so the builder reports a field before
+ * the request is sent. The relay still validates what it receives; this is the
+ * same rules read a second time.
+ *
+ * `visual` supplies the attached files: an asset naming a part no file carries
+ * cannot be sent, because the multipart body would lack the image it refers to.
+ */
+export function systemOneProblems(
+  document: SystemOneJsonObject,
+  visual: SystemOneVisualAsset[],
+  options: { longContext: boolean; imagesEnabled: boolean }
+): SystemOneProblem[] {
+  const held = new Set(
+    visual.flatMap((asset) => (asset.file ? [asset.part] : []))
+  )
+  const missingFiles = [...referencedAssetParts(document)]
+    .filter(([part]) => !held.has(part))
+    .map(([, name]) =>
+      problem(['assets', name], 'Attach an image for this asset.', 'missing')
+    )
+  return [
+    ...missingFiles,
+    ...validateSystemOneDocument(document, options),
+  ]
+}
+
+/**
+ * One answer of a decision response. Every shape carries a confidence except
+ * `noul`, which is the probability itself and may report none.
+ */
+export type SystemOneAnswer =
+  | { type: 'noul'; value: number; confidence: number | null }
+  | {
+      type: 'choice'
+      choice: string
+      confidence: number | null
+      probabilities: { name: string; value: number }[]
+    }
+  | {
+      type: 'score'
+      score: number
+      confidence: number | null
+      legend: { level: string; label: string }[]
+      probabilities: { name: string; value: number }[]
+    }
+  | {
+      type: 'box'
+      box: { top: number; bottom: number; left: number; right: number }
+      confidence: number | null
+    }
+
+export type SystemOneAnswerEntry = {
+  name: string
+  answer: SystemOneAnswer
+}
+
+export type SystemOneAnswered = {
+  model: string
+  answers: SystemOneAnswerEntry[]
+  inputTokens: number
+  outputTokens: number
+}
+
+function unit(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return value
+}
+
+type ProbabilityEntry = { name: string; value: number }
+
+function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
+  if (!isJsonObject(probabilities)) return []
+  const entries: ProbabilityEntry[] = []
+  for (const [name, raw] of Object.entries(probabilities)) {
+    const value = unit(raw)
+    if (value !== null) entries.push({ name, value })
+  }
+  return entries.sort((left, right) => right.value - left.value)
+}
+
+function parseAnswer(raw: unknown): SystemOneAnswer | null {
+  if (!isJsonObject(raw)) return null
+  const confidence = unit(raw.confidence)
+
+  switch (raw.type) {
+    case 'noul': {
+      const value = unit(raw.noul ?? raw.probability ?? raw.value)
+      if (value === null) return null
+      return { type: 'noul', value, confidence }
+    }
+    case 'choice': {
+      if (typeof raw.choice !== 'string') return null
+      return {
+        type: 'choice',
+        choice: raw.choice,
+        confidence,
+        probabilities: probabilityEntries(raw.probabilities),
+      }
+    }
+    case 'score': {
+      const score = unit(raw.score)
+      if (score === null) return null
+      const legend: { level: string; label: string }[] = []
+      if (isJsonObject(raw.legend)) {
+        for (const [level, label] of Object.entries(raw.legend)) {
+          if (typeof label === 'string') legend.push({ level, label })
+        }
+      }
+      return {
+        type: 'score',
+        score,
+        confidence,
+        legend,
+        probabilities: probabilityEntries(raw.probabilities),
+      }
+    }
+    case 'box': {
+      const box = isJsonObject(raw.box) ? raw.box : raw
+      const top = unit(box.top)
+      const bottom = unit(box.bottom)
+      const left = unit(box.left)
+      const right = unit(box.right)
+      if (top === null || bottom === null || left === null || right === null) {
+        return null
+      }
+      return { type: 'box', box: { top, bottom, left, right }, confidence }
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * Reads a successful decision response: `{model, answers, usage}`. An answer
+ * whose shape this build does not know is skipped rather than shown wrong.
+ */
+export function parseAnswered(body: unknown): SystemOneAnswered | null {
+  if (!isJsonObject(body) || !isJsonObject(body.answers)) return null
+  const answers: SystemOneAnswerEntry[] = []
+  for (const [name, raw] of Object.entries(body.answers)) {
+    const answer = parseAnswer(raw)
+    if (answer) answers.push({ name, answer })
+  }
+  const usage = isJsonObject(body.usage) ? body.usage : {}
+  return {
+    model: typeof body.model === 'string' ? body.model : '',
+    answers,
+    inputTokens:
+      typeof usage.input_tokens === 'number' ? usage.input_tokens : 0,
+    outputTokens:
+      typeof usage.output_tokens === 'number' ? usage.output_tokens : 0,
+  }
+}
+
+

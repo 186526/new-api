@@ -1,145 +1,340 @@
-import { skipToken, useQuery } from '@tanstack/react-query'
-import { useEffect, useId, useRef, useState } from 'react'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQuery } from '@tanstack/react-query'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 
+import { buildCurlCommand } from '../lib/curl-builder'
 import {
+  SYSTEM_ONE_PUBLIC_DECISION_PATH,
   listSystemOneModels,
+  parseProblems,
   runSystemOneRequest,
-  SYSTEM_ONE_PRESETS,
-  type SystemOneRunResult,
 } from '../lib/systemone-request'
-import { listToolsKeys } from '../lib/tools-request'
+import {
+  SYSTEM_ONE_PRESETS,
+  documentParts,
+  documentToVisual,
+  parseAnswered,
+  parseDocumentJson,
+  problemsByName,
+  systemOneProblems,
+  visualModelProblems,
+  visualToDocument,
+  type SystemOneAnswered,
+  type SystemOneJsonObject,
+  type SystemOneProblem,
+  type SystemOneVisualModel,
+} from '../lib/systemone-schema'
+import { PlaygroundGroupSelect } from './shared/playground-group-select'
+import { ResponseViewer } from './shared/response-viewer'
+import { WorkbenchLayout } from './shared/workbench-layout'
+import { DocumentEditor, type DocumentMode } from './systemone/document-editor'
+import { DecisionResult } from './systemone/decision-result'
 
+function formatDocument(model: SystemOneVisualModel): string {
+  return JSON.stringify(visualToDocument(model), null, 2)
+}
+
+function filesByPart(model: SystemOneVisualModel): Map<string, File> {
+  return new Map(
+    model.assets.flatMap((asset) =>
+      asset.file ? [[asset.part, asset.file] as const] : []
+    )
+  )
+}
+
+function useObjectUrl(file: File | null): string | undefined {
+  const url = useMemo(
+    () => (file ? URL.createObjectURL(file) : undefined),
+    [file]
+  )
+  useEffect(() => {
+    if (!url) return
+    return () => URL.revokeObjectURL(url)
+  }, [url])
+  return url
+}
+
+/**
+ * The System One workbench. The visual builder and the JSON tab edit the same
+ * request document: while the visual view is open the document is derived from
+ * the builder, and a hand-written document is what the JSON view sends, so an
+ * edit is never silently replaced by the builder's own rendering.
+ */
 export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
   const { t } = useTranslation()
   const id = useId()
   const pending = useRef<AbortController | null>(null)
-  const [keyId, setKeyId] = useState<number>()
-  const [model, setModel] = useState('')
-  const [stateText, setStateText] = useState(SYSTEM_ONE_PRESETS[0].state)
-  const [questionsText, setQuestionsText] = useState(
-    SYSTEM_ONE_PRESETS[0].questions
+
+  const [group, setGroup] = useState(props.group ?? '')
+  const [visual, setVisual] = useState<SystemOneVisualModel>(
+    SYSTEM_ONE_PRESETS[0].model
   )
   const [longContext, setLongContext] = useState(false)
   const [images, setImages] = useState(false)
-  const [isRunning, setIsRunning] = useState(false)
+  const [mode, setMode] = useState<DocumentMode>('visual')
+  const [jsonText, setJsonText] = useState(() =>
+    formatDocument(SYSTEM_ONE_PRESETS[0].model)
+  )
+  const [jsonMessage, setJsonMessage] = useState('')
+  const [problems, setProblems] = useState<SystemOneProblem[]>([])
   const [errorMessage, setErrorMessage] = useState('')
-  const [result, setResult] = useState<SystemOneRunResult>()
-
-  const keysQuery = useQuery({
-    queryKey: ['playground', 'tool-keys', props.userId],
-    queryFn: ({ signal }) => listToolsKeys(signal),
-    retry: false,
-    meta: { errorToast: false },
-  })
-  const keys = keysQuery.data ?? []
-  const selectedKey =
-    keys.find((key) => key.id === keyId) ??
-    keys.find((key) => key.group === props.group) ??
-    keys[0]
+  const [isRunning, setIsRunning] = useState(false)
+  const [result, setResult] = useState<{
+    status: number
+    ok: boolean
+    body: unknown
+    rawText: string
+    durationMs: number
+  }>()
 
   const modelsQuery = useQuery({
-    queryKey: ['playground', 'systemone-models', props.userId, selectedKey?.id],
-    queryFn: selectedKey
-      ? ({ signal }) => listSystemOneModels(selectedKey.id, signal)
-      : skipToken,
+    queryKey: ['playground', 'systemone-models', props.userId, group],
+    queryFn: ({ signal }) => listSystemOneModels(group, signal),
     retry: false,
     meta: { errorToast: false },
   })
-  const modelsLoading =
-    !!selectedKey && (modelsQuery.isPending || modelsQuery.isFetching)
-  const confirmedModels =
-    modelsQuery.isSuccess && !modelsLoading ? modelsQuery.data : undefined
-  const selectedModel = confirmedModels?.includes(model)
-    ? model
-    : (confirmedModels?.[0] ?? '')
+  const models = modelsQuery.data ?? []
+  const modelNames = models.map((model) => model.name)
+  const selectedModel = modelNames.includes(visual.model)
+    ? visual.model
+    : (modelNames[0] ?? '')
+  const modelsLoading = modelsQuery.isPending || modelsQuery.isFetching
 
   useEffect(() => {
-    if (selectedModel) setModel(selectedModel)
-  }, [selectedModel])
-
-  let keyStatus = ''
-  if (!selectedKey) {
-    if (keysQuery.isPending) {
-      keyStatus = t('Loading...')
-    } else if (keysQuery.isError) {
-      keyStatus = t('Failed to load API keys')
-    } else {
-      keyStatus = t('No enabled API keys found. Create or enable one first.')
+    if (selectedModel && selectedModel !== visual.model) {
+      setVisual((current) => ({ ...current, model: selectedModel }))
     }
-  }
+  }, [selectedModel, visual.model])
+
+  // The visual view is the source of truth, so its JSON follows every edit.
+  // The JSON view only regenerates once an edit has been applied.
+  useEffect(() => {
+    if (mode === 'visual') setJsonText(formatDocument(visual))
+  }, [visual, mode])
+
+  useEffect(() => () => pending.current?.abort(), [])
+
+  const visualDocument = useMemo(() => visualToDocument(visual), [visual])
+  // Parsed once per keystroke rather than per render: the document the memo
+  // below validates must keep its identity while nothing has been edited.
+  const jsonDraft = useMemo(
+    () => (mode === 'json' ? parseDocumentJson(jsonText) : null),
+    [mode, jsonText]
+  )
+  const sentDocument = jsonDraft?.ok ? jsonDraft.value : visualDocument
+  const firstImage = visual.assets.find((asset) => asset.file)?.file ?? null
+  const imagePreview = useObjectUrl(firstImage)
+  const answered = useMemo(
+    () => (result?.ok ? parseAnswered(result.body) : null),
+    [result]
+  )
+
+  const documentProblems = useMemo(() => {
+    if (jsonDraft && !jsonDraft.ok) return []
+    const document = jsonDraft ? jsonDraft.value : visualDocument
+    const next = systemOneProblems(document, visual.assets, {
+      longContext,
+      imagesEnabled: images,
+    })
+    // The JSON view has no name field to report a duplicate on, so the
+    // builder-only checks apply while the visual view is open.
+    if (!jsonDraft) next.unshift(...visualModelProblems(visual))
+    return next
+  }, [jsonDraft, visualDocument, visual, longContext, images])
+  const shownProblems = problems.length > 0 ? problems : documentProblems
+  // A problem that names a question or an asset belongs on that card; the
+  // cards are only on screen in the visual view, so the JSON view falls back
+  // to listing everything. The state field always shows its own.
+  const cardProblems =
+    mode === 'visual'
+      ? shownProblems.filter(
+          (item) =>
+            (item.loc[0] === 'questions' || item.loc[0] === 'assets') &&
+            typeof item.loc[1] === 'string'
+        )
+      : []
+  const questionProblems = problemsByName(cardProblems, 'questions')
+  const assetProblems = problemsByName(cardProblems, 'assets')
+  const stateProblems = shownProblems
+    .filter((item) => item.loc[0] === 'state')
+    .map((item) => item.message)
+  const alertProblems = shownProblems.filter(
+    (item) => item.loc[0] !== 'state' && !cardProblems.includes(item)
+  )
+
+  const parts = documentParts(sentDocument, visual.assets)
+  const curl = buildCurlCommand({
+    path: SYSTEM_ONE_PUBLIC_DECISION_PATH,
+    payload: sentDocument,
+    baseUrl: window.location.origin,
+    longContext,
+    images,
+    files: parts.map((entry) => ({
+      part: entry.part,
+      path: `./${entry.file.name}`,
+    })),
+  })
 
   let modelStatus = ''
   if (modelsLoading) {
     modelStatus = t('Loading System One models...')
   } else if (modelsQuery.isError) {
     modelStatus = t('Failed to load System One models.')
-  } else if (confirmedModels?.length === 0) {
-    modelStatus = t('No System One models available for this API key.')
+  } else if (models.length === 0) {
+    modelStatus = t('No System One models available for this group.')
   }
 
-  useEffect(() => () => pending.current?.abort(), [])
+  function applyPreset(index: number) {
+    setVisual({ ...SYSTEM_ONE_PRESETS[index].model, model: selectedModel })
+    setMode('visual')
+    setJsonMessage('')
+    setProblems([])
+    setErrorMessage('')
+  }
+
+  function convertJson(parsed: SystemOneJsonObject): boolean {
+    const converted = documentToVisual(parsed, filesByPart(visual))
+    if (!converted.ok) {
+      setJsonMessage(
+        t(
+          'The visual editor cannot represent this field, so it stays as JSON: {{field}}',
+          { field: converted.field }
+        )
+      )
+      return false
+    }
+    setVisual(converted.model)
+    setJsonMessage('')
+    setProblems([])
+    return true
+  }
+
+  function changeMode(next: DocumentMode) {
+    if (next === mode) return
+    if (next === 'visual') {
+      const parsed = parseDocumentJson(jsonText)
+      if (!parsed.ok) {
+        setJsonMessage(
+          t('Fix the JSON before switching to Visual: it is not a JSON object.')
+        )
+        return
+      }
+      if (convertJson(parsed.value)) setMode('visual')
+      return
+    }
+    setJsonText(formatDocument(visual))
+    setJsonMessage('')
+    setMode('json')
+  }
+
+  function changeJson(text: string) {
+    setJsonText(text)
+    setJsonMessage('')
+    setProblems([])
+  }
+
+  /** Reports what the relay would reject, without leaving the JSON view. */
+  function validateJson() {
+    if (mode !== 'json') return
+    const parsed = parseDocumentJson(jsonText)
+    if (!parsed.ok) {
+      setJsonMessage(t('Fix the JSON before running: it is not a JSON object.'))
+      setProblems([])
+      return
+    }
+    const next = systemOneProblems(parsed.value, visual.assets, {
+      longContext,
+      imagesEnabled: images,
+    })
+    setProblems(next)
+    setJsonMessage('')
+    if (next.length === 0) {
+      setJsonMessage(t('The request passes the local checks.'))
+    }
+  }
+
+  function changeAssets(assets: SystemOneVisualModel['assets']) {
+    setVisual((current) => ({ ...current, assets }))
+    setProblems([])
+    if (assets.length > 0) setImages(true)
+  }
 
   async function handleRun(event: React.FormEvent) {
     event.preventDefault()
-    if (isRunning || !selectedKey || !selectedModel) return
-    setErrorMessage('')
-    setResult(undefined)
-    let parsedQuestions: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(questionsText)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('not object')
+    if (isRunning) return
+
+    let document = visualDocument
+    if (mode === 'json') {
+      const parsed = parseDocumentJson(jsonText)
+      if (!parsed.ok) {
+        setJsonMessage(
+          t('Fix the JSON before running: it is not a JSON object.')
+        )
+        return
       }
-      parsedQuestions = parsed as Record<string, unknown>
-    } catch {
-      setErrorMessage(t('Questions must be a valid JSON object.'))
-      return
+      document = parsed.value
     }
 
-    let parsedState: unknown = stateText
-    const trimmedState = stateText.trim()
-    if (
-      (trimmedState.startsWith('{') && trimmedState.endsWith('}')) ||
-      (trimmedState.startsWith('[') && trimmedState.endsWith(']'))
-    ) {
-      try {
-        parsedState = JSON.parse(trimmedState)
-      } catch {
-        // Keep plain text when not valid JSON.
-      }
+    const nextProblems = systemOneProblems(document, visual.assets, {
+      longContext,
+      imagesEnabled: images,
+    })
+    if (mode === 'visual') {
+      nextProblems.unshift(...visualModelProblems(visual))
     }
+    setProblems(nextProblems)
+    if (nextProblems.length > 0) return
 
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
     setIsRunning(true)
+    setErrorMessage('')
     try {
       const response = await runSystemOneRequest(
         {
-          keyId: selectedKey.id,
-          model: selectedModel,
-          state: parsedState,
-          questions: parsedQuestions,
+          document,
+          parts: documentParts(document, visual.assets),
+          group,
           longContext,
           images,
         },
         controller.signal
       )
-      if (!controller.signal.aborted) setResult(response)
+      if (controller.signal.aborted) return
+      setResult(response)
+      const parsed = parseProblems(response.body)
+      setProblems(parsed.problems)
+      if (parsed.message) setErrorMessage(parsed.message)
     } catch (error) {
       if (!controller.signal.aborted) {
         setErrorMessage(
-          error instanceof Error ? error.message : t('System One request failed')
+          error instanceof Error ? error.message : t('Request failed')
         )
       }
     } finally {
@@ -148,188 +343,210 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
   }
 
   return (
-    <div className='mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 py-5 sm:px-6'>
-      <Card>
-        <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-2'>
-          <div>
-            <CardTitle className='text-base' id={`${id}-title`}>
-              {t('System One (Jev) Playground')}
-            </CardTitle>
-            <p className='text-muted-foreground mt-1 text-xs'>
-              {t(
-                'Send typed decision questions to POST /systemone/v1/systemone using your API key.'
-              )}
-            </p>
+    <WorkbenchLayout
+      toolbar={
+        <form
+          aria-label={t('System One')}
+          onSubmit={(event) => void handleRun(event)}
+          className='flex flex-wrap items-end gap-3'
+        >
+          <PlaygroundGroupSelect
+            value={group}
+            onChange={setGroup}
+            disabled={isRunning}
+            className='w-40'
+          />
+          <Field className='min-w-40 flex-1'>
+            <FieldLabel htmlFor={`${id}-model`}>{t('Model')}</FieldLabel>
+            <NativeSelect
+              id={`${id}-model`}
+              value={selectedModel}
+              disabled={modelsLoading || isRunning}
+              aria-describedby={`${id}-model-status`}
+              onChange={(event) => {
+                const model = event.currentTarget.value
+                setVisual((current) => ({ ...current, model }))
+              }}
+            >
+              {models.length === 0 && <NativeSelectOption value='' />}
+              {models.map((model) => (
+                <NativeSelectOption key={model.name} value={model.name}>
+                  {model.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <FieldDescription id={`${id}-model-status`} role='status'>
+              {modelStatus}
+            </FieldDescription>
+          </Field>
+          <div className='flex items-center gap-2'>
+            {modelsQuery.isError && !modelsLoading && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => void modelsQuery.refetch()}
+              >
+                {t('Retry')}
+              </Button>
+            )}
+            <Button type='submit' disabled={isRunning || !selectedModel}>
+              {isRunning ? t('Running...') : t('Run')}
+            </Button>
           </div>
-          <div className='flex flex-wrap gap-1.5'>
-            {SYSTEM_ONE_PRESETS.map((preset) => (
+        </form>
+      }
+      request={
+        <>
+          <div className='flex flex-wrap items-center gap-2'>
+            {SYSTEM_ONE_PRESETS.map((preset, index) => (
               <Button
                 key={preset.id}
                 type='button'
                 variant='outline'
                 size='xs'
-                onClick={() => {
-                  setStateText(preset.state)
-                  setQuestionsText(preset.questions)
-                  setErrorMessage('')
-                }}
+                disabled={isRunning}
+                onClick={() => applyPreset(index)}
               >
                 {preset.label}
               </Button>
             ))}
           </div>
-        </CardHeader>
-        <CardContent>
-          <form
-            aria-labelledby={`${id}-title`}
-            onSubmit={(event) => void handleRun(event)}
-            className='flex flex-col gap-4'
-          >
-            <FieldGroup className='grid gap-4 sm:grid-cols-2'>
-              <Field>
-                <FieldLabel htmlFor={`${id}-key`}>{t('API Key')}</FieldLabel>
-                <NativeSelect
-                  id={`${id}-key`}
-                  name='keyId'
-                  value={selectedKey?.id ?? ''}
-                  disabled={!selectedKey || isRunning}
-                  onChange={(event) => setKeyId(Number(event.target.value))}
-                >
-                  {!selectedKey && (
-                    <NativeSelectOption value=''>{keyStatus}</NativeSelectOption>
-                  )}
-                  {keys.map((item) => (
-                    <NativeSelectOption key={item.id} value={item.id}>
-                      {item.name} ({item.group})
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${id}-model`}>{t('Model')}</FieldLabel>
-                <NativeSelect
-                  id={`${id}-model`}
-                  name='model'
-                  value={selectedModel}
-                  disabled={!selectedModel || isRunning}
-                  aria-describedby={`${id}-model-status`}
-                  onChange={(event) => setModel(event.target.value)}
-                >
-                  {!selectedModel && <NativeSelectOption value='' />}
-                  {confirmedModels?.map((name) => (
-                    <NativeSelectOption key={name} value={name}>
-                      {name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                <FieldDescription id={`${id}-model-status`} role='status'>
-                  {modelStatus}
-                </FieldDescription>
-                {modelsQuery.isError && !modelsLoading && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='xs'
-                    className='self-start'
-                    onClick={() => void modelsQuery.refetch()}
-                  >
-                    {t('Retry')}
-                  </Button>
-                )}
-              </Field>
-            </FieldGroup>
 
-            <Field>
-              <FieldLabel htmlFor={`${id}-state`}>{t('State (text or JSON)')}</FieldLabel>
-              <Textarea
-                id={`${id}-state`}
-                name='state'
-                rows={3}
-                value={stateText}
-                disabled={isRunning}
-                onChange={(event) => setStateText(event.target.value)}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${id}-questions`}>
-                {t('Questions (JSON)')}
-              </FieldLabel>
-              <Textarea
-                id={`${id}-questions`}
-                name='questions'
-                rows={8}
-                spellCheck={false}
-                value={questionsText}
-                disabled={isRunning}
-                onChange={(event) => setQuestionsText(event.target.value)}
-                className='font-mono text-xs'
-              />
-              <FieldDescription>
-                {t('Each question entry uses type: noul, choice, score, or box.')}
+          <Field data-invalid={stateProblems.length > 0}>
+            <FieldLabel htmlFor={`${id}-state`}>
+              {t('State (text or JSON)')}
+            </FieldLabel>
+            <Textarea
+              id={`${id}-state`}
+              rows={4}
+              value={visual.state}
+              disabled={isRunning}
+              onChange={(event) => {
+                const state = event.currentTarget.value
+                setVisual((current) => ({ ...current, state }))
+              }}
+            />
+            {stateProblems.map((message) => (
+              <FieldDescription key={message} className='text-destructive'>
+                {message}
               </FieldDescription>
-            </Field>
+            ))}
+          </Field>
 
-            <div className='flex flex-wrap items-center justify-between gap-3'>
-              <FieldGroup className='w-auto flex-row flex-wrap gap-4'>
-                <Field orientation='horizontal' className='w-auto'>
-                  <Switch
-                    id={`${id}-long-context`}
-                    name='longContext'
-                    checked={longContext}
-                    onCheckedChange={setLongContext}
-                    disabled={isRunning}
-                    nativeButton
-                    render={<button type='button' />}
-                  />
-                  <FieldLabel htmlFor={`${id}-long-context`}>
-                    {t('Long context')}
-                  </FieldLabel>
-                </Field>
-                <Field orientation='horizontal' className='w-auto'>
-                  <Switch
-                    id={`${id}-images`}
-                    name='images'
-                    checked={images}
-                    onCheckedChange={setImages}
-                    disabled={isRunning}
-                    nativeButton
-                    render={<button type='button' />}
-                  />
-                  <FieldLabel htmlFor={`${id}-images`}>{t('Images')}</FieldLabel>
-                </Field>
-              </FieldGroup>
-              <Button type='submit' disabled={isRunning || !selectedModel}>
-                {isRunning ? t('Running...') : t('Run System One')}
-              </Button>
+          <DocumentEditor
+            mode={mode}
+            jsonText={jsonText}
+            jsonMessage={jsonMessage}
+            questions={visual.questions}
+            assets={visual.assets}
+            disabled={isRunning}
+            questionProblems={questionProblems}
+            assetProblems={assetProblems}
+            onModeChange={changeMode}
+            onJsonTextChange={changeJson}
+            onQuestionsChange={(questions) => {
+              setVisual((current) => ({ ...current, questions }))
+              setProblems([])
+              if (questions.some((question) => question.type === 'box')) {
+                setImages(true)
+              }
+            }}
+            onAssetsChange={changeAssets}
+          />
+
+          {mode === 'json' && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='self-start'
+              disabled={isRunning}
+              onClick={validateJson}
+            >
+              {t('Validate JSON')}
+            </Button>
+          )}
+
+          <div className='flex flex-wrap items-center gap-4'>
+            <div className='flex items-center gap-2'>
+              <Switch
+                id={`${id}-long-context`}
+                checked={longContext}
+                disabled={isRunning}
+                onCheckedChange={setLongContext}
+                nativeButton
+                render={<button type='button' />}
+              />
+              <FieldLabel htmlFor={`${id}-long-context`}>
+                {t('Long context')}
+              </FieldLabel>
             </div>
-          </form>
-        </CardContent>
-      </Card>
+            <div className='flex items-center gap-2'>
+              <Switch
+                id={`${id}-images`}
+                checked={images}
+                disabled={isRunning}
+                onCheckedChange={setImages}
+                nativeButton
+                render={<button type='button' />}
+              />
+              <FieldLabel htmlFor={`${id}-images`}>{t('Images')}</FieldLabel>
+            </div>
+          </div>
 
-      {errorMessage && (
-        <Alert variant='destructive'>
-          <AlertDescription>{errorMessage}</AlertDescription>
-        </Alert>
-      )}
+          {alertProblems.length > 0 && (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                <ul className='flex flex-col gap-1'>
+                  {alertProblems.map((item) => (
+                    <li key={item.message}>{item.message}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          )}
 
-      {result && (
-        <Card>
-          <CardHeader className='flex flex-row items-center justify-between gap-2 py-3'>
-            <CardTitle className='text-sm'>{t('Response')}</CardTitle>
-            <Badge variant={result.ok ? 'default' : 'destructive'}>
-              HTTP {result.status}
-            </Badge>
-          </CardHeader>
-          <CardContent>
-            <pre className='bg-muted/30 max-h-96 overflow-auto rounded-lg border p-3 font-mono text-xs'>
-              {typeof result.body === 'string'
-                ? result.body
-                : JSON.stringify(result.body, null, 2)}
-            </pre>
-          </CardContent>
-        </Card>
-      )}
-    </div>
+          {documentProblems.length === 0 && problems.length === 0 && (
+            <p className='text-muted-foreground text-xs'>
+              {t('The request passes the local checks.')}
+            </p>
+          )}
+        </>
+      }
+      response={
+        <>
+          {errorMessage && (
+            <Alert variant='destructive'>
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          )}
+          <ResponseViewer
+            pending={isRunning}
+            response={
+              result
+                ? {
+                    status: result.status,
+                    ok: result.ok,
+                    durationMs: result.durationMs,
+                    inputTokens: answered?.inputTokens,
+                    outputTokens: answered?.outputTokens,
+                  }
+                : undefined
+            }
+            body={result?.rawText}
+            curl={curl}
+            formatted={
+              answered ? (
+                <DecisionResult
+                  answered={answered as SystemOneAnswered}
+                  image={imagePreview}
+                />
+              ) : undefined
+            }
+          />
+        </>
+      }
+    />
   )
 }

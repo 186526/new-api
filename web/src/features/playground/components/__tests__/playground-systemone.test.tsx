@@ -1,54 +1,60 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+// @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { PlaygroundSystemOne } from '../playground-systemone'
 
-const keys = [
-  { id: 17, name: 'Trial key', group: 'trial', status: 1 },
-  { id: 42, name: 'Standard key', group: 'standard', status: 1 },
-  { id: 60, name: 'Other key', group: 'other', status: 1 },
-]
 const fetchRequest = vi.fn<typeof fetch>()
+const initialAuth = useAuthStore.getState().auth
 
-beforeEach(() => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
-      data: { items: keys, total: keys.length, page: 1, page_size: 100 },
+function signedIn() {
+  useAuthStore.setState({
+    auth: {
+      ...initialAuth,
+      accessToken: 'session-token',
+      accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
   })
-  vi.spyOn(api, 'post').mockImplementation(async (url) => ({
-    data: { success: true, data: { key: `test-key-${url.split('/')[3]}` } },
-  }))
-  vi.stubGlobal('fetch', fetchRequest)
-})
-
-afterEach(() => {
-  cleanup()
-  fetchRequest.mockReset()
-  vi.unstubAllGlobals()
-})
-
-function show() {
-  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
-  render(
-    <QueryClientProvider client={client}>
-      <PlaygroundSystemOne userId={7} group='trial' />
-    </QueryClientProvider>
-  )
-  return userEvent.setup()
 }
 
-function modelSelect(): HTMLElement {
-  return screen.getByRole('combobox', { name: 'Model' })
-}
-
-function runButton(): HTMLElement {
-  return screen.getByRole('button', { name: 'Run System One' })
+function groupsResponse(groups: string[]) {
+  return {
+    data: {
+      success: true,
+      data: Object.fromEntries(
+        groups.map((group) => [group, { desc: group, ratio: 1 }])
+      ),
+    },
+  }
 }
 
 function modelList(...names: string[]): Response {
@@ -57,163 +63,393 @@ function modelList(...names: string[]): Response {
   })
 }
 
-function deferredModelList() {
-  let resolve!: (response: Response) => void
-  const promise = new Promise<Response>((resolveResponse) => {
-    resolve = resolveResponse
-  })
-  return { promise, resolve }
-}
-
 function submissions() {
-  return fetchRequest.mock.calls.filter(([url]) => url === '/systemone/v1/systemone')
+  return fetchRequest.mock.calls.filter(
+    ([url]) => url === '/pg/systemone/v1/systemone'
+  )
 }
 
-describe('System One playground', () => {
-  it('posts the exact selected discovery name and only the enabled headers on explicit Run', async () => {
-    fetchRequest
-      .mockResolvedValueOnce(modelList('jev-stable', 'jev-preview'))
-      .mockImplementation(async () => Response.json({ model: 'jev-preview' }))
-    const user = show()
+function lastBody(): FormData | string {
+  const call = submissions().at(-1)
+  const body = call?.[1]?.body
+  if (typeof body === 'string' || body instanceof FormData) return body
+  throw new Error('The request carried no body')
+}
 
-    await screen.findByRole('option', { name: 'jev-preview' })
-    expect(modelSelect()).toHaveValue('jev-stable')
-    expect(fetchRequest).toHaveBeenCalledWith(
-      '/systemone/v1/models',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer sk-test-key-17' }),
+function show() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <PlaygroundSystemOne userId={7} group='trial' />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+
+async function ready() {
+  return screen.findByRole('option', { name: 'jev-stable' })
+}
+
+function runButton(): HTMLElement {
+  return screen.getByRole('button', { name: 'Run' })
+}
+
+beforeEach(() => {
+  signedIn()
+  vi.spyOn(api, 'get').mockResolvedValue(groupsResponse(['trial', 'standard']))
+  fetchRequest.mockResolvedValue(modelList('jev-stable', 'jev-preview'))
+  vi.stubGlobal('fetch', fetchRequest)
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+})
+
+afterEach(() => {
+  cleanup()
+  useAuthStore.setState({ auth: initialAuth })
+  fetchRequest.mockReset()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('System One workbench', () => {
+  it('regenerates the JSON document from a visual edit', async () => {
+    const user = show()
+    await ready()
+
+    await user.clear(screen.getByLabelText('State (text or JSON)'))
+    await user.type(
+      screen.getByLabelText('State (text or JSON)'),
+      'A queue drops messages.'
+    )
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+
+    const json = screen.getByLabelText('Request JSON')
+    expect(json).toHaveValue(
+      JSON.stringify(
+        {
+          model: 'jev-stable',
+          state: 'A queue drops messages.',
+          questions: {
+            verdict: {
+              type: 'choice',
+              instructions: 'Is the queue lossy?',
+              criteria: {
+                lossy: 'Messages can be lost.',
+                reliable: 'No message is lost.',
+              },
+            },
+            confidence: {
+              type: 'score',
+              instructions: 'How sure are you about the verdict?',
+              criteria: ['unsure', 'fairly sure', 'certain'],
+            },
+          },
+        },
+        null,
+        2
+      )
+    )
+  })
+
+  it('repopulates the visual builder from edited JSON', async () => {
+    const user = show()
+    await ready()
+
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const json = screen.getByLabelText('Request JSON')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(
+      JSON.stringify({
+        model: 'jev-preview',
+        state: 'A user asks for a refund.',
+        questions: {
+          wants_refund: {
+            type: 'noul',
+            instructions: 'Is the user requesting a refund?',
+          },
+        },
       })
     )
-    await user.selectOptions(modelSelect(), 'jev-preview')
-    const longContext = screen.getByRole('switch', { name: 'Long context' })
-    const images = screen.getByRole('switch', { name: 'Images' })
-    expect(longContext).not.toBeChecked()
-    expect(images).not.toBeChecked()
-    await user.click(runButton())
-    await screen.findByText('HTTP 200')
-    expect(new Headers(submissions()[0][1]?.headers).has('TypeSafe-Danger-Zone-Long-Context')).toBe(false)
-    expect(new Headers(submissions()[0][1]?.headers).has('TypeSafe-Danger-Zone-Images')).toBe(false)
+    await user.click(screen.getByRole('tab', { name: 'Visual' }))
 
-    await user.click(longContext)
-    await user.tab()
-    expect(images).toHaveFocus()
-    await user.keyboard('[Space]')
-    expect(longContext).toBeChecked()
-    expect(images).toBeChecked()
-    expect(submissions()).toHaveLength(1)
-    await user.click(runButton())
-    await screen.findByText('HTTP 200')
-    expect(submissions()[1]).toEqual([
-      '/systemone/v1/systemone',
-      expect.objectContaining({
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer sk-test-key-17',
-          'Content-Type': 'application/json',
-          'TypeSafe-Danger-Zone-Long-Context': 'true',
-          'TypeSafe-Danger-Zone-Images': 'true',
-        },
-      }),
-    ])
-    expect(JSON.parse(String(submissions()[1][1]?.body))).toMatchObject({
-      model: 'jev-preview',
-    })
+    expect(await screen.findByDisplayValue('wants_refund')).toBeInTheDocument()
+    expect(screen.getByLabelText('State (text or JSON)')).toHaveValue(
+      'A user asks for a refund.'
+    )
+    expect(screen.queryByDisplayValue('verdict')).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue(
+      'jev-preview'
+    )
   })
 
-  it('preserves a choice only if the next key discovers it and submits with the new key', async () => {
-    const standardModels = deferredModelList()
-    fetchRequest
-      .mockResolvedValueOnce(modelList('jev-trial', 'jev-preview'))
-      .mockReturnValueOnce(standardModels.promise)
-      .mockResolvedValueOnce(modelList('jev-other'))
-      .mockImplementation(async () => Response.json({ model: 'jev-other' }))
+  it('refuses to switch to Visual while the JSON is invalid and keeps the text', async () => {
     const user = show()
-    await screen.findByRole('option', { name: 'jev-preview' })
-    await user.selectOptions(modelSelect(), 'jev-preview')
+    await ready()
 
-    const keySelect = screen.getByRole('combobox', { name: 'API Key' })
-    await user.selectOptions(keySelect, '42')
-    expect(screen.getByRole('status')).toHaveTextContent('Loading System One models...')
-    expect(modelSelect()).toBeDisabled()
-    expect(runButton()).toBeDisabled()
-    expect(screen.queryByRole('option', { name: 'jev-preview' })).not.toBeInTheDocument()
-    await user.click(runButton())
-    expect(submissions()).toHaveLength(0)
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const json = screen.getByLabelText('Request JSON')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste('{ "model": "jev-stable", ')
+    await user.click(screen.getByRole('tab', { name: 'Visual' }))
 
-    standardModels.resolve(modelList('jev-standard', 'jev-preview'))
-    await screen.findByRole('option', { name: 'jev-standard' })
-    expect(modelSelect()).toHaveValue('jev-preview')
-    expect(fetchRequest).toHaveBeenCalledWith(
-      '/systemone/v1/models',
-      expect.objectContaining({ headers: { Authorization: 'Bearer sk-test-key-42' } })
+    expect(
+      screen.getByText(
+        'Fix the JSON before switching to Visual: it is not a JSON object.'
+      )
+    ).toBeInTheDocument()
+    expect(json).toHaveValue('{ "model": "jev-stable", ')
+    expect(screen.getByRole('tab', { name: 'Visual' })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    )
+  })
+
+  it('sends the document as JSON and the group only as a header', async () => {
+    const user = show()
+    await ready()
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: { verdict: { type: 'noul', noul: 0.82 } },
+      })
     )
 
-    await user.selectOptions(keySelect, '60')
-    await screen.findByRole('option', { name: 'jev-other' })
-    expect(modelSelect()).toHaveValue('jev-other')
-    expect(screen.queryByRole('option', { name: 'jev-preview' })).not.toBeInTheDocument()
-    expect(submissions()).toHaveLength(0)
     await user.click(runButton())
-    await screen.findByText('HTTP 200')
-    expect(new Headers(submissions()[0][1]?.headers).get('Authorization')).toBe('Bearer sk-test-key-60')
-    expect(JSON.parse(String(submissions()[0][1]?.body))).toMatchObject({ model: 'jev-other' })
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+
+    const headers = new Headers(submissions()[0][1]?.headers)
+    expect(headers.get('Authorization')).toBe('Bearer session-token')
+    expect(headers.get('X-Playground-Group')).toBe('trial')
+    expect(headers.get('Content-Type')).toBe('application/json')
+    expect(headers.has('TypeSafe-Danger-Zone-Images')).toBe(false)
+
+    const body = lastBody()
+    expect(typeof body).toBe('string')
+    expect(JSON.parse(String(body))).toMatchObject({
+      model: 'jev-stable',
+      state: expect.any(String),
+    })
+    expect(String(body)).not.toContain('"group"')
   })
 
-  it('does not display results when an abandoned key lookup resolves late', async () => {
-    const trialModels = deferredModelList()
-    fetchRequest
-      .mockReturnValueOnce(trialModels.promise)
-      .mockResolvedValueOnce(modelList('jev-standard'))
+  it('switches to multipart with one request part and one part per asset', async () => {
     const user = show()
-    const keySelect = screen.getByRole('combobox', { name: 'API Key' })
-    await waitFor(() => expect(fetchRequest).toHaveBeenCalledTimes(1))
-    const trialSignal = fetchRequest.mock.calls[0][1]?.signal
-    await user.selectOptions(keySelect, '42')
-    await screen.findByRole('option', { name: 'jev-standard' })
+    await ready()
 
-    expect(trialSignal?.aborted).toBe(true)
-    await act(async () => trialModels.resolve(modelList('jev-trial')))
-    expect(modelSelect()).toHaveValue('jev-standard')
-    expect(screen.queryByRole('option', { name: 'jev-trial' })).not.toBeInTheDocument()
+    await user.click(screen.getByLabelText('Images'))
+    const fileInput = screen.getByRole('button', { name: 'Upload' })
+    expect(fileInput).toBeInTheDocument()
+
+    const jpeg = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'page.jpeg', {
+      type: 'image/jpeg',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      jpeg
+    )
+    await user.clear(screen.getByLabelText('Asset'))
+    await user.type(screen.getByLabelText('Asset'), 'page')
+
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: { box: { type: 'box', box: { top: 0.1, bottom: 0.4, left: 0.2, right: 0.5 } } },
+      })
+    )
+    await user.click(runButton())
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+
+    const headers = new Headers(submissions()[0][1]?.headers)
+    expect(headers.has('Content-Type')).toBe(false)
+    expect(headers.get('X-Playground-Group')).toBe('trial')
+
+    const body = lastBody()
+    expect(body).toBeInstanceOf(FormData)
+    const form = body as FormData
+    expect(form.getAll('request')).toHaveLength(1)
+    expect(form.get('page')).toBeInstanceOf(File)
+
+    const documentPart = form.get('request') as Blob
+    const parsed = JSON.parse(await documentPart.text()) as {
+      assets: Record<string, { part: string }>
+    }
+    expect(parsed.assets).toEqual({ page: { part: 'page' } })
   })
 
-  it('lists only distinct non-blank model names from the official field', async () => {
-    fetchRequest.mockResolvedValueOnce(Response.json({
-      models: [{ id: 'jev-id' }, { name: 'jev-valid' }, { name: 'jev-valid' }, { name: ' ' }, { name: 3 }, null],
-      data: [{ id: 'jev-openai' }],
-    }))
+  it('draws a box answer over the uploaded image', async () => {
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      png
+    )
+
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 },
+            confidence: 0.9,
+          },
+        },
+        usage: { input_tokens: 12, output_tokens: 3 },
+      })
+    )
+    await user.click(runButton())
+
+    const overlay = await screen.findByRole('img', { name: /shot/ })
+    expect(overlay).toBeInTheDocument()
+    const box = screen.getByRole('img', { name: 'Box item' })
+    expect(box).toHaveStyle({ top: '25%', left: '10%', height: '50%', width: '50%' })
+    expect(screen.getByText('Token usage: 15')).toBeInTheDocument()
+  })
+
+  it('maps a 422 detail onto the question it names', async () => {
+    const user = show()
+    await ready()
+    fetchRequest.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: [
+            {
+              loc: ['body', 'questions', 'verdict', 'criteria'],
+              msg: 'At most 255 choices are allowed',
+              type: 'too_long',
+            },
+          ],
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+
+    await user.click(runButton())
+
+    expect(
+      await screen.findByText('At most 255 choices are allowed')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Request failed')).toBeInTheDocument()
+    expect(screen.getByText('422')).toBeInTheDocument()
+  })
+
+  it('sends the hand-written JSON document when Run is pressed from the JSON tab', async () => {
+    const user = show()
+    await ready()
+
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const json = screen.getByLabelText('Request JSON')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(
+      JSON.stringify({
+        model: 'jev-preview',
+        state: 'A user asks for a refund.',
+        questions: {
+          wants_refund: {
+            type: 'noul',
+            instructions: 'Is the user requesting a refund?',
+          },
+        },
+      })
+    )
+
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-preview',
+        answers: { wants_refund: { type: 'noul', noul: 0.71 } },
+      })
+    )
+    await user.click(runButton())
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+
+    const sent = JSON.parse(String(lastBody()))
+    expect(sent).toMatchObject({
+      model: 'jev-preview',
+      state: 'A user asks for a refund.',
+      questions: { wants_refund: { type: 'noul' } },
+    })
+    expect(sent.questions.verdict).toBeUndefined()
+  })
+
+  it('shows a 422 on the question card it names', async () => {
+    const user = show()
+    await ready()
+    fetchRequest.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: [
+            {
+              loc: ['body', 'questions', 'verdict', 'criteria'],
+              msg: 'At most 255 choices are allowed',
+              type: 'too_long',
+            },
+          ],
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+
+    await user.click(runButton())
+
+    const card = await screen.findByText('At most 255 choices are allowed')
+    expect(card).toBeInTheDocument()
+    expect(
+      screen.getByRole('tab', { name: 'Visual' })
+    ).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('reports what is wrong instead of discarding hand-written JSON', async () => {
+    const user = show()
+    await ready()
+
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const json = screen.getByLabelText('Request JSON')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(
+      JSON.stringify({
+        model: 'jev-stable',
+        state: 'Anything.',
+        questions: { verdict: { type: 'choice', criteria: {} } },
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Validate JSON' }))
+
+    expect(
+      await screen.findByText('At least one choice is required.')
+    ).toBeInTheDocument()
+    expect((json as HTMLTextAreaElement).value).toContain('"state":"Anything."')
+  })
+
+  it('offers the retry only after discovery fails and keeps Run disabled', async () => {
+    fetchRequest.mockRejectedValueOnce(new TypeError('Network error'))
     show()
 
-    await screen.findByRole('option', { name: 'jev-valid' })
-    expect(within(modelSelect()).getAllByRole('option')).toHaveLength(1)
-    expect(modelSelect()).toHaveValue('jev-valid')
-  })
-
-  it.each([
-    ['empty list', () => modelList(), 'No System One models available for this API key.'],
-    ['legacy response', () => Response.json({ data: [{ id: 'jev-openai' }] }), 'Failed to load System One models.'],
-    ['HTTP error', () => new Response(null, { status: 403 }), 'Failed to load System One models.'],
-  ])('announces %s without offering a fallback model or sending a request', async (_, response, message) => {
-    fetchRequest.mockResolvedValueOnce(response())
-    const user = show()
-
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(message))
-    expect(modelSelect()).toBeDisabled()
-    expect(modelSelect()).toHaveValue('')
+    expect(
+      await screen.findByText('Failed to load System One models.')
+    ).toBeInTheDocument()
     expect(runButton()).toBeDisabled()
-    await user.click(runButton())
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(submissions()).toHaveLength(0)
   })
 
-  it('can retry a failed discovery without submitting the playground form', async () => {
-    fetchRequest
-      .mockRejectedValueOnce(new TypeError('Network error'))
-      .mockResolvedValueOnce(modelList('jev-recovered'))
+  it('exports the public path in the cURL preview', async () => {
     const user = show()
+    await ready()
 
-    await user.click(await screen.findByRole('button', { name: 'Retry' }))
-    await screen.findByRole('option', { name: 'jev-recovered' })
-    expect(runButton()).toBeEnabled()
-    expect(submissions()).toHaveLength(0)
+    await user.click(screen.getByRole('tab', { name: 'cURL' }))
+    const pre = screen.getByText(/curl /)
+    expect(pre).toHaveTextContent('/systemone/v1/systemone')
+    expect(within(pre).getByText(/NEW_API_KEY/)).toBeInTheDocument()
   })
 })

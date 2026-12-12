@@ -1,90 +1,86 @@
-import { fetchTokenKey } from '@/features/keys/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+/*
+Copyright (C) 2023-2026 QuantumNous
 
-export type SystemOnePreset = {
-  id: string
-  label: string
-  state: string
-  questions: string
-}
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
 
-export const SYSTEM_ONE_PRESETS: SystemOnePreset[] = [
-  {
-    id: 'choice-score',
-    label: 'Choice + Score',
-    state:
-      'A queue drops messages when the consumer is slower than the producer.',
-    questions: JSON.stringify(
-      {
-        verdict: {
-          type: 'choice',
-          instructions: 'Is the queue lossy?',
-          criteria: {
-            lossy: 'Messages can be lost.',
-            reliable: 'No message is lost.',
-          },
-        },
-        confidence: {
-          type: 'score',
-          instructions: 'How sure are you about the verdict?',
-          criteria: ['unsure', 'fairly sure', 'certain'],
-        },
-      },
-      null,
-      2
-    ),
-  },
-  {
-    id: 'noul',
-    label: 'Boolean (noul)',
-    state:
-      'The user wrote: "Please cancel my subscription immediately and refund this month."',
-    questions: JSON.stringify(
-      {
-        wants_cancellation: {
-          type: 'noul',
-          instructions: 'Is the user asking to cancel their subscription?',
-        },
-        wants_refund: {
-          type: 'noul',
-          instructions: 'Is the user requesting a refund?',
-        },
-      },
-      null,
-      2
-    ),
-  },
-]
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { getFreshAuthHeaders } from '@/lib/api'
+
+import {
+  SYSTEM_ONE_IMAGES_HEADER,
+  SYSTEM_ONE_LONG_CONTEXT_HEADER,
+  type SystemOneJsonObject,
+  type SystemOneProblem,
+  isJsonObject,
+} from './systemone-schema'
+
+/** Console endpoints: the dashboard session authenticates, not an API key. */
+export const SYSTEM_ONE_MODELS_PATH = '/pg/systemone/v1/models'
+export const SYSTEM_ONE_DECISION_PATH = '/pg/systemone/v1/systemone'
+
+/**
+ * The endpoint a copied cURL calls: the public contract, which an API key
+ * authenticates, so the command still works outside this site.
+ */
+export const SYSTEM_ONE_PUBLIC_DECISION_PATH = '/systemone/v1/systemone'
+
+/** Resolves the group a request relays under; the body is never modified. */
+export const PLAYGROUND_GROUP_HEADER = 'X-Playground-Group'
+
+const REQUEST_PART_NAME = 'request'
 
 export type SystemOneRunResult = {
   ok: boolean
   status: number
   body: unknown
   rawText: string
+  durationMs: number
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+export type SystemOneModel = {
+  name: string
+  description: string
+  releaseDate: string
 }
 
-async function getSystemOneAuthorization(
-  keyId: number,
-  signal: AbortSignal
-): Promise<string> {
-  signal.throwIfAborted()
-  const key = requireServerSuccess(await fetchTokenKey(keyId)).data?.key
-  signal.throwIfAborted()
-  if (!key) throw new Error('Could not load API key')
-  return `Bearer sk-${key}`
+function authorizationHeaders(
+  authHeaders: Record<string, string>
+): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (authHeaders.Authorization) {
+    headers.Authorization = authHeaders.Authorization
+  }
+  return headers
 }
 
+/**
+ * Lists the decision models the caller's groups serve. The group is resolved by
+ * the server from the header, which is why it travels outside the URL.
+ */
 export async function listSystemOneModels(
-  keyId: number,
+  group: string,
   signal: AbortSignal
-): Promise<string[]> {
-  const authorization = await getSystemOneAuthorization(keyId, signal)
-  const response = await fetch('/systemone/v1/models', {
-    headers: { Authorization: authorization },
+): Promise<SystemOneModel[]> {
+  const authHeaders = await getFreshAuthHeaders()
+  signal.throwIfAborted()
+  const headers = authorizationHeaders(authHeaders)
+  if (group) headers[PLAYGROUND_GROUP_HEADER] = group
+
+  const response = await fetch(SYSTEM_ONE_MODELS_PATH, {
+    headers,
+    credentials: 'include',
     cache: 'no-store',
     signal,
   })
@@ -95,62 +91,151 @@ export async function listSystemOneModels(
   }
 
   const payload: unknown = await response.json()
-  if (!isRecord(payload) || !Array.isArray(payload.models)) {
+  if (!isJsonObject(payload) || !Array.isArray(payload.models)) {
     throw new Error('Invalid System One model list')
   }
-  const names = new Set<string>()
+
+  const seen = new Set<string>()
+  const models: SystemOneModel[] = []
   for (const entry of payload.models) {
-    if (
-      isRecord(entry) &&
-      typeof entry.name === 'string' &&
-      entry.name.trim()
-    ) {
-      names.add(entry.name)
-    }
+    if (!isJsonObject(entry)) continue
+    if (typeof entry.name !== 'string' || !entry.name.trim()) continue
+    if (seen.has(entry.name)) continue
+    seen.add(entry.name)
+    models.push({
+      name: entry.name,
+      description:
+        typeof entry.description === 'string' ? entry.description : '',
+      releaseDate:
+        typeof entry.release_date === 'string' ? entry.release_date : '',
+    })
   }
-  return [...names]
+  return models
 }
 
+function parseBody(rawText: string): unknown {
+  try {
+    return JSON.parse(rawText)
+  } catch {
+    return rawText
+  }
+}
+
+/**
+ * Reads the 422 body the relay answers with: `{"detail":[{loc,msg,type}]}`.
+ * Any other failure is a message, not a list of fields.
+ */
+export function parseProblems(body: unknown): {
+  problems: SystemOneProblem[]
+  message: string
+} {
+  if (!isJsonObject(body)) {
+    return { problems: [], message: '' }
+  }
+  if (Array.isArray(body.detail)) {
+    const problems: SystemOneProblem[] = []
+    for (const entry of body.detail) {
+      if (!isJsonObject(entry)) continue
+      const loc = Array.isArray(entry.loc)
+        ? entry.loc.filter(
+            (segment): segment is string | number =>
+              typeof segment === 'string' || typeof segment === 'number'
+          )
+        : []
+      const message = typeof entry.msg === 'string' ? entry.msg : ''
+      if (!message) continue
+      problems.push({
+        loc: loc[0] === 'body' ? loc.slice(1) : loc,
+        message,
+        type: typeof entry.type === 'string' ? entry.type : '',
+      })
+    }
+    return { problems, message: '' }
+  }
+  const detail = body.detail
+  if (isJsonObject(detail) && typeof detail.message === 'string') {
+    return { problems: [], message: detail.message }
+  }
+  return { problems: [], message: '' }
+}
+
+function requestHeaders(
+  authHeaders: Record<string, string>,
+  options: { json: boolean; group: string; longContext: boolean; images: boolean }
+): Record<string, string> {
+  const headers = authorizationHeaders(authHeaders)
+  // A multipart body names its own boundary, so the header is left to the
+  // browser; sending application/json would contradict the parts.
+  if (options.json) headers['Content-Type'] = 'application/json'
+  if (options.group) headers[PLAYGROUND_GROUP_HEADER] = options.group
+  if (options.longContext) headers[SYSTEM_ONE_LONG_CONTEXT_HEADER] = 'true'
+  if (options.images) headers[SYSTEM_ONE_IMAGES_HEADER] = 'true'
+  return headers
+}
+
+/**
+ * Builds the multipart body: the document travels in the `request` part and
+ * every attached image in its own part, named by the asset that refers to it.
+ */
+export function multipartBody(
+  document: SystemOneJsonObject,
+  parts: { part: string; file: File }[]
+): FormData {
+  const form = new FormData()
+  form.append(
+    REQUEST_PART_NAME,
+    new Blob([JSON.stringify(document)], { type: 'application/json' })
+  )
+  for (const entry of parts) {
+    form.append(entry.part, entry.file, entry.file.name)
+  }
+  return form
+}
+
+export type SystemOneRequestInput = {
+  document: SystemOneJsonObject
+  /** Attached images; an empty list sends the document as JSON. */
+  parts: { part: string; file: File }[]
+  group: string
+  longContext: boolean
+  images: boolean
+}
+
+/**
+ * Sends one decision request through the console endpoint. Images switch the
+ * body to multipart, because that is the only shape in which their bytes reach
+ * the relay; without them the document goes as JSON.
+ */
 export async function runSystemOneRequest(
-  params: {
-    keyId: number
-    model: string
-    state: unknown
-    questions: Record<string, unknown>
-    longContext?: boolean
-    images?: boolean
-  },
+  input: SystemOneRequestInput,
   signal: AbortSignal
 ): Promise<SystemOneRunResult> {
-  const authorization = await getSystemOneAuthorization(params.keyId, signal)
-  const headers: Record<string, string> = {
-    Authorization: authorization,
-    'Content-Type': 'application/json',
-  }
-  if (params.longContext) headers['TypeSafe-Danger-Zone-Long-Context'] = 'true'
-  if (params.images) headers['TypeSafe-Danger-Zone-Images'] = 'true'
+  const authHeaders = await getFreshAuthHeaders()
+  signal.throwIfAborted()
+  const multipart = input.parts.length > 0
+  const headers = requestHeaders(authHeaders, {
+    json: !multipart,
+    group: input.group,
+    longContext: input.longContext,
+    images: input.images,
+  })
 
-  const response = await fetch('/systemone/v1/systemone', {
+  const startedAt = performance.now()
+  const response = await fetch(SYSTEM_ONE_DECISION_PATH, {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      model: params.model,
-      state: params.state,
-      questions: params.questions,
-    }),
+    credentials: 'include',
+    body: multipart
+      ? multipartBody(input.document, input.parts)
+      : JSON.stringify(input.document),
     signal,
   })
   const rawText = await response.text()
-  let body: unknown = rawText
-  try {
-    body = JSON.parse(rawText)
-  } catch {
-    // Keep raw text when response is not JSON.
-  }
   return {
     ok: response.ok,
     status: response.status,
-    body,
+    body: parseBody(rawText),
     rawText,
+    durationMs: performance.now() - startedAt,
   }
 }
