@@ -105,7 +105,10 @@ describe('Score decision answer', () => {
   it('writes the score and its submitted range once and marks its place on the scale', () => {
     const { container } = show(0.9)
 
-    expect(screen.getAllByText('0.6 / 2')).toHaveLength(1)
+    const value = container.querySelector(
+      '[data-slot="systemone-score-value"]'
+    ) as HTMLElement
+    expect(value.textContent).toBe('0.6 / 2')
     const markers = container.querySelectorAll(
       '[data-slot="systemone-score-marker"]'
     )
@@ -477,14 +480,15 @@ describe('Score decision answer', () => {
     }
   )
 
-  // jsdom has no layout engine: a width set on a wrapper still leaves
-  // scrollWidth, clientWidth and getBoundingClientRect at 0, so a pixel
-  // assertion here would pass on a card that visibly overflows in a browser.
-  // These cases pin the contract the browser relies on instead: the score value
-  // is a shrinkable flex item that may break inside a number, and it keeps the
-  // tabular figures that hold the digits in one column. The 160/180/200px
-  // widths are the narrow cards where a long fraction widened the answer in
-  // Chrome before this contract was in place.
+  // jsdom has no layout engine: scrollWidth, clientWidth and
+  // getBoundingClientRect stay 0 at any width, so a pixel assertion here would
+  // pass on a card that visibly overflows in a browser. These cases pin what
+  // the browser relies on instead. A narrow card steps the score type down
+  // through a named container query and never breaks inside a number; the
+  // amount and its `/ max` range are separate nowrap units, so no break can
+  // leave a second line that reads as a number of its own. 160/180/200px are
+  // the narrow cards this fixed; the browser measurements that prove the type
+  // steps fit there are recorded in the commit, not run here.
   const LONG_FRACTIONS = ['0.6153846153846154', '0.12345678901234568']
 
   function scoreValue(container: HTMLElement): HTMLElement {
@@ -501,7 +505,7 @@ describe('Score decision answer', () => {
       ])
     )
   )(
-    'lets the $score score wrap inside a $width px card (range: $range)',
+    'keeps the $score score on one line inside a $width px card (range: $range)',
     ({ width, score, range }) => {
       const rendered = render(
         <div style={{ width: `${width}px` }}>
@@ -516,8 +520,38 @@ describe('Score decision answer', () => {
       )
 
       const value = scoreValue(rendered.container)
-      expect(value.textContent).toContain(score)
-      expect(value).toHaveClass('min-w-0', 'wrap-anywhere', 'tabular-nums')
+      const scoreSection = rendered.container.querySelector(
+        '[class~="@container/systemone-score"]'
+      )
+      expect(scoreSection).not.toBeNull()
+      expect(scoreSection?.contains(value)).toBe(true)
+
+      // A number may not break anywhere; the narrow card steps the type down
+      // instead of wrapping the value.
+      expect(value).toHaveClass('whitespace-nowrap', 'tabular-nums')
+      expect(value).not.toHaveClass('wrap-anywhere')
+      expect(value).toHaveClass(
+        'text-[22px]',
+        '@max-[250px]/systemone-score:text-[20px]',
+        '@max-[230px]/systemone-score:text-[18px]',
+        '@max-[210px]/systemone-score:text-[16px]',
+        '@max-[190px]/systemone-score:text-[15px]',
+        '@max-[170px]/systemone-score:text-[13px]'
+      )
+
+      const units = [...value.querySelectorAll('span')]
+      if (range) {
+        expect(units).toHaveLength(2)
+        expect(units[0].textContent).toContain(score)
+        expect(units[0]).toHaveClass('whitespace-nowrap')
+        expect(units[1].textContent).toBe(' / 2')
+        expect(units[1]).toHaveClass('whitespace-nowrap')
+      } else {
+        expect(units).toHaveLength(1)
+        expect(units[0].textContent).toContain(score)
+        expect(units[0]).toHaveClass('whitespace-nowrap')
+        expect(value.textContent).not.toContain('/')
+      }
     }
   )
 })

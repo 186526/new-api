@@ -208,6 +208,17 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
   )
 }
 
+/**
+ * The score itself: a long fraction keeps every digit the contract reported,
+ * so a narrow card steps the type down through the container query declared on
+ * the body instead of breaking the number. `whitespace-nowrap` on each unit
+ * keeps a break from ever landing inside the amount or between the amount and
+ * its `/ max` range, which would leave a second line that reads as its own
+ * number.
+ */
+const SCORE_VALUE_CLASSES =
+  'tabular-nums whitespace-nowrap text-[22px] @max-[250px]/systemone-score:text-[20px] @max-[230px]/systemone-score:text-[18px] @max-[210px]/systemone-score:text-[16px] @max-[190px]/systemone-score:text-[15px] @max-[170px]/systemone-score:text-[13px]'
+
 function ScoreScaleBody(props: {
   answer: ScoreAnswer
   levelCount: number | undefined
@@ -223,21 +234,23 @@ function ScoreScaleBody(props: {
   const hasProbabilities = props.answer.probabilities.length > 0
 
   return (
-    <div className='flex flex-col gap-2'>
+    <div className='@container/systemone-score flex flex-col gap-2'>
       {max === null ? (
-        <span
-          data-slot='systemone-score-value'
-          className='min-w-0 text-[22px] wrap-anywhere tabular-nums'
-        >
-          {format.score(props.answer.score)}
+        <span data-slot='systemone-score-value' className={SCORE_VALUE_CLASSES}>
+          <span className='whitespace-nowrap'>
+            {format.score(props.answer.score)}
+          </span>
         </span>
       ) : (
         <div className='flex flex-col gap-1'>
           <span
             data-slot='systemone-score-value'
-            className='min-w-0 text-[22px] wrap-anywhere tabular-nums'
+            className={SCORE_VALUE_CLASSES}
           >
-            {`${format.score(props.answer.score)} / ${format.score(max)}`}
+            <span className='whitespace-nowrap'>
+              {format.score(props.answer.score)}
+            </span>
+            <span className='whitespace-nowrap'> / {format.score(max)}</span>
           </span>
           <ScoreScale score={props.answer.score} max={max} format={format} />
         </div>
