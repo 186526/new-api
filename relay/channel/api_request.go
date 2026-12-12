@@ -50,10 +50,13 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 	}
 }
 
-// StartRelayStreamKeepAlive commits the stream response headers and keeps the
-// connection alive until the relay writes its first byte. Callers invoke it
-// only after the upstream accepted the request, so an attempt that fails
-// before that point still reaches the client as its real status code.
+// StartRelayStreamKeepAlive publishes the stream response headers and, when the
+// heartbeat is enabled and this request allows it, commits the response with
+// the first heartbeat so a slow prefill never leaves the connection silent.
+// With the heartbeat off only the headers are set and the first data frame
+// commits the response later. Callers invoke it only after the upstream
+// accepted the request, so an attempt that fails before that point still
+// reaches the client as its real status code.
 func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	helper.SetEventStreamHeaders(c)
 	generalSettings := operation_setting.GetGeneralSetting()
@@ -64,16 +67,21 @@ func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	helper.StartStreamKeepAlive(c, pingInterval)
 }
 
-// streamErrorsSkipRetry reports whether every error this channel can raise
-// after a stream is committed is exempt from the retry loop, which is what
-// lets doRequest release the client's body. A retry replays the body through
-// GetBodyStorage, so releasing it while a retryable error can still follow the
-// 2xx would turn that retry into a 400 the client cannot act on.
+// streamErrorsSkipRetry reports whether this lane can raise only errors the
+// retry loop stops on after a stream is accepted. Every error read after the
+// headers were committed still reaches the client inside the answer it already
+// reads, so a retry would write a second answer into that stream.
+//
+// That is a property of the error shape alone, not a promise the retry loop
+// keeps: an in-stream error frame whose code starts with "channel:" is ranked as
+// a channel error by types.IsChannelError, and DecideRelayRetry retries it
+// before it reads the frame's skip-retry option. So this predicate narrows the
+// lanes the release may look at, and the release itself also requires a
+// committed response, which is what actually excludes a retry.
 //
 // Only the OpenAI chat lane qualifies: openai.OaiStreamHandler raises its
-// in-stream errors with ErrOptionWithSkipRetry or ErrorCodeBadResponseBody,
-// both of which stop the retry loop. Every other lane can still retry after
-// the stream started:
+// in-stream errors with ErrOptionWithSkipRetry or ErrorCodeBadResponseBody.
+// Every other lane can still retry after the stream started:
 //
 //   - the Claude handlers turn an error envelope inside a 2xx stream into a
 //     500 (relay-claude.go, relay_responses.go), which the retry policy
@@ -529,6 +537,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// call returns (chat_completions_via_responses, gemini_handler, image_handler),
 	// so the release decision below is taken on the flag the request was sent with.
 	clientWantsStream := info.IsStream
+	// The release below needs a response the client already reads: until a byte
+	// reached it, the attempt can still fail into a retry that re-reads the body.
+	// Written() is sampled here because the writer chain is replaced by the
+	// keepalive and by the protocol bridge during this attempt, and only this
+	// sample separates "committed by this attempt" from "committed earlier".
+	committedBefore := c.Writer.Written()
 	client, err := service.GetHttpClientWithProxySettingsAttempt(info.ChannelSetting.Proxy, info.ChannelSetting, info.RetryIndex)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
@@ -577,7 +591,17 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// which needs the body again. And the response can arrive while the
 		// transport is still writing a large body, so client.Do alone does not
 		// prove the body was sent; the trace's WroteRequest is the only signal
-		// that does.
+		// that the transport stopped reading the original reader.
+		//
+		// A committed response is required as well. A 200 event stream can carry
+		// an error frame whose code starts with "channel:", which
+		// types.IsChannelError ranks above the frame's own skip-retry option, so
+		// DecideRelayRetry still returns retry for it. Only a response the client
+		// already reads makes a retry impossible, and until then the body must
+		// stay. With the heartbeat off (ping_interval_enabled defaults to false)
+		// StartRelayStreamKeepAlive writes no byte, so nothing is released here;
+		// a heartbeat, or the first data frame of a lane that queues the body,
+		// commits the response and then the body is released.
 		//
 		// The rewritten body a preprocessing pass installed is not touched; it
 		// belongs to that pass.
@@ -585,7 +609,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			clientWantsStream &&
 			info.RelayMode != constant.RelayModeRealtime &&
 			streamErrorsSkipRetry(info) &&
-			upstreamRequestBodyWritten(req) {
+			upstreamRequestBodyWritten(req) &&
+			!committedBefore &&
+			c.Writer.Written() {
 			common2.ReleaseRequestBodyStorage(c)
 		}
 	}

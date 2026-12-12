@@ -141,8 +141,8 @@ func (t *upstreamTrace) markTLSDone(err error) {
 	}
 }
 
-// markBodyWritten records a successful write. WroteRequest also fires when the
-// write failed, and a failed write never proves the body reached the upstream.
+// markBodyWritten records a completed write. WroteRequest also fires when the
+// write failed, and a failed write never finished reading the reader either.
 func (t *upstreamTrace) markBodyWritten(err error) {
 	if err != nil {
 		return
@@ -154,10 +154,14 @@ func (t *upstreamTrace) markBodyWritten(err error) {
 	}
 }
 
-// requestBodyWritten reports whether the transport finished writing the request
-// body for this attempt. Response headers can arrive while the body is still
-// being sent, so this is the only signal that lets doRequest hand the body's
-// memory back early without truncating the request.
+// requestBodyWritten reports whether the transport finished its write of the
+// request body for this attempt. WroteRequest(nil) means the write operation
+// ended and the transport will not read the original reader again; it is not
+// proof the upstream received the bytes: the callback runs before the write
+// buffer is flushed, and an upstream that answers early can leave the whole
+// body unread while the callback still reports success. Releasing the storage
+// after this callback is safe because nothing reads it any more, not because
+// the body was delivered.
 func (t *upstreamTrace) requestBodyWritten() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -165,8 +169,8 @@ func (t *upstreamTrace) requestBodyWritten() bool {
 }
 
 // upstreamRequestBodyWritten reports whether the attempt that produced this
-// request already wrote its whole body. A request without a trace never
-// qualifies.
+// request already ended its write, so the transport no longer reads the
+// original reader. A request without a trace never qualifies.
 func upstreamRequestBodyWritten(req *http.Request) bool {
 	if req == nil {
 		return false

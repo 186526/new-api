@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,7 +40,8 @@ func newRelayRequestForStorage(t *testing.T, c *gin.Context, url string, storage
 	require.NoError(t, err)
 	ApplyUpstreamBodyMetadata(req, body)
 	// DoApiRequest attaches the upstream trace to every attempt; the body-written
-	// signal it records is what tells doRequest the body is safe to release.
+	// signal it records is what tells doRequest the write ended and the original
+	// reader is no longer needed.
 	return attachUpstreamTrace(req)
 }
 
@@ -49,14 +52,60 @@ func newStreamChatContext(t *testing.T, payload []byte) (*gin.Context, common2.B
 	return c, storage
 }
 
+// newChatContextWithStorage builds the context an attempt runs on and owns the
+// body it stores: the production BodyCleanup middleware closes it at the end of
+// the request, and a test without that middleware has to close it itself or it
+// leaks a buffer and its accounting.
 func newChatContextWithStorage(t *testing.T, payload []byte) (*gin.Context, common2.BodyStorage) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload)).WithContext(ctx)
 	storage, err := common2.GetBodyStorage(c)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		// A heartbeat started for this attempt owns a goroutine that writes
+		// through this writer, so it has to stop before the recorder goes away.
+		stopKeepalive(c)
+		_ = storage.Close()
+	})
 	return c, storage
+}
+
+// startHeartbeat turns the stream heartbeat on for one test. With it on, the
+// keepalive commits the response before doRequest decides whether to release
+// the body; with it off (the default) nothing is written and the body stays.
+func startHeartbeat(t *testing.T) {
+	t.Helper()
+	settings := operation_setting.GetGeneralSetting()
+	previous := settings.PingIntervalEnabled
+	settings.PingIntervalEnabled = true
+	t.Cleanup(func() { settings.PingIntervalEnabled = previous })
+}
+
+func stopKeepalive(c *gin.Context) {
+	if stopper, ok := c.Writer.(interface{ StopKeepalive() }); ok {
+		stopper.StopKeepalive()
+	}
+}
+
+// expectStorageCountsReturnToBaseline asserts that every body this test opened
+// is closed again. It must run before the test opens one: cleanups run in
+// reverse order, so the storages close first and the check sees the final
+// counts. Closing a body must also give its memory and disk space back, not
+// only unlink the file.
+func expectStorageCountsReturnToBaseline(t *testing.T) {
+	t.Helper()
+	baseline := common2.GetDiskCacheStats()
+	t.Cleanup(func() {
+		after := common2.GetDiskCacheStats()
+		assert.Equal(t, baseline.ActiveMemoryBuffers, after.ActiveMemoryBuffers, "every memory body is closed")
+		assert.Equal(t, baseline.ActiveDiskFiles, after.ActiveDiskFiles, "every disk body is closed")
+		assert.EqualValues(t, baseline.CurrentMemoryUsageBytes, after.CurrentMemoryUsageBytes, "memory accounting is released")
+		assert.EqualValues(t, baseline.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes, "disk accounting is released")
+	})
 }
 
 func newEventStreamServer(t *testing.T, expected []byte, received chan<- []byte) *httptest.Server {
@@ -79,9 +128,13 @@ func newEventStreamServer(t *testing.T, expected []byte, received chan<- []byte)
 	}))
 }
 
-func TestDoRequestReleasesClientBodyAfterStreamAccepted(t *testing.T) {
+// With the heartbeat off, StartRelayStreamKeepAlive sets the headers but writes
+// no byte, so the response is still uncommitted when doRequest runs its release
+// check. An error frame can still follow and be retried, so the body must stay.
+func TestDoRequestKeepsClientBodyAfterStreamAcceptedWithoutHeartbeat(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	received := make(chan []byte, 1)
@@ -99,15 +152,78 @@ func TestDoRequestReleasesClientBodyAfterStreamAccepted(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, payload, <-received, "the upstream must receive the whole client payload")
 
+	kept, err := storage.Bytes()
+	require.NoError(t, err, "an uncommitted stream keeps the body for a retryable in-stream error")
+	assert.Equal(t, payload, kept)
+	assert.Equal(t, buffersDuring, common2.GetDiskCacheStats().ActiveMemoryBuffers, "the body stays accounted for")
+	assert.EqualValues(t, len(payload), common2.GetRequestBodyBytes(c), "request-size reporting must not change")
+}
+
+// With the heartbeat on, the first heartbeat commits and flushes the response
+// before doRequest runs its release check. The client already reads the answer,
+// so a retry can no longer follow and the body is released.
+func TestDoRequestReleasesClientBodyAfterHeartbeatCommits(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	startHeartbeat(t)
+	expectStorageCountsReturnToBaseline(t)
+
+	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+	received := make(chan []byte, 1)
+	upstream := newEventStreamServer(t, payload, received)
+	defer upstream.Close()
+
+	c, storage := newStreamChatContext(t, payload)
+	require.EqualValues(t, len(payload), common2.GetRequestBodyBytes(c))
+
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, payload, <-received)
+
 	_, err = storage.Bytes()
-	require.ErrorIs(t, err, common2.ErrStorageClosed, "the client body is no longer needed once the stream is accepted")
-	assert.Equal(t, buffersDuring-1, common2.GetDiskCacheStats().ActiveMemoryBuffers)
+	require.ErrorIs(t, err, common2.ErrStorageClosed, "a committed stream no longer needs the client body")
+	assert.EqualValues(t, len(payload), common2.GetRequestBodyBytes(c), "request-size reporting must not change")
+}
+
+// The disk-backed body is released the same way, and its file and accounting go
+// with it.
+func TestDoRequestReleasesDiskClientBodyAfterHeartbeatCommits(t *testing.T) {
+	previous := common2.GetDiskCacheConfig()
+	t.Cleanup(func() { common2.SetDiskCacheConfig(previous) })
+	common2.SetDiskCacheConfig(common2.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	startHeartbeat(t)
+	expectStorageCountsReturnToBaseline(t)
+
+	payload := largeStreamPayload(2 << 20)
+	received := make(chan []byte, 1)
+	upstream := newEventStreamServer(t, payload, received)
+	defer upstream.Close()
+
+	c, storage := newChatContextWithStorage(t, payload)
+	require.True(t, storage.IsDisk())
+	require.EqualValues(t, len(payload), common2.GetRequestBodyBytes(c))
+
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, payload, <-received)
+
+	_, err = storage.Bytes()
+	require.ErrorIs(t, err, common2.ErrStorageClosed, "a committed stream no longer needs the client body")
 	assert.EqualValues(t, len(payload), common2.GetRequestBodyBytes(c), "request-size reporting must not change")
 }
 
 func TestDoRequestKeepsClientBodyWhenAttemptMayRetry(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	var attempts atomic.Int32
@@ -151,13 +267,15 @@ func TestDoRequestKeepsClientBodyWhenAttemptMayRetry(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.EqualValues(t, 2, attempts.Load())
 
-	_, err = storage.Bytes()
-	require.ErrorIs(t, err, common2.ErrStorageClosed, "the accepted retry releases the body")
+	kept, err = storage.Bytes()
+	require.NoError(t, err, "an uncommitted accepted stream keeps the body for the next retry decision")
+	assert.Equal(t, payload, kept)
 }
 
 func TestDoRequestKeepsClientBodyOnNonStreamSuccess(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -184,11 +302,53 @@ func TestDoRequestKeepsClientBodyOnNonStreamSuccess(t *testing.T) {
 
 // A preprocessing pass replaces KeyBodyStorage with the body the upstream will
 // receive and keeps the client's body only for the request's lifetime. Accepting
-// the stream must release the client body and leave the installed one readable,
-// because the pass still owns it.
+// the stream without committing it keeps both; a committed stream releases the
+// client body and leaves the installed one readable, because the pass still
+// owns it.
 func TestDoRequestKeepsInstalledOutboundBodyAfterStreamAccepted(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
+
+	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+	outboundPayload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"rewritten"}]}`)
+	received := make(chan []byte, 1)
+	upstream := newEventStreamServer(t, outboundPayload, received)
+	defer upstream.Close()
+
+	c, clientBody := newStreamChatContext(t, payload)
+
+	outbound, err := common2.CreateBodyStorage(outboundPayload)
+	require.NoError(t, err)
+	defer outbound.Close()
+	c.Set(common2.KeyBodyStorage, outbound)
+	c.Set(common2.KeyRawBodyStorage, clientBody)
+
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, outbound), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, outboundPayload, <-received)
+
+	keptClient, err := clientBody.Bytes()
+	require.NoError(t, err, "an uncommitted stream keeps the client body")
+	assert.Equal(t, payload, keptClient)
+	kept, err := outbound.Bytes()
+	require.NoError(t, err, "the installed outbound body belongs to the preprocessing pass")
+	assert.Equal(t, outboundPayload, kept)
+	current, exists := c.Get(common2.KeyBodyStorage)
+	require.True(t, exists)
+	assert.Equal(t, common2.BodyStorage(outbound), current)
+}
+
+// A committed stream releases only the client's own body; the body a
+// preprocessing pass installed stays with that pass.
+func TestDoRequestReleasesInstalledOutboundBodyAfterHeartbeatCommits(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	startHeartbeat(t)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	outboundPayload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"rewritten"}]}`)
@@ -226,6 +386,7 @@ func TestDoRequestKeepsInstalledOutboundBodyAfterStreamAccepted(t *testing.T) {
 func TestDoRequestKeepsClientBodyWhenOnlyUpstreamStreams(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)
 	upstream := newEventStreamServer(t, payload, nil)
@@ -252,6 +413,7 @@ func keepClientBodyAfterStream(t *testing.T, info *relaycommon.RelayInfo) {
 	t.Helper()
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	upstream := newEventStreamServer(t, payload, nil)
@@ -366,11 +528,19 @@ func assertFullDuplexStreamSurvives(t *testing.T, c *gin.Context, storage common
 	}
 	require.Contains(t, string(body), "data: [DONE]")
 	require.NoError(t, <-upstreamDone, "the upstream must receive the whole request body")
+
+	// The response arrived before the write ended, so this attempt never saw the
+	// committed-plus-written state the release requires; the body must remain
+	// readable for whatever the handler decides next.
+	kept, err := storage.Bytes()
+	require.NoError(t, err, "a body the transport may still read must stay open")
+	assert.Equal(t, payload, kept)
 }
 
 func TestDoRequestSendsWholeMemoryBodyWhenUpstreamAnswersFirst(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := largeStreamPayload(16 << 20)
 	c, storage := newStreamChatContext(t, payload)
@@ -386,6 +556,7 @@ func TestDoRequestSendsWholeDiskBodyWhenUpstreamAnswersFirst(t *testing.T) {
 	common2.SetDiskCacheConfig(common2.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := largeStreamPayload(16 << 20)
 	c, storage := newChatContextWithStorage(t, payload)
@@ -401,6 +572,7 @@ func TestDoRequestSendsWholeDiskBodyWhenUpstreamAnswersFirst(t *testing.T) {
 func assertNonOK2xxKeepsBodyForRetry(t *testing.T, status int) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	var attempts atomic.Int32
@@ -451,8 +623,9 @@ func assertNonOK2xxKeepsBodyForRetry(t *testing.T, status int) {
 	require.Equal(t, http.StatusOK, resp2.StatusCode)
 	require.EqualValues(t, 2, attempts.Load(), "the retry must reach the upstream with the whole body")
 
-	_, err = storage.Bytes()
-	require.ErrorIs(t, err, common2.ErrStorageClosed, "the accepted 200 retry releases the body")
+	kept, err = storage.Bytes()
+	require.NoError(t, err, "the accepted retry keeps the body until its response is committed")
+	assert.Equal(t, payload, kept)
 }
 
 func TestDoRequestKeepsClientBodyForCreatedStatus(t *testing.T) {
@@ -464,10 +637,12 @@ func TestDoRequestKeepsClientBodyForAcceptedStatus(t *testing.T) {
 }
 
 // The completions lane shares the OpenAI chat stream handler, so it is in the
-// release set too.
-func TestDoRequestReleasesClientBodyForCompletionsStream(t *testing.T) {
+// release set too. Without a heartbeat the response stays uncommitted, so the
+// body is kept.
+func TestDoRequestKeepsClientBodyForCompletionsStream(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"prompt":"hello"}`)
 	received := make(chan []byte, 1)
@@ -483,8 +658,9 @@ func TestDoRequestReleasesClientBodyForCompletionsStream(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, payload, <-received)
 
-	_, err = storage.Bytes()
-	require.ErrorIs(t, err, common2.ErrStorageClosed, "the completions lane cannot retry a committed stream")
+	kept, err := storage.Bytes()
+	require.NoError(t, err, "an uncommitted stream keeps the body")
+	assert.Equal(t, payload, kept)
 }
 
 // An accepted stream on a lane that can still raise a retryable in-stream error
@@ -493,6 +669,7 @@ func TestDoRequestReleasesClientBodyForCompletionsStream(t *testing.T) {
 func TestDoRequestReplaysClaudeStreamBodyOnRetry(t *testing.T) {
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
 
 	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 	var attempts atomic.Int32
@@ -537,8 +714,8 @@ func TestDoRequestReplaysClaudeStreamBodyOnRetry(t *testing.T) {
 	require.EqualValues(t, 2, attempts.Load(), "the retry must reach the upstream instead of failing on a closed body")
 }
 
-// A write that failed never proves the body reached the upstream, so the trace
-// must not turn a failed WroteRequest into the release signal.
+// A failed write never finished reading the reader, so the trace must not turn a
+// failed WroteRequest into the release signal.
 func TestUpstreamTraceIgnoresFailedBodyWrite(t *testing.T) {
 	req, err := http.NewRequest(http.MethodPost, "http://example.com", strings.NewReader("body"))
 	require.NoError(t, err)
@@ -548,7 +725,7 @@ func TestUpstreamTraceIgnoresFailedBodyWrite(t *testing.T) {
 	require.False(t, upstreamRequestBodyWritten(req))
 
 	trace.markBodyWritten(io.ErrUnexpectedEOF)
-	assert.False(t, upstreamRequestBodyWritten(req), "a failed write is not a completed body")
+	assert.False(t, upstreamRequestBodyWritten(req), "a failed write is not a completed write")
 
 	trace.markBodyWritten(nil)
 	assert.True(t, upstreamRequestBodyWritten(req))
