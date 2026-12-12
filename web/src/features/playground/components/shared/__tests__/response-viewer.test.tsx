@@ -60,7 +60,9 @@ describe('ResponseViewer', () => {
     expect(header).not.toBeNull()
     expect(within(header as HTMLElement).getByText('jev-stable')).toBeVisible()
     expect(header?.className).toContain('flex-wrap')
-    expect(screen.getByRole('heading', { name: 'Response' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Response' })
+    ).toBeInTheDocument()
   })
 
   it('renders no model text until a model is passed', () => {

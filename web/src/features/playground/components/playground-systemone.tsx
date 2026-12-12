@@ -56,8 +56,8 @@ import {
 import { PlaygroundGroupSelect } from './shared/playground-group-select'
 import { ResponseViewer } from './shared/response-viewer'
 import { WorkbenchLayout } from './shared/workbench-layout'
-import { DocumentEditor, type DocumentMode } from './systemone/document-editor'
 import { DecisionResult } from './systemone/decision-result'
+import { DocumentEditor, type DocumentMode } from './systemone/document-editor'
 
 function formatDocument(model: SystemOneVisualModel): string {
   return JSON.stringify(visualToDocument(model), null, 2)
@@ -90,10 +90,15 @@ const NO_PARTS: { part: string; file: File }[] = []
 
 const NO_URLS: Map<string, string> = new Map()
 
-type PartUrlBatch = { parts: { part: string; file: File }[]; urls: Map<string, string> }
+type PartUrlBatch = {
+  parts: { part: string; file: File }[]
+  urls: Map<string, string>
+}
 
 /** A URL per submitted image part, created and revoked in one effect. */
-function usePartUrls(parts: { part: string; file: File }[]): Map<string, string> {
+function usePartUrls(
+  parts: { part: string; file: File }[]
+): Map<string, string> {
   const [batch, setBatch] = useState<PartUrlBatch>(() => ({
     parts: NO_PARTS,
     urls: NO_URLS,
@@ -191,7 +196,8 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
         : null,
     [result]
   )
-  const partUrls = usePartUrls(result?.submission.parts ?? NO_PARTS)
+  // A run that failed shows no answer, so its files get no URL at all.
+  const partUrls = usePartUrls(result?.ok ? result.submission.parts : NO_PARTS)
   const questionParts = useMemo(
     () =>
       result?.ok

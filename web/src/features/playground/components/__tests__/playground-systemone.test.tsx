@@ -259,7 +259,12 @@ describe('System One workbench', () => {
     fetchRequest.mockResolvedValueOnce(
       Response.json({
         model: 'jev-stable',
-        answers: { box: { type: 'box', box: { top: 0.1, bottom: 0.4, left: 0.2, right: 0.5 } } },
+        answers: {
+          box: {
+            type: 'box',
+            box: { top: 0.1, bottom: 0.4, left: 0.2, right: 0.5 },
+          },
+        },
       })
     )
     await user.click(runButton())
@@ -287,9 +292,13 @@ describe('System One workbench', () => {
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
-      type: 'image/png',
-    })
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       png
@@ -313,7 +322,12 @@ describe('System One workbench', () => {
     const overlay = await screen.findByRole('img', { name: /shot/ })
     expect(overlay).toBeInTheDocument()
     const box = screen.getByRole('img', { name: 'Box item' })
-    expect(box).toHaveStyle({ top: '25%', left: '10%', height: '50%', width: '50%' })
+    expect(box).toHaveStyle({
+      top: '25%',
+      left: '10%',
+      height: '50%',
+      width: '50%',
+    })
     expect(screen.getByText('Token usage: 15')).toBeInTheDocument()
   })
 
@@ -405,9 +419,10 @@ describe('System One workbench', () => {
 
     const card = await screen.findByText('At most 255 choices are allowed')
     expect(card).toBeInTheDocument()
-    expect(
-      screen.getByRole('tab', { name: 'Visual' })
-    ).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Visual' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
   })
 
   it('reports what is wrong instead of discarding hand-written JSON', async () => {
@@ -443,7 +458,9 @@ describe('System One workbench', () => {
     await user.clear(name)
     await user.click(runButton())
 
-    expect(await screen.findByText('Every question needs a name.')).toBeVisible()
+    expect(
+      await screen.findByText('Every question needs a name.')
+    ).toBeVisible()
     expect(submissions()).toHaveLength(0)
     expect(name).toHaveValue('')
   })
@@ -465,9 +482,9 @@ describe('System One workbench', () => {
     await user.type(names[1], ' x')
     await user.click(runButton())
 
-    expect(await screen.findAllByText('Two questions share one name.')).toHaveLength(
-      2
-    )
+    expect(
+      await screen.findAllByText('Two questions share one name.')
+    ).toHaveLength(2)
     expect(submissions()).toHaveLength(0)
   })
 
@@ -476,9 +493,13 @@ describe('System One workbench', () => {
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
-      type: 'image/png',
-    })
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       png
@@ -545,21 +566,27 @@ describe('System One workbench', () => {
 
     // The answer cards keep the names the request was sent with.
     const answers = document.querySelectorAll('[data-slot="systemone-answer"]')
-    expect([...answers].map((card) => card.querySelector('h3')?.textContent)).toEqual(
-      ['verdict', 'confidence']
-    )
+    expect(
+      [...answers].map((card) => card.querySelector('h3')?.textContent)
+    ).toEqual(['verdict', 'confidence'])
   })
 
   it('keeps drawing the submitted image after the draft image is replaced', async () => {
     let created = 0
-    vi.mocked(URL.createObjectURL).mockImplementation(() => `blob:image-${++created}`)
+    vi.mocked(URL.createObjectURL).mockImplementation(
+      () => `blob:image-${++created}`
+    )
     const user = show()
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const first = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'first.png', {
-      type: 'image/png',
-    })
+    const first = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'first.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       first
@@ -592,9 +619,13 @@ describe('System One workbench', () => {
       '[data-slot="systemone-asset"]'
     ) as HTMLElement
     await user.click(within(asset).getByRole('button', { name: 'Remove' }))
-    const second = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'second.png', {
-      type: 'image/png',
-    })
+    const second = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'second.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       second
@@ -602,7 +633,9 @@ describe('System One workbench', () => {
 
     const overlay = within(card).getByRole('img', { name: 'item' })
     expect(overlay).toHaveAttribute('src', submittedSrc)
-    expect(within(card).getByRole('img', { name: 'Box item' })).toBeInTheDocument()
+    expect(
+      within(card).getByRole('img', { name: 'Box item' })
+    ).toBeInTheDocument()
   })
 
   it('does not draw a box answer when two images were sent and the question names none', async () => {
@@ -610,12 +643,20 @@ describe('System One workbench', () => {
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const kitchen = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'kitchen.png', {
-      type: 'image/png',
-    })
-    const room = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'room.png', {
-      type: 'image/png',
-    })
+    const kitchen = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'kitchen.png',
+      {
+        type: 'image/png',
+      }
+    )
+    const room = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'room.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       [kitchen, room]
@@ -658,14 +699,20 @@ describe('System One workbench', () => {
 
   it('releases the submitted image URL and the preview URL when it unmounts', async () => {
     let created = 0
-    vi.mocked(URL.createObjectURL).mockImplementation(() => `blob:image-${++created}`)
+    vi.mocked(URL.createObjectURL).mockImplementation(
+      () => `blob:image-${++created}`
+    )
     const user = show()
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
-      type: 'image/png',
-    })
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       png
@@ -695,14 +742,88 @@ describe('System One workbench', () => {
     }
   })
 
+  it('creates no image URL for a run that failed and releases the previous one', async () => {
+    let created = 0
+    vi.mocked(URL.createObjectURL).mockImplementation(
+      () => `blob:failed-${++created}`
+    )
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      png
+    )
+
+    // A run that succeeds first, then one the relay rejects: the rejected
+    // run's files are never drawn, so they must not get a URL at all.
+    const createdBeforeRun = created
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 },
+          },
+        },
+      })
+    )
+    await user.click(runButton())
+    await screen.findByRole('img', { name: 'Box item' })
+    const createdBySuccess = created
+
+    fetchRequest.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: [
+            {
+              loc: ['state'],
+              msg: 'The state is too long.',
+              type: 'value_error',
+            },
+          ],
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+    await user.click(runButton())
+
+    expect(await screen.findByText('422')).toBeInTheDocument()
+    expect(created).toBe(createdBySuccess)
+
+    const revoked = new Set(
+      vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url)
+    )
+    for (
+      let index = createdBeforeRun + 1;
+      index <= createdBySuccess;
+      index += 1
+    ) {
+      expect(revoked.has(`blob:failed-${index}`)).toBe(true)
+    }
+  })
+
   it('draws no box answer when the token names an inline image beside a local one', async () => {
     const user = show()
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const badge = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'badge.png', {
-      type: 'image/png',
-    })
+    const badge = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'badge.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       badge
@@ -743,9 +864,9 @@ describe('System One workbench', () => {
     )
     await user.click(runButton())
 
-    const card = (await screen.findByRole('heading', { name: 'person' })).closest(
-      '[data-slot="systemone-answer"]'
-    ) as HTMLElement
+    const card = (
+      await screen.findByRole('heading', { name: 'person' })
+    ).closest('[data-slot="systemone-answer"]') as HTMLElement
     expect(within(card).queryByRole('img')).toBeNull()
     expect(screen.queryByRole('img', { name: 'Box person' })).toBeNull()
   })
@@ -759,9 +880,13 @@ describe('System One workbench', () => {
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
-      type: 'image/png',
-    })
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       png
@@ -807,9 +932,13 @@ describe('System One workbench', () => {
     await ready()
     await user.click(screen.getByLabelText('Images'))
 
-    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
-      type: 'image/png',
-    })
+    const png = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      'shot.png',
+      {
+        type: 'image/png',
+      }
+    )
     await user.upload(
       document.querySelector('input[type="file"]') as HTMLInputElement,
       png
@@ -853,9 +982,9 @@ describe('System One workbench', () => {
     await user.click(screen.getByRole('button', { name: 'Boolean (noul)' }))
 
     const answers = document.querySelectorAll('[data-slot="systemone-answer"]')
-    expect([...answers].map((card) => card.querySelector('h3')?.textContent)).toEqual(
-      ['verdict', 'confidence']
-    )
+    expect(
+      [...answers].map((card) => card.querySelector('h3')?.textContent)
+    ).toEqual(['verdict', 'confidence'])
   })
 
   it('stops the request when the workbench is closed mid-run', async () => {

@@ -59,7 +59,13 @@ describe('resolveQuestionImageParts', () => {
   it('resolves nothing for a non-box question that names an image', () => {
     const parts = resolveQuestionImageParts(
       documentWith(
-        { verdict: { type: 'choice', instructions: 'Look at `photo`.', criteria: { a: null } } },
+        {
+          verdict: {
+            type: 'choice',
+            instructions: 'Look at `photo`.',
+            criteria: { a: null },
+          },
+        },
         { state: twoStates, assets: twoAssets }
       )
     )
@@ -246,7 +252,9 @@ describe('resolveQuestionImageParts', () => {
     ])
   })
 
-  it('resolves an asset the instruction writes out when no token names one', () => {
+  it('resolves nothing for an asset the instruction writes out without a token', () => {
+    // Without a backticked path there is no way to tell the image to search
+    // from the picture to compare against, so a written name is not a canvas.
     const parts = resolveQuestionImageParts(
       documentWith(
         { mug: { type: 'box', instructions: 'Find the mug in kitchen.' } },
@@ -254,7 +262,7 @@ describe('resolveQuestionImageParts', () => {
       )
     )
 
-    expect([...parts.entries()]).toEqual([['mug', 'kitchen-photo']])
+    expect(parts.size).toBe(0)
   })
 
   it('keeps the token over an asset the same instruction writes out', () => {
@@ -271,6 +279,122 @@ describe('resolveQuestionImageParts', () => {
     )
 
     expect([...parts.entries()]).toEqual([['mug', 'kitchen-photo']])
+  })
+
+  it('draws nothing when the state path names the image beside the reference picture', () => {
+    // The review's repro: the scene is the canvas and `sample-key` is only the
+    // picture to compare against, so a mention without a path must not win.
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'scene-key' },
+      assets: {
+        'scene-key': { part: 'scene.jpg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Locate the person in this scene matching sample-key',
+        },
+      },
+    })
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('draws nothing when the scene is inline and the compare image is local', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'scene-key' },
+      assets: {
+        'scene-key': { data_base64: 'AAAA', format: 'jpeg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Locate the person in this scene matching sample-key',
+        },
+      },
+    })
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('draws nothing when a structured instruction names only the compare image', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'scene-key' },
+      assets: {
+        'scene-key': { part: 'scene.jpg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: {
+            goal: 'Locate the person in scene-key',
+            reference: 'sample-key',
+          },
+        },
+      },
+    })
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('draws nothing when the path reaches an inline image beside a compare image', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'Image: scene-key' },
+      assets: {
+        'scene-key': { data_base64: 'AAAA', format: 'jpeg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the person in `photo` matching sample-key',
+        },
+      },
+    })
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('reads a reference inside a longer state value', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'Image: scene-key' },
+      assets: {
+        'scene-key': { part: 'scene.jpg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the person in `photo` matching sample-key',
+        },
+      },
+    })
+
+    expect([...parts.entries()]).toEqual([['find', 'scene.jpg']])
+  })
+
+  it('draws nothing when one state path reaches two asset references', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'kitchen and room' },
+      assets: twoAssets,
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the mug in `photo`',
+        },
+      },
+    })
+
+    expect(parts.size).toBe(0)
   })
 
   it('resolves nothing when a token-less question could mean either of two images', () => {

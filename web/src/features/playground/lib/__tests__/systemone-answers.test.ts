@@ -56,7 +56,9 @@ describe('parseAnswered against the submitted document', () => {
   })
 
   it('keeps the response order when no submitted document is passed', () => {
-    const answered = parseAnswered(response({ second: noul(0.2), first: noul(0.9) }))
+    const answered = parseAnswered(
+      response({ second: noul(0.2), first: noul(0.9) })
+    )
 
     expect(answered?.answers.map((entry) => entry.name)).toEqual([
       'second',
@@ -210,6 +212,67 @@ describe('parseAnswered against the submitted document', () => {
     })
   })
 
+  it('carries every submitted choice option beside a partially scored response', () => {
+    const answered = parseAnswered(
+      response({
+        decision: {
+          type: 'choice',
+          choice: 'returns',
+          probabilities: { returns: 1, shipping: 0 },
+        },
+      }),
+      {
+        questions: {
+          decision: {
+            type: 'choice',
+            criteria: {
+              returns: 'Send it back.',
+              shipping: 'Ship it again.',
+              billing: 'Fix the charge.',
+            },
+          },
+        },
+      }
+    )
+
+    // The response scored two of the three submitted options; the card needs
+    // the submitted names to show `billing` rather than silently drop it.
+    expect(answered?.answers[0].choiceOptions).toEqual([
+      'returns',
+      'shipping',
+      'billing',
+    ])
+    expect(answered?.answers[0].answer).toMatchObject({
+      probabilities: [
+        { name: 'returns', value: 1 },
+        { name: 'shipping', value: 0 },
+      ],
+    })
+  })
+
+  it('does not invent choice options for a response with no submitted document', () => {
+    const answered = parseAnswered(
+      response({
+        decision: {
+          type: 'choice',
+          choice: 'high',
+          probabilities: { high: 0.7, low: 0.2 },
+        },
+      })
+    )
+
+    expect(answered?.answers[0].choiceOptions).toBeUndefined()
+  })
+
+  it('leaves choice options unset when the submitted criteria is not an object', () => {
+    const answered = parseAnswered(
+      response({ decision: { type: 'choice', choice: 'a' } }),
+      { questions: { decision: { type: 'choice', criteria: ['a', 'b'] } } }
+    )
+
+    expect(answered?.answers[0].choiceOptions).toBeUndefined()
+  })
+
   it('drops a probability that is not a number and keeps a missing confidence null', () => {
     const answered = parseAnswered(
       response({
@@ -229,7 +292,10 @@ describe('parseAnswered against the submitted document', () => {
 
   it('skips an answer whose shape this build does not know', () => {
     const answered = parseAnswered(
-      response({ ranking: { type: 'ranking', order: ['a'] }, verdict: noul(0.8) })
+      response({
+        ranking: { type: 'ranking', order: ['a'] },
+        verdict: noul(0.8),
+      })
     )
 
     expect(answered?.answers.map((entry) => entry.name)).toEqual(['verdict'])
