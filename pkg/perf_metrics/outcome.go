@@ -56,6 +56,12 @@ func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiE
 	if stream.EndReason == relaycommon.StreamEndReasonClientGone && !deadlineExceeded {
 		return OutcomeIgnored
 	}
+	// A handler panic, a failed write or any other failure of the stream's own
+	// goroutines is final even when a normal end reason was recorded first.
+	// Neither a successful flush nor a delivered terminal can happen after it.
+	if stream.HandlingFailed {
+		return OutcomeFailure
+	}
 	// A protocol that promises a typed terminal frame and never delivered one
 	// was cut short, including the path that ends on the chat [DONE] marker.
 	// The legacy RequireTerminal keeps its looser rule below.

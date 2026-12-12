@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -297,4 +298,196 @@ func TestStreamOutcomeSnapshot_ExposesTerminalFacts(t *testing.T) {
 	require.True(t, outcome.TerminalRequired)
 	assert.False(t, outcome.TerminalSeen)
 	assert.True(t, outcome.TerminalIncomplete())
+}
+
+// ---------- Review regressions ----------
+
+func TestStreamStatus_CancellationIsNotComplete(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		setup func(*StreamStatus)
+		end   StreamEndReason
+		err   error
+	}{
+		{"cancelled outcome through EOF", func(s *StreamStatus) { s.MarkCancelled() }, StreamEndReasonEOF, nil},
+		{"cancelled outcome through done", func(s *StreamStatus) { s.MarkCancelled() }, StreamEndReasonDone, nil},
+		{"handler stop", func(s *StreamStatus) {}, StreamEndReasonHandlerStop, nil},
+		{"client gone", func(s *StreamStatus) {}, StreamEndReasonClientGone, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := NewStreamStatus()
+			s.RequireProtocolTerminal()
+			tc.setup(s)
+			s.SetEndReason(tc.end, tc.err)
+
+			assert.False(t, s.Complete(),
+				"a cancellation or a handler stop never delivered the whole answer")
+		})
+	}
+
+	// A completed protocol outcome keeps working, and so does a legitimate
+	// truncation the protocol announced with its own terminal frame.
+	s := NewStreamStatus()
+	s.RequireProtocolTerminal()
+	s.MarkCompleted()
+	s.SetEndReason(StreamEndReasonHandlerStop, nil)
+	assert.True(t, s.Complete())
+
+	incomplete := NewStreamStatus()
+	incomplete.RequireProtocolTerminal()
+	incomplete.MarkIncomplete("max_tokens")
+	incomplete.SetEndReason(StreamEndReasonEOF, nil)
+	assert.True(t, incomplete.Complete())
+}
+
+func TestStreamStatus_LocalFailureIsNotAProtocolTerminal(t *testing.T) {
+	t.Parallel()
+
+	s := NewStreamStatus()
+	s.RequireProtocolTerminal()
+	s.MarkLocalFailure("local_conversion", "new_api_error", 502)
+	s.SetEndReason(StreamEndReasonHandlerStop, nil)
+
+	assert.False(t, s.OutcomeSnapshot().TerminalSeen,
+		"a failure the relay detected itself is not a frame the upstream sent")
+	assert.True(t, s.MissingTerminal())
+	assert.False(t, s.Complete())
+	assert.Equal(t, "local_conversion", s.OutcomeSnapshot().ErrorCode)
+
+	// A real protocol failure frame is a terminal and keeps its classification.
+	protocol := NewStreamStatus()
+	protocol.RequireProtocolTerminal()
+	protocol.MarkFailed("server_error", "server_error", 500)
+	protocol.SetEndReason(StreamEndReasonEOF, nil)
+
+	assert.True(t, protocol.OutcomeSnapshot().TerminalSeen)
+	assert.False(t, protocol.MissingTerminal())
+	assert.Equal(t, "server_error", protocol.OutcomeSnapshot().ErrorCode)
+	assert.Equal(t, 500, protocol.OutcomeSnapshot().ErrorStatus)
+}
+
+func TestStreamStatus_HandlingFailureIsSticky(t *testing.T) {
+	t.Parallel()
+
+	s := NewStreamStatus()
+	s.MarkCompleted()
+	s.SetEndReason(StreamEndReasonDone, nil)
+	s.MarkHandlingFailed()
+
+	assert.Equal(t, StreamEndReasonDone, s.EndReason(), "the first end reason is kept")
+	assert.True(t, s.HandlingFailed())
+	assert.False(t, s.Complete(), "a failed handler goroutine still failed")
+
+	// Recording another end reason later does not erase it either.
+	s.SetEndReason(StreamEndReasonEOF, nil)
+	assert.Equal(t, StreamEndReasonDone, s.EndReason())
+	assert.True(t, s.HandlingFailed())
+}
+
+// The snapshot is what settlement logging and outcome metrics read, so the flag
+// has to survive that copy as well as the direct accessor.
+func TestStreamStatus_SnapshotCarriesHandlingFailure(t *testing.T) {
+	t.Parallel()
+
+	s := NewStreamStatus()
+	s.MarkCompleted()
+	s.SetEndReason(StreamEndReasonDone, nil)
+	assert.False(t, s.OutcomeSnapshot().HandlingFailed)
+
+	s.MarkHandlingFailed()
+	assert.True(t, s.OutcomeSnapshot().HandlingFailed,
+		"OutcomeSnapshot must carry handling failure to logging and metrics")
+}
+
+func TestInspectStreamFrame_ReadsNestedUsageAndDoesNotKeepTheFrame(t *testing.T) {
+	t.Parallel()
+
+	for _, data := range []string{
+		`{"type":"message_start","message":{"usage":{"input_tokens":12}}}`,
+		`{"type":"response.created","response":{"usage":{"input_tokens":3}}}`,
+		`{"type":"message_delta","usage":{"output_tokens":4}}`,
+		`{"candidates":[],"usageMetadata":{"promptTokenCount":7}}`,
+	} {
+		assert.True(t, InspectStreamFrame(data).CarriesUsage, data)
+	}
+	for _, data := range []string{
+		`{"type":"message_start","message":{"usage":{}}}`,
+		`{"type":"message_delta","usage":{"output_tokens":0}}`,
+		`{"type":"message_start"}`,
+		`[DONE]`,
+	} {
+		assert.False(t, InspectStreamFrame(data).CarriesUsage, data)
+	}
+
+	assert.Equal(t, StreamFrameFacts{Event: "message_stop", EventKnown: true},
+		InspectStreamFrame(`{"type":"message_stop"}`))
+	assert.Equal(t, StreamFrameFacts{Event: StreamEventDone, EventKnown: true},
+		InspectStreamFrame(StreamEventDone))
+}
+
+func TestStreamStatus_StoresInternedEventConstants(t *testing.T) {
+	t.Parallel()
+
+	// A name read from a frame is a slice of it. The observation must store the
+	// whitelist constant instead, or it would keep the whole frame alive.
+	frame := `{"type":"message_stop","padding":"` + strings.Repeat("x", 1<<16) + `"}`
+	facts := InspectStreamFrame(frame)
+	require.True(t, facts.EventKnown)
+
+	s := NewStreamStatus()
+	s.ObserveEvent(facts.Event)
+	s.MarkUpstreamTerminal(facts.Event)
+
+	assert.Equal(t, "message_stop", s.Observation().LastEvent)
+	assert.Equal(t, "message_stop", s.Observation().UpstreamTerminal)
+	// Zeroing the frame proves nothing in the observation aliased it.
+	zeroed := []byte(frame)
+	for i := range zeroed {
+		zeroed[i] = 0
+	}
+	assert.Equal(t, "message_stop", s.Observation().LastEvent)
+	assert.Equal(t, "message_stop", s.Observation().UpstreamTerminal)
+}
+
+func BenchmarkInspectStreamFrameLargeFrame(b *testing.B) {
+	// A frame like an image or audio delta: megabytes of unrelated content, the
+	// event type at the end. Only the top-level members are read.
+	payload := `{"type":"response.output_text.delta","delta":"` + strings.Repeat("x", 8<<20) + `"}`
+
+	b.Run("inspect", func(b *testing.B) {
+		b.SetBytes(int64(len(payload)))
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			InspectStreamFrame(payload)
+		}
+	})
+	b.Run("inspect stops once both facts are known", func(b *testing.B) {
+		withUsage := `{"type":"message_delta","usage":{"output_tokens":4},"delta":"` + strings.Repeat("x", 8<<20) + `"}`
+		b.SetBytes(int64(len(withUsage)))
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			InspectStreamFrame(withUsage)
+		}
+	})
+	b.Run("inspect usage after a large member", func(b *testing.B) {
+		withTrailingUsage := `{"type":"message_delta","delta":"` + strings.Repeat("x", 8<<20) + `","usage":{"output_tokens":4}}`
+		b.SetBytes(int64(len(withTrailingUsage)))
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			InspectStreamFrame(withTrailingUsage)
+		}
+	})
+}
+
+func BenchmarkStreamEventNameLargeFrame(b *testing.B) {
+	payload := `{"type":"response.output_text.delta","delta":"` + strings.Repeat("x", 8<<20) + `"}`
+
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		StreamEventName(payload)
+	}
 }

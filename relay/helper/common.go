@@ -236,23 +236,47 @@ func FlushWriter(c *gin.Context) (err error) {
 	flusher.Flush()
 	// Gin's http.Flusher wrapper discards the underlying FlushError result.
 	// Flush wrappers first so their buffers are preserved, then surface any
-	// stored write error from an error-aware writer underneath them.
+	// stored write error. Every layer is asked: an outer wrapper can report no
+	// error while the writer it wraps recorded one.
 	var writer http.ResponseWriter = c.Writer
 	for {
 		if flusher, ok := writer.(interface{ FlushError() error }); ok {
 			if err := flusher.FlushError(); err != nil {
 				return err
 			}
-			break
 		}
 		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
 			break
 		}
-		writer = unwrapper.Unwrap()
+		next := unwrapper.Unwrap()
+		if next == nil || next == writer {
+			break
+		}
+		writer = next
 	}
 	observeFlushedBytes(c)
 	return nil
+}
+
+// recordWriteFailure marks a stream whose downstream write failed. The client
+// can no longer receive the rest of the stream, so the observation names the
+// write as the reason it ended and the stream cannot report a flushed terminal.
+func recordWriteFailure(c *gin.Context) {
+	status := responseStreamStatus(c)
+	if status == nil {
+		return
+	}
+	status.SetCancelSource(relaycommon.StreamCancelSourceWriteError)
+	status.MarkHandlingFailed()
+}
+
+// renderStreamEvent writes one SSE event and reports the writer's error. Gin's
+// Context.Render stores the error in c.Errors and continues, which is why the
+// helpers render directly: a failed write must not be mistaken for a sent one.
+func renderStreamEvent(c *gin.Context, data string) error {
+	event := common.CustomEvent{Data: data}
+	return event.Render(c.Writer)
 }
 
 // responseStreamStatus returns the status the scanner published, or nil when
@@ -309,51 +333,89 @@ func SetEventStreamHeaders(c *gin.Context) {
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
-	if requestContextDone(c) {
-		return nil
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
+	if err := writeStreamError(c); err != nil {
+		return err
 	}
 
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
+		recordWriteFailure(c)
 		common.SysError(common.LogText("error marshalling stream response: %s", err.Error()))
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
+		return fmt.Errorf("error marshalling stream response: %w", err)
+	}
+	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
+		recordWriteFailure(c)
+		return err
+	}
+	if err := renderStreamEvent(c, "data: "+string(jsonData)); err != nil {
+		recordWriteFailure(c)
+		return err
 	}
 	if err := FlushWriter(c); err != nil {
+		recordWriteFailure(c)
 		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
-		return
+// ClaudeChunkData writes a Claude event whose payload the caller already
+// serialized. It reports a failed render, write or flush so the stream handler
+// can stop instead of continuing to send into a dead connection.
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
+	if err := writeStreamError(c); err != nil {
+		return err
 	}
 
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
+	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
+		recordWriteFailure(c)
+		return err
+	}
+	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
+		recordWriteFailure(c)
+		return err
+	}
 	if err := FlushWriter(c); err != nil {
-		return
+		recordWriteFailure(c)
+		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
+	return nil
+}
+
+// writeStreamError returns the cancellation error when the client is already
+// gone. Writing into a canceled request would only add noise.
+func writeStreamError(c *gin.Context) error {
+	if !requestContextDone(c) {
+		return nil
+	}
+	return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
-	if requestContextDone(c) {
-		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
 	}
-
-	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
-	if err := event.Render(c.Writer); err != nil {
+	if err := writeStreamError(c); err != nil {
 		return err
 	}
-	event.Data = fmt.Sprintf("data: %s", data)
-	if err := event.Render(c.Writer); err != nil {
+
+	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
+		recordWriteFailure(c)
+		return err
+	}
+	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
+		recordWriteFailure(c)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
+		recordWriteFailure(c)
 		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
@@ -364,13 +426,16 @@ func StringData(c *gin.Context, str string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
 	}
-
-	if requestContextDone(c) {
-		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
+	if err := writeStreamError(c); err != nil {
+		return err
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	if err := renderStreamEvent(c, "data: "+str); err != nil {
+		recordWriteFailure(c)
+		return err
+	}
 	if err := FlushWriter(c); err != nil {
+		recordWriteFailure(c)
 		return err
 	}
 	if name, ok := relaycommon.StreamEventName(str); ok {

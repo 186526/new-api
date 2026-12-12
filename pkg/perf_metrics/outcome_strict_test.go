@@ -27,6 +27,23 @@ func TestStreamOutcomeClassification_StrictTerminal(t *testing.T) {
 		{"strict content filter", func(s *relaycommon.StreamStatus) { s.MarkIncomplete("content_filter") }, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
 		{"strict client cancel", (*relaycommon.StreamStatus).MarkCancelled, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
 		{"strict failure keeps its code", func(s *relaycommon.StreamStatus) { s.MarkFailed("server_error", "", 0) }, relaycommon.StreamEndReasonEOF, OutcomeFailure},
+		// A handler panic after the terminal frame already arrived still
+		// classifies as a failure, because the stream's own goroutine failed.
+		{"strict completed then handler panic", func(s *relaycommon.StreamStatus) {
+			s.MarkCompleted()
+			s.MarkHandlingFailed()
+		}, relaycommon.StreamEndReasonDone, OutcomeFailure},
+		// A write failure after a normal EOF is a failure of the stream itself.
+		{"strict eof with a failed write", func(s *relaycommon.StreamStatus) {
+			s.MarkCompleted()
+			s.MarkHandlingFailed()
+		}, relaycommon.StreamEndReasonEOF, OutcomeFailure},
+		// A client cancellation keeps its ignored classification: the relay did
+		// nothing wrong and the sample says nothing about channel health.
+		{"cancelled stream with a handler failure", func(s *relaycommon.StreamStatus) {
+			s.MarkCancelled()
+			s.MarkHandlingFailed()
+		}, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := relaycommon.NewStreamStatus()

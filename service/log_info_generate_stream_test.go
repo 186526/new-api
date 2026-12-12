@@ -133,3 +133,14 @@ func contextWithoutLocalCount(t *testing.T) *gin.Context {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	return c
 }
+
+func TestAppendStreamStatus_HandlingFailureIsLoggedAsError(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.MarkCompleted()
+	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	status.MarkHandlingFailed()
+
+	logged := streamStatusFromLog(t, status)
+	assert.Equal(t, "error", logged["status"])
+	assert.Equal(t, true, logged["handling_failed"])
+}

@@ -225,14 +225,10 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 		return
 	}
 	ss := relayInfo.StreamStatus
-	if ctx != nil && common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
-		// The count this request settles on was produced by the relay itself,
-		// so it replaces whatever an upstream frame reported.
-		ss.SetUsageSource(relaycommon.StreamUsageSourceLocal)
-	}
+	resolveStreamUsageSource(ctx, ss)
 	outcome := ss.OutcomeSnapshot()
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || outcome.TerminalIncomplete() {
+	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || ss.HandlingFailed() || outcome.TerminalIncomplete() {
 		status = "error"
 	}
 	streamInfo := map[string]any{
@@ -242,6 +238,9 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 	if outcome.TerminalRequired {
 		streamInfo["terminal_required"] = true
 		streamInfo["missing_terminal"] = outcome.TerminalIncomplete()
+	}
+	if outcome.HandlingFailed {
+		streamInfo["handling_failed"] = true
 	}
 	if value := ss.ResponseOutcome(); value != "" {
 		streamInfo["response_status"] = value
@@ -259,6 +258,19 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 	}
 	appendStreamObservation(streamInfo, ss.Observation())
 	other.SetPublic("stream_status", streamInfo)
+}
+
+// resolveStreamUsageSource names the count settlement actually billed with.
+// A locally counted request bills the relay's own count even when an upstream
+// frame also reported usage, so the local count wins.
+func resolveStreamUsageSource(ctx *gin.Context, ss *relaycommon.StreamStatus) {
+	if ctx != nil && common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		ss.SetUsageSource(relaycommon.StreamUsageSourceLocal)
+		return
+	}
+	if ss.Observation().UpstreamUsage {
+		ss.SetUsageSource(relaycommon.StreamUsageSourceUpstream)
+	}
 }
 
 // appendStreamObservation adds the bounded observation. Every value is either
@@ -282,6 +294,9 @@ func appendStreamObservation(streamInfo map[string]any, observation relaycommon.
 	}
 	if observation.CancelSource != relaycommon.StreamCancelSourceNone {
 		streamInfo["cancel_source"] = string(observation.CancelSource)
+	}
+	if observation.UpstreamUsage {
+		streamInfo["upstream_usage"] = true
 	}
 	if observation.UsageSource != relaycommon.StreamUsageSourceNone {
 		streamInfo["usage_source"] = string(observation.UsageSource)

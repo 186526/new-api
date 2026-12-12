@@ -126,7 +126,8 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 type StreamScannerOption func(*streamScannerConfig)
 
 type streamScannerConfig struct {
-	isFirstResponse func(data string) bool
+	isFirstResponse         func(data string) bool
+	requireProtocolTerminal bool
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -135,6 +136,17 @@ type streamScannerConfig struct {
 func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
 	return func(cfg *streamScannerConfig) {
 		cfg.isFirstResponse = pred
+	}
+}
+
+// WithProtocolTerminalRequired declares, before the stream starts, that this
+// protocol always ends with a typed terminal event. The requirement is set on
+// the status the scanner creates, so an empty stream, or one that only saw the
+// chat [DONE] marker, is missing its terminal from the first frame on and the
+// scanner's own end log is correct without any adapter declaring it later.
+func WithProtocolTerminalRequired() StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.requireProtocolTerminal = true
 	}
 }
 
@@ -157,8 +169,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		writer.stop()
 	}
 
-	// 无条件新建 StreamStatus
+	// 无条件新建 StreamStatus，并在启动任何协程之前完成本请求的严格终态声明，
+	// 避免上一次请求或重试遗留的状态影响本次判定。
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	if cfg.requireProtocolTerminal {
+		info.StreamStatus.RequireProtocolTerminal()
+	}
 	// Publish the status before the first frame so the write helpers reach it
 	// through the context, and so a controller that reads it after a failure
 	// sees the same object the scanner fills in.
@@ -214,14 +230,17 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
-			status.ObserveReceivedBytes(countingBody.counted())
 
 			ticker.Stop()
 			if pingTicker != nil {
 				pingTicker.Stop()
 			}
 
+			// Join every goroutine before snapshotting the counter: a Read
+			// unblocked by Close returns its bytes after the snapshot would have
+			// been taken.
 			wg.Wait()
+			status.ObserveReceivedBytes(countingBody.counted())
 		})
 	}
 	// Ensure gin.Context is not returned to Gin's pool while any stream goroutine can still use it.
@@ -242,6 +261,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			defer func() {
 				if r := recover(); r != nil {
 					logger.LogError(c, common.LogText("ping goroutine panic: %v", r))
+					info.StreamStatus.MarkHandlingFailed()
 					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("ping panic: %v", r))
 					stop()
 				}
@@ -265,6 +285,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					}()
 					if err != nil {
 						logger.LogError(c, common.LogText("ping data error: %s", err.Error()))
+						info.StreamStatus.MarkHandlingFailed()
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
 						info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourcePingFailure)
 						// Stop the stream now: the client connection is no longer
@@ -298,6 +319,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		defer func() {
 			if r := recover(); r != nil {
 				logger.LogError(c, common.LogText("data handler goroutine panic: %v", r))
+				// The handler may have already recorded a normal end before it
+				// panicked. A panic is its own failure fact, so it is recorded
+				// separately from the first-wins end reason.
+				info.StreamStatus.MarkHandlingFailed()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("handler panic: %v", r))
 			}
 			stop()
@@ -323,6 +348,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			close(dataChan)
 			if r := recover(); r != nil {
 				logger.LogError(c, common.LogText("scanner goroutine panic: %v", r))
+				info.StreamStatus.MarkHandlingFailed()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("scanner panic: %v", r))
 			}
 			stop()
@@ -352,13 +378,17 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if data == "" {
 				continue
 			}
-			if name, ok := relaycommon.StreamEventName(data); ok {
-				status.ObserveEvent(name)
-				if relaycommon.IsProtocolTerminalEvent(name) {
-					status.MarkUpstreamTerminal(name)
+			// One pass over the frame feeds both observations: the event name and
+			// whether the upstream billed usage. Parsing twice would scan a large
+			// frame twice.
+			facts := relaycommon.InspectStreamFrame(data)
+			if facts.EventKnown {
+				status.ObserveEvent(facts.Event)
+				if relaycommon.IsProtocolTerminalEvent(facts.Event) {
+					status.MarkUpstreamTerminal(facts.Event)
 				}
 			}
-			if relaycommon.FrameCarriesUsage(data) {
+			if facts.CarriesUsage {
 				status.MarkUpstreamUsage()
 			}
 			if data != "[DONE]" {
@@ -389,7 +419,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		if err := scanner.Err(); err != nil {
 			if err != io.EOF {
 				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
+				info.StreamStatus.MarkHandlingFailed()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
+				return
 			}
 		}
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
@@ -410,13 +442,17 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
-	// All stream goroutines have joined. Done from a successfully delivered
-	// protocol completion can now correct a cancellation that won while its
-	// callback was still running. Bare EOF and failed writes never qualify.
-	if sr.done && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+	// All stream goroutines have joined, so both the end reason and the sticky
+	// handling failure are final. Done from a successfully delivered protocol
+	// completion can now correct a cancellation that won while its callback was
+	// still running. A stream whose own goroutine failed, or whose terminal
+	// frame never reached the client, is never corrected to done.
+	if sr.done && !info.StreamStatus.HandlingFailed() &&
+		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 		info.StreamStatus.ResolveClientCancelAsDone()
 	}
-	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() && !info.StreamStatus.MissingTerminal() {
+	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() &&
+		!info.StreamStatus.HandlingFailed() && !info.StreamStatus.MissingTerminal() {
 		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	} else {
 		logger.LogError(c, common.LogText("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))

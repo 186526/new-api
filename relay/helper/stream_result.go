@@ -36,19 +36,27 @@ func (r *StreamResult) Error(err error) {
 	// upstream failed, so mark the failure with no details.
 	if apiErr == nil {
 		r.status.RecordError("upstream failure without details")
-		r.status.MarkFailed("", "", 0)
+		r.status.MarkLocalFailure("", "", 0)
 		return
 	}
 	r.status.RecordError(err.Error())
-	r.status.MarkFailed(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
+	r.status.MarkLocalFailure(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
 }
 
 // Stop records a fatal error and marks the stream to stop after this chunk.
+// A stop that carries an error is also a sticky handling failure: the scanner
+// can record EOF on its own goroutine first, and a handler that failed anyway
+// must still classify as failed. A nil error is a deliberate stop on a client
+// cancellation or a translated refusal, whose classification comes from the
+// cancellation itself.
 func (r *StreamResult) Stop(err error) {
 	r.Error(err)
 	var apiErr *types.NewAPIError
 	if errors.As(err, &apiErr) && apiErr == nil {
 		err = nil
+	}
+	if err != nil {
+		r.status.MarkHandlingFailed()
 	}
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.stopped = true
