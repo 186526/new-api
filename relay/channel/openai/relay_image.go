@@ -172,7 +172,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
 	// client still receives a terminal data: [DONE].
 	if info.StreamStatus != nil && info.StreamStatus.EndReason() == relaycommon.StreamEndReasonDone {
-		helper.Done(c)
+		_ = helper.Done(c)
 	}
 
 	applyUsagePostProcessing(info, usage, lastStreamData)

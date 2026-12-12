@@ -47,8 +47,8 @@ func TestHandleFinalResponseClosesAStreamWithoutTerminalChunk(t *testing.T) {
 	c, recorder, info := newFinalResponseContext(t, status)
 
 	usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
-	HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{"content":"hi"}}]}`,
-		"chatcmpl-test", 7, "gpt-test", "", usage, true)
+	require.NoError(t, HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{"content":"hi"}}]}`,
+		"chatcmpl-test", 7, "gpt-test", "", usage, true))
 
 	body := recorder.Body.String()
 	assert.True(t, streamsEndWithFinishReason(t, body),
@@ -69,8 +69,8 @@ func TestHandleFinalResponseKeepsATerminalChunkTheUpstreamSent(t *testing.T) {
 	c, recorder, info := newFinalResponseContext(t, status)
 
 	usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
-	HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
-		"chatcmpl-test", 7, "gpt-test", "", usage, true)
+	require.NoError(t, HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
+		"chatcmpl-test", 7, "gpt-test", "", usage, true))
 
 	body := recorder.Body.String()
 	assert.False(t, strings.Contains(body, `"finish_reason":"stop"`),
@@ -90,7 +90,7 @@ func TestHandleFinalResponseLeavesAFailedStreamWithoutATerminalChunk(t *testing.
 	c, recorder, info := newFinalResponseContext(t, status)
 
 	usage := &dto.Usage{}
-	HandleFinalResponse(c, info, "", "chatcmpl-test", 7, "gpt-test", "", usage, true)
+	require.NoError(t, HandleFinalResponse(c, info, "", "chatcmpl-test", 7, "gpt-test", "", usage, true))
 
 	assert.False(t, strings.Contains(recorder.Body.String(), `"finish_reason":"stop"`),
 		"a failed stream keeps no fabricated stop:\n%s", recorder.Body.String())

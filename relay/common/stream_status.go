@@ -65,27 +65,21 @@ const (
 	StreamCancelSourceServerTimeout StreamCancelSource = "server_timeout"
 	StreamCancelSourcePingFailure   StreamCancelSource = "ping_failure"
 	StreamCancelSourceWriteError    StreamCancelSource = "write_error"
-	StreamCancelSourceUpstreamEOF   StreamCancelSource = "upstream_eof"
 )
 
 // StreamUsageSource names where the billed usage came from.
 type StreamUsageSource string
 
 const (
-	StreamUsageSourceNone      StreamUsageSource = ""
-	StreamUsageSourceUpstream  StreamUsageSource = "upstream"
-	StreamUsageSourceEstimated StreamUsageSource = "estimated"
-	StreamUsageSourceLocal     StreamUsageSource = "local"
+	StreamUsageSourceNone     StreamUsageSource = ""
+	StreamUsageSourceUpstream StreamUsageSource = "upstream"
+	StreamUsageSourceLocal    StreamUsageSource = "local"
 )
 
 // StreamEventDone is the chat-completions end marker. It is recorded as an
 // event, but it is not a protocol terminal event: a protocol with typed
 // terminals must still deliver one.
 const StreamEventDone = "[DONE]"
-
-const (
-	streamTerminalHandlerDone = "handler_done"
-)
 
 // streamObservedEvents is the only set of event names the observation may
 // keep. It maps each accepted name to the interned constant that is stored:
@@ -496,19 +490,6 @@ func (s *StreamStatus) MarkUpstreamTerminal(name string) {
 	}
 }
 
-// MarkUpstreamHandlerDone records a handler that finished the protocol on its
-// own, such as a Dify message_end, as the upstream terminal.
-func (s *StreamStatus) MarkUpstreamHandlerDone() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.observation.UpstreamTerminal == "" {
-		s.observation.UpstreamTerminal = streamTerminalHandlerDone
-	}
-}
-
 // MarkDownstreamTerminalFlushed records that a terminal frame reached the
 // client through a successful flush.
 func (s *StreamStatus) MarkDownstreamTerminalFlushed() {
@@ -535,7 +516,7 @@ func (s *StreamStatus) SetCancelSource(source StreamCancelSource) {
 func isKnownCancelSource(source StreamCancelSource) bool {
 	switch source {
 	case StreamCancelSourceNone, StreamCancelSourceClientContext, StreamCancelSourceServerTimeout,
-		StreamCancelSourcePingFailure, StreamCancelSourceWriteError, StreamCancelSourceUpstreamEOF:
+		StreamCancelSourcePingFailure, StreamCancelSourceWriteError:
 		return true
 	default:
 		return false
@@ -560,20 +541,13 @@ func (s *StreamStatus) SetUsageSource(source StreamUsageSource) {
 		return
 	}
 	switch source {
-	case StreamUsageSourceNone, StreamUsageSourceUpstream, StreamUsageSourceEstimated, StreamUsageSourceLocal:
+	case StreamUsageSourceNone, StreamUsageSourceUpstream, StreamUsageSourceLocal:
 	default:
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.observation.UsageSource = source
-}
-
-// FrameCarriesUsage reports whether a frame the upstream sent carries a usage
-// object with actual token counts. An empty usage object, or one holding only
-// flags, is not a billing source.
-func FrameCarriesUsage(data string) bool {
-	return InspectStreamFrame(data).CarriesUsage
 }
 
 // Observation returns a copy of the bounded stream record.
@@ -587,8 +561,10 @@ func (s *StreamStatus) Observation() StreamObservation {
 }
 
 // MarkCompleted, MarkIncomplete and MarkCancelled keep the first terminal seen;
-// MarkFailed always wins because an error after completion is still a failure.
-// All four record a protocol terminal: they are called from a typed protocol
+// MarkFailed always wins because an error after completion is still a failure,
+// and MarkProtocolFailure does not overwrite a terminal already recorded because
+// an error frame of a completed protocol changes nothing the client received.
+// All of them record a protocol terminal: they are called from a typed protocol
 // event, so a strict stream that delivered one was not cut short. A
 // cancellation still never counts as Complete.
 func (s *StreamStatus) MarkCompleted() {
@@ -644,6 +620,27 @@ func (s *StreamStatus) MarkFailed(code, errorType string, status int) {
 	defer s.mu.Unlock()
 	s.terminalSeen = true
 	s.response = ResponseOutcomeFailed
+	s.setErrorDetails(code, errorType, status)
+}
+
+// MarkProtocolFailure records a failure the upstream announced in its own
+// protocol, such as an Anthropic error event. It counts as a terminal, and it
+// keeps an outcome an earlier terminal already recorded instead of overwriting
+// it: the stream was complete when the error arrived, and the error is an
+// observation of it rather than a different result. Only a stream that had no
+// outcome yet becomes failed, which is the case of an error event the upstream
+// sends in place of the rest of the stream. Unlike MarkLocalFailure it does not
+// mark the relay's own handling failed: the failure is the upstream's.
+func (s *StreamStatus) MarkProtocolFailure(code, errorType string, status int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalSeen = true
+	if s.response == ResponseOutcomeUnknown {
+		s.response = ResponseOutcomeFailed
+	}
 	s.setErrorDetails(code, errorType, status)
 }
 

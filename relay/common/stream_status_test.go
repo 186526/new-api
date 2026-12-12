@@ -315,3 +315,42 @@ func TestStreamStatus_ResolveClientCancelAsDone(t *testing.T) {
 		assert.Equal(t, StreamEndReasonDone, s.EndReason())
 	})
 }
+
+// TestStreamStatus_MarkProtocolFailureKeepsAnEarlierOutcome covers the entry
+// the Claude adaptor records an Anthropic error event with. The event is a
+// protocol terminal, so it satisfies a strict requirement, but it does not turn
+// an outcome an earlier terminal already recorded: the client received a
+// completed answer and the error came after it.
+func TestStreamStatus_MarkProtocolFailureKeepsAnEarlierOutcome(t *testing.T) {
+	t.Run("no earlier outcome becomes failed", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+
+		assert.False(t, s.MissingTerminal(), "the error event is a terminal")
+		assert.Equal(t, string(ResponseOutcomeFailed), s.ResponseOutcome())
+		assert.False(t, s.HandlingFailed(), "the failure is the upstream's, not the relay's")
+		assert.Equal(t, "api_error", s.OutcomeSnapshot().ErrorCode)
+	})
+
+	t.Run("a completed outcome is kept", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+
+		assert.False(t, s.MissingTerminal())
+		assert.Equal(t, string(ResponseOutcomeCompleted), s.ResponseOutcome())
+		assert.Equal(t, "api_error", s.OutcomeSnapshot().ErrorCode)
+	})
+
+	t.Run("nil status is safe", func(t *testing.T) {
+		t.Parallel()
+		var s *StreamStatus
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+	})
+}

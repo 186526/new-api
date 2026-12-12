@@ -74,7 +74,7 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.CompletionTokens += toolCount * 7
 	}
 
-	helper.Done(c)
+	_ = helper.Done(c)
 	service.CloseResponseBodyGracefully(resp)
 	return usage, nil
 }

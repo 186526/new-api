@@ -255,7 +255,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if err := HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage); err != nil {
+		// The frames owed to the client could not be written: the connection is
+		// gone, so the stream ends here with the write failure instead of a
+		// success whose last frames never arrived.
+		return usage, helper.WriteError(err)
+	}
 
 	return usage, nil
 }

@@ -113,6 +113,18 @@ func ImageCeilingRefusalFor(relayFormat types.RelayFormat, data string) *types.N
 	return imageCeilingRefusal(relayFormat, data)
 }
 
+// streamWriteError is the error a failed downstream write is raised as, so the
+// relay and the retry loop read it the way they read every other broken stream.
+func streamWriteError(err error) *types.NewAPIError {
+	return helper.WriteError(err)
+}
+
+// HandleStreamResponseData reads one Claude event and writes it in the format
+// the client asked for. An error it returns is the end of the stream: the
+// handler stops the scanner and returns it, so a failed write is not retried
+// against another channel. An error event the upstream sends is recorded as a
+// protocol terminal first, so a stream that ended on one is not reported as
+// missing its terminal.
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, httpResp *http.Response) *types.NewAPIError {
 	// A refusal the handler translates is returned alone: the controller writes
 	// it as the one error event of the relay, after the events before it. The
@@ -121,6 +133,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	// this conversion cannot hold, and that error is the refusal itself.
 	refusal := ImageCeilingRefusalFor(claudeStreamRelayFormat(info), data)
 	if refusal != nil {
+		// The refusal is not recorded as a protocol failure: the relay answers
+		// it as the one error event of the relay, and the stream is closed the
+		// way a stream that ended on its own is (see ClaudeStreamHandler), so a
+		// refusal the client can act on is not counted as a broken stream.
 		return refusal
 	}
 	var claudeResponse dto.ClaudeResponse
@@ -130,7 +146,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, claudeEnvelopeStatusCode(httpResp))
+		envErr := types.WithClaudeError(*claudeError, claudeEnvelopeStatusCode(httpResp))
+		info.StreamStatus.MarkProtocolFailure(string(envErr.GetErrorCode()), string(envErr.GetErrorType()), envErr.StatusCode)
+		return envErr
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
@@ -163,7 +181,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		helper.ClaudeChunkData(c, claudeResponse, data)
+		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
+			return streamWriteError(err)
+		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
 		if err != nil {
@@ -183,9 +203,8 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if response == nil {
 			return nil
 		}
-		err = helper.ObjectData(c, response)
-		if err != nil {
-			logger.LogError(c, common.LogText("send_stream_response_failed: %s", err.Error()))
+		if err := helper.ObjectData(c, response); err != nil {
+			return streamWriteError(err)
 		}
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
@@ -352,7 +371,7 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 				common.SysLog(common.LogText("send final response failed: %s", err.Error()))
 			}
 		}
-		helper.Done(c)
+		_ = helper.Done(c)
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {

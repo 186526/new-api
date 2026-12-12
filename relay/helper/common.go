@@ -438,11 +438,24 @@ func StringData(c *gin.Context, str string) error {
 		recordWriteFailure(c)
 		return err
 	}
-	if name, ok := relaycommon.StreamEventName(str); ok {
-		markDownstreamTerminal(c, name)
+	// Only a frame short enough to carry an end marker is read for its name.
+	// A long frame is a content delta (an image or audio chunk of several
+	// megabytes), and scanning it again after the scanner already read it would
+	// cost a second pass over the whole frame for an answer that is always
+	// "not a terminal". Every typed terminal of this helper is written by
+	// ResponseChunkData, which passes its name directly.
+	if len(str) <= maxNamedFrameLength {
+		if name, ok := relaycommon.StreamEventName(str); ok {
+			markDownstreamTerminal(c, name)
+		}
 	}
 	return nil
 }
+
+// maxNamedFrameLength bounds the frames StringData reads for an event name.
+// The chat end marker and the small typed terminals fit well inside it, while
+// a content delta is orders of magnitude larger.
+const maxNamedFrameLength = 1 << 10
 
 func PingData(c *gin.Context) error {
 	if c == nil || c.Writer == nil {
@@ -470,8 +483,19 @@ func ObjectData(c *gin.Context, object any) error {
 	return StringData(c, string(jsonData))
 }
 
-func Done(c *gin.Context) {
-	_ = StringData(c, "[DONE]")
+// Done writes the chat-completions end marker. It reports a failed render,
+// write or flush so a caller that still can can stop instead of continuing to
+// send into a dead connection.
+func Done(c *gin.Context) error {
+	return StringData(c, "[DONE]")
+}
+
+// WriteError is the error a failed downstream write is raised as. The status is
+// that of a broken stream rather than a rejected request, and the retry is
+// skipped because the bytes the client already read cannot be unsent. The
+// stream status records the write failure on its own, in recordWriteFailure.
+func WriteError(err error) *types.NewAPIError {
+	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {
