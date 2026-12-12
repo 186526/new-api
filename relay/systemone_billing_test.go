@@ -63,21 +63,26 @@ func (*sessionSettlement) ReserveBeforeSubmit(int) error { return nil }
 // initSystemOneBillingTest prices jev-latest by token so the settled quota is
 // derived from the usage counters the upstream reports, and keeps the
 // post-charge bookkeeping in memory.
+//
+// common.QuotaRemindEnabled keeps its default: the harness leaves the user
+// quota at zero, so quotaReminderDue returns false before reading anything
+// else, whereas saving and restoring the flag would race the notify goroutine
+// a settled charge starts.
 func initSystemOneBillingTest(t *testing.T) {
 	t.Helper()
 	service.InitHttpClient()
 	gin.SetMode(gin.TestMode)
-	previousBatch, previousLogConsume, previousRemind := common.BatchUpdateEnabled, common.LogConsumeEnabled, common.QuotaRemindEnabled
+	previousBatch, previousLogConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
 	previousPrices := ratio_setting.ModelPrice2JSONString()
 	previousRatios := ratio_setting.ModelRatio2JSONString()
 	previousCompletion := ratio_setting.CompletionRatio2JSONString()
 	t.Cleanup(func() {
-		common.BatchUpdateEnabled, common.LogConsumeEnabled, common.QuotaRemindEnabled = previousBatch, previousLogConsume, previousRemind
+		common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLogConsume
 		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices))
 		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
 		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(previousCompletion))
 	})
-	common.BatchUpdateEnabled, common.LogConsumeEnabled, common.QuotaRemindEnabled = true, false, false
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{}`))
 	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"jev-latest":1}`))
 	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"jev-latest":3}`))
