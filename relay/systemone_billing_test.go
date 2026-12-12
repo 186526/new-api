@@ -64,10 +64,12 @@ func (*sessionSettlement) ReserveBeforeSubmit(int) error { return nil }
 // derived from the usage counters the upstream reports, and keeps the
 // post-charge bookkeeping in memory.
 //
-// common.QuotaRemindEnabled keeps its default: the harness leaves the user
-// quota at zero, so quotaReminderDue returns false before reading anything
-// else, whereas saving and restoring the flag would race the notify goroutine
-// a settled charge starts.
+// common.QuotaRemindEnabled keeps its default: SettleBilling starts a notify
+// goroutine (checkAndSendQuotaNotify) that reads the flag inside
+// quotaReminderDue, so saving or restoring it here would race that goroutine
+// after the test returned. The default still sends no reminder: the harness
+// leaves the user quota at zero, so quotaReminderDue's before >= threshold
+// comparison is false.
 func initSystemOneBillingTest(t *testing.T) {
 	t.Helper()
 	service.InitHttpClient()

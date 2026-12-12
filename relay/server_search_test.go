@@ -580,10 +580,10 @@ func newServerSearchFixture(t *testing.T, reply func(int) string) serverSearchFi
 	initLegacyWebsearchTest(t)
 	db := setupRelayChannelDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Log{}, &model.User{}))
-	oldLogDB := model.LOG_DB
-	model.LOG_DB = db
+	oldLogDB, oldRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = db, false
 	common.LogConsumeEnabled = true
-	t.Cleanup(func() { model.LOG_DB = oldLogDB })
+	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = oldLogDB, oldRedis })
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "search-test"}).Error)
 	toolReply := new(string)
 	toolRequests := make(chan string, 10)

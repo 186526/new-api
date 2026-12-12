@@ -90,7 +90,9 @@ func TestRealtimeFetchRefundsTaskItFindsFailed(t *testing.T) {
 	require.NoError(t, database.AutoMigrate(&model.Task{}, &model.User{}, &model.Log{}))
 	previousLogDB := model.LOG_DB
 	previousFactory := service.GetTaskAdaptorFunc
+	previousRedis := common.RedisEnabled
 	model.LOG_DB = database
+	common.RedisEnabled = false
 	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
 		if adaptor := GetTaskAdaptor(platform); adaptor != nil {
 			return adaptor
@@ -100,6 +102,7 @@ func TestRealtimeFetchRefundsTaskItFindsFailed(t *testing.T) {
 	t.Cleanup(func() {
 		model.LOG_DB = previousLogDB
 		service.GetTaskAdaptorFunc = previousFactory
+		common.RedisEnabled = previousRedis
 	})
 	service.InitHttpClient()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
