@@ -286,6 +286,188 @@ func TestAdaptorSwitchesGeminiGenerateContentURLForStream(t *testing.T) {
 	assert.Equal(t, "sk-test", parsedURL.Query().Get("key"))
 }
 
+// A native Gemini client names streaming in the URL action, so the request
+// arrives as :streamGenerateContent while the route is configured on
+// :generateContent. Only that native format suppresses the keepalive comment
+// frames: a converted OpenAI request keeps them, and so does a non-streaming
+// Gemini request.
+func TestAdaptorRewritesNativeGeminiStreamURL(t *testing.T) {
+	tests := []struct {
+		name            string
+		route           dto.AdvancedCustomRoute
+		relayFormat     types.RelayFormat
+		relayMode       int
+		requestURLPath  string
+		isStream        bool
+		wantPath        string
+		wantQuery       map[string]string
+		wantDisablePing bool
+	}{
+		{
+			name: "native gemini stream",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1beta/models/{model}:generateContent",
+				UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?existing=1",
+				Converter:    relayconvert.ConverterNone,
+				Auth: &dto.AdvancedCustomRouteAuth{
+					Type:  dto.AdvancedCustomAuthTypeQuery,
+					Name:  "key",
+					Value: "{api_key}",
+				},
+			},
+			relayFormat:     types.RelayFormatGemini,
+			relayMode:       relayconstant.RelayModeGemini,
+			requestURLPath:  "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+			isStream:        true,
+			wantPath:        "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+			wantQuery:       map[string]string{"alt": "sse", "existing": "1", "key": "sk-test"},
+			wantDisablePing: true,
+		},
+		{
+			name: "native gemini stream already configured on the stream action",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1beta/models/{model}:generateContent",
+				UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse",
+				Converter:    relayconvert.ConverterNone,
+			},
+			relayFormat:     types.RelayFormatGemini,
+			relayMode:       relayconstant.RelayModeGemini,
+			requestURLPath:  "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+			isStream:        true,
+			wantPath:        "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+			wantQuery:       map[string]string{"alt": "sse"},
+			wantDisablePing: true,
+		},
+		{
+			name: "native gemini non-stream",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1beta/models/{model}:generateContent",
+				UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?existing=1",
+				Converter:    relayconvert.ConverterNone,
+				Auth: &dto.AdvancedCustomRouteAuth{
+					Type:  dto.AdvancedCustomAuthTypeQuery,
+					Name:  "key",
+					Value: "{api_key}",
+				},
+			},
+			relayFormat:     types.RelayFormatGemini,
+			relayMode:       relayconstant.RelayModeGemini,
+			requestURLPath:  "/v1beta/models/gemini-2.5-pro:generateContent",
+			isStream:        false,
+			wantPath:        "/v1beta/models/gemini-2.5-pro:generateContent",
+			wantQuery:       map[string]string{"existing": "1", "key": "sk-test"},
+			wantDisablePing: false,
+		},
+		{
+			name: "openai chat converted to gemini stream keeps ping",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1/chat/completions",
+				UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?existing=1",
+				Converter:    relayconvert.ConverterOpenAIChatToGeminiContent,
+				Auth: &dto.AdvancedCustomRouteAuth{
+					Type:  dto.AdvancedCustomAuthTypeQuery,
+					Name:  "key",
+					Value: "{api_key}",
+				},
+			},
+			relayFormat:     types.RelayFormatOpenAI,
+			relayMode:       relayconstant.RelayModeChatCompletions,
+			requestURLPath:  "/v1/chat/completions",
+			isStream:        true,
+			wantPath:        "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+			wantQuery:       map[string]string{"alt": "sse", "existing": "1", "key": "sk-test"},
+			wantDisablePing: false,
+		},
+		{
+			name: "openai responses converted to gemini stream keeps ping",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1/responses",
+				UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+				Converter:    relayconvert.ConverterOpenAIResponsesToGemini,
+			},
+			relayFormat:     types.RelayFormatOpenAIResponses,
+			relayMode:       relayconstant.RelayModeResponses,
+			requestURLPath:  "/v1/responses",
+			isStream:        true,
+			wantPath:        "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+			wantQuery:       map[string]string{"alt": "sse"},
+			wantDisablePing: false,
+		},
+		{
+			name: "native openai chat stream keeps ping",
+			route: dto.AdvancedCustomRoute{
+				IncomingPath: "/v1/chat/completions",
+				UpstreamPath: "/v1/chat/completions",
+				Converter:    relayconvert.ConverterNone,
+			},
+			relayFormat:     types.RelayFormatOpenAI,
+			relayMode:       relayconstant.RelayModeChatCompletions,
+			requestURLPath:  "/v1/chat/completions",
+			isStream:        true,
+			wantPath:        "/v1/chat/completions",
+			wantQuery:       map[string]string{},
+			wantDisablePing: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adaptor := &Adaptor{}
+			info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{tt.route}})
+			info.RelayFormat = tt.relayFormat
+			info.RelayMode = tt.relayMode
+			info.RequestURLPath = tt.requestURLPath
+			info.OriginModelName = "gemini-2.5-pro"
+			info.UpstreamModelName = "gemini-2.5-pro"
+			info.IsStream = tt.isStream
+
+			requestURL, err := adaptor.GetRequestURL(info)
+			require.NoError(t, err)
+
+			parsedURL, err := url.Parse(requestURL)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, parsedURL.Path)
+			for name, want := range tt.wantQuery {
+				assert.Equal(t, want, parsedURL.Query().Get(name), name)
+			}
+			if _, ok := tt.wantQuery["alt"]; !ok {
+				assert.Empty(t, parsedURL.Query().Get("alt"))
+			}
+			assert.Equal(t, tt.wantDisablePing, info.DisablePing, "DisablePing")
+		})
+	}
+}
+
+// GetRequestURL runs once per attempt and the relay keeps one RelayInfo across
+// retries, so the rewrite must be built from the route every time and must not
+// depend on what a previous attempt left behind.
+func TestAdaptorNativeGeminiStreamURLIsStableAcrossRetries(t *testing.T) {
+	config := &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: "/v1beta/models/{model}:generateContent",
+		UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?existing=1",
+		Converter:    relayconvert.ConverterNone,
+	}}}
+	info := advancedCustomRelayInfo(config)
+	info.RelayFormat = types.RelayFormatGemini
+	info.RelayMode = relayconstant.RelayModeGemini
+	info.RequestURLPath = "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+	info.OriginModelName = "gemini-2.5-pro"
+	info.UpstreamModelName = "gemini-2.5-pro"
+	info.IsStream = true
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		requestURL, err := (&Adaptor{}).GetRequestURL(info)
+		require.NoError(t, err)
+
+		parsedURL, err := url.Parse(requestURL)
+		require.NoError(t, err)
+		assert.Equal(t, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", parsedURL.Path, "attempt %d", attempt)
+		assert.Equal(t, "sse", parsedURL.Query().Get("alt"), "attempt %d", attempt)
+		assert.Equal(t, "1", parsedURL.Query().Get("existing"), "attempt %d", attempt)
+		assert.True(t, info.DisablePing, "attempt %d", attempt)
+	}
+}
+
 func TestAdaptorMatchesGeminiIncomingPathTemplate(t *testing.T) {
 	tests := []struct {
 		name            string
