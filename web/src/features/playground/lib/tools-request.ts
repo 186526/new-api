@@ -1,9 +1,13 @@
 import { z } from 'zod'
 
-import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
-import { API_KEY_STATUS } from '@/features/keys/constants'
 import { TOOL_ENDPOINTS } from '@/features/tools-api/lib/group-policies'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  buildToolPayload,
+  formatToolResponse,
+  type ToolResponseBody,
+} from '@/features/tools-api/lib/tool-call'
+
+export { buildToolPayload }
 
 const toolContract = z.custom<keyof typeof TOOL_ENDPOINTS>(
   (value) => typeof value === 'string' && Object.hasOwn(TOOL_ENDPOINTS, value)
@@ -12,7 +16,6 @@ const toolContract = z.custom<keyof typeof TOOL_ENDPOINTS>(
 export const toolsFormSchema = z
   .object({
     endpoint: toolContract,
-    keyId: z.string().regex(/^[1-9]\d*$/),
     input: z.string().trim().min(1),
     model: z.string().trim(),
   })
@@ -27,7 +30,14 @@ export const toolsFormSchema = z
 
 export type ToolsFormValues = z.infer<typeof toolsFormSchema>
 
-function isHttpUrl(input: string): boolean {
+/**
+ * Whether the input is an absolute http or https URL without credentials.
+ *
+ * Exporting it lets a form field validate itself before the schema runs, so a
+ * fetch request never leaves the browser with a URL the server would only reject
+ * after the charge.
+ */
+export function isHttpUrl(input: string): boolean {
   try {
     const url = new URL(input)
     return (
@@ -40,138 +50,54 @@ function isHttpUrl(input: string): boolean {
   }
 }
 
-function buildPayload(values: ToolsFormValues) {
-  switch (values.endpoint) {
-    case 'tools/search':
-      return { query: values.input }
-    case 'moonshot/search':
-      return { text_query: values.input }
-    case 'tools/fetch':
-    case 'moonshot/fetch':
-      return { url: values.input }
-    case 'alpha/search':
-      return {
-        model: values.model,
-        commands: { search_query: [{ q: values.input }] },
-      }
-  }
-}
-
-type KeyOption = { id: number; name: string; group: string }
-
-export async function listToolsKeys(signal: AbortSignal): Promise<KeyOption[]> {
-  const options: KeyOption[] = []
-  for (let page = 1; ; page += 1) {
-    signal.throwIfAborted()
-    const response = requireServerSuccess(
-      await getApiKeys({ p: page, size: 100 })
-    )
-    const data = response.data
-    if (!data?.items?.length) return options
-    for (const token of data.items) {
-      if (token.status === API_KEY_STATUS.ENABLED) {
-        options.push({
-          id: token.id,
-          name: token.name,
-          group: token.group ?? '',
-        })
-      }
-    }
-    if (data.page_size <= 0 || page * data.page_size >= data.total) {
-      return options
-    }
-  }
-}
-
-export type ToolResponse = {
-  status: number
-  ok: boolean
-  format: 'json' | 'markdown' | 'text'
-  body: string
-  empty: boolean
-  invalidFormat: boolean
-}
-
-function formatResponse(
-  response: Response,
-  text: string,
+/**
+ * The console playground path of a contract.
+ *
+ * The server strips `/pg` and restores the default `/v1` namespace itself
+ * (`constant.PlaygroundAPIPath`), so only the namespace the contract already
+ * names is removed here: `/v1/tools/search` becomes `/pg/tools/search`, while
+ * `/moonshot.service/v1/search` keeps its namespace.
+ */
+export function playgroundToolPath(
   endpoint: ToolsFormValues['endpoint']
-): ToolResponse {
-  const result: ToolResponse = {
-    status: response.status,
-    ok: response.ok,
-    format: 'text',
-    body: text,
-    empty: !text.trim(),
-    invalidFormat: false,
-  }
-  const mediaType = response.headers
-    .get('content-type')
-    ?.split(';')[0]
-    .trim()
-    .toLowerCase()
-  const markdown = endpoint === 'moonshot/fetch' && response.ok
-  if (markdown && (mediaType === 'text/markdown' || !text.trim())) {
-    return { ...result, format: 'markdown' }
-  }
-  if (mediaType === 'application/json' || mediaType?.endsWith('+json')) {
-    try {
-      const json: unknown = JSON.parse(text)
-      const object =
-        typeof json === 'object' && json !== null
-          ? (json as Record<string, unknown>)
-          : {}
-      const results =
-        endpoint === 'moonshot/search' ? object.search_results : object.results
-      const emptyResult = Array.isArray(results) && results.length === 0
-      const emptyContent =
-        endpoint === 'tools/fetch' &&
-        typeof object.content === 'string' &&
-        !object.content.trim()
-      return {
-        ...result,
-        format: 'json',
-        body: JSON.stringify(json, null, 2),
-        empty: response.ok && (emptyResult || emptyContent),
-        invalidFormat: markdown,
-      }
-    } catch {
-      return { ...result, invalidFormat: response.ok }
-    }
-  }
-  return { ...result, invalidFormat: response.ok }
+): string {
+  const contract = TOOL_ENDPOINTS[endpoint]
+  const suffix = contract.startsWith('/v1/')
+    ? contract.slice('/v1'.length)
+    : contract
+  return `/pg${suffix}`
 }
 
+export type ToolResponse = ToolResponseBody
+
+/**
+ * Sends one Tools request through the console playground.
+ *
+ * The dashboard session authenticates it, so there is no key to fetch and no
+ * Authorization header. The billing group travels in the `X-Playground-Group`
+ * header because the server reads the body unmodified for these contracts.
+ */
 export async function runToolRequest(
   values: ToolsFormValues,
-  signal: AbortSignal,
-  channelId?: number
+  group: string,
+  signal: AbortSignal
 ): Promise<ToolResponse> {
   signal.throwIfAborted()
-  const keyResponse = requireServerSuccess(
-    await fetchTokenKey(Number(values.keyId))
-  )
-  signal.throwIfAborted()
-  const key = keyResponse.data?.key
-  if (!key) throw new Error('Missing API key')
-
-  const bearer = key.startsWith('sk-') ? key : `sk-${key}`
-  const authorization = channelId === undefined ? bearer : `${bearer}-${channelId}`
-  const response = await fetch(TOOL_ENDPOINTS[values.endpoint], {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (group) headers['X-Playground-Group'] = group
+  const startedAt = performance.now()
+  const response = await fetch(playgroundToolPath(values.endpoint), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${authorization}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(buildPayload(values)),
-    credentials: 'omit',
+    headers,
+    body: JSON.stringify(buildToolPayload(values)),
+    credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
     signal,
   })
-  const body = (await response.text())
-    .replaceAll(authorization, '[REDACTED]')
-    .replaceAll(bearer, '[REDACTED]')
-    .replaceAll(key, '[REDACTED]')
-  return formatResponse(response, body, values.endpoint)
+  const body = await response.text()
+  const durationMs = performance.now() - startedAt
+  return formatToolResponse(response, body, values.endpoint, durationMs)
 }
