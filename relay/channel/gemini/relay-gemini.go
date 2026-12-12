@@ -402,8 +402,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if streamErr != nil {
 		// The status is marked failed before the error leaves, so a completion
 		// already recorded by an earlier frame cannot describe this stream.
-		// Usage is returned with the error: what the upstream delivered was
-		// billed, and the caller settles it instead of refunding the request.
+		// Usage is returned with the error so a caller that can still write the
+		// failure inside an open response (the Responses lane) settles it. The
+		// HTTP lanes return the error before PostTextConsumeQuota, so the usage
+		// is dropped and the controller refunds the pre-consumed quota instead
+		// of billing what the upstream delivered.
 		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
