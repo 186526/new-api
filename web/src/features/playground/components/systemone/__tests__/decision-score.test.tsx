@@ -483,12 +483,13 @@ describe('Score decision answer', () => {
   // jsdom has no layout engine: scrollWidth, clientWidth and
   // getBoundingClientRect stay 0 at any width, so a pixel assertion here would
   // pass on a card that visibly overflows in a browser. These cases pin what
-  // the browser relies on instead. A narrow card steps the score type down
-  // through a named container query and never breaks inside a number; the
-  // amount and its `/ max` range are separate nowrap units, so no break can
-  // leave a second line that reads as a number of its own. 160/180/200px are
-  // the narrow cards this fixed; the browser measurements that prove the type
-  // steps fit there are recorded in the commit, not run here.
+  // the browser relies on instead. The score type is capped at 22px and follows
+  // the named container below that, so it shrinks with the card under any body
+  // face instead of stepping through fixed widths; the amount and its `/ max`
+  // range stay separate nowrap units, so no break can leave a second line that
+  // reads as a number of its own. 160/180/200px are the narrow cards this
+  // fixed; the browser measurements behind them are recorded in the commit,
+  // not run here.
   const LONG_FRACTIONS = ['0.6153846153846154', '0.12345678901234568']
 
   function scoreValue(container: HTMLElement): HTMLElement {
@@ -526,18 +527,12 @@ describe('Score decision answer', () => {
       expect(scoreSection).not.toBeNull()
       expect(scoreSection?.contains(value)).toBe(true)
 
-      // A number may not break anywhere; the narrow card steps the type down
-      // instead of wrapping the value.
+      // A number may not break anywhere; the card shrinks the type instead of
+      // wrapping the value, and the cap keeps the wide card unchanged.
       expect(value).toHaveClass('whitespace-nowrap', 'tabular-nums')
       expect(value).not.toHaveClass('wrap-anywhere')
-      expect(value).toHaveClass(
-        'text-[22px]',
-        '@max-[250px]/systemone-score:text-[20px]',
-        '@max-[230px]/systemone-score:text-[18px]',
-        '@max-[210px]/systemone-score:text-[16px]',
-        '@max-[190px]/systemone-score:text-[15px]',
-        '@max-[170px]/systemone-score:text-[13px]'
-      )
+      expect(value).toHaveClass('text-[min(22px,6.3cqw)]')
+      expect(value).not.toHaveClass('text-[22px]')
 
       const units = [...value.querySelectorAll('span')]
       if (range) {

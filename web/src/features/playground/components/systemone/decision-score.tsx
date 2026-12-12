@@ -209,15 +209,21 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
 }
 
 /**
- * The score itself: a long fraction keeps every digit the contract reported,
- * so a narrow card steps the type down through the container query declared on
- * the body instead of breaking the number. `whitespace-nowrap` on each unit
- * keeps a break from ever landing inside the amount or between the amount and
- * its `/ max` range, which would leave a second line that reads as its own
- * number.
+ * The score itself: a long fraction keeps every digit the contract reported.
+ * The type is capped at 22px and follows the named container below that, so a
+ * narrow card shrinks the number instead of breaking it. The 6.3cqw factor
+ * leaves roughly 5% of the container free for the widest form — the 19-digit
+ * amount plus its `/ max` range — under the widest body face the font axis
+ * offers (Public Sans). At the small sizes a narrow card reaches, Chrome
+ * rounds each glyph's advance to a whole pixel, so that form grows from 14.1em
+ * at 22px to 15.0em at 11px; the factor is calibrated against the grown form,
+ * and a 1px sweep from 150 to 420px keeps at least 4px of slack everywhere.
+ * `whitespace-nowrap` on each unit keeps a break from ever landing inside the
+ * amount or between the amount and its `/ max` range, which would leave a
+ * second line that reads as its own number.
  */
 const SCORE_VALUE_CLASSES =
-  'tabular-nums whitespace-nowrap text-[22px] @max-[250px]/systemone-score:text-[20px] @max-[230px]/systemone-score:text-[18px] @max-[210px]/systemone-score:text-[16px] @max-[190px]/systemone-score:text-[15px] @max-[170px]/systemone-score:text-[13px]'
+  'tabular-nums whitespace-nowrap text-[min(22px,6.3cqw)]'
 
 function ScoreScaleBody(props: {
   answer: ScoreAnswer
