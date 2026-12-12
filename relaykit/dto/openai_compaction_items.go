@@ -1,12 +1,14 @@
 package dto
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // CompactionContentPrefix marks a compaction blob this relay produced. Any other
@@ -75,17 +77,36 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 	if !isJSONArray(raw) {
 		return raw, false, nil
 	}
+	items, changed, err := ResponsesInputItems(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to encode expanded responses input: %w", err)
+	}
+	return encoded, true, nil
+}
+
+// ResponsesInputItems decodes a Responses input array and replaces every
+// compaction item this relay produced with the summary message
+// ExpandResponsesInput writes. A converter that reads the items uses this
+// rather than expanding the bytes and decoding them again. changed reports
+// whether the items differ from the array as received.
+func ResponsesInputItems(raw json.RawMessage) ([]map[string]any, bool, error) {
 	var items []map[string]any
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
 	}
+	return expandResponsesItems(items)
+}
 
-	readableText := strings.Builder{}
-	for _, item := range items {
-		readableText.WriteString(responsesItemText(item))
-	}
-	existing := readableText.String()
-
+func expandResponsesItems(items []map[string]any) ([]map[string]any, bool, error) {
+	existing := ""
+	existingCollected := false
 	inserted := make(map[string]bool, 2)
 	expanded := make([]map[string]any, 0, len(items))
 	changed := false
@@ -104,6 +125,13 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 			changed = true
 			continue
 		}
+		if !existingCollected {
+			// Whether the summary is already spelled out decides whether the item
+			// is duplicated, so the readable text is only collected once a
+			// compaction item is there to need it.
+			existing = readableResponsesText(items)
+			existingCollected = true
+		}
 		trimmed := strings.TrimSpace(summary)
 		// An empty summary carries nothing a model can read, and a summary the
 		// input already spells out in a message would be read twice.
@@ -116,18 +144,22 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 		changed = true
 	}
 	if !changed {
-		return raw, false, nil
+		return items, false, nil
 	}
-	encoded, err := json.Marshal(expanded)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to encode expanded responses input: %w", err)
+	return expanded, true, nil
+}
+
+func readableResponsesText(items []map[string]any) string {
+	var text strings.Builder
+	for _, item := range items {
+		text.WriteString(responsesItemText(item))
 	}
-	return encoded, true, nil
+	return text.String()
 }
 
 func isJSONArray(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	return strings.HasPrefix(trimmed, "[")
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
 }
 
 // compactionContent reports the encrypted_content of a compaction item.
@@ -145,9 +177,21 @@ func compactionSummaryMessage(summary string) map[string]any {
 		"type": "message",
 		"role": "user",
 		"content": []any{
-			map[string]any{"type": "input_text", "text": summary},
+			map[string]any{"type": "input_text", "text": compactSummaryText(summary)},
 		},
 	}
+}
+
+// compactSummaryText repairs a summary whose bytes are not valid UTF-8 the way
+// encoding/json writes the same string: each invalid byte becomes U+FFFD. The
+// expanded input used to travel through JSON, which repaired the bytes on the
+// way, so a caller reading the items directly must see the same text instead of
+// a string that is not valid UTF-8.
+func compactSummaryText(summary string) string {
+	if utf8.ValidString(summary) {
+		return summary
+	}
+	return string([]rune(summary))
 }
 
 // responsesItemText concatenates the readable text of one Responses input item.

@@ -171,13 +171,9 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// A compaction item this relay wrote holds its summary in the blob, which
 		// no message converter reads. Expand it here so this path drops nothing
 		// even when the body did not pass the HTTP validators.
-		input, _, err := dto.ExpandResponsesInput(req.Input)
+		items, _, err := dto.ResponsesInputItems(req.Input)
 		if err != nil {
 			return nil, err
-		}
-		var items []map[string]any
-		if err := kitutil.Unmarshal(input, &items); err != nil {
-			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		// Chat Completions keeps one assistant turn as one message carrying both
 		// its text and its tool_calls, with that turn's tool messages directly
