@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
@@ -16,6 +17,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -160,4 +162,74 @@ func channelTypeName(channelType int) string {
 		return "custom"
 	}
 	return "unknown"
+}
+
+// committedChannelErrorServer answers the first attempt with a 200 event stream
+// whose first frame is a `channel:` error, after the heartbeat has already
+// written its comment line. The client reads that error inside the answer it
+// already receives, so the attempt must stop rather than retry into a body that
+// the release point has closed.
+func committedChannelErrorServer(t *testing.T, payload []byte, attempts *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Equal(t, payload, body, "the upstream must receive the whole client payload")
+		attempts.Add(1)
+		// The body-written signal fires in the transport's write goroutine right
+		// after the last chunk is written. The pause lets that callback land
+		// before the response reaches doRequest, so the release condition is
+		// decided the same way on a loaded runner as on an idle one.
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// The heartbeat that doRequest started has already committed and
+		// flushed the response by the time this frame is relayed.
+		_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"temporary problem\",\"type\":\"invalid_request_error\",\"code\":\"channel:upstream\"}}\n\n")
+	}))
+}
+
+// TestCommittedChannelErrorStopsInsteadOfRetrying covers the release point and
+// the retry policy together. With the heartbeat on, doRequest releases the
+// client body the moment the heartbeat commits the response; a `channel:`
+// error in the first frame then arrives on a committed stream. The retry policy
+// must stop on the committed response (M18's DownstreamCommitted), because a
+// retry would read the body the release just closed. Remove that stop and the
+// same attempt decides "retry" while the body is gone, which is the 400 this
+// test guards against.
+func TestCommittedChannelErrorStopsInsteadOfRetrying(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+	previousTimeout := appconstant.StreamingTimeout
+	appconstant.StreamingTimeout = 30
+	t.Cleanup(func() { appconstant.StreamingTimeout = previousTimeout })
+
+	settings := operation_setting.GetGeneralSetting()
+	previousPing := settings.PingIntervalEnabled
+	settings.PingIntervalEnabled = true
+	t.Cleanup(func() { settings.PingIntervalEnabled = previousPing })
+
+	payload := streamChatPayload()
+	var attempts atomic.Int32
+	upstream := committedChannelErrorServer(t, payload, &attempts)
+	defer upstream.Close()
+
+	c, _ := newChatContext(t, payload)
+	info := chatInfo(appconstant.ChannelTypeOpenAI, upstream.URL)
+	adaptor := &openai.Adaptor{ChannelType: appconstant.ChannelTypeOpenAI}
+
+	apiErr, decision := chatAttempt(t, c, info, adaptor)
+	require.NotNil(t, apiErr)
+	require.True(t, types.IsChannelError(apiErr), "the first frame carries a channel error: %v", apiErr)
+	require.Equal(t, int32(1), attempts.Load(), "a committed stream gets no second attempt")
+
+	// The heartbeat committed the response, so the release point ran and closed
+	// the client body. The stop decision is only safe because it is taken on
+	// that same committed state; a "retry" here would find the body gone.
+	_, bodyErr := common.GetBodyStorage(c)
+	require.ErrorIs(t, bodyErr, common.ErrStorageClosed, "the committed response released the client body")
+
+	require.Equal(t, "stop", decision.Action, "a committed response stops the retry even for a channel error")
+	require.Equal(t, "response_committed", decision.Reason,
+		"the stop must come from the committed-response rule, not from the frame's skip-retry option")
 }

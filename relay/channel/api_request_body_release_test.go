@@ -14,6 +14,7 @@ import (
 
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
@@ -729,4 +730,54 @@ func TestUpstreamTraceIgnoresFailedBodyWrite(t *testing.T) {
 
 	trace.markBodyWritten(nil)
 	assert.True(t, upstreamRequestBodyWritten(req))
+}
+
+// releaseBillingRequestBody is the second half of the release: it drops the
+// tiered_expr snapshot's alias of the payload, but only when the frozen
+// expression never reads it. Settlement re-runs the expression, so a body
+// cleared on an expression that calls param() would silently move the charge to
+// another tier.
+func TestReleaseBillingRequestBodyDropsOnlyUnreadPayload(t *testing.T) {
+	t.Run("expression without a request probe drops the body", func(t *testing.T) {
+		expr := `p <= 100000 ? tier("small", p * 1) : tier("large", p * 2)`
+		info := &relaycommon.RelayInfo{
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+				BillingMode:   "tiered_expr",
+				ExprString:    expr,
+				ExprHash:      billingexpr.ExprHashString(expr),
+				EstimatedTier: "small",
+			},
+			BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"service_tier":"fast"}`)},
+		}
+
+		releaseBillingRequestBody(info)
+
+		assert.Nil(t, info.BillingRequestInput.Body, "an unread payload is released with the storage")
+	})
+
+	t.Run("expression reading param keeps the body for settlement", func(t *testing.T) {
+		expr := `(param("service_tier") == "fast" ? 2 : 1) * p`
+		info := &relaycommon.RelayInfo{
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+				BillingMode:   "tiered_expr",
+				ExprString:    expr,
+				ExprHash:      billingexpr.ExprHashString(expr),
+				EstimatedTier: "normal",
+			},
+			BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"service_tier":"fast"}`)},
+		}
+
+		releaseBillingRequestBody(info)
+
+		assert.Equal(t, []byte(`{"service_tier":"fast"}`), info.BillingRequestInput.Body,
+			"settlement re-runs param(), so the body must stay readable")
+	})
+
+	t.Run("no tiered snapshot leaves the input alone", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"a":1}`)}}
+
+		releaseBillingRequestBody(info)
+
+		assert.Equal(t, []byte(`{"a":1}`), info.BillingRequestInput.Body)
+	})
 }

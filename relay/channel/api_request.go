@@ -15,6 +15,7 @@ import (
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -53,10 +54,10 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 // StartRelayStreamKeepAlive publishes the stream response headers and, when the
 // heartbeat is enabled and this request allows it, commits the response with
 // the first heartbeat so a slow prefill never leaves the connection silent.
-// With the heartbeat off only the headers are set and the first data frame
-// commits the response later. Callers invoke it only after the upstream
-// accepted the request, so an attempt that fails before that point still
-// reaches the client as its real status code.
+// With the heartbeat off only the headers are set and the response stays
+// uncommitted until the first data frame. Callers invoke it only after the
+// upstream accepted the request, so an attempt that fails before that point
+// still reaches the client as its real status code.
 func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	helper.SetEventStreamHeaders(c)
 	generalSettings := operation_setting.GetGeneralSetting()
@@ -596,12 +597,15 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// A committed response is required as well. A 200 event stream can carry
 		// an error frame whose code starts with "channel:", which
 		// types.IsChannelError ranks above the frame's own skip-retry option, so
-		// DecideRelayRetry still returns retry for it. Only a response the client
-		// already reads makes a retry impossible, and until then the body must
-		// stay. With the heartbeat off (ping_interval_enabled defaults to false)
-		// StartRelayStreamKeepAlive writes no byte, so nothing is released here;
-		// a heartbeat, or the first data frame of a lane that queues the body,
-		// commits the response and then the body is released.
+		// DecideRelayRetry retries it unless the response is committed; M18's
+		// DownstreamCommitted is what turns that retry into a stop. Written() is
+		// sampled once, right here, and never again: the heartbeat's own write is
+		// the only thing that can commit the response before this line. With the
+		// heartbeat off (ping_interval_enabled defaults to false)
+		// StartRelayStreamKeepAlive writes no byte, the condition below is false,
+		// and the body is kept for the request's lifetime. A protocol bridge that
+		// queues the body rewrites RelayMode before the send, so
+		// streamErrorsSkipRetry is false on those lanes and this block never runs.
 		//
 		// The rewritten body a preprocessing pass installed is not touched; it
 		// belongs to that pass.
@@ -613,6 +617,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			!committedBefore &&
 			c.Writer.Written() {
 			common2.ReleaseRequestBodyStorage(c)
+			releaseBillingRequestBody(info)
 		}
 	}
 	if common2.DebugEnabled {
@@ -632,6 +637,25 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()
 	return resp, nil
+}
+
+// releaseBillingRequestBody drops the tiered_expr billing snapshot's alias of
+// the client payload, which otherwise keeps the bytes alive until settlement.
+// settlement re-runs the frozen expression through TryTieredSettle, so the body
+// is only dropped when the expression never reads it: `param` and `header` are
+// the two probes that read RequestInput fields, and a paid tier can depend on
+// either. When the expression does call one of them the alias is left in place
+// and the release saves only the storage's own copy.
+func releaseBillingRequestBody(info *common.RelayInfo) {
+	if info == nil || info.TieredBillingSnapshot == nil || info.BillingRequestInput == nil {
+		return
+	}
+	snapshot := info.TieredBillingSnapshot
+	usedVars := billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash)
+	if usedVars["param"] || usedVars["header"] {
+		return
+	}
+	info.BillingRequestInput.Body = nil
 }
 
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
