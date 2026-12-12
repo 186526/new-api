@@ -175,6 +175,28 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// no field for either, so a body serialized from one cannot carry them.
 }
 
+// chatRequestNeedsResponsesRoundTrip reports whether a Chat request must be
+// serialized and decoded again before the Responses converter reads it.
+//
+// The round trip is not an identity: MarshalJSON drops thinking_budget on a
+// non-Qwen model and the Kimi K3 tool-loading content key, and decoding drops
+// every json:"-" field. The first two do not change the converted body (the
+// Responses request drops thinking_budget the same way), but ReasoningConversion
+// is read by the converter and would survive only without the round trip, so a
+// request carrying it keeps the round trip. A channel parameter override is
+// applied to the serialized Chat body before conversion, which is a different
+// point in the pipeline than applying it to the Responses body after, so those
+// requests keep the round trip too.
+func chatRequestNeedsResponsesRoundTrip(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) bool {
+	if request == nil || info == nil {
+		return true
+	}
+	if len(info.ParamOverride) > 0 {
+		return true
+	}
+	return request.ReasoningConversion != nil
+}
+
 // responsesRequestHasDisabledField reports whether the typed request carries a
 // member RemoveDisabledFields would delete for this channel. It answers from
 // the request the body is serialized from, so it agrees with the byte-level

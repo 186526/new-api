@@ -73,42 +73,54 @@ func applySystemPromptIfNeeded(c *gin.Context, info *relaycommon.RelayInfo, requ
 }
 
 func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request any) (*dto.Usage, *types.NewAPIError) {
+	responsesReq, paramOverrideApplied, apiErr := prepareResponsesRequestBody(c, info, request)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	return relayResponsesRequest(c, info, adaptor, responsesReq, paramOverrideApplied)
+}
+
+// prepareResponsesRequestBody turns the inbound request into the typed
+// Responses request the upgrade relays. A Chat request keeps the serialize and
+// decode round trip only when something in it is not carried by the typed
+// fields; otherwise the converter reads the request as parsed.
+func prepareResponsesRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request any) (*dto.OpenAIResponsesRequest, bool, *types.NewAPIError) {
 	paramOverrideApplied := false
-	if chatRequest, ok := request.(*dto.GeneralOpenAIRequest); ok {
+	if chatRequest, ok := request.(*dto.GeneralOpenAIRequest); ok && chatRequestNeedsResponsesRoundTrip(chatRequest, info) {
 		chatJSON, err := common.Marshal(chatRequest)
 		if err != nil {
-			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
 		chatJSON, err = relaycommon.RemoveDisabledFields(chatJSON, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
 		if err != nil {
-			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
 		if len(info.ParamOverride) > 0 {
 			chatJSON, err = relaycommon.ApplyParamOverrideWithRelayInfo(chatJSON, info)
 			if err != nil {
-				return nil, newAPIErrorFromParamOverride(err)
+				return nil, false, newAPIErrorFromParamOverride(err)
 			}
 			paramOverrideApplied = true
 		}
 
 		var overriddenChatReq dto.GeneralOpenAIRequest
 		if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
-			return nil, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
+			return nil, false, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
 		}
 		request = &overriddenChatReq
 	}
 
 	result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAIResponses, request)
 	if err != nil {
-		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		return nil, false, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	responsesReq, ok := result.Value.(*dto.OpenAIResponsesRequest)
 	if !ok {
-		return nil, types.NewError(fmt.Errorf("expected OpenAI responses request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		return nil, false, types.NewError(fmt.Errorf("expected OpenAI responses request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	return relayResponsesRequest(c, info, adaptor, responsesReq, paramOverrideApplied)
+	return responsesReq, paramOverrideApplied, nil
 }
 
 func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, responsesReq *dto.OpenAIResponsesRequest, paramOverrideApplied bool) (*dto.Usage, *types.NewAPIError) {
