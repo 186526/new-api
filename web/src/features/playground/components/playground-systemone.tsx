@@ -42,6 +42,7 @@ import {
   parseDocumentJson,
   problemText,
   problemsByName,
+  resolveQuestionImageParts,
   stateFromText,
   stateToText,
   systemOneProblems,
@@ -70,16 +71,39 @@ function filesByPart(model: SystemOneVisualModel): Map<string, File> {
   )
 }
 
-function useObjectUrl(file: File | null): string | undefined {
-  const url = useMemo(
-    () => (file ? URL.createObjectURL(file) : undefined),
-    [file]
+/** The request a response answers: its document and the images it carried. */
+type SystemOneSubmission = {
+  document: SystemOneJsonObject
+  parts: { part: string; file: File }[]
+}
+
+type SystemOneRun = {
+  status: number
+  ok: boolean
+  body: unknown
+  rawText: string
+  durationMs: number
+  submission: SystemOneSubmission
+}
+
+const NO_PARTS: { part: string; file: File }[] = []
+
+/** A URL per submitted image part, revoked when the submission is replaced. */
+function usePartUrls(parts: { part: string; file: File }[]): Map<string, string> {
+  const urls = useMemo(
+    () =>
+      new Map(
+        parts.map((entry) => [entry.part, URL.createObjectURL(entry.file)])
+      ),
+    [parts]
   )
-  useEffect(() => {
-    if (!url) return
-    return () => URL.revokeObjectURL(url)
-  }, [url])
-  return url
+  useEffect(
+    () => () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+    },
+    [urls]
+  )
+  return urls
 }
 
 /**
@@ -107,13 +131,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
   const [problems, setProblems] = useState<SystemOneProblem[]>([])
   const [errorMessage, setErrorMessage] = useState('')
   const [isRunning, setIsRunning] = useState(false)
-  const [result, setResult] = useState<{
-    status: number
-    ok: boolean
-    body: unknown
-    rawText: string
-    durationMs: number
-  }>()
+  const [result, setResult] = useState<SystemOneRun>()
 
   const modelsQuery = useQuery({
     queryKey: ['playground', 'systemone-models', props.userId, group],
@@ -150,12 +168,39 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
     [mode, jsonText]
   )
   const sentDocument = jsonDraft?.ok ? jsonDraft.value : visualDocument
-  const firstImage = visual.assets.find((asset) => asset.file)?.file ?? null
-  const imagePreview = useObjectUrl(firstImage)
+  // The answer is read against the request that was sent, not against the
+  // draft as it stands now: editing a question or replacing an image after a
+  // run must not relabel the answer that is on screen.
   const answered = useMemo(
-    () => (result?.ok ? parseAnswered(result.body) : null),
+    () =>
+      result?.ok
+        ? parseAnswered(result.body, result.submission.document)
+        : null,
     [result]
   )
+  const partUrls = usePartUrls(result?.submission.parts ?? NO_PARTS)
+  const questionParts = useMemo(
+    () =>
+      result?.ok
+        ? resolveQuestionImageParts(result.submission.document)
+        : new Map<string, string>(),
+    [result]
+  )
+  const imagesByQuestion = useMemo(
+    () =>
+      new Map(
+        [...questionParts].flatMap(([name, part]) => {
+          const url = partUrls.get(part)
+          return url ? [[name, url] as const] : []
+        })
+      ),
+    [questionParts, partUrls]
+  )
+  // A single image keeps the one `image` prop the card already draws a box on.
+  const image =
+    result?.submission.parts.length === 1
+      ? partUrls.get(result.submission.parts[0].part)
+      : undefined
 
   const documentProblems = useMemo(() => {
     if (jsonDraft && !jsonDraft.ok) return []
@@ -314,13 +359,19 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
+    // The same document and files are both sent and kept with the response, so
+    // the answer is later read against exactly what this run submitted.
+    const submission: SystemOneSubmission = {
+      document,
+      parts: documentParts(document, visual.assets),
+    }
     setIsRunning(true)
     setErrorMessage('')
     try {
       const response = await runSystemOneRequest(
         {
-          document,
-          parts: documentParts(document, visual.assets),
+          document: submission.document,
+          parts: submission.parts,
           group,
           longContext,
           images,
@@ -328,7 +379,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
         controller.signal
       )
       if (controller.signal.aborted) return
-      setResult(response)
+      setResult({ ...response, submission })
       const parsed = parseProblems(response.body)
       setProblems(parsed.problems)
       if (parsed.message) setErrorMessage(parsed.message)
@@ -543,12 +594,16 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
                 : undefined
             }
             body={result?.rawText}
+            model={answered?.model || undefined}
             curl={curl}
             formatted={
               answered ? (
                 <DecisionResult
-                  answered={answered as SystemOneAnswered}
-                  image={imagePreview}
+                  {...{
+                    answered: answered as SystemOneAnswered,
+                    image,
+                    images: imagesByQuestion,
+                  }}
                 />
               ) : undefined
             }

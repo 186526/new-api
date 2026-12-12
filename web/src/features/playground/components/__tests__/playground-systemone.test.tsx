@@ -514,4 +514,182 @@ describe('System One workbench', () => {
     expect(pre).toHaveTextContent('/systemone/v1/systemone')
     expect(within(pre).getByText(/NEW_API_KEY/)).toBeInTheDocument()
   })
+
+  it('keeps the submitted questions on the answers after the draft is edited', async () => {
+    const user = show()
+    await ready()
+
+    // Send the first preset, then rewrite the question names in the draft.
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          confidence: { type: 'noul', noul: 0.6 },
+          verdict: { type: 'noul', noul: 0.8 },
+        },
+      })
+    )
+    await user.click(runButton())
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+
+    const cards = document.querySelectorAll('[data-slot="systemone-question"]')
+    const names = [...cards].map(
+      (card) => within(card as HTMLElement).getAllByLabelText('Name')[0]
+    )
+    await user.clear(names[0])
+    await user.type(names[0], 'edited')
+    await user.clear(names[1])
+    await user.type(names[1], 'also_edited')
+
+    // The answer cards keep the names the request was sent with.
+    const answers = document.querySelectorAll('[data-slot="systemone-answer"]')
+    expect([...answers].map((card) => card.querySelector('h3')?.textContent)).toEqual(
+      ['verdict', 'confidence']
+    )
+  })
+
+  it('keeps drawing the submitted image after the draft image is replaced', async () => {
+    let created = 0
+    vi.mocked(URL.createObjectURL).mockImplementation(() => `blob:image-${++created}`)
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const first = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'first.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      first
+    )
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 },
+          },
+        },
+      })
+    )
+    await user.click(runButton())
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+
+    const card = await waitFor(() => {
+      const found = document.querySelector('[data-slot="systemone-answer"]')
+      if (!found) throw new Error('the answer card has not rendered yet')
+      return found as HTMLElement
+    })
+    const submittedSrc = within(card)
+      .getByRole('img', { name: 'item' })
+      .getAttribute('src')
+
+    // Swap the draft image while the answer stays on screen.
+    const asset = document.querySelector(
+      '[data-slot="systemone-asset"]'
+    ) as HTMLElement
+    await user.click(within(asset).getByRole('button', { name: 'Remove' }))
+    const second = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'second.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      second
+    )
+
+    const overlay = within(card).getByRole('img', { name: 'item' })
+    expect(overlay).toHaveAttribute('src', submittedSrc)
+    expect(within(card).getByRole('img', { name: 'Box item' })).toBeInTheDocument()
+  })
+
+  it('does not draw a box answer when two images were sent and the question names none', async () => {
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const kitchen = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'kitchen.png', {
+      type: 'image/png',
+    })
+    const room = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'room.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      [kitchen, room]
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const json = screen.getByLabelText('Request JSON')
+    await user.clear(json)
+    await user.click(json)
+    await user.paste(
+      JSON.stringify({
+        model: 'jev-stable',
+        state: 'anything',
+        questions: {
+          item: { type: 'box', instructions: 'Locate the mug.' },
+        },
+        assets: { kitchen: { part: 'kitchen' }, room: { part: 'room' } },
+      })
+    )
+
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 },
+          },
+        },
+      })
+    )
+    await user.click(runButton())
+
+    const card = (await screen.findByRole('heading', { name: 'item' })).closest(
+      '[data-slot="systemone-answer"]'
+    ) as HTMLElement
+    expect(within(card).queryByRole('img')).toBeNull()
+    expect(screen.queryByRole('img', { name: 'Box item' })).toBeNull()
+  })
+
+  it('releases the submitted image URL and the preview URL when it unmounts', async () => {
+    let created = 0
+    vi.mocked(URL.createObjectURL).mockImplementation(() => `blob:image-${++created}`)
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      png
+    )
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 },
+          },
+        },
+      })
+    )
+    await user.click(runButton())
+    await waitFor(() => expect(submissions()).toHaveLength(1))
+    await screen.findByRole('img', { name: 'Box item' })
+
+    cleanup()
+
+    const revoked = new Set(
+      vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url)
+    )
+    for (let index = 1; index <= created; index += 1) {
+      expect(revoked.has(`blob:image-${index}`)).toBe(true)
+    }
+  })
 })

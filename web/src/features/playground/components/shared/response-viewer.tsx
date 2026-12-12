@@ -1,4 +1,3 @@
-import type { TFunction } from 'i18next'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
 import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -93,6 +93,8 @@ export function ResponseViewer(props: {
   /** The answered request; omitted until one has run. */
   response?: ResponseStatus
   body?: string
+  /** The model the answered request was sent to, shown beside the status. */
+  model?: string
   /** Rendered in the Formatted tab by the workbench that owns the protocol. */
   formatted?: ReactNode
   curl?: string
@@ -147,6 +149,14 @@ export function ResponseViewer(props: {
               </span>
             )}
           </>
+        )}
+        {props.model && (
+          <span
+            data-slot='response-model'
+            className='text-muted-foreground min-w-0 truncate font-mono text-xs'
+          >
+            {props.model}
+          </span>
         )}
       </header>
 

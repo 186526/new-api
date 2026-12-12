@@ -1105,6 +1105,10 @@ export type SystemOneAnswer =
 export type SystemOneAnswerEntry = {
   name: string
   answer: SystemOneAnswer
+  /** The instruction the submitted question carried, as text. */
+  instructions?: string
+  /** The number of score levels the submitted question's criteria named. */
+  levelCount?: number
 }
 
 export type SystemOneAnswered = {
@@ -1131,6 +1135,67 @@ function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
   return entries.sort((left, right) => right.value - left.value)
 }
 
+/** The numeric level a probability key names, after any non-numeric key. */
+function levelOrder(name: string): number {
+  const level = Number(name)
+  return Number.isFinite(level) ? level : Number.MAX_SAFE_INTEGER
+}
+
+/** Score probabilities, in the order of the levels they name. */
+function levelProbabilityEntries(probabilities: unknown): ProbabilityEntry[] {
+  return probabilityEntries(probabilities).sort(
+    (left, right) => levelOrder(left.name) - levelOrder(right.name)
+  )
+}
+
+/** A legend value as the text a card can show: strings stay as written. */
+function legendLabel(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (!isJsonObject(value)) return null
+  const what = textOrNull(value.what) ?? ''
+  const examples = Array.isArray(value.examples)
+    ? value.examples.filter((example): example is string => typeof example === 'string')
+    : []
+  if (!what && examples.length === 0) return null
+  return examples.length > 0 ? `${what}: ${examples.join(', ')}` : what
+}
+
+/**
+ * The instruction a submitted question carried, as one line of text. A string
+ * is kept as written; a structure is written back as JSON so no field is lost.
+ */
+function instructionText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() ? value : undefined
+  if (value === undefined || value === null) return undefined
+  if (isJsonObject(value) || Array.isArray(value)) return JSON.stringify(value)
+  return String(value)
+}
+
+type SubmittedQuestion = {
+  instructions?: string
+  levelCount?: number
+}
+
+/** Reads what the submitted document says about one question, by name. */
+function submittedQuestions(
+  document: SystemOneJsonObject | undefined
+): Map<string, SubmittedQuestion> | null {
+  if (!document || !isJsonObject(document.questions)) return null
+  const questions = new Map<string, SubmittedQuestion>()
+  for (const [name, raw] of Object.entries(document.questions)) {
+    if (!isJsonObject(raw)) {
+      questions.set(name, {})
+      continue
+    }
+    const question: SubmittedQuestion = {}
+    const instructions = instructionText(raw.instructions)
+    if (instructions !== undefined) question.instructions = instructions
+    if (Array.isArray(raw.criteria)) question.levelCount = raw.criteria.length
+    questions.set(name, question)
+  }
+  return questions
+}
+
 function parseAnswer(raw: unknown): SystemOneAnswer | null {
   if (!isJsonObject(raw)) return null
   const confidence = unit(raw.confidence)
@@ -1155,8 +1220,9 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
       if (score === null) return null
       const legend: { level: string; label: string }[] = []
       if (isJsonObject(raw.legend)) {
-        for (const [level, label] of Object.entries(raw.legend)) {
-          if (typeof label === 'string') legend.push({ level, label })
+        for (const [level, value] of Object.entries(raw.legend)) {
+          const label = legendLabel(value)
+          if (label !== null) legend.push({ level, label })
         }
       }
       return {
@@ -1164,7 +1230,7 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
         score,
         confidence,
         legend,
-        probabilities: probabilityEntries(raw.probabilities),
+        probabilities: levelProbabilityEntries(raw.probabilities),
       }
     }
     case 'box': {
@@ -1186,14 +1252,47 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
 /**
  * Reads a successful decision response: `{model, answers, usage}`. An answer
  * whose shape this build does not know is skipped rather than shown wrong.
+ *
+ * `document` is the request document as it was submitted. When it is passed,
+ * the answers are listed in the order its questions were written, and each
+ * carries the instruction and score range that were sent — so an answer is
+ * still read against its own question after the draft has been edited. An
+ * answer the submitted document does not name is appended, not dropped.
  */
-export function parseAnswered(body: unknown): SystemOneAnswered | null {
+export function parseAnswered(
+  body: unknown,
+  document?: SystemOneJsonObject
+): SystemOneAnswered | null {
   if (!isJsonObject(body) || !isJsonObject(body.answers)) return null
-  const answers: SystemOneAnswerEntry[] = []
-  for (const [name, raw] of Object.entries(body.answers)) {
-    const answer = parseAnswer(raw)
-    if (answer) answers.push({ name, answer })
+  const submitted = submittedQuestions(document)
+  const names = new Set(Object.keys(body.answers))
+  const answered = new Set<string>()
+  const ordered: string[] = []
+  for (const name of submitted?.keys() ?? []) {
+    if (names.has(name)) {
+      ordered.push(name)
+      answered.add(name)
+    }
   }
+  for (const name of names) {
+    if (!answered.has(name)) ordered.push(name)
+  }
+
+  const answers: SystemOneAnswerEntry[] = []
+  for (const name of ordered) {
+    const answer = parseAnswer(body.answers[name])
+    if (!answer) continue
+    const entry: SystemOneAnswerEntry = { name, answer }
+    const question = submitted?.get(name)
+    if (question?.instructions !== undefined) {
+      entry.instructions = question.instructions
+    }
+    if (answer.type === 'score' && question?.levelCount !== undefined) {
+      entry.levelCount = question.levelCount
+    }
+    answers.push(entry)
+  }
+
   const usage = isJsonObject(body.usage) ? body.usage : {}
   return {
     model: typeof body.model === 'string' ? body.model : '',
@@ -1203,6 +1302,59 @@ export function parseAnswered(body: unknown): SystemOneAnswered | null {
     outputTokens:
       typeof usage.output_tokens === 'number' ? usage.output_tokens : 0,
   }
+}
+
+/**
+ * The image part each box question asks about, keyed by question name. The
+ * contract names an image with a backticked token that is a key of `state`,
+ * whose value is the name of an asset; that asset's value names its part.
+ *
+ * Only a box question asks about an image. A question that resolves to more
+ * than one image, or to none while several were sent, names no single picture
+ * this page could draw the box on, so it is left out rather than guessed. When
+ * the request attached exactly one image, a box question without a resolvable
+ * reference is drawn on that image.
+ */
+export function resolveQuestionImageParts(
+  document: SystemOneJsonObject
+): Map<string, string> {
+  const resolved = new Map<string, string>()
+  if (!isJsonObject(document.questions) || !isJsonObject(document.assets)) {
+    return resolved
+  }
+
+  const assetParts = new Map<string, string>()
+  for (const [name, raw] of Object.entries(document.assets)) {
+    if (!isJsonObject(raw)) continue
+    const part = textOrNull(raw.part)
+    if (part) assetParts.set(name, part)
+  }
+  const [onlyPart] = [...new Set(assetParts.values())]
+  const singlePart =
+    new Set(assetParts.values()).size === 1 ? onlyPart : undefined
+  const state = isJsonObject(document.state) ? document.state : {}
+
+  for (const [name, raw] of Object.entries(document.questions)) {
+    if (!isJsonObject(raw) || raw.type !== 'box') continue
+    const token = backtickedTokens(raw.instructions)
+    const parts = new Set<string>()
+    for (const key of token) {
+      const asset = state[key]
+      if (typeof asset !== 'string') continue
+      const part = assetParts.get(asset)
+      if (part) parts.add(part)
+    }
+    const [part] = parts
+    if (parts.size === 1) resolved.set(name, part)
+    else if (parts.size === 0 && singlePart) resolved.set(name, singlePart)
+  }
+  return resolved
+}
+
+/** The names written between backticks in an instruction, in order. */
+function backtickedTokens(instructions: unknown): string[] {
+  if (typeof instructions !== 'string') return []
+  return [...instructions.matchAll(/`([^`]+)`/g)].map((match) => match[1])
 }
 
 
