@@ -86,10 +86,19 @@ function levelAnchor(tick: Tick): { left: string; transform?: string } {
 }
 
 /**
+ * The marker's diameter, in pixels. The track and the level-number row are
+ * inset by half of it on both sides, so a mark centred on either end of the
+ * scale stays inside the card instead of overhanging it.
+ */
+const MARKER_SIZE = 10
+const MARKER_INSET = MARKER_SIZE / 2
+
+/**
  * The scale is drawn on its own track, and the level numbers sit in a row
  * below it. Keeping the marker and the numbers apart means the marker never
- * covers the number of the level it points at, and the edge numbers anchor
- * inward so neither overflows a narrow container.
+ * covers the number of the level it points at. Both rows are inset by half the
+ * marker, so the dot centred on the first or last level fits between the card
+ * edges and cannot widen the response pane.
  */
 function ScoreScale(props: {
   score: number
@@ -99,10 +108,14 @@ function ScoreScale(props: {
   const ticks = ticksFor(props.max)
   const position = Math.min(props.max, Math.max(0, props.score))
   const markerLeft = `${(position / props.max) * 100}%`
+  const rowInset = {
+    marginInlineStart: MARKER_INSET,
+    marginInlineEnd: MARKER_INSET,
+  }
 
   return (
     <div className='flex flex-col gap-1' aria-hidden='true'>
-      <div className='relative h-3'>
+      <div className='relative h-3' style={rowInset}>
         <span className='bg-border absolute inset-x-0 top-1/2 h-px' />
         {ticks.map((tick) => (
           <span
@@ -114,11 +127,15 @@ function ScoreScale(props: {
         ))}
         <span
           data-slot='systemone-score-marker'
-          className='bg-foreground ring-background absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2'
-          style={{ left: markerLeft }}
+          className='bg-foreground ring-background absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2'
+          style={{
+            left: markerLeft,
+            width: MARKER_SIZE,
+            height: MARKER_SIZE,
+          }}
         />
       </div>
-      <div className='relative h-3.5'>
+      <div className='relative h-3.5' style={rowInset}>
         {ticks.map((tick) => (
           <span
             key={tick.position}

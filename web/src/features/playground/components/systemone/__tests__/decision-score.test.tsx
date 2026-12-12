@@ -91,6 +91,15 @@ function levels(container: HTMLElement) {
   ] as HTMLElement[]
 }
 
+// jsdom keeps `margin-inline` as its two longhand properties, and reading the
+// shorthand back is empty, so the insets are read one side at a time.
+function inlineInsets(row: HTMLElement) {
+  return {
+    start: Number.parseFloat(row.style.marginInlineStart),
+    end: Number.parseFloat(row.style.marginInlineEnd),
+  }
+}
+
 describe('Score decision answer', () => {
   it('writes the score and its submitted range once and marks its place on the scale', () => {
     const { container } = show(0.9)
@@ -435,4 +444,35 @@ describe('Score decision answer', () => {
     rerender(<DecisionResult answered={answered(scoreEntry(0.2))} />)
     expect(screen.getByText('Level probabilities')).toBeInTheDocument()
   })
+
+  it.each([
+    { edge: 'first level', score: 0, left: '0%' },
+    { edge: 'last level', score: 2, left: '100%' },
+    { edge: 'clamped low', score: -1, left: '0%' },
+    { edge: 'clamped high', score: 5, left: '100%' },
+  ])(
+    'keeps the $edge marker inside the track at any container width',
+    ({ score, left }) => {
+      const { container } = show(0.9, 3, { score })
+
+      const marker = container.querySelector(
+        '[data-slot="systemone-score-marker"]'
+      ) as HTMLElement
+      const track = marker.parentElement as HTMLElement
+      const levelRow = levels(container)[0].parentElement as HTMLElement
+      const markerWidth = Number.parseFloat(marker.style.width)
+      const trackInsets = inlineInsets(track)
+
+      expect(marker).toHaveStyle({ left })
+      expect(marker).toHaveClass('-translate-x-1/2')
+      // The marker is offset by a percentage of the row, so half of it would
+      // hang outside at either end without an inset to absorb it. Comparing the
+      // inset to the marker half in pixels holds at every container width.
+      expect(markerWidth).toBeGreaterThan(0)
+      expect(trackInsets.start).toBeGreaterThanOrEqual(markerWidth / 2)
+      expect(trackInsets.end).toBeGreaterThanOrEqual(markerWidth / 2)
+      // The numbers reserve the same inset, so ticks and numbers stay aligned.
+      expect(inlineInsets(levelRow)).toEqual(trackInsets)
+    }
+  )
 })
