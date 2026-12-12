@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,15 @@ func SystemOneHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	responseBody, err := readSystemOneSuccessBody(httpResp)
 	if err != nil {
+		// The upstream accepted the work and answered; a body that stops
+		// arriving because the client hung up is that client's cancellation,
+		// which billing must charge rather than refund. The marker is set here
+		// because the read happens after the request had already succeeded.
+		// Only a canceled context counts, exactly as on the request side: a
+		// deadline is not a disconnect.
+		if errors.Is(c.Request.Context().Err(), context.Canceled) {
+			info.ClientCanceledUpstream = true
+		}
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 
@@ -129,6 +139,11 @@ func SystemOneHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 	c.Writer.WriteHeader(httpResp.StatusCode)
 	if _, err := c.Writer.Write(responseBody); err != nil {
+		// The upstream produced a decision and reported its usage, so the work
+		// is charged even though the bytes did not reach a client that
+		// disconnected. Settling here leaves the later refund path nothing to
+		// undo: a settled session never refunds.
+		service.PostTextConsumeQuota(c, info, usage, nil)
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 

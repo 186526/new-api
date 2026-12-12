@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -21,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -668,6 +671,116 @@ func TestSystemOneReadsAZstdCompressedDecision(t *testing.T) {
 		})
 	}
 	assert.Equal(t, int32(2), requests.Load())
+}
+
+// TestSystemOneLeavesNoDecoderGoroutinesOnARequestThatNeverReadsItsBody pins
+// the release of a zstd decoder on the two refusals that end before the body is
+// read: an unauthenticated 401 and a declared length above the ceiling. With a
+// stream decoder and no release, each request left three goroutines behind.
+func TestSystemOneLeavesNoDecoderGoroutinesOnARequestThatNeverReadsItsBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	key, _ := setupSystemOneTestToken(t)
+	allowSystemOneRouterRelay(t)
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetSystemOneRouter(engine)
+
+	previousProcs := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
+
+	// Multi-block data keeps the stream decoder alive until the whole body
+	// arrives, which is what a body nobody reads never lets it finish.
+	payload := append([]byte(`{"model":"jev-latest","state":"`), bytes.Repeat([]byte("a"), 1<<20)...)
+	payload = append(payload, []byte(`","questions":{"q":{"type":"noul","instructions":"y"}}}`)...)
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	require.NoError(t, err)
+	_, err = encoder.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, encoder.Close())
+
+	settle := func() int {
+		for attempt := 0; attempt < 10; attempt++ {
+			runtime.GC()
+			time.Sleep(20 * time.Millisecond)
+		}
+		return runtime.NumGoroutine()
+	}
+
+	before := settle()
+	for attempt := 0; attempt < 5; attempt++ {
+		request := httptest.NewRequest(http.MethodPost, "/v1/systemone", bytes.NewReader(compressed.Bytes()))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Encoding", "zstd")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusUnauthorized, recorder.Code, recorder.Body.String())
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		request := httptest.NewRequest(http.MethodPost, "/v1/systemone", bytes.NewReader(compressed.Bytes()))
+		request.ContentLength = (32 << 20) + 1
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Encoding", "zstd")
+		request.Header.Set("Authorization", "Bearer "+key)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+	}
+	after := settle()
+	assert.LessOrEqual(t, after, before, "a refused zstd body left its decoder goroutines behind")
+}
+
+// TestSystemOneRefusesABrotliBodyWithTheContractStatus pins the coding set the
+// contract declares: gzip, x-gzip and zstd. A body compressed with br is a valid
+// brotli stream and the relay decodes it elsewhere, but the decision entries
+// answer 415 and never reach a channel.
+func TestSystemOneRefusesABrotliBodyWithTheContractStatus(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	allowSystemOneRouterRelay(t)
+	engine, requests := newSystemOneDecisionEngine(t)
+
+	var compressed bytes.Buffer
+	writer := brotli.NewWriter(&compressed)
+	_, err := io.WriteString(writer, `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}}}`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(compressed.Bytes()))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Content-Encoding", "br")
+			request.Header.Set("Authorization", "Bearer "+key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+
+			require.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), `"detail"`)
+		})
+	}
+	assert.Equal(t, int32(0), requests.Load(), "a coding the contract does not list reached the upstream")
+}
+
+// TestPlaygroundSystemOneRefusesABrotliBody pins the console entry against the
+// same coding list.
+func TestPlaygroundSystemOneRefusesABrotliBody(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	bearer, _ := newPlaygroundSession(t, "playground-brotli-user", "default")
+	engine := newPlaygroundRelayEngine(t)
+
+	var compressed bytes.Buffer
+	writer := brotli.NewWriter(&compressed)
+	_, err := io.WriteString(writer, `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}}}`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	request := httptest.NewRequest(http.MethodPost, "/pg/systemone/v1/systemone", bytes.NewReader(compressed.Bytes()))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "br")
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	recorder := servePlayground(engine, request)
+	require.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), `"detail"`)
 }
 
 // TestSystemOneRejectsADamagedCompressedBodyInContractShape pins the 400 the

@@ -77,6 +77,12 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		}
 
 		decompressed := false
+		// release frees what the chosen coding decodes with. It runs when the
+		// handler chain ends even if nobody read the body: zstd's stream decoder
+		// keeps goroutines until it reaches the end of the stream or is closed,
+		// and a request refused before its body is read (an unauthenticated 401,
+		// a declared length above the ceiling) never reads it.
+		var release func()
 		switch firstCoding(codings) {
 		case "":
 			// Even for uncompressed bodies, enforce a max size to avoid huge request allocations.
@@ -95,8 +101,15 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 					return origBody.Close()
 				},
 			})
+			release = func() { _ = gzipReader.Close() }
 			decompressed = true
 		case "br":
+			// The contract lists gzip, x-gzip and zstd as its codings and answers
+			// every other one with 415; br is one the relay decodes elsewhere.
+			if systemOne {
+				abortDecompressionWithStatus(c, systemOne, http.StatusUnsupportedMediaType, "Unsupported Content-Encoding")
+				return
+			}
 			reader := brotli.NewReader(arrivingBody)
 			c.Request.Body = wrapMaxBytes(&readCloser{
 				Reader: reader,
@@ -107,10 +120,13 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			decompressed = true
 		case "zstd":
 			// The decoder's own default window is 512 MiB and would let a small
-			// frame reserve that much, so the contract path bounds it.
+			// frame reserve that much, so the contract path bounds it. Its stream
+			// decoder also runs one reader plus two decoder goroutines unless the
+			// concurrency is one, and a contract body is small enough that
+			// decoding it in the calling goroutine costs nothing measurable.
 			options := []zstd.DOption{}
 			if systemOne {
-				options = append(options, zstd.WithDecoderMaxWindow(systemone.MaxZstdWindowBytes))
+				options = append(options, zstd.WithDecoderMaxWindow(systemone.MaxZstdWindowBytes), zstd.WithDecoderConcurrency(1))
 			}
 			reader, err := zstd.NewReader(arrivingBody, options...)
 			if err != nil {
@@ -124,6 +140,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 					return origBody.Close()
 				},
 			})
+			release = reader.Close
 			decompressed = true
 		default:
 			_ = origBody.Close()
@@ -136,6 +153,9 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			return
 		}
 
+		if release != nil {
+			defer release()
+		}
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
 		}

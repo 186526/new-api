@@ -7,10 +7,13 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -116,6 +119,7 @@ func zstdBytesOf(t *testing.T, payload []byte, window int) []byte {
 // it read and the error that stopped it.
 type decompressProbe struct {
 	read int64
+	body string
 	err  error
 }
 
@@ -126,8 +130,8 @@ func probeDecompress(t *testing.T, path, contentEncoding string, body []byte) (d
 	router.Use(DecompressRequestMiddleware())
 	var probe decompressProbe
 	router.POST(path, func(c *gin.Context) {
-		written, err := io.Copy(io.Discard, c.Request.Body)
-		probe = decompressProbe{read: written, err: err}
+		read, err := io.ReadAll(c.Request.Body)
+		probe = decompressProbe{read: int64(len(read)), body: string(read), err: err}
 	})
 	request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -251,4 +255,82 @@ func TestDecompressRequestMiddlewareReportsATruncatedGzipStreamToTheReader(t *te
 	probe, recorder := probeDecompress(t, "/systemone/v1/systemone", "gzip", compressed)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	require.Error(t, probe.err)
+}
+
+// settleGoroutines waits until released decoders have dropped out of the live
+// count. The zstd stream decoder starts three goroutines per body, so a request
+// that leaks one shows up here as a rise no settle removes.
+func settleGoroutines() int {
+	for attempt := 0; attempt < 10; attempt++ {
+		runtime.GC()
+		time.Sleep(20 * time.Millisecond)
+	}
+	return runtime.NumGoroutine()
+}
+
+// TestDecompressRequestMiddlewareAnswersABrotliBodyForTheContractCodingSet pins
+// that the contract paths refuse br, which the contract's coding list does not
+// name, while the other relay paths still decode it. The body is a valid brotli
+// stream in both cases, so a refusal is the coding list's doing.
+func TestDecompressRequestMiddlewareAnswersABrotliBodyForTheContractCodingSet(t *testing.T) {
+	var buffer bytes.Buffer
+	writer := brotli.NewWriter(&buffer)
+	_, err := io.WriteString(writer, `{"model":"jev-latest"}`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone", "/pg/systemone/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			probe, recorder := probeDecompress(t, path, "br", buffer.Bytes())
+			assert.Equal(t, http.StatusUnsupportedMediaType, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), `"detail"`)
+			assert.Zero(t, probe.read, "a refused body reached the handler")
+		})
+	}
+
+	probe, recorder := probeDecompress(t, "/v1/chat/completions", "br", buffer.Bytes())
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.NoError(t, probe.err)
+	assert.Equal(t, `{"model":"jev-latest"}`, string(probe.body))
+}
+
+// TestDecompressRequestMiddlewareReleasesAnUnreadZstdBody pins that the decoder
+// of a body nobody reads does not outlive the request. Each handler here ends
+// without reading c.Request.Body, which is what an unauthenticated 401 and a
+// declared length above the ceiling both do; the zstd stream decoder would
+// otherwise keep three goroutines per request.
+func TestDecompressRequestMiddlewareReleasesAnUnreadZstdBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousProcs := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
+
+	router := gin.New()
+	router.Use(DecompressRequestMiddleware())
+	router.POST("/systemone/v1/systemone", func(*gin.Context) {})
+
+	payload := bytes.Repeat([]byte("a"), 1<<20)
+	compressed := zstdBytesOf(t, payload, 1<<20)
+
+	post := func(t *testing.T, contentLength int64) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/systemone/v1/systemone", bytes.NewReader(compressed))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Encoding", "zstd")
+		if contentLength > 0 {
+			request.ContentLength = contentLength
+		}
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		assert.Equal(t, http.StatusOK, recorder.Code)
+	}
+
+	before := settleGoroutines()
+	for attempt := 0; attempt < 3; attempt++ {
+		post(t, 0)
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		post(t, (32<<20)+1)
+	}
+	after := settleGoroutines()
+	assert.LessOrEqual(t, after, before, "an unread zstd body left its decoder goroutines behind")
 }
