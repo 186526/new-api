@@ -121,6 +121,29 @@ func TestAdditionalToolsDeclarationKeepsTheStructRules(t *testing.T) {
 	})
 }
 
+// TestDeclarationErrorOutranksUnreadableItem pins the error a request that
+// carries both a broken declaration and an unreadable ordinary item has always
+// returned: the declaration is checked first, so its tool path is the error the
+// caller sees rather than the earlier item's decode failure.
+func TestDeclarationErrorOutranksUnreadableItem(t *testing.T) {
+	t.Parallel()
+
+	request := responsesInputRequest(t, `[3,{"type":"additional_tools","tools":[{"type":"namespace"}]}]`)
+	_, _, err := ExtractRequest(types.RelayFormatOpenAIResponses, request)
+	require.EqualError(t, err, "input[1].tools[0]: namespace tool requires name")
+}
+
+// TestUnreadableItemStillReportedWithoutDeclarationErrors pins that the
+// deferred ordinary-item error is still returned when every declaration in the
+// input decodes.
+func TestUnreadableItemStillReportedWithoutDeclarationErrors(t *testing.T) {
+	t.Parallel()
+
+	request := responsesInputRequest(t, `[3,{"type":"additional_tools","tools":[{"type":"function","name":"test"}]}]`)
+	_, _, err := ExtractRequest(types.RelayFormatOpenAIResponses, request)
+	require.EqualError(t, err, "input[0]: json: cannot unmarshal number into Go value of type map[string]interface {}")
+}
+
 // TestNamespaceFallbackKeepsTheToolPath pins that a namespace declaration the
 // struct decode cannot read is decoded as an ordinary tool, which yields the
 // unsupported-hosted-tool diagnostic rather than a decode error.

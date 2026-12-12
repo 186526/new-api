@@ -236,6 +236,11 @@ func (scan *responsesInputScan) consumeItems(rawItems []json.RawMessage) error {
 	// index is the item's position in the input after the additional_tools
 	// items are removed, which is what the history indexes count.
 	index := 0
+	// itemErr holds the first ordinary item no conversion could read. The
+	// declarations are checked in full first, so a broken declaration reports
+	// its own path rather than this item's failure, which is the error a
+	// request carrying both has always returned.
+	var itemErr error
 	for receivedIndex, rawItem := range rawItems {
 		// The declaration keeps the struct decode that read this item before the
 		// scan: type and tools match by name without regard to case, and a tools
@@ -257,7 +262,11 @@ func (scan *responsesInputScan) consumeItems(rawItems []json.RawMessage) error {
 		// from the exact item member alone.
 		var item map[string]any
 		if err := kitutil.Unmarshal(rawItem, &item); err != nil {
-			return fmt.Errorf("input[%d]: %w", index, err)
+			if itemErr == nil {
+				itemErr = fmt.Errorf("input[%d]: %w", index, err)
+			}
+			index++
+			continue
 		}
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		if isResponsesHostedHistoryType(itemType) {
@@ -269,7 +278,7 @@ func (scan *responsesInputScan) consumeItems(rawItems []json.RawMessage) error {
 		scan.filtered = append(scan.filtered, rawItem)
 		index++
 	}
-	return nil
+	return itemErr
 }
 
 // consumeAdditionalTools moves the tools an additional_tools item declares into

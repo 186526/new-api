@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // CompactionContentPrefix marks a compaction blob this relay produced. Any other
@@ -176,9 +177,21 @@ func compactionSummaryMessage(summary string) map[string]any {
 		"type": "message",
 		"role": "user",
 		"content": []any{
-			map[string]any{"type": "input_text", "text": summary},
+			map[string]any{"type": "input_text", "text": compactSummaryText(summary)},
 		},
 	}
+}
+
+// compactSummaryText repairs a summary whose bytes are not valid UTF-8 the way
+// encoding/json writes the same string: each invalid byte becomes U+FFFD. The
+// expanded input used to travel through JSON, which repaired the bytes on the
+// way, so a caller reading the items directly must see the same text instead of
+// a string that is not valid UTF-8.
+func compactSummaryText(summary string) string {
+	if utf8.ValidString(summary) {
+		return summary
+	}
+	return string([]rune(summary))
 }
 
 // responsesItemText concatenates the readable text of one Responses input item.

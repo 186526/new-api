@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,6 +150,42 @@ func TestExpandResponsesInputReadsTheItemMap(t *testing.T) {
 func TestExpandResponsesInputRejectsUnreadableItem(t *testing.T) {
 	_, _, err := ExpandResponsesInput(json.RawMessage(`[{"type":"message","extra":1e400}]`))
 	require.ErrorContains(t, err, "invalid responses input array")
+}
+
+// TestResponsesInputItemsRepairsInvalidUTF8Summary pins that a summary the
+// blob decodes to invalid UTF-8 reaches the items as the text the JSON form of
+// the same message carries: each invalid byte becomes U+FFFD. A caller reading
+// the items directly never receives a string that is not valid UTF-8.
+func TestResponsesInputItemsRepairsInvalidUTF8Summary(t *testing.T) {
+	for name, tt := range map[string]struct {
+		summary []byte
+		want    string
+	}{
+		"single byte":       {summary: []byte{0xff}, want: "\uFFFD"},
+		"consecutive":       {summary: []byte{0xff, 0xfe, 'A'}, want: "\uFFFD\uFFFDA"},
+		"truncated rune":    {summary: []byte{0xe2, 0x82}, want: "\uFFFD\uFFFD"},
+		"invalid amid text": {summary: []byte{'h', 0xff, 'i'}, want: "h\uFFFDi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := json.RawMessage(`[{"type":"compaction","encrypted_content":` +
+				mustQuote(t, EncodeCompactionContent(string(tt.summary))) + `}]`)
+			items, changed, err := ResponsesInputItems(raw)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Len(t, items, 1)
+
+			text := itemText(t, items[0])
+			assert.True(t, utf8.ValidString(text), "summary text must be valid UTF-8")
+			assert.Equal(t, tt.want, text)
+		})
+	}
+}
+
+func mustQuote(t *testing.T, value string) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 func TestUsesChatCompaction(t *testing.T) {
