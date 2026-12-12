@@ -10,6 +10,7 @@ import (
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -435,6 +436,67 @@ data: [DONE]
 	assert.Equal(t, 1, countErrorFrames(body), "the envelope is reported as exactly one error frame")
 	assert.Contains(t, body, "quota exhausted", "the upstream message reaches the caller")
 	assert.NotContains(t, body, `"code":429`, "the envelope itself is not forwarded as a frame of the answer")
+}
+
+// A stream whose first data frame is [DONE] and nothing else is an empty
+// completion the upstream stated itself, not a broken stream. The reader
+// forwards that single marker and the shared handler closes the answer; the
+// look-ahead must not turn it into the 502 an upstream that wrote no frame gets.
+func TestUnwrapReaderForwardsTheOnlyDoneOfAnEmptyCompletion(t *testing.T) {
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader("data: [DONE]\n\n")))
+	output, err := io.ReadAll(reader)
+	require.NoError(t, err, "an upstream that stated an empty completion did not fail")
+	assert.Equal(t, "data: [DONE]\n\n", string(output), "the upstream's own terminal marker is forwarded once")
+	assert.Equal(t, 0, reader.parsedFrames(), "no answer frame was delivered")
+}
+
+// The stream lane keeps the empty completion: the client reads one completed
+// terminal chunk and one [DONE]. The settlement that follows it is the relay
+// handler's, and the replay of that path lives in relay/antigravity_nonstream_test.go.
+func TestStreamLaneAnswersAnEmptyCompletion(t *testing.T) {
+	setStreamingTimeout(t)
+	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader("data: [DONE]\n\n")))
+
+	usage, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "an empty completion the upstream stated is not a failed request")
+	require.NotNil(t, usage)
+	mapped, ok := usage.(*dto.Usage)
+	require.True(t, ok, "the stream lane reports the usage of the answer")
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	body := recorder.Body.String()
+	assert.Equal(t, 1, strings.Count(body, "data: [DONE]"), "the client reads exactly one terminal marker")
+	assert.Equal(t, 1, strings.Count(body, `"finish_reason":"stop"`), "the answer is closed once, as a completed one")
+	assert.Zero(t, mapped.TotalTokens, "the upstream reported no usage")
+}
+
+// The upstream accepted the request and closed without writing one data frame.
+// The look-ahead refuses it before the handler writes anything, so the client
+// never reads a fabricated stop and the reservation is not settled as a
+// successful empty answer.
+func TestStreamLaneRefusesAStreamThatWroteNoFrame(t *testing.T) {
+	for name, upstream := range map[string]string{
+		"no bytes":        "",
+		"framing only":    "\n\n\n",
+		"comment only":    ": keepalive\n\n",
+		"blank data line": "data:\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setStreamingTimeout(t)
+			billing := &billingReplay{quota: 100}
+			body := &recordingBody{reader: strings.NewReader(upstream)}
+			adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+			info.Billing = billing
+
+			usage, apiErr := adaptor.DoResponse(c, resp, info)
+			require.NotNil(t, apiErr, "a stream that wrote no frame produced nothing")
+			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+			assert.Nil(t, usage)
+			assert.Empty(t, recorder.Body.String(), "no fabricated terminal reaches the client")
+			assert.Zero(t, billing.settleCalls, "nothing was answered, so nothing settles")
+			assert.Equal(t, 1, body.closeCount(), "DoResponse owns the body it consumed")
+		})
+	}
 }
 
 // countErrorFrames counts the error frames a stream body carries. The error

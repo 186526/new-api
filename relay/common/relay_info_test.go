@@ -347,6 +347,9 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
+	// The heartbeat is a property of one attempt: an adaptor that holds it back
+	// for its look-ahead must not leave the next channel's attempt without one.
+	info.DisablePing = true
 	info.StreamStatus = NewStreamStatus()
 	info.StreamStatus.RecordError("attempt 1 soft error")
 	info.RecordConversionDiagnostics(context.Background(), []types.ConversionDiagnostic{{
@@ -362,6 +365,7 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Zero(t, info.SendResponseCount)
 	assert.Nil(t, info.ClaudeToChatStreamState)
 	assert.Nil(t, info.ChatToGeminiStreamState)
+	assert.False(t, info.DisablePing, "the heartbeat of the attempt that ended must not stay disabled")
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.HasErrors())

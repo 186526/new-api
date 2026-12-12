@@ -444,3 +444,89 @@ func TestAntigravityNonStreamRefundsACorruptUpstream(t *testing.T) {
 	RefundFailedRequestBilling(ctx, info, apiErr)
 	assert.True(t, settler.refunded, "the pre-consumed quota is returned")
 }
+
+// A stream whose only data frame is [DONE] states an empty completion itself.
+// The client reads one terminal chunk and one [DONE], the request settles once
+// at zero, and none of the reserved quota is refunded or charged. This is the
+// behaviour that separates such a stream from one that wrote no frame at all.
+func TestAntigravityStreamSettlesAnEmptyCompletionAtZero(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(true),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	require.True(t, info.IsStream)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	settler := &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+	info.Billing = settler
+
+	require.Nil(t, TextHelper(ctx, info), "an empty completion the upstream stated is not a failed request")
+
+	body := recorder.Body.String()
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, 1, strings.Count(body, "data: [DONE]"), "the client reads exactly one terminal marker")
+	assert.Equal(t, 1, strings.Count(body, `"finish_reason":"stop"`), "the empty answer is closed once")
+	assert.Equal(t, 1, settler.settleCalls, "the empty answer settles once")
+	assert.Zero(t, settler.settledQuota, "an answer with no usage is billed nothing")
+	assert.False(t, settler.refunded, "an empty completion is not refunded")
+}
+
+// An upstream that accepts the request and closes without writing one data
+// frame answered nothing. The request fails before any byte reaches the client,
+// so nothing settles and the pre-consumed quota goes back through the refund
+// path the controller uses for a failed attempt.
+func TestAntigravityStreamRefusesAStreamThatWroteNoFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(true),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	settler := &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+	info.Billing = settler
+
+	apiErr := TextHelper(ctx, info)
+	require.NotNil(t, apiErr, "a stream that wrote no frame produced nothing")
+	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	assert.Empty(t, recorder.Body.String(), "no fabricated terminal reaches the client")
+	assert.Zero(t, settler.settleCalls, "nothing was answered, so nothing settles")
+
+	RefundFailedRequestBilling(ctx, info, apiErr)
+	assert.True(t, settler.refunded, "the pre-consumed quota is returned")
+}

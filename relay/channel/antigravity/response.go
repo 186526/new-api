@@ -24,6 +24,12 @@ type upstreamErrorEnvelope struct {
 	Status  string `json:"status"`
 }
 
+// errNoUpstreamFrame is the failure of an upstream that accepted the request and
+// then wrote no data frame at all. It is refused like a first frame that cannot
+// be read: there is no answer to start, so the stream must not be closed with a
+// fabricated one.
+var errNoUpstreamFrame = errors.New("antigravity upstream wrote no readable frame")
+
 func upstreamError(raw []byte) error {
 	var payload upstreamErrorEnvelope
 	if err := common.Unmarshal(raw, &payload); err != nil || payload.Message == "" {
@@ -784,7 +790,19 @@ func streamFirstError(resp *http.Response) error {
 		return err
 	}
 	payload, ok := firstEventData(lookAhead)
-	if !ok || payload == "[DONE]" {
+	if !ok {
+		// The look-ahead ended without one data frame: the upstream accepted the
+		// request and closed, or wrote nothing but framing. The shared handler
+		// closes any stream it is given with a stop and its final chunk, so
+		// handing this one over would deliver a fabricated answer that settles
+		// as a successful empty completion. Nothing was written yet, so this is
+		// the 502 the non-stream lane reports for a body with no frame. A stream
+		// whose only data frame is [DONE] is not this case: the upstream stated
+		// an empty completion itself, and it stays a 200 with its single
+		// terminal marker.
+		return errNoUpstreamFrame
+	}
+	if payload == "[DONE]" {
 		return nil
 	}
 	// The first event is either a frame this lane can deliver or the failure that
