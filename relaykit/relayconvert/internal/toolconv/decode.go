@@ -231,31 +231,37 @@ func extractOpenAIResponsesInput(input json.RawMessage) (json.RawMessage, []Defi
 }
 
 // consumeItems reads each item once and sorts it into the input that stays, an
-// additional_tools declaration, or hosted-tool history. Only the item type is
-// read for the items that stay, so a message body is never decoded here.
+// additional_tools declaration, or hosted-tool history.
 func (scan *responsesInputScan) consumeItems(rawItems []json.RawMessage) error {
 	// index is the item's position in the input after the additional_tools
 	// items are removed, which is what the history indexes count.
 	index := 0
 	for receivedIndex, rawItem := range rawItems {
-		itemType, err := responsesItemType(rawItem)
-		if err != nil {
-			return fmt.Errorf("input[%d]: %w", index, err)
+		// The declaration keeps the struct decode that read this item before the
+		// scan: type and tools match by name without regard to case, and a tools
+		// member of the wrong JSON type makes the decode fail, which keeps the
+		// item in the input.
+		var declaration struct {
+			Type  string            `json:"type"`
+			Tools []json.RawMessage `json:"tools"`
 		}
-		if itemType == "additional_tools" {
-			removed, err := scan.consumeAdditionalTools(receivedIndex, rawItem)
-			if err != nil {
+		declarationErr := kitutil.Unmarshal(rawItem, &declaration)
+		if declarationErr == nil && strings.TrimSpace(declaration.Type) == "additional_tools" {
+			if err := scan.consumeAdditionalTools(receivedIndex, declaration.Tools); err != nil {
 				return err
 			}
-			if removed {
-				continue
-			}
+			continue
 		}
+		// The item map is decoded for every item that is not a declaration, so an
+		// item the full decode rejected still fails here, and history is read
+		// from the exact item member alone.
+		var item map[string]any
+		if err := kitutil.Unmarshal(rawItem, &item); err != nil {
+			return fmt.Errorf("input[%d]: %w", index, err)
+		}
+		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		if isResponsesHostedHistoryType(itemType) {
-			history, err := hostedHistoryItem(rawItem, index)
-			if err != nil {
-				return fmt.Errorf("input[%d]: %w", index, err)
-			}
+			history := hostedHistoryItem(item, rawItem, index)
 			scan.history = append(scan.history, history)
 			index++
 			continue
@@ -266,64 +272,29 @@ func (scan *responsesInputScan) consumeItems(rawItems []json.RawMessage) error {
 	return nil
 }
 
-// responsesItemType reads the type member of an input item. A member that is
-// not a string is read the way the item map was read before, so it never
-// names an item type this pass consumes.
-func responsesItemType(rawItem json.RawMessage) (string, error) {
-	var item struct {
-		Type json.RawMessage `json:"type"`
-	}
-	if err := kitutil.Unmarshal(rawItem, &item); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(kitutil.JsonRawMessageToString(item.Type)), nil
-}
-
 // consumeAdditionalTools moves the tools an additional_tools item declares into
-// the top-level tool list and reports whether the item left the input. index is
-// the item's position in the input as received.
-//
-// The item leaves the input when its tools member is an array, null, or absent,
-// which is the set the decode that read this item before the scan reported. A
-// tools member of any other type leaves the item in place.
-func (scan *responsesInputScan) consumeAdditionalTools(index int, rawItem json.RawMessage) (bool, error) {
-	var members map[string]json.RawMessage
-	if err := kitutil.Unmarshal(rawItem, &members); err != nil {
-		return false, nil
-	}
-	rawTools, declared := members["tools"]
-	kind := kitutil.GetJsonType(rawTools)
-	if declared && kind != "array" && kind != "null" {
-		return false, nil
-	}
-	var rawToolList []json.RawMessage
-	if kind == "array" {
-		if err := kitutil.Unmarshal(rawTools, &rawToolList); err != nil {
-			return false, nil
-		}
-	}
-	decoded := make([]Definition, 0, len(rawToolList))
-	for toolIndex, rawTool := range rawToolList {
+// the top-level tool list. index is the item's position in the input as
+// received.
+func (scan *responsesInputScan) consumeAdditionalTools(index int, rawTools []json.RawMessage) error {
+	decoded := make([]Definition, 0, len(rawTools))
+	for toolIndex, rawTool := range rawTools {
 		definitions, err := decodeOpenAIResponsesDefinitions(rawTool)
 		if err != nil {
-			return false, fmt.Errorf("input[%d].tools[%d]: %w", index, toolIndex, err)
+			return fmt.Errorf("input[%d].tools[%d]: %w", index, toolIndex, err)
 		}
 		decoded = append(decoded, definitions...)
 	}
 	scan.definitions = append(scan.definitions, decoded...)
 	scan.diagnostics = append(scan.diagnostics, presentationLoss(fmt.Sprintf("input[%d]", index), "additional_tools_flattened",
 		"additional_tools items are sent as top-level tools; their position in the input is not preserved"))
-	return true, nil
+	return nil
 }
 
-// hostedHistoryItem reads one hosted-tool continuation item. index is its
-// position in the input after the additional_tools items were removed, which
-// is what the positions in that input line up with.
-func hostedHistoryItem(rawItem json.RawMessage, index int) (HostedHistoryItem, error) {
-	var item map[string]any
-	if err := kitutil.Unmarshal(rawItem, &item); err != nil {
-		return HostedHistoryItem{}, err
-	}
+// hostedHistoryItem reads one hosted-tool continuation item from the map its
+// caller already decoded. index is its position in the input after the
+// additional_tools items were removed, which is what the positions in that
+// input line up with.
+func hostedHistoryItem(item map[string]any, rawItem json.RawMessage, index int) HostedHistoryItem {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	status := strings.TrimSpace(kitutil.Interface2String(item["status"]))
 	action := rawMapValue(item, "action")
@@ -351,79 +322,25 @@ func hostedHistoryItem(rawItem json.RawMessage, index int) (HostedHistoryItem, e
 		Results:      results,
 		Caller:       rawMapValue(item, "caller"),
 		Raw:          cloneRaw(rawItem),
-	}, nil
-}
-
-// rawObjectMember returns a member exactly as written, or nil when the member
-// is missing or null.
-func rawObjectMember(members map[string]json.RawMessage, key string) json.RawMessage {
-	member := members[key]
-	if kitutil.GetJsonType(member) == "null" {
-		return nil
 	}
-	return member
-}
-
-// rawMemberObject decodes an object member, reporting false when the member is
-// not an object.
-func rawMemberObject(members map[string]json.RawMessage, key string) (map[string]any, bool) {
-	var value map[string]any
-	if err := kitutil.Unmarshal(members[key], &value); err != nil {
-		return nil, false
-	}
-	return value, true
-}
-
-// memberBoolPointer reads a boolean member, reporting nil for a missing or
-// non-boolean one.
-func memberBoolPointer(members map[string]json.RawMessage, key string) *bool {
-	raw, exists := members[key]
-	if !exists {
-		return nil
-	}
-	var parsed bool
-	if err := kitutil.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	return &parsed
-}
-
-// rawMemberString reads a member the way kitutil.Interface2String reads the
-// same member after the item is decoded.
-func rawMemberString(members map[string]json.RawMessage, key string) string {
-	raw, exists := members[key]
-	if !exists {
-		return ""
-	}
-	return strings.TrimSpace(kitutil.JsonRawMessageToString(raw))
 }
 
 // decodeOpenAIResponsesDefinitions decodes one Responses tool. A namespace
 // tool expands into its member tools, each renamed with
 // convmeta.NamespacedToolName and described with the namespace description.
 func decodeOpenAIResponsesDefinitions(raw json.RawMessage) ([]Definition, error) {
-	var members map[string]json.RawMessage
-	if err := kitutil.Unmarshal(raw, &members); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(rawMemberString(members, "type")) != "namespace" {
-		definition, err := decodeOpenAIResponsesDefinitionMembers(raw, members)
-		if err != nil {
-			return nil, err
-		}
-		return []Definition{definition}, nil
-	}
-	return decodeOpenAIResponsesNamespace(raw, members)
-}
-
-func decodeOpenAIResponsesNamespace(raw json.RawMessage, members map[string]json.RawMessage) ([]Definition, error) {
 	var namespace struct {
+		Type        string           `json:"type"`
 		Name        string           `json:"name"`
 		Description string           `json:"description"`
 		Tools       []map[string]any `json:"tools"`
 	}
-	if err := kitutil.Unmarshal(raw, &namespace); err != nil {
-		return nil, err
+	if err := kitutil.Unmarshal(raw, &namespace); err != nil || strings.TrimSpace(namespace.Type) != "namespace" {
+		definition, err := decodeOpenAIResponsesDefinition(raw)
+		if err != nil {
+			return nil, err
+		}
+		return []Definition{definition}, nil
 	}
 	namespaceName := strings.TrimSpace(namespace.Name)
 	if namespaceName == "" {
@@ -460,54 +377,41 @@ func decodeOpenAIResponsesNamespace(raw json.RawMessage, members map[string]json
 }
 
 func decodeOpenAIResponsesDefinition(raw json.RawMessage) (Definition, error) {
-	var members map[string]json.RawMessage
-	if err := kitutil.Unmarshal(raw, &members); err != nil {
+	var tool map[string]any
+	if err := kitutil.Unmarshal(raw, &tool); err != nil {
 		return Definition{}, err
 	}
-	return decodeOpenAIResponsesDefinitionMembers(raw, members)
-}
-
-// decodeOpenAIResponsesDefinitionMembers reads a tool from the members its
-// caller already decoded, so one tool costs one pass over its bytes.
-func decodeOpenAIResponsesDefinitionMembers(raw json.RawMessage, members map[string]json.RawMessage) (Definition, error) {
-	toolType := strings.TrimSpace(rawMemberString(members, "type"))
+	toolType := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
 	if toolType == "function" {
-		name := strings.TrimSpace(rawMemberString(members, "name"))
 		return Definition{
 			Kind:      KindFunction,
 			Execution: ExecutionClient,
-			Name:      name,
+			Name:      strings.TrimSpace(kitutil.Interface2String(tool["name"])),
 			Raw:       cloneRaw(raw),
 			Function: &Function{
-				Name:        name,
-				Description: rawMemberString(members, "description"),
-				Parameters:  rawObjectMember(members, "parameters"),
-				Strict:      memberBoolPointer(members, "strict"),
+				Name:        strings.TrimSpace(kitutil.Interface2String(tool["name"])),
+				Description: kitutil.Interface2String(tool["description"]),
+				Parameters:  kitutil.ObjectMember(raw, "parameters"),
+				Strict:      boolPointer(tool, "strict"),
 			},
 		}, nil
 	}
 	if isOpenAIResponsesWebSearchType(toolType) {
 		webSearch := &WebSearch{
-			SearchContextSize: strings.TrimSpace(rawMemberString(members, "search_context_size")),
-			ExternalWebAccess: memberBoolPointer(members, "external_web_access"),
+			SearchContextSize: strings.TrimSpace(kitutil.Interface2String(tool["search_context_size"])),
+			ExternalWebAccess: boolPointer(tool, "external_web_access"),
 		}
-		if rawBudget, exists := members["return_token_budget"]; exists {
-			// The value is re-encoded from its decoded form, so the stored bytes
-			// match what this path wrote before.
-			var value any
-			if err := kitutil.Unmarshal(rawBudget, &value); err != nil {
-				return Definition{}, err
-			}
+		if value, exists := tool["return_token_budget"]; exists {
 			encoded, err := rawJSON(value)
 			if err != nil {
 				return Definition{}, err
 			}
 			webSearch.ReturnTokenBudget = encoded
 		}
-		if filters, ok := rawMemberObject(members, "filters"); ok {
+		if filters, ok := tool["filters"].(map[string]any); ok {
 			webSearch.AllowedDomains = stringSlice(filters["allowed_domains"])
 		}
-		if location, ok := rawMemberObject(members, "user_location"); ok {
+		if location, ok := tool["user_location"].(map[string]any); ok {
 			webSearch.Location = locationFromMap(location)
 		}
 		return Definition{

@@ -122,6 +122,35 @@ func TestExpandResponsesInputIsIdempotent(t *testing.T) {
 	assert.Equal(t, first, second)
 }
 
+// TestExpandResponsesInputReadsTheItemMap pins that a compaction item is
+// recognised by the same rule the expansion itself applies: the value the item
+// map holds for "type", which a repeated member overrides and a non-string
+// member replaces. A scan that read the member another way either forwarded
+// the private blob or dropped a compaction it should expand.
+func TestExpandResponsesInputReadsTheItemMap(t *testing.T) {
+	blob := EncodeCompactionContent("Hi")
+	for name, raw := range map[string]string{
+		"repeated member": `[{"type":"compaction","Type":"message","encrypted_content":"` + blob + `"}]`,
+		"non-string type": `[{"type":12,"type":"compaction","encrypted_content":"` + blob + `"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			items, changed := expandInput(t, raw)
+			require.True(t, changed)
+			require.Len(t, items, 1)
+			assert.Equal(t, "message", itemType(items[0]))
+			assert.Equal(t, "user", items[0]["role"])
+			assert.Equal(t, "Hi", itemText(t, items[0]))
+		})
+	}
+}
+
+// TestExpandResponsesInputRejectsUnreadableItem keeps the decode error for an
+// item whose value cannot be read as a JSON number.
+func TestExpandResponsesInputRejectsUnreadableItem(t *testing.T) {
+	_, _, err := ExpandResponsesInput(json.RawMessage(`[{"type":"message","extra":1e400}]`))
+	require.ErrorContains(t, err, "invalid responses input array")
+}
+
 func TestUsesChatCompaction(t *testing.T) {
 	tests := []struct {
 		value string

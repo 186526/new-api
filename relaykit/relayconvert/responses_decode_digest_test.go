@@ -8,6 +8,7 @@ package relayconvert
 // digest. Run with -update-decode-digest to record a new baseline.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
@@ -250,10 +252,11 @@ func BenchmarkResponsesRequestToChat(b *testing.B) {
 	}
 }
 
-// BenchmarkResponsesRequestDirectToChat covers the converter the registry
-// calls after tool extraction: the request still carries Tools, so its tool
-// conversion runs too.
-func BenchmarkResponsesRequestDirectToChat(b *testing.B) {
+// BenchmarkResponsesRequestChatConversionOnly covers the converter the registry
+// calls after tool extraction, called directly so the tool extraction step is
+// outside the measurement. The request still carries its Tools member, so the
+// tool conversion of this target format runs too.
+func BenchmarkResponsesRequestChatConversionOnly(b *testing.B) {
 	parsed := make(map[string]*dto.OpenAIResponsesRequest, len(responsesDecodeFixtures))
 	sizes := make(map[string]int, len(responsesDecodeFixtures))
 	for _, fixture := range responsesDecodeFixtures {
@@ -271,7 +274,7 @@ func BenchmarkResponsesRequestDirectToChat(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				request := *source
-				if _, err := ResponsesRequestToChatCompletionsRequest(&request); err != nil {
+				if _, err := oairesponses.ResponsesRequestToChatCompletionsRequest(context.Background(), &request); err != nil {
 					b.Fatal(err)
 				}
 			}

@@ -76,16 +76,6 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 	if !isJSONArray(raw) {
 		return raw, false, nil
 	}
-	hasCompaction, err := responsesInputHasCompaction(raw)
-	if err != nil {
-		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
-	}
-	// The host validators expand compaction before conversion, and most bodies
-	// never had a compaction item: those requests must not pay for decoding
-	// every item just to find out.
-	if !hasCompaction {
-		return raw, false, nil
-	}
 	items, changed, err := ResponsesInputItems(raw)
 	if err != nil {
 		return nil, false, err
@@ -156,40 +146,6 @@ func expandResponsesItems(items []map[string]any) ([]map[string]any, bool, error
 		return items, false, nil
 	}
 	return expanded, true, nil
-}
-
-// responsesInputHasCompaction reports whether the array holds a compaction
-// item. It rejects an array a full item decode would reject, without decoding
-// the items it accepts.
-func responsesInputHasCompaction(raw json.RawMessage) (bool, error) {
-	var rawItems []json.RawMessage
-	if err := json.Unmarshal(raw, &rawItems); err != nil {
-		return false, err
-	}
-	for _, rawItem := range rawItems {
-		trimmed := bytes.TrimSpace(rawItem)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
-			// null decodes into a nil item; every other non-object is the error
-			// a full item decode reports.
-			var item map[string]any
-			if err := json.Unmarshal(trimmed, &item); err != nil {
-				return false, err
-			}
-			continue
-		}
-		var itemType struct {
-			Type string `json:"type"`
-		}
-		// A non-string type is read as no compaction item, the way the item map
-		// is read.
-		if err := json.Unmarshal(trimmed, &itemType); err != nil {
-			continue
-		}
-		if strings.TrimSpace(itemType.Type) == CompactionItemType {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func readableResponsesText(items []map[string]any) string {
