@@ -25,8 +25,12 @@ const WebSearchGroupDisabledMessage = "Web search or fetch is disabled for this 
 
 var ErrWebSearchGroupDisabled = errors.New(WebSearchGroupDisabledMessage)
 
+// webSearchGroupPolicyContract names the tool contract a request path serves. A
+// console playground path relays the same contract as the API path it maps to,
+// so the mapping happens here rather than at a call site: the channel selection,
+// the refund observation and the error log all ask this function and must agree.
 func webSearchGroupPolicyContract(path string) string {
-	switch path {
+	switch relayconstant.PlaygroundAPIPath(path) {
 	case "/v1/tools/search":
 		return websearch_setting.ContractToolsSearch
 	case "/v1/tools/fetch":

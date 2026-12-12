@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/websearch_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -46,6 +49,20 @@ func newPlaygroundEngine(t *testing.T) *gin.Engine {
 	engine := gin.New()
 	SetPlaygroundRouter(engine)
 	return engine
+}
+
+// applyPlaygroundGroupPolicies publishes web-search group policies for one test
+// and restores the previous value.
+func applyPlaygroundGroupPolicies(t *testing.T, raw string) {
+	t.Helper()
+	key := websearch_setting.GroupPoliciesOptionKey
+	previous := websearch_setting.Get().GroupPolicies
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{key: previous}))
+		require.NoError(t, websearch_setting.UpdateAndSync())
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{key: raw}))
+	require.NoError(t, websearch_setting.UpdateAndSync())
 }
 
 func servePlayground(engine *gin.Engine, request *http.Request) *httptest.ResponseRecorder {
@@ -133,6 +150,66 @@ func TestPlaygroundToolsRelaysUnderTheSelectedGroup(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	require.NotEmpty(t, seenPath, "the tools request never reached the upstream")
 	assert.Contains(t, seenPath, "search")
+}
+
+// TestPlaygroundToolsHonoursTheGroupProviderRule pins the fix for the console
+// policy bypass: a group whose tools/search rule names one provider must serve a
+// playground search through that provider, exactly as the API path does. The
+// vip group also holds a DeepSeek channel, so a contract that never resolves for
+// /pg would silently reach the channel provider instead of Exa.
+func TestPlaygroundToolsHonoursTheGroupProviderRule(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	bearer, _ := newPlaygroundSession(t, "playground-policy-user", "default")
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.UserSubscription{}))
+	applyPlaygroundGroupPolicies(t, `{"vip":{"tools/search":{"mode":"only","providers":["exa"]}}}`)
+
+	var channelHits, exaHits atomic.Int32
+	channel := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		channelHits.Add(1)
+		writer.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(writer, `{"results":[{"title":"channel","url":"https://channel.example/","snippet":"s"}]}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(channel.Close)
+	exa := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		exaHits.Add(1)
+		assert.Equal(t, "/search", request.URL.Path)
+		writer.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(writer, `{"results":[{"title":"exa","url":"https://exa.example/","highlights":["s"]}]}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(exa.Close)
+
+	previous := websearch_setting.Get()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"websearch_setting.exa_base_url": previous.ExaBaseURL,
+			"websearch_setting.exa_api_key":  previous.ExaAPIKey,
+		}))
+		require.NoError(t, websearch_setting.UpdateAndSync())
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"websearch_setting.exa_base_url": exa.URL,
+		"websearch_setting.exa_api_key":  "playground-global-exa-key",
+	}))
+	require.NoError(t, websearch_setting.UpdateAndSync())
+
+	baseURL := channel.URL
+	vipChannel := model.Channel{
+		Type: constant.ChannelTypeDeepSeek, Key: "synthetic-key", Status: common.ChannelStatusEnabled,
+		Name: "playground-policy-vip", BaseURL: &baseURL, Models: constant.ToolsSearchModel, Group: "vip",
+	}
+	require.NoError(t, model.DB.Create(&vipChannel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{
+		Group: "vip", Model: constant.ToolsSearchModel, ChannelId: vipChannel.Id, Enabled: true,
+	}).Error)
+
+	engine := newPlaygroundEngine(t)
+	recorder := servePlayground(engine, playgroundJSONRequest(t, "/pg/tools/search", bearer, "vip", `{"query":"exa"}`))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.EqualValues(t, 1, exaHits.Load(), "the group rule must send the playground search to exa")
+	assert.Zero(t, channelHits.Load(), "the channel provider must not answer a search the rule excludes")
+	assert.Contains(t, recorder.Body.String(), "exa.example")
 }
 
 // TestPlaygroundToolsRefusesAnUnusableGroup keeps a group the caller cannot use
