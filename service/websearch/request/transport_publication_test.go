@@ -267,9 +267,105 @@ func TestForwardCanceledWaiterReturnsWhileTheCacheWriteIsBlocked(t *testing.T) {
 	waitWithin(t, publisherDone, "the publisher never finished")
 }
 
+// TestForwardJoinsAClaimedStoreInsteadOfFetchingAgain pins why a claimed attempt
+// keeps its registration until the write finishes. The only waiter leaves while the
+// store is blocked, a new caller for the same key arrives, and it must join the
+// claimed attempt: its fetch is never called and its own deadline ends the wait.
+// Once the store is released, the next caller reads the answer it published.
+func TestForwardJoinsAClaimedStoreInsteadOfFetchingAgain(t *testing.T) {
+	group := &forwardFlightGroup{flights: make(map[string]*forwardFlight)}
+	key := uniqueCacheKey(t, "rejoin")
+
+	releaseStore := make(chan struct{})
+	storeEntered := make(chan struct{})
+	var enterOnce sync.Once
+	previousStore := storeForwardFunc
+	storeForwardFunc = func(key string, entry forwardEntry, ttl time.Duration) {
+		enterOnce.Do(func() { close(storeEntered) })
+		<-releaseStore
+		previousStore(key, entry, ttl)
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseStore) }) }
+	defer func() {
+		release()
+		storeForwardFunc = previousStore
+	}()
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	defer cancelLeader()
+	leaderResult := make(chan error, 1)
+	go func() {
+		_, _, err := group.join(leaderCtx, key, time.Hour, func(context.Context) (forwardEntry, error) {
+			return forwardEntry{StatusCode: http.StatusOK, Body: []byte("claimed")}, nil
+		})
+		leaderResult <- err
+	}()
+	waitWithin(t, storeEntered, "the only waiter never reached the cache write")
+
+	group.mu.Lock()
+	claimed := group.flights[key]
+	group.mu.Unlock()
+	if claimed == nil {
+		t.Fatal("the claimed attempt was not registered while its store was blocked")
+	}
+
+	cancelLeader()
+	select {
+	case err := <-leaderResult:
+		if err == nil || !WasSent(err) {
+			t.Fatalf("the only waiter returned %v, want a sent error", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the only waiter was blocked instead of returning its own cancellation")
+	}
+
+	var laterFetches atomic.Int32
+	laterFetch := func(context.Context) (forwardEntry, error) {
+		laterFetches.Add(1)
+		return forwardEntry{StatusCode: http.StatusOK, Body: []byte("second")}, nil
+	}
+	laterCtx, cancelLater := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancelLater()
+	started := time.Now()
+	_, _, err := group.join(laterCtx, key, time.Hour, laterFetch)
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("a later caller was answered before the store returned")
+	}
+	if !WasSent(err) {
+		t.Fatalf("WasSent = false for a caller that left the claimed attempt, want true: %v", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("the later caller returned after %v: it waited for the blocked cache write", elapsed)
+	}
+	if fetched := laterFetches.Load(); fetched != 0 {
+		t.Fatalf("upstream fetches = %d, want 0: a claimed write must answer the same key", fetched)
+	}
+
+	release()
+	select {
+	case <-claimed.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the claimed attempt never finished publishing")
+	}
+
+	entry, _, err := group.join(t.Context(), key, time.Hour, laterFetch)
+	if err != nil {
+		t.Fatalf("the caller after the store returned an error: %v", err)
+	}
+	if string(entry.Body) != "claimed" {
+		t.Fatalf("cached body = %q, want %q", entry.Body, "claimed")
+	}
+	if fetched := laterFetches.Load(); fetched != 0 {
+		t.Fatalf("upstream fetches = %d, want 0: the released answer must come from the cache", fetched)
+	}
+}
+
 // TestForwardKeepsAnotherKeyRunningWhileOneKeyPublishes pins the scope of a cache
-// write: a slow store for one key must not stall a different key's attempt, which
-// is why the write happens outside the group lock.
+// write: while one key's store is blocked, the group lock is free and a different
+// key's attempt completes. The lock probe names the invariant directly; the second
+// key's completion shows what a held lock would cost.
 func TestForwardKeepsAnotherKeyRunningWhileOneKeyPublishes(t *testing.T) {
 	group := &forwardFlightGroup{flights: make(map[string]*forwardFlight)}
 	slowKey := uniqueCacheKey(t, "slow")
@@ -303,6 +399,20 @@ func TestForwardKeepsAnotherKeyRunningWhileOneKeyPublishes(t *testing.T) {
 		})
 	}()
 	waitWithin(t, storeEntered, "the slow key never reached the cache write")
+
+	// The probe names the invariant: if the write ran under the group lock, this
+	// acquisition could not succeed until the store returned.
+	locked := make(chan struct{})
+	go func() {
+		group.mu.Lock()
+		close(locked)
+		group.mu.Unlock()
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the group lock was held while the cache write was blocked")
+	}
 
 	fastDone := make(chan error, 1)
 	go func() {

@@ -120,11 +120,11 @@ func (flight *forwardFlight) run(group *forwardFlightGroup, ctx context.Context,
 // claim would otherwise be reading an answer that never reaches the cache.
 //
 // The write itself happens outside the lock, so one slow store never blocks a
-// waiter that is leaving, another key's attempt, or a replacement for this key.
-// A claimed attempt keeps its registration until the write finishes, which is
-// what orders it before any replacement. A result that is not stored keeps its
-// registration until done closes as well, so a caller arriving meanwhile joins
-// this attempt instead of paying for the same upstream request twice.
+// waiter that is leaving or another key's attempt. A claimed attempt keeps its
+// registration until the write finishes, which is what orders it before any
+// replacement. A result that is not stored keeps its registration until done
+// closes as well, so a caller arriving meanwhile joins this attempt instead of
+// paying for the same upstream request twice.
 func (flight *forwardFlight) publish(group *forwardFlightGroup, entry forwardEntry, err error, ttl time.Duration) {
 	store := err == nil && ttl > 0 && entry.StatusCode >= 200 && entry.StatusCode < 300 && len(entry.Body) > 0
 
