@@ -30,7 +30,7 @@ func SystemOneModelGuard() gin.HandlerFunc {
 			request, problems, err := common.ReadSystemOneMultipart(c)
 			switch {
 			case common.IsRequestBodyTooLargeError(err):
-				common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge, "Request body is larger than the 32 MiB the upstream accepts")
+				common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge, systemOneBodyTooLargeMessage())
 			case err != nil:
 				common.WriteTypeSafeError(c, http.StatusBadRequest, "Could not read the request body")
 			case len(problems) > 0:
@@ -45,6 +45,14 @@ func SystemOneModelGuard() gin.HandlerFunc {
 		} else {
 			request := &dto.SystemOneRequest{}
 			if err := common.UnmarshalBodyReusable(c, request); err != nil {
+				// A body past the ceiling is settled here, in the contract's own
+				// document: the distributor would answer it with the same status
+				// and a message that does not say which limit was passed.
+				if common.IsRequestBodyTooLargeError(err) {
+					common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge, systemOneBodyTooLargeMessage())
+					c.Abort()
+					return
+				}
 				c.Next()
 				return
 			}

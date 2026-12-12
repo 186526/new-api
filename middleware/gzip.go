@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/systemone"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -28,33 +28,16 @@ func (rc *readCloser) Close() error {
 
 // normalizeContentCoding lower-cases the Content-Encoding value and drops the
 // whitespace around each coding, so a client that writes "X-GZip" or
-// " gzip " is read the same as "gzip". RFC 7231 makes the coding token
+// " gzip " is read the same as "gzip". RFC 9110 makes the coding token
 // case-insensitive, and the upstream that the relay forwards to accepts the
 // x-gzip spelling as another name for gzip.
 func normalizeContentCoding(value string) []string {
-	if value == "" {
-		return nil
-	}
-	parts := strings.Split(value, ",")
-	codings := make([]string, 0, len(parts))
-	for _, part := range parts {
-		coding := strings.ToLower(strings.TrimSpace(part))
-		if coding == "" {
-			continue
-		}
-		codings = append(codings, coding)
-	}
-	return codings
+	return systemone.ContentCodings([]string{value})
 }
 
 // contentCodingName folds the spellings one coding is written in onto one name.
 func contentCodingName(coding string) string {
-	switch coding {
-	case "x-gzip":
-		return "gzip"
-	default:
-		return coding
-	}
+	return systemone.CanonicalCoding(coding)
 }
 
 func DecompressRequestMiddleware() gin.HandlerFunc {
@@ -63,15 +46,20 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		maxMB := constant.MaxRequestBodyMB
-		if maxMB <= 0 {
-			maxMB = 32
-		}
-		maxBytes := int64(maxMB) << 20
+		systemOne := relayconstant.IsSystemOnePath(c.Request.URL.Path)
+		limit := requestBodyCeiling(systemOne)
 
 		origBody := c.Request.Body
+		// The contract applies its ceiling to the arriving body as well as the
+		// decoded one, so the bytes a decoder may pull are bounded too. A chunked
+		// body is therefore cut off while it arrives; a declared length beyond the
+		// field limit is settled by SystemOneBodyLimit after authentication.
+		arrivingBody := origBody
+		if systemOne {
+			arrivingBody = http.MaxBytesReader(c.Writer, origBody, limit)
+		}
 		wrapMaxBytes := func(body io.ReadCloser) io.ReadCloser {
-			return http.MaxBytesReader(c.Writer, body, maxBytes)
+			return http.MaxBytesReader(c.Writer, body, limit)
 		}
 
 		codings := normalizeContentCoding(strings.Join(c.Request.Header.Values("Content-Encoding"), ","))
@@ -84,7 +72,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		// need every layer unwound in order, and no client of this gateway sends
 		// one, so it is refused rather than misread as the outermost coding.
 		if len(codings) > 1 {
-			abortDecompressionWithStatus(c, http.StatusUnsupportedMediaType, "Stacked Content-Encoding values are not supported")
+			abortDecompressionWithStatus(c, systemOne, http.StatusUnsupportedMediaType, "Stacked Content-Encoding values are not supported")
 			return
 		}
 
@@ -94,9 +82,9 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			// Even for uncompressed bodies, enforce a max size to avoid huge request allocations.
 			c.Request.Body = wrapMaxBytes(origBody)
 		case "gzip":
-			gzipReader, err := gzip.NewReader(origBody)
+			gzipReader, err := gzip.NewReader(arrivingBody)
 			if err != nil {
-				abortDecompressionWithStatus(c, http.StatusBadRequest, "Invalid gzip request body")
+				abortDecompressionWithStatus(c, systemOne, http.StatusBadRequest, "Invalid gzip request body")
 				return
 			}
 			// Replace the request body with the decompressed data, and enforce a max size (post-decompression).
@@ -109,7 +97,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			})
 			decompressed = true
 		case "br":
-			reader := brotli.NewReader(origBody)
+			reader := brotli.NewReader(arrivingBody)
 			c.Request.Body = wrapMaxBytes(&readCloser{
 				Reader: reader,
 				closeFn: func() error {
@@ -118,9 +106,15 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			})
 			decompressed = true
 		case "zstd":
-			reader, err := zstd.NewReader(origBody)
+			// The decoder's own default window is 512 MiB and would let a small
+			// frame reserve that much, so the contract path bounds it.
+			options := []zstd.DOption{}
+			if systemOne {
+				options = append(options, zstd.WithDecoderMaxWindow(systemone.MaxZstdWindowBytes))
+			}
+			reader, err := zstd.NewReader(arrivingBody, options...)
 			if err != nil {
-				abortDecompressionWithStatus(c, http.StatusBadRequest, "Invalid zstd request body")
+				abortDecompressionWithStatus(c, systemOne, http.StatusBadRequest, "Invalid zstd request body")
 				return
 			}
 			c.Request.Body = wrapMaxBytes(&readCloser{
@@ -133,7 +127,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			decompressed = true
 		default:
 			_ = origBody.Close()
-			if isSystemOneDecisionRoute(c) {
+			if systemOne {
 				common.WriteTypeSafeError(c, http.StatusUnsupportedMediaType, "Unsupported Content-Encoding")
 				c.Abort()
 				return
@@ -151,21 +145,9 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 	}
 }
 
-func isSystemOneDecisionRoute(c *gin.Context) bool {
-	if c.Request.Method != http.MethodPost {
-		return false
-	}
-	switch c.FullPath() {
-	case relayconstant.SystemOneContractPathPrefix + "/systemone", relayconstant.SystemOneUpstreamPath:
-		return true
-	default:
-		return false
-	}
-}
-
-func abortDecompressionWithStatus(c *gin.Context, status int, message string) {
+func abortDecompressionWithStatus(c *gin.Context, systemOne bool, status int, message string) {
 	_ = c.Request.Body.Close()
-	if isSystemOneDecisionRoute(c) {
+	if systemOne {
 		common.WriteTypeSafeError(c, status, message)
 		c.Abort()
 		return

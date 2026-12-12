@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 )
 
 // SystemOneHelper relays a TypeSafe decision request. The upstream answers with
@@ -147,11 +148,31 @@ func readSystemOneSuccessBody(response *http.Response) ([]byte, error) {
 }
 
 func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
+	codings := systemone.ContentCodings(response.Header.Values("Content-Encoding"))
+	if len(codings) > 1 {
+		return nil, errors.New("unsupported System One upstream response encoding")
+	}
+	coding := ""
+	if len(codings) == 1 {
+		coding = systemone.CanonicalCoding(codings[0])
+	}
 	var body io.Reader = response.Body
-	switch strings.ToLower(strings.TrimSpace(strings.Join(response.Header.Values("Content-Encoding"), ","))) {
-	case "", "identity":
-	case "gzip", "x-gzip":
+	switch coding {
+	case "":
+	case "identity":
+	case "gzip":
 		decoded, err := gzip.NewReader(body)
+		if err != nil {
+			return nil, err
+		}
+		defer decoded.Close()
+		body = decoded
+	case "zstd":
+		// The upstream compresses large answers with zstd, the same coding its
+		// clients use. The window is bounded by the response ceiling: a decoder
+		// otherwise reserves whatever the frame declares, while no answer of at
+		// most 32 MiB can gain from a wider window.
+		decoded, err := zstd.NewReader(body, zstd.WithDecoderMaxWindow(systemone.MaxRequestBodyBytes))
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +181,7 @@ func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
 	default:
 		return nil, errors.New("unsupported System One upstream response encoding")
 	}
-	const maxResponseBytes = 32 << 20
+	const maxResponseBytes = systemone.MaxRequestBodyBytes
 	payload, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
@@ -184,10 +205,12 @@ func systemOneFailure(c *gin.Context, httpResp *http.Response, statusCodeMapping
 		if retryAfter := httpResp.Header.Get("Retry-After"); retryAfter != "" {
 			c.Writer.Header().Set("Retry-After", retryAfter)
 		}
-		service.ResetStatusCode(apiError, statusCodeMappingStr)
 		// The channel answered; whether it is at fault is the disable check's
 		// business. An upstream that rejects this body is not, so the retry loop
-		// must not count it against the channel.
+		// must not count it against the channel. The status is the one the
+		// contract names, and the channel's status rewrite does not apply: a
+		// client reads 400/415/422 exactly as it would from the upstream, and
+		// a rewrite would report a request mistake under another name.
 		return apiError
 	}
 

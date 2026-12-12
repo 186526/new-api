@@ -1,14 +1,39 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/systemone"
 
 	"github.com/gin-gonic/gin"
 )
+
+// requestBodyCeiling answers the largest body one request may carry, before and
+// after decoding. The System One contract caps its own bodies at 32 MiB, but the
+// administrator's ceiling stays in force underneath it: a configured
+// MAX_REQUEST_BODY_MB below 32 MiB lowers the System One ceiling too.
+func requestBodyCeiling(systemOne bool) int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 32
+	}
+	limit := int64(maxMB) << 20
+	if systemOne && limit > systemone.MaxRequestBodyBytes {
+		limit = systemone.MaxRequestBodyBytes
+	}
+	return limit
+}
+
+// systemOneBodyTooLargeMessage names the ceiling a System One body actually has
+// to pass. It is the contract's 32 MiB unless the administrator configured a
+// lower MAX_REQUEST_BODY_MB, which then applies to every endpoint.
+func systemOneBodyTooLargeMessage() string {
+	return fmt.Sprintf("Request body is larger than the %d MiB this gateway accepts", requestBodyCeiling(true)>>20)
+}
 
 // SystemOneBodyLimit refuses a System One body larger than the upstream accepts.
 // The shared MAX_REQUEST_BODY_MB ceiling is far higher than the contract's 32
@@ -24,10 +49,9 @@ func SystemOneBodyLimit() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		limit := int64(systemone.MaxRequestBodyBytes)
+		limit := requestBodyCeiling(true)
 		if c.Request.ContentLength > limit {
-			common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge,
-				"Request body is larger than the 32 MiB the upstream accepts")
+			common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge, systemOneBodyTooLargeMessage())
 			c.Abort()
 			return
 		}

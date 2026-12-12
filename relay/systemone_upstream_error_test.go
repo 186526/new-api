@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,6 +57,9 @@ func TestSystemOneFailureDecodesUpstreamResponse(t *testing.T) {
 		{name: "server fault", encoding: "gzip", body: `{"error":{"message":"temporarily unavailable"}}`, mapping: `{"503":502}`, status: 503, wantStatus: 502, wantMessage: "temporarily unavailable"},
 		{name: "broken gzip", encoding: "gzip", body: "invalid", mapping: `{"503":502}`, status: 503, wantStatus: 502, wantMessage: "bad response status code 503"},
 		{name: "unsupported encoding", encoding: "br", body: validation, status: 422, wantStatus: 422, wantDocument: string(systemOneDetailBytes(422, http.StatusText(422))), skipRetry: true},
+		{name: "pass-through status keeps the channel mapping off", encoding: "gzip", body: validation, mapping: `{"422":500}`, status: 422, wantStatus: 422, wantDocument: validation, skipRetry: true},
+		{name: "zstd response", encoding: "zstd", body: validation, status: 422, wantStatus: 422, wantDocument: validation, skipRetry: true},
+		{name: "pass-through 415 keeps the channel mapping off", encoding: "gzip", body: `{"detail":{"error_type":"invalid_request_error","message":"Unsupported Content-Encoding"}}`, mapping: `{"415":400}`, status: 415, wantStatus: 415, wantDocument: `{"detail":{"error_type":"invalid_request_error","message":"Unsupported Content-Encoding"}}`, skipRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -66,6 +70,15 @@ func TestSystemOneFailureDecodesUpstreamResponse(t *testing.T) {
 				w.WriteHeader(tc.status)
 				if (tc.encoding == "gzip" || tc.encoding == "x-gzip") && tc.name != "broken gzip" {
 					compressed := gzip.NewWriter(w)
+					_, _ = compressed.Write([]byte(tc.body))
+					_ = compressed.Close()
+					return
+				}
+				if tc.encoding == "zstd" {
+					compressed, err := zstd.NewWriter(w)
+					if !assert.NoError(t, err) {
+						return
+					}
 					_, _ = compressed.Write([]byte(tc.body))
 					_ = compressed.Close()
 					return

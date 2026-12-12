@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math/rand"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -581,4 +584,236 @@ func serveSystemOneDecision(engine *gin.Engine, path, key, accept, body string) 
 	}
 	engine.ServeHTTP(recorder, request)
 	return recorder
+}
+
+// allowSystemOneRouterRelay takes a router test off token counting, billing and
+// consume logging, so a decision settles against a zero ratio and touches no
+// wallet.
+func allowSystemOneRouterRelay(t *testing.T) {
+	t.Helper()
+	previousCount, previousLog, previousBatch, previousCache := constant.CountToken, common.LogConsumeEnabled, common.BatchUpdateEnabled, common.MemoryCacheEnabled
+	previousRatios, err := json.Marshal(ratio_setting.GetModelRatioCopy())
+	require.NoError(t, err)
+	quota := operation_setting.GetQuotaSetting()
+	previousPreconsume := quota.EnableFreeModelPreConsume
+	t.Cleanup(func() {
+		constant.CountToken, common.LogConsumeEnabled, common.BatchUpdateEnabled, common.MemoryCacheEnabled = previousCount, previousLog, previousBatch, previousCache
+		quota.EnableFreeModelPreConsume = previousPreconsume
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(string(previousRatios)))
+	})
+	constant.CountToken, common.LogConsumeEnabled, common.BatchUpdateEnabled, common.MemoryCacheEnabled = false, false, false, false
+	quota.EnableFreeModelPreConsume = false
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"jev-latest":0}`))
+	service.InitHttpClient()
+}
+
+// newSystemOneDecisionEngine answers every decision on every contract entry in
+// the JSON document the upstream writes, and counts the calls it received.
+func newSystemOneDecisionEngine(t *testing.T) (*gin.Engine, *atomic.Int32) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.UserSubscription{}))
+	requests := &atomic.Int32{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writer.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(writer, `{"model":"jev-upstream","answers":{"q":{"type":"noul","noul":0.9}},"usage":{"input_tokens":11,"output_tokens":2}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(upstream.Close)
+	baseURL := upstream.URL
+	channel := model.Channel{
+		Type: constant.ChannelTypeOpenAI, Key: "systemone-transport-key", Status: common.ChannelStatusEnabled,
+		Name: "systemone-transport", BaseURL: &baseURL, Models: "jev-latest", Group: "default",
+	}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{
+		Group: "default", Model: "jev-latest", ChannelId: channel.Id, Enabled: true,
+	}).Error)
+
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetSystemOneRouter(engine)
+	return engine, requests
+}
+
+// TestSystemOneReadsAZstdCompressedDecision pins the second coding the contract
+// accepts: a client that compresses with zstd must reach the upstream with the
+// document decoded, exactly as one that sent gzip.
+func TestSystemOneReadsAZstdCompressedDecision(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	allowSystemOneRouterRelay(t)
+	engine, requests := newSystemOneDecisionEngine(t)
+	const valid = `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}}}`
+
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	require.NoError(t, err)
+	_, err = io.WriteString(encoder, valid)
+	require.NoError(t, err)
+	require.NoError(t, encoder.Close())
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(compressed.Bytes()))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Content-Encoding", "zstd")
+			request.Header.Set("Authorization", "Bearer "+key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			require.JSONEq(t,
+				`{"model":"jev-latest","answers":{"q":{"type":"noul","noul":0.9}},"usage":{"input_tokens":11,"output_tokens":2}}`,
+				recorder.Body.String())
+		})
+	}
+	assert.Equal(t, int32(2), requests.Load())
+}
+
+// TestSystemOneRejectsADamagedCompressedBodyInContractShape pins the 400 the
+// contract names for a malformed compressed body. A gzip header that reads fine
+// and a stream that ends early is the case a decoder-level check alone misses:
+// the error surfaces while the body is read, which happens during channel
+// selection, so the answer must still be the contract's document.
+func TestSystemOneRejectsADamagedCompressedBodyInContractShape(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	engine, requests := newSystemOneDecisionEngine(t)
+
+	var compressed bytes.Buffer
+	encoder := gzip.NewWriter(&compressed)
+	_, err := encoder.Write(bytes.Repeat([]byte(`{"model":"jev-latest"} `), 4096))
+	require.NoError(t, err)
+	require.NoError(t, encoder.Close())
+	require.Greater(t, compressed.Len(), 200)
+	damaged := compressed.Bytes()[:compressed.Len()/2]
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(damaged))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Content-Encoding", "gzip")
+			request.Header.Set("Authorization", "Bearer "+key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+
+			require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+			var document struct {
+				Detail struct {
+					ErrorType string `json:"error_type"`
+					Message   string `json:"message"`
+				} `json:"detail"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &document), recorder.Body.String())
+			require.Equal(t, "invalid_request_error", document.Detail.ErrorType)
+		})
+	}
+	assert.Equal(t, int32(0), requests.Load(), "a damaged body never reaches the upstream")
+}
+
+// TestSystemOneRejectsAChunkedBodyAboveTheContractCeiling pins the ceiling on a
+// body that declares no length. The gateway cuts the transfer off while it
+// arrives instead of buffering 32 MiB first.
+func TestSystemOneRejectsAChunkedBodyAboveTheContractCeiling(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	engine, requests := newSystemOneDecisionEngine(t)
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, path, io.MultiReader(
+				strings.NewReader(`{"model":"jev-latest","state":"`),
+				io.LimitReader(repeatReader('a'), (32<<20)+1),
+				strings.NewReader(`","questions":{"q":{"type":"noul","instructions":"y"}}}`),
+			))
+			require.Equal(t, int64(-1), request.ContentLength)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+
+			require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+			require.Contains(t, recorder.Body.String(), `"detail"`)
+		})
+	}
+	assert.Equal(t, int32(0), requests.Load())
+}
+
+// TestSystemOneBodyCeilingKeepsASmallerSharedLimit pins that MAX_REQUEST_BODY_MB
+// still lowers the contract ceiling: the administrator's limit is not widened to
+// 32 MiB by the contract's own one.
+func TestSystemOneBodyCeilingKeepsASmallerSharedLimit(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	engine, _ := newSystemOneDecisionEngine(t)
+
+	previous := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, path, io.MultiReader(
+				strings.NewReader(`{"model":"jev-latest","state":"`),
+				io.LimitReader(repeatReader('a'), 2<<20),
+				strings.NewReader(`","questions":{"q":{"type":"noul","instructions":"y"}}}`),
+			))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+
+			require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+			require.Contains(t, recorder.Body.String(), "1 MiB", recorder.Body.String())
+		})
+	}
+}
+
+// TestNonSystemOneRequestKeepsItsOwnAnswerForADamagedBody pins that the pinned
+// 400 stays on the contract paths: a chat request with the same damaged stream
+// keeps the answer it always gave.
+func TestNonSystemOneRequestKeepsItsOwnAnswerForADamagedBody(t *testing.T) {
+	key, _ := setupSystemOneTestToken(t)
+	engine, _ := newSystemOneDecisionEngine(t)
+
+	var compressed bytes.Buffer
+	encoder := gzip.NewWriter(&compressed)
+	_, err := encoder.Write(bytes.Repeat([]byte(`{"model":"gpt-5","messages":[]} `), 4096))
+	require.NoError(t, err)
+	require.NoError(t, encoder.Close())
+
+	require.Greater(t, compressed.Len(), 200)
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed.Bytes()[:compressed.Len()/2]))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "gzip")
+	request.Header.Set("Authorization", "Bearer "+key)
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), `"error"`)
+	require.NotContains(t, recorder.Body.String(), `"detail"`)
+}
+
+// randomPayload answers size bytes that gzip cannot shrink, so a test can cut a
+// compressed stream part-way through a real frame.
+func randomPayload(t *testing.T, size int) []byte {
+	t.Helper()
+	payload := make([]byte, size)
+	random := rand.New(rand.NewSource(11))
+	_, err := random.Read(payload)
+	require.NoError(t, err)
+	return payload
+}
+
+// repeatReader answers an endless stream of one byte, for bodies a test must
+// stream without materializing them.
+func repeatReader(b byte) io.Reader {
+	return repeatByteReader(b)
+}
+
+type repeatByteReader byte
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for index := range p {
+		p[index] = byte(r)
+	}
+	return len(p), nil
 }
