@@ -308,7 +308,7 @@ func routeRandomBody(random *rand.Rand, depth int) string {
 	}
 	if random.Intn(4) == 0 {
 		// A root array of values is legal too, and the entry counts the keys of
-		// an object directly inside it.
+		// an object whose ancestors are arrays alone, nested to any depth.
 		var builder strings.Builder
 		builder.WriteString("[")
 		items := random.Intn(3)

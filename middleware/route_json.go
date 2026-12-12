@@ -16,9 +16,10 @@ import (
 // the two fields with three separate traversals of the same bytes. The scan
 // copies no key or value text: an unescaped key is compared in place, and only
 // a key at brace depth one whose raw text is between five and thirty bytes and
-// that contains an escape is decoded once, to a string no longer than that raw
-// text. A value is decoded only once the whole payload is known to be valid and
-// the value is known to be kept.
+// that contains an escape is decoded once, to at most thirty bytes when the raw
+// text is valid UTF-8 and at most three bytes per byte of raw text otherwise,
+// since invalid UTF-8 becomes U+FFFD. A value is decoded only once the whole
+// payload is known to be valid and the value is known to be kept.
 //
 // The accepted grammar and the reported errors are the ones the entry always
 // had: the validity rules of gjson.ValidBytes, a "model" key counted once per
@@ -319,8 +320,8 @@ func (parser *routeJSONParser) scanKey() bool {
 		return false
 	}
 	// A key at brace depth one is what the entry has always counted: a key of
-	// the root object, or of an object directly inside a root array. Only the
-	// root object's own members are read as values.
+	// the root object, or of an object whose ancestors are arrays alone, nested
+	// to any depth. Only the root object's own members are read as values.
 	field := routeJSONRoutingKey(data[parser.i:end], parser.objectDepth == 1)
 	if field == routeJSONFieldModel {
 		parser.scan.modelCount++
