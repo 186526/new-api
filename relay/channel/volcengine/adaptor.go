@@ -243,7 +243,17 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	}
 	specialPlan, hasSpecialPlan := channelconstant.ChannelSpecialBases[baseUrl]
 
-	switch info.RelayFormat {
+	// A Claude request the relay upgraded to the Responses protocol keeps
+	// RelayFormat "claude" for the client while its body is a Responses body:
+	// relay/claude_handler.go hands it to textRequestViaResponses, which records
+	// "openai_responses" at the end of the conversion chain. The body decides
+	// the endpoint, so address the format it was built for.
+	bodyFormat := info.RelayFormat
+	if bodyFormat == types.RelayFormatClaude && info.GetFinalRequestRelayFormat() == types.RelayFormatOpenAIResponses {
+		bodyFormat = types.RelayFormatOpenAIResponses
+	}
+
+	switch bodyFormat {
 	case types.RelayFormatClaude:
 		if hasSpecialPlan && specialPlan.ClaudeBaseURL != "" {
 			return fmt.Sprintf("%s/v1/messages", specialPlan.ClaudeBaseURL), nil
