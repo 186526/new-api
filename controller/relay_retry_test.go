@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -55,14 +56,25 @@ func relayRetryFailure(w http.ResponseWriter, status int) {
 	_, _ = io.WriteString(w, `{"error":{"message":"upstream overloaded","type":"server_error","code":"server_error"}}`)
 }
 
-// relayRetryCommittedWriter reports the response as already committed even
-// though nothing was written. It stands in for an attempt that sent its first
-// byte — a keepalive heartbeat or a stream frame — before it failed.
-type relayRetryCommittedWriter struct {
-	gin.ResponseWriter
+// disableRelayRetryPerfMetrics turns the performance sampler off for one test.
+// RecordRelayResult otherwise hands the sample to a pool goroutine that reads
+// common.RedisEnabled after the fixture restored it, which the race detector
+// reports as a data race on that global.
+func disableRelayRetryPerfMetrics(t *testing.T) {
+	t.Helper()
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		if key == "perf_metrics_setting.enabled" {
+			saved[key] = value
+		}
+		return nil
+	}))
+	require.Contains(t, saved, "perf_metrics_setting.enabled")
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"perf_metrics_setting.enabled": "false"}))
 }
-
-func (writer *relayRetryCommittedWriter) Written() bool { return true }
 
 // relayRetryGateway serves the production relay path for the retry model: the
 // token is authenticated, the distributor picks a channel, and every channel
@@ -71,6 +83,7 @@ func (writer *relayRetryCommittedWriter) Written() bool { return true }
 func relayRetryGateway(t *testing.T, upstreamURL string, channels int, beforeRelay func(*gin.Context)) (*httptest.Server, string) {
 	t.Helper()
 	_, token := setupResponsesWSRequestTest(t)
+	disableRelayRetryPerfMetrics(t)
 	db := model.DB
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.UserSubscription{}))
 
@@ -191,13 +204,16 @@ func TestRelayDoesNotRetryAfterTheClientCanceled(t *testing.T) {
 
 // A response the attempt already committed cannot be replaced, so a failure a
 // retry rule matches still ends the request: the client reads the error as one
-// more frame of the response it already started.
+// more frame of the response it already started. The heartbeat is written
+// through the real gateway writer, which is what the decision reads.
 func TestRelayDoesNotRetryAfterTheResponseWasCommitted(t *testing.T) {
 	upstream := newRelayRetryUpstream(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		relayRetryFailure(w, http.StatusTooManyRequests)
 	})
 	gateway, tokenKey := relayRetryGateway(t, upstream.server.URL, 3, func(c *gin.Context) {
-		c.Writer = &relayRetryCommittedWriter{ResponseWriter: c.Writer}
+		_, err := c.Writer.Write([]byte(": ping\n\n"))
+		require.NoError(t, err)
+		c.Writer.Flush()
 	})
 
 	_, payload := postRelayRetry(t, gateway.URL, tokenKey)

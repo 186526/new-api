@@ -181,7 +181,9 @@ func TestDecideRelayRetryKeepsRetryingWhileTheClientIsConnected(t *testing.T) {
 
 // Once the response reached the client, a retry would append a second answer
 // into the stream it already reads, so the attempt is final: a channel error,
-// a retryable status and the remaining budget cannot send it again.
+// a retryable status and the remaining budget cannot send it again. The bytes
+// of a keepalive heartbeat are written through the real gin writer here,
+// because the decision reads the writer state rather than a recorded flag.
 func TestDecideRelayRetryStopsAfterTheResponseWasCommitted(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -193,22 +195,54 @@ func TestDecideRelayRetryStopsAfterTheResponseWasCommitted(t *testing.T) {
 		{name: "stream error after the heartbeat", err: types.NewError(errors.New("upstream stream error"), types.ErrorCodeBadResponse), retries: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			MarkDownstreamCommitted(ctx)
+			ctx := committedRelayContext(t)
 
+			assert.True(t, ctx.Writer.Written(), "the heartbeat committed the response headers")
 			assert.Equal(t, PolicyDecision{Action: "stop", Reason: "response_committed", Source: "system"}, DecideRelayRetry(ctx, tc.err, tc.retries))
+			assert.False(t, ShouldRetryRelayError(ctx, tc.err, tc.retries))
 		})
 	}
 }
 
-func TestDecideRelayRetryReadsTheCommitFlagOffTheContext(t *testing.T) {
+// committedRelayContext returns a request context whose attempt already wrote
+// and flushed the first frame of a stream.
+func committedRelayContext(t *testing.T) *gin.Context {
+	t.Helper()
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	assert.False(t, DownstreamCommitted(ctx))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	_, err := ctx.Writer.Write([]byte(": ping\n\n"))
+	require.NoError(t, err)
+	ctx.Writer.Flush()
+	return ctx
+}
 
-	MarkDownstreamCommitted(ctx)
-	assert.True(t, DownstreamCommitted(ctx))
+// A WebSocket request is answered by upgrading the connection. The upgrade
+// settles the HTTP status, so the gin writer reports itself as written while
+// the handshake carries no relay answer; a failed dial must still reach the
+// next channel.
+func TestDecideRelayRetryKeepsRetryingAfterTheWebSocketHandshake(t *testing.T) {
+	ctx := committedRelayContext(t)
+	ctx.Request.Header.Set("Upgrade", "websocket")
 
-	other, _ := gin.CreateTestContext(httptest.NewRecorder())
-	assert.False(t, DownstreamCommitted(other), "the flag belongs to one request")
+	assert.True(t, IsWebSocketHandshake(ctx))
+	assert.False(t, DownstreamCommitted(ctx), "the handshake carries no relay answer")
+	err := types.NewOpenAIError(errors.New("upstream overloaded"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+	assert.Equal(t, PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}, DecideRelayRetry(ctx, err, 2))
+	assert.True(t, ShouldRetryRelayError(ctx, err, 2))
+}
+
+// The handshake guard follows the request header, so an ordinary request keeps
+// reading the writer state.
+func TestDownstreamCommittedReadsOnlyTheWriterOfAnHTTPRequest(t *testing.T) {
+	written := committedRelayContext(t)
+	assert.True(t, DownstreamCommitted(written))
+
+	idle, _ := gin.CreateTestContext(httptest.NewRecorder())
+	idle.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	assert.False(t, DownstreamCommitted(idle), "an attempt that wrote nothing is not committed")
+
+	offered, _ := gin.CreateTestContext(httptest.NewRecorder())
+	offered.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	offered.Request.Header.Set("Upgrade", "websocket")
+	assert.False(t, DownstreamCommitted(offered), "an unupgraded WebSocket offer wrote nothing")
 }

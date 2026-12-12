@@ -176,8 +176,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
-	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// attemptIndex counts the attempts of this request. The retry counter of
+	// retryParam restarts inside every Auto group, so it cannot size the header
+	// wait of a retry that crossed into the next group.
+	attemptIndex := 0
 
 relayAttempts:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
@@ -185,7 +188,8 @@ relayAttempts:
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relay.ResetRequestAttemptObservations(relayInfo)
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = attemptIndex
+		attemptIndex++
 		// A canceled client reads no further attempt, and the canceled context
 		// fails every attempt that would follow, so the loop stops before a
 		// channel is selected and the body is read again.
@@ -258,13 +262,6 @@ relayAttempts:
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
-		}
-
-		// The attempt already wrote to the client: a retry would append a second
-		// answer under the bytes the client received, so the decision below sees
-		// the committed response and stops.
-		if c.Writer.Written() {
-			service.MarkDownstreamCommitted(c)
 		}
 
 		// The upstream answered, so the attempt above is counted whatever comes
@@ -658,9 +655,11 @@ func executeTaskSubmissionWith(
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
+	attemptIndex := 0
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = attemptIndex
+		attemptIndex++
 		relayInfo.RuntimeHeadersOverride = nil
 		relayInfo.UseRuntimeHeadersOverride = false
 

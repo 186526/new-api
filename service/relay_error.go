@@ -3,6 +3,7 @@ package service
 import (
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,24 +18,32 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const (
-	serverSearchExecutedKey = "server_search_executed"
-	downstreamCommittedKey  = "downstream_response_committed"
-)
+const serverSearchExecutedKey = "server_search_executed"
 
 func MarkServerSearchExecuted(c *gin.Context) {
 	c.Set(serverSearchExecutedKey, true)
 }
 
-// MarkDownstreamCommitted records that the response of the attempt reached the
-// client. A retry after that point would append a second answer to the body the
-// client already reads.
-func MarkDownstreamCommitted(c *gin.Context) {
-	c.Set(downstreamCommittedKey, true)
+// IsWebSocketHandshake reports a request the relay answers by upgrading the
+// connection. The upgraded writer reports itself as written because the
+// handshake settled the HTTP status, while the handshake itself carries no
+// relay answer.
+func IsWebSocketHandshake(c *gin.Context) bool {
+	return c != nil && c.Request != nil &&
+		strings.Contains(strings.ToLower(c.Request.Header.Get("Upgrade")), "websocket")
 }
 
+// DownstreamCommitted reports whether the attempt already reached the client.
+// A retry after that point would append a second answer to the body the client
+// already reads.
 func DownstreamCommitted(c *gin.Context) bool {
-	return c != nil && c.GetBool(downstreamCommittedKey)
+	if c == nil {
+		return false
+	}
+	if IsWebSocketHandshake(c) {
+		return false
+	}
+	return c.Writer != nil && c.Writer.Written()
 }
 
 func inboundRequestCanceled(c *gin.Context) bool {
