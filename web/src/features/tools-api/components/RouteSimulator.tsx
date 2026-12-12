@@ -25,7 +25,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CHANNEL_TYPE_OPTIONS } from '@/features/channels/constants'
-import { PlaygroundTools } from '@/features/playground/components/playground-tools'
+import { ChannelToolDebugger } from './ChannelToolDebugger'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -482,7 +482,7 @@ export function RouteSimulator(props: {
               </Link>
             </div>
           )}
-          {props.fixedChannelId !== undefined && userId !== undefined && (
+          {props.fixedChannelId !== undefined && (
             <>
               <Button
                 type='button'
@@ -495,8 +495,8 @@ export function RouteSimulator(props: {
               </Button>
               <div id={`${id}-live-test`} hidden={!showLiveTest}>
                 {showLiveTest && (
-                  <PlaygroundTools
-                    userId={userId}
+                  <ChannelToolDebugger
+                    userId={userId ?? 0}
                     endpoint={simulation.variables?.contract ?? contract}
                     group={simulation.variables?.group ?? group}
                     model={simulation.variables?.model}

@@ -1,0 +1,146 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import type { TOOL_ENDPOINTS } from './group-policies'
+
+export type ToolEndpoint = keyof typeof TOOL_ENDPOINTS
+
+/** The three members every workbench form collects, one per contract. */
+export type ToolCallValues = {
+  endpoint: ToolEndpoint
+  input: string
+  model: string
+}
+
+/** An answered tool call, read the same way by both callers. */
+export type ToolResponseBody = {
+  status: number
+  ok: boolean
+  format: 'json' | 'markdown' | 'text'
+  body: string
+  /** Parsed JSON body when the server answered with JSON. */
+  json?: unknown
+  durationMs: number
+  /** The server answered successfully with no hits and no page content. */
+  empty: boolean
+  invalidFormat: boolean
+}
+
+/** The request body a contract expects, built from the workbench fields. */
+export function buildToolPayload(values: ToolCallValues): unknown {
+  switch (values.endpoint) {
+    case 'tools/search':
+      return { query: values.input }
+    case 'moonshot/search':
+      return { text_query: values.input }
+    case 'tools/fetch':
+    case 'moonshot/fetch':
+      return { url: values.input }
+    case 'alpha/search':
+      return {
+        model: values.model,
+        commands: { search_query: [{ q: values.input }] },
+      }
+  }
+}
+
+/**
+ * Whether a fetch input is a plain HTTP or HTTPS URL.
+ *
+ * Stricter than `isHttpUrl` in `@/lib/content-format`: a URL carrying a
+ * username or password is refused, because the fetched page would be retrieved
+ * with credentials this site cannot see and the URL would be logged with them.
+ */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password
+    )
+  } catch {
+    return false
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function mediaTypeOf(response: Response): string | undefined {
+  return response.headers
+    .get('content-type')
+    ?.split(';')[0]
+    .trim()
+    .toLowerCase()
+}
+
+/**
+ * Reads an answered tool call into the members the workbenches render.
+ *
+ * `moonshot/fetch` answers with markdown, so a JSON body there is the format
+ * error rather than the payload; every other contract answers with JSON, where
+ * a markdown body is the error. An empty body counts as empty only when the
+ * call succeeded, so a failure still reads as a failure.
+ */
+export function formatToolResponse(
+  response: Response,
+  text: string,
+  endpoint: ToolEndpoint,
+  durationMs: number
+): ToolResponseBody {
+  const result: ToolResponseBody = {
+    status: response.status,
+    ok: response.ok,
+    format: 'text',
+    body: text,
+    durationMs,
+    empty: !text.trim(),
+    invalidFormat: false,
+  }
+  const mediaType = mediaTypeOf(response)
+  const markdown = endpoint === 'moonshot/fetch' && response.ok
+  if (markdown && (mediaType === 'text/markdown' || !text.trim())) {
+    return { ...result, format: 'markdown' }
+  }
+  if (mediaType === 'application/json' || mediaType?.endsWith('+json')) {
+    try {
+      const json: unknown = JSON.parse(text)
+      const object = isRecord(json) ? json : {}
+      const results =
+        endpoint === 'moonshot/search' ? object.search_results : object.results
+      const noHits = Array.isArray(results) && results.length === 0
+      const noContent =
+        endpoint === 'tools/fetch' &&
+        typeof object.content === 'string' &&
+        !object.content.trim()
+      return {
+        ...result,
+        format: 'json',
+        json,
+        body: JSON.stringify(json, null, 2),
+        empty: response.ok && (noHits || noContent),
+        invalidFormat: markdown,
+      }
+    } catch {
+      return { ...result, invalidFormat: response.ok }
+    }
+  }
+  return { ...result, invalidFormat: response.ok }
+}
