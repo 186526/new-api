@@ -63,6 +63,40 @@ func TestMultipartBodyRejectsAnUnusedPart(t *testing.T) {
 	assert.Equal(t, []any{"body", "assets"}, problems[0].Loc)
 }
 
+func TestMultipartBodyRejectsAPartTwoAssetsName(t *testing.T) {
+	document := `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}},` +
+		`"assets":{"front":{"type":"image","part":"photo"},"back":{"type":"image","part":"photo"}}}`
+	contentType, body := multipartBody(t, document, map[string][]byte{"photo": pngBytes})
+
+	_, problems := MultipartBody(contentType, body)
+	require.Len(t, problems, 1)
+	// Assets are joined in name order, so "back" takes the part and "front"
+	// names one that is already used.
+	assert.Equal(t, []any{"body", "assets", "front", "part"}, problems[0].Loc)
+}
+
+func TestMultipartBodyKeepsTheLastRequestPart(t *testing.T) {
+	var buffer bytes.Buffer
+	writer := multipart.NewWriter(&buffer)
+	for _, document := range []string{
+		`{"model":"jev-latest","state":"first","questions":{"q":{"type":"noul","instructions":"y"}}}`,
+		`{"model":"jev-latest","state":"second","questions":{"q":{"type":"noul","instructions":"y"}}}`,
+	} {
+		part, err := writer.CreateFormField(MultipartRequestPartName)
+		require.NoError(t, err)
+		_, err = part.Write([]byte(document))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+
+	joined, problems := MultipartBody(writer.FormDataContentType(), buffer.Bytes())
+	require.Empty(t, problems)
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(joined, &decoded))
+	assert.Equal(t, "second", decoded["state"])
+}
+
 func TestMultipartBodyRequiresTheRequestPart(t *testing.T) {
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)

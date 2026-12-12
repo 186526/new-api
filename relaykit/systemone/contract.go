@@ -108,3 +108,8 @@ func ErrorTypeForStatus(status int) string {
 // request body, compressed or not. A larger body is refused before it is read,
 // because the transfer would end in the same refusal.
 const MaxRequestBodyBytes = 32 << 20
+
+// MaxZstdWindowBytes is the widest back-reference window a System One body may
+// use. https://docs.typesafe.ai/api/errors.md keeps it at most 8 MiB; a stream
+// that declares more would make the decoder reserve that much for one request.
+const MaxZstdWindowBytes = 8 << 20

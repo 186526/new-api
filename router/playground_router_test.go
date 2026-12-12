@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -382,4 +384,147 @@ func TestPlaygroundSystemOneRejectsADeclaredBodyAbove32MiB(t *testing.T) {
 	recorder := servePlayground(engine, request)
 	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), `"detail"`)
+}
+
+// newPlaygroundRelayEngine builds the engine the process serves: the relay
+// routes install the engine-level middleware every path inherits, and the
+// playground group is registered after them, exactly as router.SetRouter does.
+func newPlaygroundRelayEngine(t *testing.T) *gin.Engine {
+	t.Helper()
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetPlaygroundRouter(engine)
+	return engine
+}
+
+// TestPlaygroundSystemOneTransportErrorsAnswerInItsOwnFamily pins the console
+// entry's transport answers: the compressed and decoded ceilings, the codings it
+// accepts, and the document family each refusal is written in.
+func TestPlaygroundSystemOneTransportErrorsAnswerInItsOwnFamily(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	bearer, _ := newPlaygroundSession(t, "playground-transport-user", "default")
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.UserSubscription{}))
+	engine := newPlaygroundRelayEngine(t)
+
+	request := func(body []byte, mutate func(*http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/pg/systemone/v1/systemone", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		if mutate != nil {
+			mutate(req)
+		}
+		return servePlayground(engine, req)
+	}
+	const decision = `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}}}`
+
+	t.Run("unknown coding", func(t *testing.T) {
+		recorder := request([]byte(decision), func(req *http.Request) { req.Header.Set("Content-Encoding", "snappy") })
+		assert.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"detail"`)
+	})
+	t.Run("stacked coding", func(t *testing.T) {
+		recorder := request([]byte(decision), func(req *http.Request) { req.Header.Set("Content-Encoding", "gzip, br") })
+		assert.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"detail"`)
+	})
+	t.Run("damaged gzip", func(t *testing.T) {
+		var compressed bytes.Buffer
+		encoder := gzip.NewWriter(&compressed)
+		_, err := encoder.Write(randomPayload(t, 512<<10))
+		require.NoError(t, err)
+		require.NoError(t, encoder.Close())
+		require.Greater(t, compressed.Len(), 200)
+		recorder := request(compressed.Bytes()[:compressed.Len()/2], func(req *http.Request) { req.Header.Set("Content-Encoding", "gzip") })
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"detail"`)
+	})
+	t.Run("chunked body above the contract ceiling", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/pg/systemone/v1/systemone", io.MultiReader(
+			strings.NewReader(`{"model":"jev-latest","state":"`),
+			io.LimitReader(repeatReader('a'), (32<<20)+1),
+			strings.NewReader(`","questions":{"q":{"type":"noul","instructions":"y"}}}`),
+		))
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		recorder := servePlayground(engine, req)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"detail"`)
+	})
+	t.Run("smaller shared ceiling", func(t *testing.T) {
+		previous := constant.MaxRequestBodyMB
+		constant.MaxRequestBodyMB = 1
+		t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+		recorder := request([]byte(decision), func(req *http.Request) {
+			req.ContentLength = 2 << 20
+		})
+		assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "1 MiB")
+	})
+}
+
+// TestPlaygroundSystemOneReadsAZstdCompressedDecision pins that the console path
+// decodes the coding the contract's clients use, so its call reaches the upstream
+// like the key-based ones.
+func TestPlaygroundSystemOneReadsAZstdCompressedDecision(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	bearer, _ := newPlaygroundSession(t, "playground-zstd-user", "default")
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.UserSubscription{}))
+	previousCount, previousRatios := constant.CountToken, ratio_setting.ModelRatio2JSONString()
+	constant.CountToken = false
+	t.Cleanup(func() {
+		constant.CountToken = previousCount
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"jev-latest":0}`))
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(writer, `{"model":"jev-latest","answers":{"q":{"type":"noul","noul":0.9}},"usage":{"input_tokens":11,"output_tokens":2}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(upstream.Close)
+	baseURL := upstream.URL
+	channel := model.Channel{
+		Type: constant.ChannelTypeOpenAI, Key: "synthetic-key", Status: common.ChannelStatusEnabled,
+		Name: "playground-zstd", BaseURL: &baseURL, Models: "jev-latest", Group: "default",
+	}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{
+		Group: "default", Model: "jev-latest", ChannelId: channel.Id, Enabled: true,
+	}).Error)
+
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	require.NoError(t, err)
+	_, err = io.WriteString(encoder, `{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"y"}}}`)
+	require.NoError(t, err)
+	require.NoError(t, encoder.Close())
+
+	engine := newPlaygroundRelayEngine(t)
+	req := httptest.NewRequest(http.MethodPost, "/pg/systemone/v1/systemone", bytes.NewReader(compressed.Bytes()))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "zstd")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	recorder := servePlayground(engine, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"model":"jev-latest","answers":{"q":{"type":"noul","noul":0.9}},"usage":{"input_tokens":11,"output_tokens":2}}`, recorder.Body.String())
+}
+
+// TestPlaygroundChatKeepsTheOpenAIShapeForADecompressionError pins that the
+// playground's other workbenches answer their own family: only the System One
+// paths answer "detail".
+func TestPlaygroundChatKeepsTheOpenAIShapeForADecompressionError(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	bearer, _ := newPlaygroundSession(t, "playground-shape-user", "default")
+	engine := newPlaygroundRelayEngine(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "snappy")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	recorder := servePlayground(engine, req)
+	assert.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), `"error"`)
+	assert.NotContains(t, recorder.Body.String(), `"detail"`)
 }

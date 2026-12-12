@@ -143,6 +143,16 @@ func joinMultipartAssets(document map[string]any, parts map[string]multipartPart
 		if !hasPart || partName == "" {
 			continue
 		}
+		// Every part belongs to exactly one asset. Checking before the bytes are
+		// encoded keeps the second asset from receiving the same image.
+		if _, duplicate := used[partName]; duplicate {
+			problems = append(problems, FieldValidationError(
+				[]any{"assets", name, "part"},
+				fmt.Sprintf("The multipart part %q is already used by another asset", partName),
+				"value_error",
+			))
+			continue
+		}
 		part, exists := parts[partName]
 		if !exists {
 			problems = append(problems, FieldValidationError(
