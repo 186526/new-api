@@ -112,3 +112,114 @@ func TestAntigravityNonStreamEntrypointsReturnJSON(t *testing.T) {
 		})
 	}
 }
+
+// antigravityGroundedUpstream splits one grounded answer over two frames, the
+// way the upstream streams it: the text in the first, the finishReason and the
+// grounding metadata for the whole answer in the second.
+const antigravityGroundedUpstream = "data: " + `{"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"pong"}]}}],"modelVersion":"gemini-4-hydrogen"}}` + "\n\n" +
+	"data: " + `{"response":{"candidates":[{"index":0,"content":{"parts":[{"text":" from the docs"}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":["pong docs"],"groundingChunks":[{"web":{"uri":"https://docs.example/pong","title":"Pong docs"}}],"groundingSupports":[{"segment":{"partIndex":0,"startIndex":0,"endIndex":4,"text":"pong"},"groundingChunkIndices":[0]}]}}],"usageMetadata":{"promptTokenCount":38,"candidatesTokenCount":3,"totalTokenCount":41}}}` + "\n\n"
+
+func antigravityGroundedServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, antigravityGroundedUpstream)
+	}))
+}
+
+func newAntigravityRelayContext(t *testing.T, recorder *httptest.ResponseRecorder, path string, server *httptest.Server, modelName string, format types.RelayFormat, request dto.Request) (*gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, path, nil)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(ctx, constant.ContextKeyChannelType, constant.ChannelTypeAntigravity)
+	common.SetContextKey(ctx, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, modelName)
+	common.SetContextKey(ctx, constant.ContextKeyChannelKey, `{"access_token":"test-access","refresh_token":"test-refresh","project_id":"test-project","expired":"2099-01-01T00:00:00Z"}`)
+	info, err := relaycommon.GenRelayInfo(ctx, format, request, nil)
+	require.NoError(t, err)
+	return ctx, info
+}
+
+// A grounded non-streaming answer keeps the citations the upstream sent on a
+// later frame, and the grounding that produced them is billed.
+func TestAntigravityNonStreamAnswerKeepsGroundingCitations(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const modelName = "gemini-4-hydrogen-medium"
+	server := antigravityGroundedServer(t)
+	defer server.Close()
+
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(false),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+
+	require.Nil(t, TextHelper(ctx, info))
+
+	body := recorder.Body.Bytes()
+	require.True(t, json.Valid(body), "client received a non-JSON body: %q", string(body))
+
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content     string          `json:"content"`
+				Annotations json.RawMessage `json:"annotations"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(body, &response))
+	require.Len(t, response.Choices, 1)
+	assert.Equal(t, "pong from the docs", response.Choices[0].Message.Content, "the split answer is joined")
+	assert.Contains(t, string(response.Choices[0].Message.Annotations), "url_citation")
+	assert.Contains(t, string(response.Choices[0].Message.Annotations), "https://docs.example/pong")
+
+	require.NotNil(t, info.ResponsesUsageInfo)
+	googleSearch := info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolGoogleSearch]
+	require.NotNil(t, googleSearch, "grounding is billed as a hosted Google Search")
+	assert.Equal(t, 1, googleSearch.CallCount, "one distinct search query")
+	groundedPrompt := info.ResponsesUsageInfo.BuiltInTools[relaycommon.GoogleSearchGroundedPromptTool]
+	require.NotNil(t, groundedPrompt)
+	assert.Equal(t, 1, groundedPrompt.CallCount)
+}
+
+// The Claude entry point reads the same grounding through the conversion and
+// answers with citations on the content block.
+func TestAntigravityNonStreamClaudeAnswerKeepsGroundingCitations(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const modelName = "claude-sonnet-5-5"
+	server := antigravityGroundedServer(t)
+	defer server.Close()
+
+	recorder := httptest.NewRecorder()
+	request := &dto.ClaudeRequest{
+		Model:    modelName,
+		Messages: []dto.ClaudeMessage{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/messages", server, modelName, types.RelayFormatClaude, request)
+
+	require.Nil(t, ClaudeHelper(ctx, info))
+
+	body := recorder.Body.String()
+	assert.True(t, json.Valid([]byte(body)), "client received a non-JSON body: %q", body)
+	assert.Contains(t, body, "citations", "the Claude answer carries citations")
+	assert.Contains(t, body, "https://docs.example/pong")
+	assert.Contains(t, body, "pong from the docs")
+}

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // sseEnvelope 是 Antigravity 每个 SSE 帧的外层结构。
@@ -75,7 +77,7 @@ func unwrapResponseBody(raw []byte) ([]byte, error) {
 		}
 		var envelope sseEnvelope
 		if err := common.Unmarshal([]byte(payload), &envelope); err != nil {
-			continue
+			return nil, fmt.Errorf("antigravity channel: invalid frame: %w", err)
 		}
 		if len(envelope.Error) > 0 {
 			return nil, upstreamError(envelope.Error)
@@ -95,73 +97,355 @@ func unwrapResponseBody(raw []byte) ([]byte, error) {
 	return mergeFrames(frames)
 }
 
-type geminiFrame struct {
-	Candidates []struct {
-		Content struct {
-			Role  string           `json:"role"`
-			Parts []map[string]any `json:"parts"`
-		} `json:"content"`
-		FinishReason string `json:"finishReason"`
-	} `json:"candidates"`
-	UsageMetadata json.RawMessage `json:"usageMetadata"`
-	ModelVersion  string          `json:"modelVersion"`
+// mergeFramesState accumulates the members of every frame. A Gemini answer can
+// spread one response over many frames: text and candidates arrive in pieces,
+// grounding metadata trails the text it cites, and usage is reported in
+// cumulative snapshots. Each member is merged the way its own protocol defines,
+// so nothing a client reads is dropped between frames.
+type mergeFramesState struct {
+	candidates map[int]*candidateState
+	order      []int
+	members    map[string]json.RawMessage
+	usage      *dto.GeminiUsageMetadata
+	usageSeen  bool
+}
+
+type candidateState struct {
+	index          int
+	parts          []map[string]any
+	merge          mergeState
+	role           string
+	contentMembers map[string]json.RawMessage
+	members        map[string]json.RawMessage
+	grounding      *groundingState
+}
+
+type groundingState struct {
+	webSearchQueries   []string
+	imageSearchQueries []string
+	retrievalQueries   []string
+	chunks             []json.RawMessage
+	supports           []json.RawMessage
+	members            map[string]json.RawMessage
 }
 
 // mergeFrames 把多个流式帧合并成一个 Gemini 响应，供非流式下游使用。
 func mergeFrames(frames [][]byte) ([]byte, error) {
-	state := &mergeState{thoughtIndex: -1, textIndex: -1}
-	parts := make([]map[string]any, 0, 16)
-	finishReason := ""
-	modelVersion := ""
-	var usage json.RawMessage
+	state := &mergeFramesState{
+		candidates: make(map[int]*candidateState),
+		members:    make(map[string]json.RawMessage),
+	}
 	for _, frame := range frames {
-		var parsed geminiFrame
+		var parsed map[string]json.RawMessage
 		if err := common.Unmarshal(frame, &parsed); err != nil {
-			continue
+			return nil, fmt.Errorf("antigravity channel: invalid frame: %w", err)
 		}
-		if parsed.ModelVersion != "" {
-			modelVersion = parsed.ModelVersion
+		if parsed == nil {
+			return nil, errors.New("antigravity channel: invalid frame: not a JSON object")
 		}
-		if len(parsed.UsageMetadata) > 0 {
-			usage = parsed.UsageMetadata
-		}
-		if len(parsed.Candidates) == 0 {
-			continue
-		}
-		candidate := parsed.Candidates[0]
-		parts = mergeParts(parts, candidate.Content.Parts, state)
-		if candidate.FinishReason != "" {
-			finishReason = candidate.FinishReason
+		if err := state.absorb(parsed); err != nil {
+			return nil, err
 		}
 	}
-	if len(parts) == 0 {
+	return state.render()
+}
+
+func (s *mergeFramesState) absorb(frame map[string]json.RawMessage) error {
+	for key, value := range frame {
+		switch key {
+		case "candidates":
+			var candidates []map[string]json.RawMessage
+			if err := common.Unmarshal(value, &candidates); err != nil {
+				return invalidFrame(key, err)
+			}
+			for _, raw := range candidates {
+				if err := s.candidateFor(raw).absorb(raw); err != nil {
+					return err
+				}
+			}
+		case "usageMetadata":
+			if !isPresentJSON(value) {
+				continue
+			}
+			var incoming dto.GeminiUsageMetadata
+			if err := common.Unmarshal(value, &incoming); err != nil {
+				return invalidFrame(key, err)
+			}
+			s.usage = dto.MergeGeminiUsageMetadataNonZero(s.usage, &incoming)
+			s.usageSeen = true
+		default:
+			if isPresentJSON(value) {
+				s.members[key] = value
+			}
+		}
+	}
+	return nil
+}
+
+func (s *mergeFramesState) candidateFor(raw map[string]json.RawMessage) *candidateState {
+	index := 0
+	if value, ok := raw["index"]; ok {
+		var parsed int
+		if err := common.Unmarshal(value, &parsed); err == nil {
+			index = parsed
+		}
+	}
+	if candidate, ok := s.candidates[index]; ok {
+		return candidate
+	}
+	candidate := &candidateState{
+		index:          index,
+		merge:          mergeState{thoughtIndex: -1, textIndex: -1},
+		contentMembers: make(map[string]json.RawMessage),
+		members:        make(map[string]json.RawMessage),
+	}
+	s.candidates[index] = candidate
+	s.order = append(s.order, index)
+	return candidate
+}
+
+func (c *candidateState) absorb(raw map[string]json.RawMessage) error {
+	for key, value := range raw {
+		switch key {
+		case "content":
+			var content map[string]json.RawMessage
+			if err := common.Unmarshal(value, &content); err != nil {
+				return invalidFrame(key, err)
+			}
+			if err := c.absorbContent(content); err != nil {
+				return err
+			}
+		case "groundingMetadata":
+			if !isPresentJSON(value) {
+				continue
+			}
+			if c.grounding == nil {
+				c.grounding = &groundingState{members: make(map[string]json.RawMessage)}
+			}
+			if err := c.grounding.absorb(value); err != nil {
+				return err
+			}
+		case "finishReason":
+			var reason string
+			if err := common.Unmarshal(value, &reason); err != nil || reason == "" {
+				continue
+			}
+			c.members[key] = value
+		default:
+			if isPresentJSON(value) {
+				c.members[key] = value
+			}
+		}
+	}
+	return nil
+}
+
+func (c *candidateState) absorbContent(content map[string]json.RawMessage) error {
+	for key, value := range content {
+		switch key {
+		case "parts":
+			var parts []map[string]any
+			if err := common.Unmarshal(value, &parts); err != nil {
+				return invalidFrame(key, err)
+			}
+			c.parts = mergeParts(c.parts, parts, &c.merge)
+		case "role":
+			var role string
+			if err := common.Unmarshal(value, &role); err == nil && role != "" {
+				c.role = role
+			}
+		default:
+			if isPresentJSON(value) {
+				c.contentMembers[key] = value
+			}
+		}
+	}
+	return nil
+}
+
+func (g *groundingState) absorb(raw json.RawMessage) error {
+	var members map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &members); err != nil {
+		return invalidFrame("groundingMetadata", err)
+	}
+	for key, value := range members {
+		switch key {
+		case "webSearchQueries":
+			g.webSearchQueries = appendUniqueQueries(g.webSearchQueries, value)
+		case "imageSearchQueries":
+			g.imageSearchQueries = appendUniqueQueries(g.imageSearchQueries, value)
+		case "retrievalQueries":
+			g.retrievalQueries = appendUniqueQueries(g.retrievalQueries, value)
+		case "groundingChunks":
+			g.chunks = appendRawItems(g.chunks, value)
+		case "groundingSupports":
+			g.supports = appendRawItems(g.supports, value)
+		default:
+			if isPresentJSON(value) {
+				g.members[key] = value
+			}
+		}
+	}
+	return nil
+}
+
+func invalidFrame(member string, err error) error {
+	return fmt.Errorf("antigravity channel: invalid frame member %s: %w", member, err)
+}
+
+func (s *mergeFramesState) render() ([]byte, error) {
+	if len(s.candidates) == 0 {
+		if blockReason := promptBlockReason(s.members["promptFeedback"]); blockReason != "" {
+			return s.renderMembers(nil)
+		}
 		return nil, errors.New("antigravity channel: upstream response has no content parts")
 	}
-	// A frame that carries no finishReason means the upstream was cut off
-	// before it concluded the answer. Writing STOP here would hand the client
-	// a truncated answer as a complete one, so the merge refuses instead; the
-	// streaming lane lets GeminiChatStreamHandler close the stream itself.
-	if finishReason == "" {
+
+	order := append([]int(nil), s.order...)
+	sort.Ints(order)
+	candidates := make([]any, 0, len(order))
+	partCount := 0
+	finishReasonCount := 0
+	for _, index := range order {
+		candidate := s.candidates[index]
+		partCount += len(candidate.parts)
+		if finishReasonOf(candidate.members) != "" {
+			finishReasonCount++
+		}
+		candidates = append(candidates, candidate.render())
+	}
+	if partCount == 0 {
+		return nil, errors.New("antigravity channel: upstream response has no content parts")
+	}
+	// A stream that never named a finishReason was cut off before it concluded
+	// the answer. Writing STOP here would hand the client a truncated answer as
+	// a complete one, so the merge refuses instead; the streaming lane lets
+	// GeminiChatStreamHandler close the stream itself.
+	if finishReasonCount == 0 {
 		return nil, errors.New("antigravity channel: upstream stream ended without a finishReason")
 	}
-	merged := map[string]any{
-		"candidates": []any{
-			map[string]any{
-				"content":      map[string]any{"role": "model", "parts": parts},
-				"finishReason": finishReason,
-			},
-		},
+	return s.renderMembers(candidates)
+}
+
+func (s *mergeFramesState) renderMembers(candidates []any) ([]byte, error) {
+	merged := make(map[string]any, len(s.members)+2)
+	for key, value := range s.members {
+		merged[key] = value
 	}
-	if modelVersion != "" {
-		merged["modelVersion"] = modelVersion
+	if candidates != nil {
+		merged["candidates"] = candidates
 	}
-	if len(usage) > 0 {
-		var usageValue any
-		if err := common.Unmarshal(usage, &usageValue); err == nil {
-			merged["usageMetadata"] = usageValue
-		}
+	if s.usageSeen {
+		merged["usageMetadata"] = s.usage
 	}
 	return common.Marshal(merged)
+}
+
+func (c *candidateState) render() map[string]any {
+	role := c.role
+	if role == "" {
+		role = "model"
+	}
+	content := make(map[string]any, len(c.contentMembers)+2)
+	for key, value := range c.contentMembers {
+		content[key] = value
+	}
+	content["role"] = role
+	content["parts"] = c.parts
+	rendered := make(map[string]any, len(c.members)+2)
+	for key, value := range c.members {
+		rendered[key] = value
+	}
+	rendered["content"] = content
+	if c.grounding != nil {
+		rendered["groundingMetadata"] = c.grounding.render()
+	}
+	return rendered
+}
+
+func (g *groundingState) render() map[string]any {
+	rendered := make(map[string]any, len(g.members)+5)
+	for key, value := range g.members {
+		rendered[key] = value
+	}
+	if len(g.webSearchQueries) > 0 {
+		rendered["webSearchQueries"] = g.webSearchQueries
+	}
+	if len(g.imageSearchQueries) > 0 {
+		rendered["imageSearchQueries"] = g.imageSearchQueries
+	}
+	if len(g.retrievalQueries) > 0 {
+		rendered["retrievalQueries"] = g.retrievalQueries
+	}
+	if len(g.chunks) > 0 {
+		rendered["groundingChunks"] = g.chunks
+	}
+	if len(g.supports) > 0 {
+		rendered["groundingSupports"] = g.supports
+	}
+	return rendered
+}
+
+func promptBlockReason(feedback json.RawMessage) string {
+	if len(feedback) == 0 {
+		return ""
+	}
+	var parsed struct {
+		BlockReason string `json:"blockReason"`
+	}
+	if err := common.Unmarshal(feedback, &parsed); err != nil {
+		return ""
+	}
+	return parsed.BlockReason
+}
+
+func finishReasonOf(members map[string]json.RawMessage) string {
+	value, ok := members["finishReason"]
+	if !ok {
+		return ""
+	}
+	var reason string
+	if err := common.Unmarshal(value, &reason); err != nil {
+		return ""
+	}
+	return reason
+}
+
+// appendUniqueQueries keeps the queries of every frame in arrival order and
+// drops repeats: the provider repeats earlier queries in later snapshots, and
+// grounding billing counts distinct queries.
+func appendUniqueQueries(current []string, raw json.RawMessage) []string {
+	var queries []string
+	if err := common.Unmarshal(raw, &queries); err != nil {
+		return current
+	}
+	seen := make(map[string]struct{}, len(current))
+	for _, query := range current {
+		seen[query] = struct{}{}
+	}
+	for _, query := range queries {
+		if _, exists := seen[query]; exists {
+			continue
+		}
+		seen[query] = struct{}{}
+		current = append(current, query)
+	}
+	return current
+}
+
+// appendRawItems appends the items of a JSON array verbatim. Gemini numbers
+// grounding chunk indices cumulatively across frames, so the items keep their
+// own indices and are only concatenated.
+func appendRawItems(current []json.RawMessage, raw json.RawMessage) []json.RawMessage {
+	var items []json.RawMessage
+	if err := common.Unmarshal(raw, &items); err != nil {
+		return current
+	}
+	return append(current, items...)
+}
+
+func isPresentJSON(value json.RawMessage) bool {
+	return len(value) > 0 && string(value) != "null"
 }
 
 // mergeState 记录正在累积的思考段与文本段位置：同一段文字在相邻帧间被切开时要接上，
@@ -485,6 +769,13 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 		}
 		var envelope sseEnvelope
 		if err := common.Unmarshal([]byte(payload), &envelope); err != nil {
+			// Same corruption rule as the non-stream lane: a frame that cannot
+			// be parsed is recorded instead of skipped. A Read error here would
+			// cut the frames after it, so the scan goes on and DoResponse
+			// reports the recorded error once the readable frames are delivered.
+			if r.err == nil {
+				r.err = fmt.Errorf("antigravity channel: invalid frame: %w", err)
+			}
 			continue
 		}
 		if len(envelope.Error) > 0 {
