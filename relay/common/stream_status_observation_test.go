@@ -136,8 +136,7 @@ func TestStreamStatus_Observation(t *testing.T) {
 	s := NewStreamStatus()
 	s.ObserveReceivedBytes(120)
 	s.ObserveReceivedBytes(30)
-	s.ObserveFlushedBytes(64)
-	s.ObserveFlushedBytes(16)
+	s.ObserveFlushedTotal(80)
 	s.ObserveEvent("message_start")
 	s.MarkUpstreamTerminal("message_stop")
 	s.MarkDownstreamTerminalFlushed()
@@ -183,7 +182,6 @@ func TestStreamStatus_Observation_NegativeBytesAreIgnored(t *testing.T) {
 
 	s := NewStreamStatus()
 	s.ObserveReceivedBytes(-1)
-	s.ObserveFlushedBytes(-1)
 	s.ObserveFlushedTotal(-1)
 
 	observation := s.Observation()
@@ -206,7 +204,6 @@ func TestStreamStatus_Observation_NilSafe(t *testing.T) {
 	t.Parallel()
 	var s *StreamStatus
 	s.ObserveReceivedBytes(10)
-	s.ObserveFlushedBytes(10)
 	s.ObserveEvent("message_start")
 	s.MarkUpstreamTerminal("message_stop")
 	s.MarkDownstreamTerminalFlushed()
@@ -220,15 +217,11 @@ func TestStreamStatus_Observation_Concurrent(t *testing.T) {
 
 	s := NewStreamStatus()
 	var wg sync.WaitGroup
-	for i := range 50 {
+	for range 50 {
 		wg.Add(4)
 		go func() {
 			defer wg.Done()
 			s.ObserveReceivedBytes(2)
-		}()
-		go func() {
-			defer wg.Done()
-			s.ObserveFlushedBytes(1)
 		}()
 		go func() {
 			defer wg.Done()
@@ -238,13 +231,16 @@ func TestStreamStatus_Observation_Concurrent(t *testing.T) {
 			defer wg.Done()
 			_ = s.Observation()
 		}()
-		_ = i
+		go func() {
+			defer wg.Done()
+			s.ObserveFlushedTotal(int64(s.Observation().ReceivedBytes))
+		}()
 	}
 	wg.Wait()
 
 	observation := s.Observation()
 	assert.Equal(t, int64(100), observation.ReceivedBytes)
-	assert.Equal(t, int64(50), observation.FlushedBytes)
+	assert.Greater(t, observation.FlushedBytes, int64(0))
 	assert.Equal(t, "response.created", observation.LastEvent)
 }
 

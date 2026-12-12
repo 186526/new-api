@@ -81,7 +81,6 @@ const StreamEventDone = "[DONE]"
 
 const (
 	streamTerminalHandlerDone = "handler_done"
-	streamTerminalHandlerStop = "handler_stop"
 )
 
 // streamObservedEvents is the only set of event names the observation may
@@ -365,16 +364,6 @@ func (s *StreamStatus) ObserveReceivedBytes(n int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.observation.ReceivedBytes += n
-}
-
-// ObserveFlushedBytes counts bytes a successful flush sent to the client.
-func (s *StreamStatus) ObserveFlushedBytes(n int) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.observation.FlushedBytes += int64(n)
 }
 
 // ObserveFlushedTotal records the total body size the response writer reports
