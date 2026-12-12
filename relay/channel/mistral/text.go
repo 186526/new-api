@@ -331,3 +331,13 @@ func jsonString(member json.RawMessage) string {
 	}
 	return text
 }
+
+// jsonUint reads a JSON member as a non-negative integer. A member of another
+// type, a fractional number and a negative value read as zero.
+func jsonUint(member json.RawMessage) uint {
+	var value uint
+	if err := common.Unmarshal(member, &value); err != nil {
+		return 0
+	}
+	return value
+}

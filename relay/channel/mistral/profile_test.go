@@ -3,12 +3,15 @@ package mistral
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 )
 
 var uuidShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -193,6 +196,26 @@ func TestResolveVibeRequestIdentityInfersCallType(t *testing.T) {
 			body: `{"messages":[{"role":"user","content":[{"type":"text","text":"run it"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}]}`,
 			want: mistralVibeCallTypeSub,
 		},
+		{
+			name: "availability probe",
+			body: `{"model":"mistral-large-4-0","messages":[{"role":"user","content":"ping"}],"max_tokens":1,"temperature":0}`,
+			want: mistralVibeCallTypeProbe,
+		},
+		{
+			name: "a one-token turn is not a probe",
+			body: `{"messages":[{"role":"user","content":"hello"}],"max_tokens":1}`,
+			want: mistralVibeCallTypeMain,
+		},
+		{
+			name: "a ping without the token cap is not a probe",
+			body: `{"messages":[{"role":"user","content":"ping"}]}`,
+			want: mistralVibeCallTypeMain,
+		},
+		{
+			name: "a tool result shaped like a probe stays secondary",
+			body: `{"messages":[{"role":"user","content":"ping"},{"role":"tool","content":"pong"}],"max_tokens":1}`,
+			want: mistralVibeCallTypeSub,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			identity := resolveVibeRequestIdentity(profileContextForTest(t, test.body), nil, profileInfoForTest(11))
@@ -213,12 +236,12 @@ func TestBuildVibeRequestMetadataFillsTheRequestPicture(t *testing.T) {
 		"call_source":       "vibe_code",
 		"call_type":         "main_call",
 		"host_kind":         "local",
-		"version":           "3.2.0",
+		"version":           constant.MistralVibeVersion,
 		"agent_entrypoint":  "cli",
-		"agent_version":     "3.2.0",
-		"client_name":       "vibe_client",
-		"client_version":    "3.2.0",
-		"terminal_emulator": "unknown",
+		"agent_version":     constant.MistralVibeVersion,
+		"client_name":       "vibe_rs",
+		"client_version":    constant.MistralVibeVersion,
+		"terminal_emulator": vibeTerminalEmulator(),
 	} {
 		if got := metadata[key]; got != want {
 			t.Errorf("metadata[%q] = %q, want %q", key, got, want)
@@ -232,6 +255,63 @@ func TestBuildVibeRequestMetadataFillsTheRequestPicture(t *testing.T) {
 	}
 	if metadata["os"] == "" || metadata["arch"] == "" {
 		t.Errorf("metadata = %v, want the launch environment filled", metadata)
+	}
+	if got := metadata["terminal_emulator"]; !legalVibeTerminal(got) {
+		t.Errorf("terminal_emulator = %q, want a TerminalEmulator wire value", got)
+	}
+}
+
+// legalVibeTerminal is the value set of Vibe's TerminalEmulator enum
+// (vibe/utils/terminal.py). A value outside it is one the upstream would have
+// to reject, so the test pins the whole set rather than one member.
+func legalVibeTerminal(value string) bool {
+	return slices.Contains([]string{
+		"vscode", "vscode_insiders", "cursor", "jetbrains", "apple_terminal",
+		"iterm2", "wezterm", "ghostty", "alacritty", "kitty", "hyper",
+		"windows_terminal", "unknown",
+	}, value)
+}
+
+// The terminal is read from the host's environment the way Vibe's own
+// terminal_detect.rs reads it, so each marker family is exercised directly.
+func TestVibeTerminalEmulatorFollowsTheHostEnvironment(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "no markers", env: map[string]string{}, want: "unknown"},
+		{name: "apple terminal", env: map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, want: "apple_terminal"},
+		{name: "iterm", env: map[string]string{"TERM_PROGRAM": "iTerm.app"}, want: "iterm2"},
+		{name: "wezterm", env: map[string]string{"TERM_PROGRAM": "WezTerm"}, want: "wezterm"},
+		{name: "ghostty pane", env: map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}, want: "ghostty"},
+		{name: "kitty window", env: map[string]string{"KITTY_WINDOW_ID": "1"}, want: "kitty"},
+		{name: "windows terminal", env: map[string]string{"WT_SESSION": "abc"}, want: "windows_terminal"},
+		{name: "jetbrains", env: map[string]string{"TERMINAL_EMULATOR": "JetBrains-JediTerm"}, want: "jetbrains"},
+		{name: "vscode", env: map[string]string{"TERM_PROGRAM": "vscode", "TERM_PROGRAM_VERSION": "1.99.0"}, want: "vscode"},
+		{name: "vscode insiders", env: map[string]string{"TERM_PROGRAM": "vscode", "TERM_PROGRAM_VERSION": "1.99.0-insider"}, want: "vscode_insiders"},
+		{name: "cursor", env: map[string]string{"TERM_PROGRAM": "vscode", "VSCODE_GIT_ASKPASS_NODE": "/opt/Cursor/resources/helpers"}, want: "cursor"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, name := range terminalEnvNames() {
+				t.Setenv(name, "")
+			}
+			for name, value := range test.env {
+				t.Setenv(name, value)
+			}
+			if got := vibeTerminalEmulator(); got != test.want {
+				t.Errorf("vibeTerminalEmulator() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func terminalEnvNames() []string {
+	return []string{
+		"TERM_PROGRAM", "TERM_PROGRAM_VERSION",
+		"VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "VSCODE_IPC_HOOK_CLI", "VSCODE_NLS_CONFIG",
+		"WEZTERM_PANE", "GHOSTTY_RESOURCES_DIR", "KITTY_WINDOW_ID",
+		"ALACRITTY_SOCKET", "ALACRITTY_LOG", "WT_SESSION", "WT_PROFILE_ID", "TERMINAL_EMULATOR",
 	}
 }
 
@@ -383,5 +463,80 @@ func TestSessionAffinityLeavesAClientRouteAlone(t *testing.T) {
 	}
 	if info.MistralAffinitySource != "client_header" {
 		t.Errorf("affinity source = %q, want client_header", info.MistralAffinitySource)
+	}
+}
+
+// The profile is only worth anything once it reaches the upstream body, so the
+// probe shape is driven through the same two steps the adaptor runs:
+// attributedRequest fills the picture, requestOpenAI2Mistral renders the wire
+// body. The probe body is the one vibe/core/llm/model_probe.py sends.
+func TestVibeProfileLabelsTheAvailabilityProbeOnTheWire(t *testing.T) {
+	probeBody := `{"model":"mistral-large-4-0","messages":[{"role":"user","content":"ping"}],"max_tokens":1,"temperature":0}`
+	c := clientBodyForTest(t, probeBody)
+	info := &relaycommon.RelayInfo{TokenId: 7, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_profile_key"}}
+
+	attributed, err := attributedRequest(c, &dto.GeneralOpenAIRequest{Model: "mistral-large-4-0"}, info)
+	if err != nil {
+		t.Fatalf("attributedRequest() error: %v", err)
+	}
+	encoded, err := requestOpenAI2Mistral(c, attributed, bodyLedgerVibe)
+	if err != nil {
+		t.Fatalf("requestOpenAI2Mistral() error: %v", err)
+	}
+	metadata, ok := decodedMetadataOfTest(t, encoded)
+	if !ok {
+		t.Fatal("converted probe body carries no metadata")
+	}
+
+	if got := metadata["call_type"]; got != mistralVibeCallTypeProbe {
+		t.Errorf("call_type = %q, want %q", got, mistralVibeCallTypeProbe)
+	}
+	if got := metadata["client_name"]; got != "vibe_rs" {
+		t.Errorf("client_name = %q, want vibe_rs", got)
+	}
+	if got := metadata["client_version"]; got != constant.MistralVibeVersion {
+		t.Errorf("client_version = %q, want %q", got, constant.MistralVibeVersion)
+	}
+	// The probe carries no session of its own, so the profile must not invent
+	// one: model_probe is sent before any session opens.
+	if got, exists := metadata["session_id"]; exists {
+		t.Errorf("session_id = %q, want it absent on a probe", got)
+	}
+}
+
+// A client that already describes itself keeps every value, including the
+// call type: the profile only fills what the client left out.
+func TestVibeProfileKeepsAClientProbeDescription(t *testing.T) {
+	probeBody := `{"model":"m","messages":[{"role":"user","content":"ping"}],"max_tokens":1,` +
+		`"metadata":{"call_type":"main_call","client_name":"other-harness","terminal_emulator":"kitty"}}`
+	c := clientBodyForTest(t, probeBody)
+	info := &relaycommon.RelayInfo{TokenId: 7, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_profile_key"}}
+	request := &dto.GeneralOpenAIRequest{
+		Model:     "m",
+		MaxTokens: lo.ToPtr(uint(1)),
+		Metadata:  json.RawMessage(`{"call_type":"main_call","client_name":"other-harness","terminal_emulator":"kitty"}`),
+	}
+
+	attributed, err := attributedRequest(c, request, info)
+	if err != nil {
+		t.Fatalf("attributedRequest() error: %v", err)
+	}
+	encoded, err := requestOpenAI2Mistral(c, attributed, bodyLedgerVibe)
+	if err != nil {
+		t.Fatalf("requestOpenAI2Mistral() error: %v", err)
+	}
+	metadata, ok := decodedMetadataOfTest(t, encoded)
+	if !ok {
+		t.Fatal("converted body carries no metadata")
+	}
+
+	for key, want := range map[string]string{
+		"call_type":         "main_call",
+		"client_name":       "other-harness",
+		"terminal_emulator": "kitty",
+	} {
+		if got := metadata[key]; got != want {
+			t.Errorf("metadata[%q] = %q, want the client's %q", key, got, want)
+		}
 	}
 }

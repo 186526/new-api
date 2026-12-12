@@ -59,6 +59,9 @@ func TestSendMistralProbeSendsTheVibeRequestPicture(t *testing.T) {
 	if received.UserAgent != constant.MistralVibeUserAgent {
 		t.Errorf("User-Agent = %q, want %q", received.UserAgent, constant.MistralVibeUserAgent)
 	}
+	if received.UserAgent != "mistral-client-python/Mistral-Vibe/3.2.3" {
+		t.Errorf("User-Agent = %q, want the Vibe 3.2.3 agent the relay copies", received.UserAgent)
+	}
 	if received.Affinity == "" {
 		t.Error("x-affinity is empty, want the fixed probe route")
 	}
