@@ -216,7 +216,7 @@ export function AssetUploader(props: {
               asset={asset}
               index={index}
               disabled={props.disabled}
-              problems={props.problems.get(asset.name) ?? []}
+              problems={props.problems.get(asset.name.trim()) ?? []}
               onChange={(next) => {
                 const assets = [...props.assets]
                 assets[index] = next

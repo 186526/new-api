@@ -438,7 +438,7 @@ export function QuestionBuilder(props: {
               question={question}
               index={index}
               disabled={props.disabled}
-              problems={props.problems.get(question.name) ?? []}
+              problems={props.problems.get(question.name.trim()) ?? []}
               canRemove={props.questions.length > 1}
               onChange={(next) => {
                 const questions = [...props.questions]

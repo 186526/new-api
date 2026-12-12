@@ -446,6 +446,29 @@ describe('System One workbench', () => {
     expect(name).toHaveValue('')
   })
 
+  it('shows a duplicate name on every card the trimmed name reaches', async () => {
+    const user = show()
+    await ready()
+
+    // Two names that differ only in padding collapse to one key once trimmed,
+    // which is the key `visualModelProblems` reports the duplicate under.
+    const cards = document.querySelectorAll('[data-slot="systemone-question"]')
+    // The card's own name field comes before its options' name fields.
+    const names = [...cards].map(
+      (card) => within(card as HTMLElement).getAllByLabelText('Name')[0]
+    )
+    await user.clear(names[0])
+    await user.type(names[0], 'x ')
+    await user.clear(names[1])
+    await user.type(names[1], ' x')
+    await user.click(runButton())
+
+    expect(await screen.findAllByText('Two questions share one name.')).toHaveLength(
+      2
+    )
+    expect(submissions()).toHaveLength(0)
+  })
+
   it('rejects the reserved request part name and blocks the send', async () => {
     const user = show()
     await ready()

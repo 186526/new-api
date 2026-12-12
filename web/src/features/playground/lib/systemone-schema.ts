@@ -490,8 +490,7 @@ export function emptyQuestion(
 
 /**
  * Checks the visual model for the things a document cannot express: two
- * questions sharing a name would collapse into one key, a part named `request`
- * would collide with the document's own multipart part, and two assets sharing
+ * questions sharing a name would collapse into one key, and two assets sharing
  * a name or a part would make the body ambiguous.
  *
  * A blank question name carries no second path segment, so its message stays in
@@ -536,15 +535,6 @@ export function visualModelProblems(
     if (!part) {
       problems.push(
         problem(['assets', name], 'Every asset needs a part name.', 'value_error')
-      )
-    } else if (part === SYSTEM_ONE_REQUEST_PART) {
-      problems.push(
-        problem(
-          ['assets', name],
-          '"{{part}}" is reserved for the document. Use another part name.',
-          'value_error',
-          { part: SYSTEM_ONE_REQUEST_PART }
-        )
       )
     } else if (parts.has(part)) {
       problems.push(
@@ -845,6 +835,22 @@ function validateAsset(name: string, raw: unknown): SystemOneProblem[] {
   }
   const hasData = raw.data_base64 !== undefined && raw.data_base64 !== null
   const hasPart = raw.part !== undefined && raw.part !== null && raw.part !== ''
+  if (
+    hasPart &&
+    typeof raw.part === 'string' &&
+    raw.part.trim() === SYSTEM_ONE_REQUEST_PART
+  ) {
+    // Whichever editor wrote the document, the multipart body would carry two
+    // `request` parts, and the relay reads the first as the document.
+    problems.push(
+      problem(
+        [...base, 'part'],
+        '"{{part}}" is reserved for the document. Use another part name.',
+        'value_error',
+        { part: SYSTEM_ONE_REQUEST_PART }
+      )
+    )
+  }
   if (hasData) {
     if (raw.format === undefined || raw.format === null) {
       problems.push(problem([...base, 'format'], 'Field required', 'missing'))
@@ -1002,9 +1008,9 @@ export function problemsByName(
   for (const item of problems) {
     const [field, name] = item.loc
     if (field !== head || typeof name !== 'string') continue
-    const messages = grouped.get(name) ?? []
+    const messages = grouped.get(name.trim()) ?? []
     messages.push(item)
-    grouped.set(name, messages)
+    grouped.set(name.trim(), messages)
   }
   return grouped
 }

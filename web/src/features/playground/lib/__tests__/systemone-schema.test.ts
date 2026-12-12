@@ -23,7 +23,9 @@ import {
   SYSTEM_ONE_REQUEST_PART,
   documentToVisual,
   problemText,
+  problemsByName,
   systemOneProblems,
+  validateSystemOneDocument,
   visualModelProblems,
   visualToDocument,
   type SystemOneJsonObject,
@@ -110,21 +112,44 @@ describe('System One visual/JSON round trip', () => {
     })
   })
 
-  it('refuses a part named like the document part', () => {
+  it('refuses a part named like the document part from either editor', () => {
     const model = modelWith({
       assets: [
         { name: 'page', part: SYSTEM_ONE_REQUEST_PART, file: null },
       ],
     })
 
-    const messages = visualModelProblems(model).map((item) =>
-      problemText(item, (key, values) =>
-        values ? i18next.t(key, values) : i18next.t(key)
+    // The visual editor's document, and the same field written by hand with
+    // padding: both reach the one rule in `validateAsset`.
+    const fromBuilder = systemOneProblems(
+      visualToDocument(model),
+      model.assets,
+      { longContext: false, imagesEnabled: true }
+    )
+    const fromHand = validateSystemOneDocument(
+      {
+        model: 'jev-latest',
+        state: 'anything',
+        questions: { page: { type: 'box', instructions: 'Where?' } },
+        assets: { page: { part: ` ${SYSTEM_ONE_REQUEST_PART} ` } },
+      },
+      { longContext: false, imagesEnabled: true }
+    )
+
+    for (const problems of [fromBuilder, fromHand]) {
+      const reserved = problems.filter((item) =>
+        item.message.includes('is reserved for the document')
       )
-    )
-    expect(messages).toContain(
-      `"${SYSTEM_ONE_REQUEST_PART}" is reserved for the document. Use another part name.`
-    )
+      expect(reserved).toHaveLength(1)
+      expect(reserved[0].loc).toEqual(['assets', 'page', 'part'])
+      expect(
+        problemText(reserved[0], (key, values) =>
+          values ? i18next.t(key, values) : i18next.t(key)
+        )
+      ).toBe(
+        `"${SYSTEM_ONE_REQUEST_PART}" is reserved for the document. Use another part name.`
+      )
+    }
   })
 
   it('reports a blank question name where the global alert can show it', () => {
@@ -137,6 +162,21 @@ describe('System One visual/JSON round trip', () => {
     // No second segment: the builder looks card messages up by name, and there
     // is no name, so the message must stay reachable outside the card.
     expect(problem.loc).toEqual(['questions'])
+  })
+
+  it('groups a padded name under the same key the card looks up', () => {
+    const problems = problemsByName(
+      [
+        {
+          loc: ['questions', 'x ', 'criteria'],
+          message: 'At least one level is required.',
+          type: 'too_short',
+        },
+      ],
+      'questions'
+    )
+
+    expect(problems.get('x')).toHaveLength(1)
   })
 
   it('keeps a blank question name from sending', () => {
