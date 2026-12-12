@@ -13,17 +13,20 @@ import (
 // chosen, and the body belongs to the client. scanRouteJSON validates the
 // payload, counts its "model" keys and records the "model" and "group" values
 // in one pass; the entry used to validate the payload, count the keys and pull
-// the two fields with three separate traversals of the same bytes. No key or
-// value is copied while scanning, and a field is decoded only once the whole
-// payload is known to be valid and the value is known to be kept, so a message
-// body of a megabyte costs neither a copy nor a decode.
+// the two fields with three separate traversals of the same bytes. The scan
+// copies no key or value text: an unescaped key is compared in place, and only
+// a key at brace depth one whose raw length is in the window and that contains
+// an escape is decoded once, into a string of at most thirty bytes. A value is
+// decoded only once the whole payload is known to be valid and the value is
+// known to be kept.
 //
 // The accepted grammar and the reported errors are the ones the entry always
 // had: the validity rules of gjson.ValidBytes, a "model" key counted once per
 // occurrence at brace depth one (a key of the root object, or of an object
-// directly inside a root array), the first occurrence of a field winning, a null
-// field reading as absent, and any other type refused by name. A repeated
-// "model" key is refused; a repeated "group" key keeps its first value.
+// whose ancestors are arrays alone, nested to any depth), the first occurrence
+// of a field winning, a null field reading as absent, and any other type
+// refused by name. A repeated "model" key is refused; a repeated "group" key
+// keeps its first value.
 
 var (
 	errRouteJSONInvalid   = errors.New("invalid JSON request body")
