@@ -1,8 +1,6 @@
 package relay
 
 import (
-	"bytes"
-
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -222,14 +220,6 @@ func responsesRequestHasDisabledField(request *dto.OpenAIResponsesRequest, setti
 	return false
 }
 
-// outboundBodyIsClientBytes reports whether the body about to be sent is the
-// client's own bytes. A true answer lets the attempt hand out the inbound body
-// storage instead of registering a second copy of the same payload, which is
-// what RequestShapeReuseOriginal names.
-func outboundBodyIsClientBytes(outbound, inbound []byte) bool {
-	return len(outbound) > 0 && bytes.Equal(outbound, inbound)
-}
-
 // chatRequestHasDisabledField reports whether the typed chat request carries a
 // member RemoveDisabledFields would delete for this channel. The chat DTO keeps
 // each filtered member as raw JSON, so a non-empty value means the key is
@@ -251,15 +241,4 @@ func chatRequestHasDisabledField(request *dto.GeneralOpenAIRequest, settings dto
 		return true
 	}
 	return false
-}
-
-// sameShapeFloat reports whether the two optional numbers carry the same
-// value. A model modifier replaces the member with a fresh pointer, so the
-// comparison is by value: two pointers to equal numbers did not change what
-// the client sent.
-func sameShapeFloat(left, right *float64) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
 }
