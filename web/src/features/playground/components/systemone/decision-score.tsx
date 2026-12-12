@@ -225,12 +225,18 @@ function ScoreScaleBody(props: {
   return (
     <div className='flex flex-col gap-2'>
       {max === null ? (
-        <span className='text-[22px] tabular-nums'>
+        <span
+          data-slot='systemone-score-value'
+          className='min-w-0 text-[22px] wrap-anywhere tabular-nums'
+        >
           {format.score(props.answer.score)}
         </span>
       ) : (
         <div className='flex flex-col gap-1'>
-          <span className='text-[22px] tabular-nums'>
+          <span
+            data-slot='systemone-score-value'
+            className='min-w-0 text-[22px] wrap-anywhere tabular-nums'
+          >
             {`${format.score(props.answer.score)} / ${format.score(max)}`}
           </span>
           <ScoreScale score={props.answer.score} max={max} format={format} />

@@ -58,11 +58,12 @@ function scoreEntry(
 }
 
 function scoreEntryWithoutRange(
-  confidence: number | null
+  confidence: number | null,
+  score = 0.6
 ): DecisionAnswerEntry {
   return entry('quality', {
     type: 'score',
-    score: 0.6,
+    score,
     confidence,
     legend: LEGEND,
     probabilities: LEVEL_PROBABILITIES,
@@ -473,6 +474,50 @@ describe('Score decision answer', () => {
       expect(trackInsets.end).toBeGreaterThanOrEqual(markerWidth / 2)
       // The numbers reserve the same inset, so ticks and numbers stay aligned.
       expect(inlineInsets(levelRow)).toEqual(trackInsets)
+    }
+  )
+
+  // jsdom has no layout engine: a width set on a wrapper still leaves
+  // scrollWidth, clientWidth and getBoundingClientRect at 0, so a pixel
+  // assertion here would pass on a card that visibly overflows in a browser.
+  // These cases pin the contract the browser relies on instead: the score value
+  // is a shrinkable flex item that may break inside a number, and it keeps the
+  // tabular figures that hold the digits in one column. The 160/180/200px
+  // widths are the narrow cards where a long fraction widened the answer in
+  // Chrome before this contract was in place.
+  const LONG_FRACTIONS = ['0.6153846153846154', '0.12345678901234568']
+
+  function scoreValue(container: HTMLElement): HTMLElement {
+    const value = container.querySelector('[data-slot="systemone-score-value"]')
+    expect(value).not.toBeNull()
+    return value as HTMLElement
+  }
+
+  it.each(
+    [160, 180, 200].flatMap((width) =>
+      LONG_FRACTIONS.flatMap((score) => [
+        { width, score, range: true },
+        { width, score, range: false },
+      ])
+    )
+  )(
+    'lets the $score score wrap inside a $width px card (range: $range)',
+    ({ width, score, range }) => {
+      const rendered = render(
+        <div style={{ width: `${width}px` }}>
+          <DecisionResult
+            answered={answered(
+              range
+                ? scoreEntry(0.9, 3, { score: Number(score) })
+                : scoreEntryWithoutRange(0.9, Number(score))
+            )}
+          />
+        </div>
+      )
+
+      const value = scoreValue(rendered.container)
+      expect(value.textContent).toContain(score)
+      expect(value).toHaveClass('min-w-0', 'wrap-anywhere', 'tabular-nums')
     }
   )
 })
