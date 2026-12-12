@@ -145,8 +145,8 @@ const routeJSONChunkWords = 256
 const routeJSONChunkBits = routeJSONChunkWords * 64
 
 // routeJSONHeadWords is the inline part of the stack: the kind of 256 open
-// containers in 32 bytes of the caller's frame, more than any real payload
-// nests.
+// containers in 32 bytes of the scanner, which is the depth any payload nesting
+// no deeper than that occupies without a chunk.
 const routeJSONHeadWords = 4
 
 // routeJSONHeadBits is the nesting depth the inline part covers.
@@ -157,8 +157,8 @@ const routeJSONHeadBits = routeJSONHeadWords * 64
 // stack is 32 inline bytes plus ceil((N-256)/16384) chunks of 2 KiB, about N/8
 // bytes, and growth appends a fresh chunk instead of copying what is already
 // there. The default 128 MiB body limit therefore caps the whole stack at about
-// 16 MiB, and the inline part covers every ordinary payload without an
-// allocation.
+// 16 MiB, and a payload that nests no deeper than 256 containers allocates no
+// chunk.
 type routeJSONContainers struct {
 	head  [routeJSONHeadWords]uint64
 	extra []*[routeJSONChunkWords]uint64
