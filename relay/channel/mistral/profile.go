@@ -24,7 +24,7 @@ type vibeRequestIdentity struct {
 	SessionID string // metadata.session_id
 	Affinity  string // x-affinity
 	MessageID string // metadata.message_id
-	CallType  string // main_call / secondary_call
+	CallType  string // main_call / secondary_call / model_probe
 }
 
 // vibeRequestHints is everything the client request says about its session,
