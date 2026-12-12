@@ -8099,6 +8099,22 @@
     "Read {{count}} pages_one": "Прочитана {{count}} страница",
     "Read {{count}} pages_few": "Прочитано {{count}} страницы",
     "Read {{count}} pages_many": "Прочитано {{count}} страниц",
-    "Read {{count}} pages_other": "Прочитано {{count}} страниц"
+    "Read {{count}} pages_other": "Прочитано {{count}} страниц",
+    "Formatted": "Форматированный",
+    "Raw": "Исходный",
+    "cURL": "cURL",
+    "Request builder": "Конструктор запроса",
+    "Response view": "Просмотр ответа",
+    "Copy cURL": "Скопировать cURL",
+    "Token usage: {{value}}": "Использование токенов: {{value}}",
+    "No response yet.": "Ответа пока нет.",
+    "Run a request to see its answer here.": "Выполните запрос, чтобы увидеть ответ здесь.",
+    "No structured view for this response.": "Для этого ответа нет структурированного представления.",
+    "Nothing to export yet.": "Пока нечего экспортировать.",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "Загрузка групп...",
+    "Failed to load groups": "Не удалось загрузить группы",
+    "No groups are available to this account.": "Для этой учётной записи нет доступных групп.",
+    "Running...": "Выполняется..."
   }
 }

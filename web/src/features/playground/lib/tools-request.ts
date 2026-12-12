@@ -2,10 +2,7 @@ import { z } from 'zod'
 
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
-import {
-  TOOL_CONTRACTS,
-  TOOL_ENDPOINTS,
-} from '@/features/tools-api/lib/group-policies'
+import { TOOL_ENDPOINTS } from '@/features/tools-api/lib/group-policies'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 const toolContract = z.custom<keyof typeof TOOL_ENDPOINTS>(
@@ -29,26 +26,6 @@ export const toolsFormSchema = z
   })
 
 export type ToolsFormValues = z.infer<typeof toolsFormSchema>
-
-export const toolsPlaygroundSearchSchema = z
-  .object({
-    mode: z.enum(['tools', 'systemone']).optional().catch(undefined),
-    endpoint: z
-      .string()
-      .optional()
-      .catch(undefined)
-      .transform((value) =>
-        TOOL_CONTRACTS.find(
-          (contract) => contract === value || TOOL_ENDPOINTS[contract] === value
-        )
-      ),
-    group: z.string().trim().max(255).optional().catch(undefined),
-    model: z.string().trim().min(1).max(255).optional().catch(undefined),
-  })
-  .transform((search) => ({
-    ...search,
-    model: search.endpoint === 'alpha/search' ? search.model : undefined,
-  }))
 
 function isHttpUrl(input: string): boolean {
   try {

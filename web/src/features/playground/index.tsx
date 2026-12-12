@@ -67,10 +67,13 @@ export function Playground() {
       <TabsContent value='chat' keepMounted className='min-h-0'>
         <ChatPlayground />
       </TabsContent>
-      <TabsContent value='tools' className='min-h-0 overflow-y-auto'>
+      <TabsContent
+        value='tools'
+        keepMounted
+        className='min-h-0 overflow-y-auto'
+      >
         {userId != null && (
           <PlaygroundTools
-            key={JSON.stringify([userId, endpoint, group, options.model])}
             userId={userId}
             endpoint={endpoint}
             group={group}
@@ -78,7 +81,11 @@ export function Playground() {
           />
         )}
       </TabsContent>
-      <TabsContent value='systemone' className='min-h-0 overflow-y-auto'>
+      <TabsContent
+        value='systemone'
+        keepMounted
+        className='min-h-0 overflow-y-auto'
+      >
         {userId != null && (
           <PlaygroundSystemOne userId={userId} group={group} />
         )}

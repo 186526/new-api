@@ -8085,6 +8085,22 @@
     "Prefer IPv4": "優先使用 IPv4",
     "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "先透過 IPv4 連線上游，短暫逾時後再回退到其他位址。",
     "Searched {{count}} pages_other": "搜尋了 {{count}} 個網頁",
-    "Read {{count}} pages_other": "閱讀了 {{count}} 個網頁"
+    "Read {{count}} pages_other": "閱讀了 {{count}} 個網頁",
+    "Formatted": "結構化",
+    "Raw": "原始內容",
+    "cURL": "cURL",
+    "Request builder": "請求建構",
+    "Response view": "回應檢視",
+    "Copy cURL": "複製 cURL",
+    "Token usage: {{value}}": "Token 用量：{{value}}",
+    "No response yet.": "尚無回應。",
+    "Run a request to see its answer here.": "發起請求後，回應會顯示在這裡。",
+    "No structured view for this response.": "此回應沒有結構化檢視。",
+    "Nothing to export yet.": "尚無可匯出的請求。",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "正在載入分組...",
+    "Failed to load groups": "載入分組失敗",
+    "No groups are available to this account.": "目前帳號沒有可用分組。",
+    "Running...": "執行中…"
   }
 }

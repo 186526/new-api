@@ -11,7 +11,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { toolsPlaygroundSearchSchema } from '@/features/playground/lib/tools-request'
+import { playgroundSearchSchema } from '@/features/playground/lib/search-schema'
 import { api } from '@/lib/api'
 
 import { RouteSimulator } from '../components/RouteSimulator'
@@ -27,7 +27,14 @@ afterEach(() => {
 
 it('links the submitted Alpha model and group without forwarding simulation-only fields', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [{ id: 17, type: 57, name: 'Fixture' }], page_size: 100, total: 1 } },
+    data: {
+      success: true,
+      data: {
+        items: [{ id: 17, type: 57, name: 'Fixture' }],
+        page_size: 100,
+        total: 1,
+      },
+    },
   })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
@@ -44,11 +51,18 @@ it('links the submitted Alpha model and group without forwarding simulation-only
             priority: 7,
             weight: 40,
             first_attempt: true,
-            providers: [{ provider: 'codex', native: true, origin: 'native_channel' }],
+            providers: [
+              { provider: 'codex', native: true, origin: 'native_channel' },
+            ],
           },
         ],
         eligibility: [
-          { group: 'trial', channel_id: 17, provider: 'exa', reason: 'missing_credential' },
+          {
+            group: 'trial',
+            channel_id: 17,
+            provider: 'exa',
+            reason: 'missing_credential',
+          },
         ],
       },
     },
@@ -62,7 +76,7 @@ it('links the submitted Alpha model and group without forwarding simulation-only
   const playground = createRoute({
     getParentRoute: () => root,
     path: '/playground',
-    validateSearch: toolsPlaygroundSearchSchema,
+    validateSearch: playgroundSearchSchema,
   })
   const router = createRouter({
     routeTree: root.addChildren([playground]),
@@ -81,14 +95,18 @@ it('links the submitted Alpha model and group without forwarding simulation-only
   const dialog = within(screen.getByRole('dialog'))
   await user.selectOptions(dialog.getByLabelText('Endpoint'), 'alpha/search')
   await user.type(dialog.getByLabelText('Model'), '  example/model+preview  ')
-  await dialog.findByRole('option', { name: 'Fixture · ChatGPT Subscription (Codex) (#17)' })
+  await dialog.findByRole('option', {
+    name: 'Fixture · ChatGPT Subscription (Codex) (#17)',
+  })
   await user.selectOptions(dialog.getByLabelText('Channel (optional)'), '17')
   expect(post).not.toHaveBeenCalled()
   await user.click(dialog.getByRole('button', { name: 'Run simulation' }))
   const link = await dialog.findByRole('link', { name: 'Open Playground' })
   const table = within(dialog.getByRole('table', { name: 'Channels' }))
   const candidate = within(table.getByRole('row', { name: /Fixture/ }))
-  expect(candidate.getByRole('rowheader', { name: 'Fixture (#17)' })).toBeTruthy()
+  expect(
+    candidate.getByRole('rowheader', { name: 'Fixture (#17)' })
+  ).toBeTruthy()
   expect(candidate.getByRole('cell', { name: 'First attempt' })).toBeTruthy()
   expect(dialog.getByText(/Missing provider credential/)).toBeTruthy()
 

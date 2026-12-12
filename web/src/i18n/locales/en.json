@@ -8091,6 +8091,22 @@
     "Searched {{count}} pages_one": "Searched {{count}} page",
     "Searched {{count}} pages_other": "Searched {{count}} pages",
     "Read {{count}} pages_one": "Read {{count}} page",
-    "Read {{count}} pages_other": "Read {{count}} pages"
+    "Read {{count}} pages_other": "Read {{count}} pages",
+    "Formatted": "Formatted",
+    "Raw": "Raw",
+    "cURL": "cURL",
+    "Request builder": "Request builder",
+    "Response view": "Response view",
+    "Copy cURL": "Copy cURL",
+    "Token usage: {{value}}": "Token usage: {{value}}",
+    "No response yet.": "No response yet.",
+    "Run a request to see its answer here.": "Run a request to see its answer here.",
+    "No structured view for this response.": "No structured view for this response.",
+    "Nothing to export yet.": "Nothing to export yet.",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "Loading groups...",
+    "Failed to load groups": "Failed to load groups",
+    "No groups are available to this account.": "No groups are available to this account.",
+    "Running...": "Running..."
   }
 }
