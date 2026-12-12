@@ -5,54 +5,96 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
 
+// Playground relays a console playground chat completion on the dashboard
+// session.
 func Playground(c *gin.Context) {
+	PlaygroundRelay(c, types.RelayFormatOpenAI)
+}
+
+// PlaygroundRelay relays a console playground request in the given relay format.
+// The session names the group it relays under, which the middleware has already
+// resolved and validated, so the request runs as a temporary token of that group
+// and bills the signed-in user.
+func PlaygroundRelay(c *gin.Context, relayFormat types.RelayFormat) {
 	var newAPIError *types.NewAPIError
 
 	defer func() {
 		if newAPIError != nil {
-			c.JSON(newAPIError.StatusCode, gin.H{
-				"error": newAPIError.ToOpenAIError(common.UpstreamAddresses(c)...),
-			})
+			writePlaygroundError(c, newAPIError)
 		}
 	}()
 
-	useAccessToken := c.GetBool("use_access_token")
-	if useAccessToken {
-		newAPIError = types.NewError(errors.New(i18n.T(c, i18n.MsgRelayAccessTokenUnsupported)), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
+	newAPIError = setupPlaygroundContext(c)
+	if newAPIError != nil {
 		return
 	}
+	Relay(c, relayFormat)
+}
 
-	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, nil, nil)
-	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+// PlaygroundSystemOneModels answers the System One model list for a console
+// playground caller. The session has no token of its own, so the listing runs
+// under the same temporary token the relay would use.
+func PlaygroundSystemOneModels(c *gin.Context) {
+	if newAPIError := setupPlaygroundContext(c); newAPIError != nil {
+		writePlaygroundError(c, newAPIError)
 		return
+	}
+	ListSystemOneModels(c)
+}
+
+// setupPlaygroundContext turns the signed-in user and the group the request
+// selected into the context a relay expects: the user cache, then a temporary
+// token of that group. The token is never persisted, so it grants nothing
+// beyond this request.
+func setupPlaygroundContext(c *gin.Context) *types.NewAPIError {
+	if c.GetBool("use_access_token") {
+		return types.NewError(errors.New(i18n.T(c, i18n.MsgRelayAccessTokenUnsupported)), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
 	}
 
 	userId := c.GetInt("id")
-
-	// Write user context to ensure acceptUnsetRatio is available
 	userCache, err := model.GetUserCache(userId)
 	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
-		return
+		return types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 	}
 	userCache.WriteContext(c)
 
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if group == "" {
+		group = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	}
 	tempToken := &model.Token{
 		UserId: userId,
-		Name:   fmt.Sprintf("playground-%s", relayInfo.UsingGroup),
-		Group:  relayInfo.UsingGroup,
+		Name:   fmt.Sprintf("playground-%s", group),
+		Group:  group,
 	}
-	_ = middleware.SetupContextForToken(c, tempToken)
+	if err := middleware.SetupContextForToken(c, tempToken); err != nil {
+		return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+	// The relay reads the group from the context, and SetupContextForToken writes
+	// the token's own group there; set the resolved group again so a request that
+	// named one keeps it.
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
+	return nil
+}
 
-	Relay(c, types.RelayFormatOpenAI)
+// writePlaygroundError answers a failed console playground request before the
+// relay starts. A System One request answers in its own document family; every
+// other one answers in the OpenAI family the console reads.
+func writePlaygroundError(c *gin.Context, newAPIError *types.NewAPIError) {
+	if common.AnswersInTypeSafeShape(c) {
+		common.WriteTypeSafeError(c, newAPIError.StatusCode, newAPIError.Error())
+		return
+	}
+	c.JSON(newAPIError.StatusCode, gin.H{
+		"error": newAPIError.ToOpenAIError(common.UpstreamAddresses(c)...),
+	})
 }

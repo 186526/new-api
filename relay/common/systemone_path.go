@@ -7,15 +7,16 @@ import (
 )
 
 // SystemOneUpstreamRequestPath answers the path to forward a System One request
-// to. A request that arrived under the contract prefix is sent under the path
-// the upstream serves, with its query string kept; the legacy alias and every
-// other path are returned unchanged.
+// to. A request that arrived under the contract prefix, the console playground
+// namespace included, is sent under the path the upstream serves, with its query
+// string kept; the legacy alias and every other path are returned unchanged.
 func SystemOneUpstreamRequestPath(requestURLPath string) string {
-	if !strings.HasPrefix(requestURLPath, relayconstant.SystemOneContractPathPrefix) {
-		return requestURLPath
+	path := relayconstant.PlaygroundAPIPath(requestURLPath)
+	if !strings.HasPrefix(path, relayconstant.SystemOneContractPathPrefix) {
+		return path
 	}
-	if index := strings.IndexByte(requestURLPath, '?'); index >= 0 {
-		return relayconstant.SystemOneUpstreamPath + requestURLPath[index:]
+	if index := strings.IndexByte(path, '?'); index >= 0 {
+		return relayconstant.SystemOneUpstreamPath + path[index:]
 	}
 	return relayconstant.SystemOneUpstreamPath
 }

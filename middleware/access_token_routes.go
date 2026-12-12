@@ -319,7 +319,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/deployments/:id":                       accessTokenScopeRule("deployment:write"),
 
 	// router/relay-router.go
-	"POST /pg/chat/completions": accessTokenSessionRule,
+	"POST /pg/chat/completions":           accessTokenSessionRule,
+	"POST /pg/tools/search":               accessTokenSessionRule,
+	"POST /pg/tools/fetch":                accessTokenSessionRule,
+	"POST /pg/alpha/search":               accessTokenSessionRule,
+	"POST /pg/moonshot.service/v1/search": accessTokenSessionRule,
+	"POST /pg/moonshot.service/v1/fetch":  accessTokenSessionRule,
+	"GET /pg/systemone/v1/models":         accessTokenSessionRule,
+	"POST /pg/systemone/v1/systemone":     accessTokenSessionRule,
 }
 
 var (
