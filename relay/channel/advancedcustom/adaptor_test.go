@@ -468,6 +468,48 @@ func TestAdaptorNativeGeminiStreamURLIsStableAcrossRetries(t *testing.T) {
 	}
 }
 
+// One RelayInfo survives a retry, so the keepalive flag a native Gemini stream
+// set must not leak into the converted route the retry lands on: a chat stream
+// converted to Gemini still gets the relay's own heartbeat.
+func TestAdaptorClearsDisablePingWhenARetryLandsOnAConvertedRoute(t *testing.T) {
+	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: "/v1beta/models/{model}:generateContent",
+		UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+		Converter:    relayconvert.ConverterNone,
+	}}})
+	info.RelayFormat = types.RelayFormatGemini
+	info.RelayMode = relayconstant.RelayModeGemini
+	info.RequestURLPath = "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+	info.OriginModelName = "gemini-2.5-pro"
+	info.UpstreamModelName = "gemini-2.5-pro"
+	info.IsStream = true
+
+	requestURL, err := (&Adaptor{}).GetRequestURL(info)
+	require.NoError(t, err)
+	parsedURL, err := url.Parse(requestURL)
+	require.NoError(t, err)
+	assert.Equal(t, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", parsedURL.Path)
+	assert.Equal(t, "sse", parsedURL.Query().Get("alt"))
+	assert.True(t, info.DisablePing)
+
+	info.ChannelMeta.ChannelOtherSettings.AdvancedCustom = &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: "/v1/chat/completions",
+		UpstreamPath: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+		Converter:    relayconvert.ConverterOpenAIChatToGeminiContent,
+	}}}
+	info.RelayFormat = types.RelayFormatOpenAI
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	info.RequestURLPath = "/v1/chat/completions"
+
+	requestURL, err = (&Adaptor{}).GetRequestURL(info)
+	require.NoError(t, err)
+	parsedURL, err = url.Parse(requestURL)
+	require.NoError(t, err)
+	assert.Equal(t, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", parsedURL.Path)
+	assert.Equal(t, "sse", parsedURL.Query().Get("alt"))
+	assert.False(t, info.DisablePing)
+}
+
 func TestAdaptorMatchesGeminiIncomingPathTemplate(t *testing.T) {
 	tests := []struct {
 		name            string

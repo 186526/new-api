@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -86,23 +87,64 @@ func geminiChatStreamBody(frames ...string) *http.Response {
 	return &http.Response{Body: io.NopCloser(strings.NewReader(body.String()))}
 }
 
-// TestGeminiChatStreamHandlerEndsWithFinishReason covers the shapes an upstream
-// answer takes, all through the stateless handler the chat relay runs.
-func TestGeminiChatStreamHandlerEndsWithFinishReason(t *testing.T) {
+// geminiChatStreamBodyWithoutDone is the body of an upstream that closed its
+// connection without writing the [DONE] sentinel.
+func geminiChatStreamBodyWithoutDone(frames ...string) *http.Response {
+	var body strings.Builder
+	for _, frame := range frames {
+		body.WriteString("data: ")
+		body.WriteString(frame)
+		body.WriteString("\n\n")
+	}
+	return &http.Response{Body: io.NopCloser(strings.NewReader(body.String()))}
+}
+
+// geminiFailingReader yields a fixed prefix and then reports a read error, the
+// way a connection that breaks after a whole frame looks to the scanner.
+type geminiFailingReader struct {
+	data []byte
+	err  error
+}
+
+func (r *geminiFailingReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
+}
+
+// geminiChatStreamBodyThenReadError delivers the frames and then fails the
+// next read.
+func geminiChatStreamBodyThenReadError(t *testing.T, frames ...string) *http.Response {
+	t.Helper()
+	var body strings.Builder
+	for _, frame := range frames {
+		body.WriteString("data: ")
+		body.WriteString(frame)
+		body.WriteString("\n\n")
+	}
+	return &http.Response{Body: io.NopCloser(&geminiFailingReader{data: []byte(body.String()), err: errors.New("read failed")})}
+}
+
+// TestGeminiChatStreamHandlerTruncationWritesNoTerminalFrame pins what a
+// stream cut short leaves the client with: the frames the upstream delivered
+// and nothing else. No chunk carrying finish_reason is invented, no [DONE] is
+// written, and the status records the truncation so the consume log and the
+// outcome metrics read a failure instead of a delivered answer.
+func TestGeminiChatStreamHandlerTruncationWritesNoTerminalFrame(t *testing.T) {
 	tests := []struct {
-		name             string
-		frames           []string
-		wantFinishReason string
-		// wantFrames pins the whole frame count, so a run that emits the
-		// terminal chunk twice fails here rather than passing on the last frame.
+		name   string
+		frames []string
+		// wantFrames pins the whole frame count: the start chunk plus every
+		// upstream frame, with no terminal chunk appended.
 		wantFrames int
 	}{
 		{
-			name:             "content filter replaced the whole answer",
-			frames:           []string{geminiFilterBlockedFrame},
-			wantFinishReason: types.FinishReasonStop,
-			// start chunk, the filtered frame, the terminal chunk.
-			wantFrames: 3,
+			name:       "content filter replaced the whole answer",
+			frames:     []string{geminiFilterBlockedFrame},
+			wantFrames: 2,
 		},
 		{
 			name: "content then end without a finish reason",
@@ -110,9 +152,52 @@ func TestGeminiChatStreamHandlerEndsWithFinishReason(t *testing.T) {
 				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial answer"}]}}]}`,
 				`{"candidates":[{"content":{"role":"model","parts":[{"text":" that stopped early."}]}}]}`,
 			},
-			wantFinishReason: types.FinishReasonStop,
-			wantFrames:       4,
+			wantFrames: 3,
 		},
+		{
+			name: "usage only frame without a finish reason",
+			frames: []string{
+				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
+				`{"candidates":[],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2,"totalTokenCount":11}}`,
+			},
+			wantFrames: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+			usage, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyWithoutDone(tt.frames...))
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+
+			frames := geminiChatStreamFrames(t, recorder.Body.String())
+			require.Len(t, frames, tt.wantFrames, "frames: %v", frames)
+			assert.Empty(t, geminiChatFinishedFrames(frames), "a truncated stream must not carry finish_reason: %v", frames)
+			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+
+			require.NotNil(t, info.StreamStatus)
+			t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+			assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
+			assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
+			assert.Equal(t, 1, info.StreamStatus.TotalErrorCount())
+		})
+	}
+}
+
+// TestGeminiChatStreamHandlerClosesOnUpstreamFinishReason covers the shapes an
+// upstream answer takes when it did finish: exactly one chunk carries
+// finish_reason, it is the upstream frame that carried the reason, and the
+// stream still ends on [DONE].
+func TestGeminiChatStreamHandlerClosesOnUpstreamFinishReason(t *testing.T) {
+	tests := []struct {
+		name             string
+		frames           []string
+		wantFinishReason string
+		// wantFrames pins the whole frame count, so a run that emits a second
+		// terminal chunk fails here rather than passing on the last frame.
+		wantFrames int
+	}{
 		{
 			name: "STOP frame carries the finish reason itself",
 			frames: []string{
@@ -140,15 +225,6 @@ func TestGeminiChatStreamHandlerEndsWithFinishReason(t *testing.T) {
 			wantFrames:       2,
 		},
 		{
-			name: "usage only frame",
-			frames: []string{
-				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
-				`{"candidates":[],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2,"totalTokenCount":11}}`,
-			},
-			wantFinishReason: types.FinishReasonStop,
-			wantFrames:       4,
-		},
-		{
 			name: "tool call then STOP",
 			frames: []string{
 				`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}`,
@@ -170,42 +246,66 @@ func TestGeminiChatStreamHandlerEndsWithFinishReason(t *testing.T) {
 			require.Len(t, frames, tt.wantFrames, "frames: %v", frames)
 			finished := geminiChatFinishedFrames(frames)
 			require.Len(t, finished, 1, "frames carrying finish_reason: %v", frames)
-			// The terminal chunk comes last; an earlier one would mean the
-			// stream carried two.
 			assert.Equal(t, frames[len(frames)-1], finished[0])
 			assert.Equal(t, tt.wantFinishReason, gjson.Get(finished[0], "choices.0.finish_reason").String(), finished[0])
+
+			require.NotNil(t, info.StreamStatus)
+			assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+			assert.Zero(t, info.StreamStatus.TotalErrorCount())
+			assert.Equal(t, 1, strings.Count(recorder.Body.String(), "[DONE]"))
 		})
 	}
 }
 
-// TestGeminiChatStreamHandlerTerminalChunkCarriesUsage keeps the usage on the
-// terminal chunk when the client asked for it, so the client reads it there and
-// no empty-choices usage block follows.
-func TestGeminiChatStreamHandlerTerminalChunkCarriesUsage(t *testing.T) {
+// TestGeminiChatStreamHandlerReadErrorAfterFinishWritesNoSuccess replays the
+// upstream that delivered a whole STOP frame and then broke the connection.
+// The frame is already with the client, so the handler must not append a second
+// terminal chunk or [DONE], and the completion that frame recorded must not
+// describe the broken stream: the outcome stays failed and the usage the
+// upstream delivered is returned for settlement.
+func TestGeminiChatStreamHandlerReadErrorAfterFinishWritesNoSuccess(t *testing.T) {
 	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
-	info.ShouldIncludeUsage = true
-	info.SetEstimatePromptTokens(12)
-	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
+	usage, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyThenReadError(t,
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
+		geminiNormalStopFrame,
+	))
 	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
 
-	frames := geminiChatStreamFrames(t, recorder.Body.String())
-	require.NotEmpty(t, frames)
-	terminal := frames[len(frames)-1]
-	assert.Equal(t, types.FinishReasonStop, gjson.Get(terminal, "choices.0.finish_reason").String())
-	assert.False(t, gjson.Get(terminal, "choices.0.delta.content").Exists())
-	// The filtered frame carries no usageMetadata, so the handler estimates the
-	// prompt tokens; the terminal chunk is where the client reads them, and no
-	// empty-choices usage block follows it.
-	assert.Equal(t, int64(12), gjson.Get(terminal, "usage.prompt_tokens").Int(), terminal)
-	assert.Positive(t, gjson.Get(terminal, "usage.completion_tokens").Int(), terminal)
+	body := recorder.Body.String()
+	frames := geminiChatStreamFrames(t, body)
+	require.Len(t, frames, 3, "frames: %v", frames)
+	assert.NotContains(t, body, "[DONE]")
+	assert.Len(t, geminiChatFinishedFrames(frames), 1, "only the upstream STOP frame may carry finish_reason: %v", frames)
 
-	// Every frame before the terminal one still carries a choice.
-	for _, frame := range frames[:len(frames)-1] {
-		assert.NotZero(t, gjson.Get(frame, "choices.#").Int(), frame)
-	}
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
+	assert.Equal(t, 1, info.StreamStatus.TotalErrorCount())
 }
 
-// TestGeminiChatStreamHandlerKeepsAssistantText guards the terminal chunk from
+// TestGeminiChatStreamHandlerEndsWithoutDoneOnEOF covers an upstream that
+// closed the stream cleanly and wrote neither a finish reason nor [DONE]. The
+// clean close must not be turned into a completed answer.
+func TestGeminiChatStreamHandlerEndsWithoutDoneOnEOF(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyWithoutDone(
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
+	))
+	require.Nil(t, apiErr)
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, "[DONE]")
+	assert.Empty(t, geminiChatFinishedFrames(geminiChatStreamFrames(t, body)))
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
+}
+
+// TestGeminiChatStreamHandlerKeepsAssistantText guards the truncation path from
 // replacing the answer: the refusal text the upstream sent must still reach the
 // client.
 func TestGeminiChatStreamHandlerKeepsAssistantText(t *testing.T) {
@@ -246,10 +346,11 @@ func geminiClaudeStreamTail(t *testing.T, body string) (events []string, stopRea
 	return events, stopReasons
 }
 
-// TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude pins the format
-// split: a Claude client ends on message_delta.delta.stop_reason, so the handler
-// must not add an OpenAI chat terminal chunk.
-func TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude(t *testing.T) {
+// TestGeminiChatStreamHandlerClaudeTruncationWritesNoStop pins the Claude lane
+// on a truncated answer: message_start and the content blocks the upstream
+// delivered reach the client, and nothing closes a turn the upstream never
+// finished.
+func TestGeminiChatStreamHandlerClaudeTruncationWritesNoStop(t *testing.T) {
 	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatClaude)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
@@ -259,16 +360,18 @@ func TestGeminiChatStreamHandlerSkipsChatTerminalChunkForClaude(t *testing.T) {
 
 	events, stopReasons := geminiClaudeStreamTail(t, recorder.Body.String())
 	require.Contains(t, events, "message_start")
-	require.Contains(t, events, "message_stop")
-	require.Len(t, stopReasons, 1)
-	assert.Equal(t, "end_turn", stopReasons[0])
+	assert.NotContains(t, events, "message_delta")
+	assert.NotContains(t, events, "message_stop")
+	assert.Empty(t, stopReasons)
+	assert.NotContains(t, recorder.Body.String(), "[DONE]")
 }
 
 // TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse keeps the Claude lane
 // reporting a tool turn as tool_use. The STOP frame of a tool turn carries no
-// call part of its own, and its finish reason used to be cleared before the
-// converter saw it; a stop reason on that frame would overwrite the tool_calls
-// the call frame recorded and the Anthropic client would end the agent loop.
+// call part of its own, and its finish reason is cleared before the converter
+// sees it; a stop reason on that frame would overwrite the tool_calls the call
+// frame recorded and the Anthropic client would end the agent loop. A turn that
+// never reported a finish reason is truncated and gets no stop at all.
 func TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse(t *testing.T) {
 	const toolFrame = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}`
 	const combinedFrame = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2,"totalTokenCount":11}}`
@@ -296,9 +399,10 @@ func TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse(t *testing.T) {
 			wantStops: "tool_use",
 		},
 		{
+			// No frame carried a finish reason, so the turn is truncated.
 			name:      "call frame only",
 			frames:    []string{toolFrame},
-			wantStops: "tool_use",
+			wantStops: "",
 		},
 		{
 			name:      "text frame then STOP frame",
@@ -317,6 +421,12 @@ func TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse(t *testing.T) {
 			require.Nil(t, apiErr)
 
 			events, stopReasons := geminiClaudeStreamTail(t, recorder.Body.String())
+			if tt.wantStops == "" {
+				assert.Equal(t, 0, strings.Count(strings.Join(events, ","), "message_delta"))
+				assert.Equal(t, 0, strings.Count(strings.Join(events, ","), "message_stop"))
+				assert.Empty(t, stopReasons)
+				return
+			}
 			// The tail shape stays one message_delta and one message_stop.
 			assert.Equal(t, 1, strings.Count(strings.Join(events, ","), "message_delta"))
 			assert.Equal(t, 1, strings.Count(strings.Join(events, ","), "message_stop"))
@@ -326,10 +436,42 @@ func TestGeminiChatStreamHandlerClaudeToolTurnStopsOnToolUse(t *testing.T) {
 	}
 }
 
+// TestGeminiChatStreamHandlerUsageDeliveredOnce keeps the usage on the one
+// chunk the client reads it from. The upstream attached usageMetadata to
+// intermediate frames, the start chunk repeats nothing, and the final usage
+// chunk closes the stream, so the whole body carries exactly one usage object.
+func TestGeminiChatStreamHandlerUsageDeliveredOnce(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	info.ShouldIncludeUsage = true
+	info.SetEstimatePromptTokens(12)
+	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":1,"totalTokenCount":10}}`,
+		geminiNormalStopFrame,
+	))
+	require.Nil(t, apiErr)
+
+	frames := geminiChatStreamFrames(t, recorder.Body.String())
+	require.NotEmpty(t, frames)
+
+	withUsage := make([]string, 0, 1)
+	for _, frame := range frames {
+		if usage := gjson.Get(frame, "usage"); usage.Exists() && usage.Type != gjson.Null {
+			withUsage = append(withUsage, frame)
+		}
+	}
+	require.Len(t, withUsage, 1, "frames: %v", frames)
+	// The one usage object is the final usage chunk: no choices, no reason.
+	assert.Zero(t, gjson.Get(withUsage[0], "choices.#").Int(), withUsage[0])
+	assert.Equal(t, int64(9), gjson.Get(withUsage[0], "usage.prompt_tokens").Int(), withUsage[0])
+
+	// The stream still ends on the chunk carrying the reason, not on the usage.
+	finished := geminiChatFinishedFrames(frames)
+	require.Len(t, finished, 1)
+	assert.Equal(t, types.FinishReasonStop, gjson.Get(finished[0], "choices.0.finish_reason").String())
+}
+
 // TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage keeps
 // stream_options.include_usage deciding whether the client sees a usage object.
-// The fallback terminal chunk is the only chunk that can carry it on a degraded
-// answer, so it has to respect the flag instead of always attaching it.
 func TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -345,11 +487,20 @@ func TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage(t *testing
 			c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
 			info.ShouldIncludeUsage = tt.includeUsage
 			info.SetEstimatePromptTokens(12)
-			_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(geminiFilterBlockedFrame))
+			_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(
+				`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":1,"totalTokenCount":10}}`,
+				geminiNormalStopFrame,
+			))
 			require.Nil(t, apiErr)
 
 			frames := geminiChatStreamFrames(t, recorder.Body.String())
-			require.Len(t, frames, 3, "frames: %v", frames)
+			// start chunk, the text frame, the STOP frame, and the final usage
+			// chunk when include_usage asked for it.
+			wantFrames := 3
+			if tt.includeUsage {
+				wantFrames = 4
+			}
+			require.Len(t, frames, wantFrames, "frames: %v", frames)
 
 			withUsage := 0
 			for _, frame := range frames {
@@ -362,7 +513,6 @@ func TestGeminiChatStreamHandlerTerminalChunkUsageFollowsIncludeUsage(t *testing
 			// Either way the stream still ends on the chunk carrying the reason.
 			finished := geminiChatFinishedFrames(frames)
 			require.Len(t, finished, 1)
-			assert.Equal(t, frames[len(frames)-1], finished[0])
 			assert.Equal(t, types.FinishReasonStop, gjson.Get(finished[0], "choices.0.finish_reason").String())
 		})
 	}

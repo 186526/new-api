@@ -169,14 +169,18 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
-			info.IsStream = true
-		}
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError
+		}
+		// Only an accepted answer may raise the stream flag. The relay keeps one
+		// RelayInfo across retries, so a failed answer that happened to carry an
+		// event-stream media type would otherwise make every later attempt build
+		// its URL and headers for a stream the client never asked for.
+		if !aggregatesUpstreamStream(info.GetChannelType()) && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")) {
+			info.IsStream = true
 		}
 	}
 

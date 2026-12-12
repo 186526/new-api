@@ -83,6 +83,10 @@ func TestGeminiChatStreamHandlerClaudeFirstFrameUsesUpstreamUsage(t *testing.T) 
 				Role:  "model",
 				Parts: []dto.GeminiPart{{Text: "hello"}},
 			},
+			// A stream that never carried a finish reason is truncated, and the
+			// truncated lane writes no message_delta; this case needs the frame
+			// that closes the turn.
+			FinishReason: common.GetPointer("STOP"),
 		}},
 		UsageMetadata: dto.GeminiUsageMetadata{
 			PromptTokenCount: 3868,

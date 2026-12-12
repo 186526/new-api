@@ -298,7 +298,14 @@ func handleStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCom
 	if err != nil {
 		return fmt.Errorf("failed to marshal stream response: %w", err)
 	}
-	err = openai.HandleStreamFormat(c, info, string(streamData), info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+	data := string(streamData)
+	if info.RelayFormat == types.RelayFormatOpenAI {
+		// A chat client reads usage from the final usage chunk alone, so the
+		// copy an upstream frame may carry is removed before it is forwarded;
+		// the wiring below writes that chunk once, under stream_options.
+		data = openai.StreamDataWithoutUsage(data)
+	}
+	err = openai.HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 	if err != nil {
 		return fmt.Errorf("failed to handle stream format: %w", err)
 	}
@@ -393,6 +400,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if streamErr != nil {
+		// The status is marked failed before the error leaves, so a completion
+		// already recorded by an earlier frame cannot describe this stream.
+		// Usage is returned with the error: what the upstream delivered was
+		// billed, and the caller settles it instead of refunding the request.
+		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
@@ -410,16 +422,16 @@ func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		info.StreamStatus.EndReason() == relaycommon.StreamEndReasonClientGone
 }
 
+// geminiTruncatedStreamError names a Gemini stream that closed without an
+// upstream finish reason. Only a frame the upstream itself completed closes a
+// stream; one that stopped early is recorded as incomplete, and the outcome
+// metrics classify it as a failure instead of a delivered answer.
+const geminiTruncatedStreamError = "gemini stream ended without an upstream finish reason"
+
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
 	finishReason := constant.FinishReasonStop
-	// finishEmitted records whether a chunk carrying a finish_reason reached the
-	// client. A Gemini stream can end without one: a frame the content filter
-	// replaced carries candidates but no finishReason and no usageMetadata. A
-	// chat client reads that as a stream cut short, so the handler closes it
-	// itself.
-	finishEmitted := false
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
@@ -484,9 +496,13 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if info.SendResponseCount == 0 {
 			// send first response
 			emptyResponse := helper.GenerateStartEmptyResponse(id, createAt, info.UpstreamModelName, nil)
-			// Claude message_start is emitted from this first OpenAI chunk.
-			// Carry upstream usage when the current Gemini frame provided it.
-			emptyResponse.Usage = response.Usage
+			// Claude message_start is emitted from this first OpenAI chunk and
+			// carries the upstream usage of the frame that opened the stream.
+			// The chat lane reads usage from the frame below instead, so the
+			// start chunk never repeats it there.
+			if info.RelayFormat == types.RelayFormatClaude {
+				emptyResponse.Usage = response.Usage
+			}
 			if response.IsToolCall() {
 				if len(emptyResponse.Choices) > 0 && len(response.Choices) > 0 {
 					toolCalls := response.Choices[0].Delta.ToolCalls
@@ -519,9 +535,6 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if err != nil {
 			logger.LogError(c, err.Error())
 		}
-		if response.IsFinished() {
-			finishEmitted = true
-		}
 		return true
 	})
 
@@ -529,28 +542,42 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
-	// Claude ends on message_delta.delta.stop_reason, which the final response
-	// below already carries. Every other format needs the chunk itself. The
-	// chunk carries the usage only when the client asked for it, and
-	// usageEmitted tells the final response below not to repeat that block.
-	usageEmitted := false
-	if !finishEmitted && info.RelayFormat != types.RelayFormatClaude {
-		terminal := helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
-		if info.ShouldIncludeUsage {
-			terminal.Usage = usage
-			usageEmitted = true
+	// A stream that ended without an upstream finish reason, failed, or stopped
+	// reading was cut short. The client must read that as a broken answer, not as
+	// a completed turn: no terminal chunk, [DONE] or final usage frame is
+	// written for any format, Claude included. An error already recorded keeps
+	// its own entry and MarkFailed keeps the failed outcome over MarkIncomplete.
+	status := info.StreamStatus
+	if status == nil || isGeminiDownstreamStop(c, info) {
+		return usage, nil
+	}
+	truncated := status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) ||
+		status.ResponseFailed() || status.HasErrors() || !status.IsNormalEnd()
+	if truncated {
+		if status.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+			// A completion recorded by an earlier frame cannot describe a stream
+			// whose transport broke afterwards; the status keeps failed so the
+			// outcome metrics and the consume log read the failure.
+			status.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
 		}
-		if handleErr := handleStream(c, info, terminal); handleErr != nil {
-			common.SysLog(common.LogText("send terminal response failed: %s", handleErr.Error()))
+		if !status.HasErrors() {
+			status.RecordError(geminiTruncatedStreamError)
 		}
+		status.MarkIncomplete(geminiTruncatedStreamError)
+		return usage, nil
 	}
 
+	// Claude ends on message_delta.delta.stop_reason, which the final response
+	// below already carries. Every other format has already sent the chunk that
+	// carried the reason. No earlier chunk carried usage — handleStream removes
+	// the upstream copy from a chat frame — so the final chunk is the one place
+	// the client reads it, and it is written under the include_usage gate.
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil && !info.ClaudeConvertInfo.Done {
 		response = helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
 		response.Usage = usage
 	}
-	handleErr := handleFinalStream(c, info, response, usageEmitted)
+	handleErr := handleFinalStream(c, info, response, false)
 	if handleErr != nil {
 		// The frame that closes the stream could not be written. A client that
 		// already read the frame carrying finish_reason needs nothing it held,
