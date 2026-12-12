@@ -8110,6 +8110,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "Chargement des groupes...",
     "Failed to load groups": "Impossible de charger les groupes",
-    "No groups are available to this account.": "Aucun groupe n'est disponible pour ce compte."
+    "No groups are available to this account.": "Aucun groupe n'est disponible pour ce compte.",
+    "Running...": "Exécution..."
   }
 }

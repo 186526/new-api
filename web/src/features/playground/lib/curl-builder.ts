@@ -41,9 +41,6 @@ export type CurlPreviewInput = {
   apiKey?: string
 }
 
-const KEY_SHAPED_TOKEN = /\bsk-[A-Za-z0-9_-]{4,}/g
-const BEARER_LITERAL = /Bearer\s+(?!\$)[A-Za-z0-9._~+/=-]{8,}/g
-
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
 }
@@ -52,19 +49,14 @@ function indentedJson(value: unknown, prefix: string): string {
   return JSON.stringify(value, null, 2).replaceAll('\n', `\n${prefix}`)
 }
 
-function redactKeyMaterial(text: string, apiKey?: string): string {
-  const withoutKey = apiKey
-    ? text.replaceAll(apiKey, CURL_API_KEY_PLACEHOLDER)
-    : text
-  return withoutKey
-    .replaceAll(KEY_SHAPED_TOKEN, CURL_API_KEY_PLACEHOLDER)
-    .replaceAll(BEARER_LITERAL, `Bearer ${CURL_API_KEY_PLACEHOLDER}`)
+function redactKey(value: string, apiKey?: string): string {
+  return apiKey ? value.replaceAll(apiKey, CURL_API_KEY_PLACEHOLDER) : value
 }
 
 function headersFor(input: CurlPreviewInput): string[] {
   const headers = [`Authorization: Bearer ${CURL_API_KEY_PLACEHOLDER}`]
-  // A multipart body declares its own Content-Type from the parts, so naming
-  // application/json here would contradict the -F flags.
+  // A multipart body declares its own Content-Type from its parts, so naming
+  // application/json here would contradict the --form-string and -F flags.
   if (!input.files?.length) headers.push('Content-Type: application/json')
   if (input.longContext) {
     headers.push('TypeSafe-Danger-Zone-Long-Context: true')
@@ -77,8 +69,15 @@ function headersFor(input: CurlPreviewInput): string[] {
 
 function bodyArgs(input: CurlPreviewInput): string[] {
   if (input.files?.length) {
+    // curl reads `;` in a `-F` value as a start of part parameters, so a
+    // semicolon inside the JSON would truncate the document. `--form-string`
+    // sends the value verbatim and needs no Content-Type: the handler decodes
+    // the `request` part as JSON without reading its declared type, and
+    // identifies image parts by their magic bytes. A leading `@` would still be
+    // read as a file, which cannot happen here because the document is always
+    // a JSON object.
     return [
-      `-F ${shellQuote(`request=${indentedJson(input.payload, '     ')};type=application/json`)}`,
+      `--form-string ${shellQuote(`request=${indentedJson(input.payload, '     ')}`)}`,
       ...input.files.map(
         (file) => `-F ${shellQuote(`${file.part}=@${file.path}`)}`
       ),
@@ -93,6 +92,16 @@ function bodyArgs(input: CurlPreviewInput): string[] {
  * The Authorization header is always the `$NEW_API_KEY` placeholder: the shell
  * expands it from the environment, so the preview never shows a real key even
  * when the caller passes one.
+ *
+ * The line assembly here resembles `curlRequest` in
+ * `features/api-docs/lib/samples.ts` and the curl branch of
+ * `features/pricing/lib/code-samples.ts`, but it cannot delegate to either:
+ * both are page-specific demonstrators that render a fixed sample payload
+ * against a hard-coded endpoint list, so reusing one would make the playground
+ * import a docs or pricing feature and would still leave the payload, the
+ * danger-zone headers and the multipart `-F` parts unexpressed. Collapsing the
+ * shared assembly into `src/lib` is a separate change that has to move those
+ * two callers as well.
  */
 export function buildCurlCommand(input: CurlPreviewInput): string {
   const url = `${input.baseUrl ?? ''}${input.path}`
@@ -101,5 +110,7 @@ export function buildCurlCommand(input: CurlPreviewInput): string {
     lines.push(`  -H ${JSON.stringify(header)}`)
   }
   lines.push(...bodyArgs(input).map((arg) => `  ${arg}`))
-  return redactKeyMaterial(lines.join(' \\\n'), input.apiKey)
+  // Only the caller's own key is replaced in the body; payload text that merely
+  // looks like a key stays byte for byte, so the command reproduces the call.
+  return redactKey(lines.join(' \\\n'), input.apiKey)
 }

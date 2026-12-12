@@ -26,6 +26,11 @@ import { cn } from '@/lib/utils'
  * the response on the right keeps a bounded height so a long answer never
  * pushes the form off screen. Below `lg` the two panes stack and the page
  * scrolls as a whole.
+ *
+ * The panes get their height from the surrounding `TabsContent`
+ * (`overflow-y-auto` inside `min-h-0`), which is already bounded by the page
+ * chrome. The layout therefore sizes itself to the container and never
+ * subtracts a viewport offset, which a toolbar of unknown height would falsify.
  */
 export function WorkbenchLayout(props: {
   request: ReactNode
@@ -38,10 +43,7 @@ export function WorkbenchLayout(props: {
   return (
     <div
       data-slot='workbench-layout'
-      className={cn(
-        'flex min-h-0 flex-1 flex-col overflow-y-auto',
-        props.className
-      )}
+      className={cn('flex size-full min-h-0 flex-col', props.className)}
     >
       {props.toolbar != null && (
         <div
@@ -51,18 +53,18 @@ export function WorkbenchLayout(props: {
           {props.toolbar}
         </div>
       )}
-      <div className='grid min-h-0 flex-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start'>
+      <div className='grid min-h-0 flex-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]'>
         <section
           data-slot='workbench-request'
           aria-label={t('Request builder')}
-          className='flex min-w-0 flex-col gap-4 lg:max-h-[calc(100dvh-13rem)] lg:overflow-y-auto lg:pr-1'
+          className='flex min-h-0 min-w-0 flex-col gap-4 lg:overflow-y-auto lg:pr-1'
         >
           {props.request}
         </section>
         <section
           data-slot='workbench-response'
           aria-label={t('Response')}
-          className='flex min-w-0 flex-col gap-4 lg:max-h-[calc(100dvh-13rem)] lg:overflow-y-auto lg:pr-1'
+          className='flex min-h-0 min-w-0 flex-col gap-4 lg:overflow-y-auto lg:pr-1'
         >
           {props.response}
         </section>

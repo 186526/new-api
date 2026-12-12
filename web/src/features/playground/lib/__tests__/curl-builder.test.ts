@@ -70,8 +70,7 @@ describe('curl builder', () => {
       files: [{ part: 'photo', path: './photo.png' }],
     })
 
-    expect(command).toContain('-F ')
-    expect(command).toContain('request=')
+    expect(command).toContain('--form-string ')
     expect(command).toContain('photo=@./photo.png')
     // curl derives the multipart Content-Type from the parts themselves.
     expect(command).not.toContain('Content-Type: application/json')
@@ -89,14 +88,59 @@ describe('curl builder', () => {
     expect(command).toContain(CURL_API_KEY_PLACEHOLDER)
   })
 
-  it('redacts a key-shaped token even when the caller does not name it', () => {
+  it('keeps payload text that merely looks like a key', () => {
     const command = buildCurlCommand({
       path: '/v1/tools/search',
-      payload: { query: 'example', notes: 'leaked sk-abcdefgh1jkl' },
+      payload: {
+        query: 'sk-learn tutorial',
+        source: 'https://example.com/sk-image.png',
+      },
     })
 
-    expect(command).not.toContain('sk-abcdefgh1jkl')
-    expect(command).toContain(CURL_API_KEY_PLACEHOLDER)
+    // A body-wide `sk-` scan would rewrite these and the copied command would
+    // no longer reproduce the request the user ran.
+    expect(command).toContain('sk-learn tutorial')
+    expect(command).toContain('https://example.com/sk-image.png')
+    expect(command).not.toContain(`${CURL_API_KEY_PLACEHOLDER} tutorial`)
+  })
+
+  it('keeps a semicolon inside the multipart document', () => {
+    const payload = {
+      model: 'jev-latest',
+      state: 'the user said: hello; goodbye',
+      assets: { photo: { part: 'photo' } },
+    }
+    const command = buildCurlCommand({
+      path: '/systemone/v1/systemone',
+      payload,
+      images: true,
+      files: [{ part: 'photo', path: './photo.png' }],
+    })
+
+    // `-F` would read everything after `;` as part parameters and truncate the
+    // JSON, so the document part must use `--form-string`.
+    expect(command).toContain('--form-string')
+    expect(command).not.toContain(';type=')
+    expect(command).toContain('hello; goodbye')
+    expect(command).toContain('photo=@./photo.png')
+  })
+
+  it('round-trips the multipart document byte for byte', () => {
+    const payload = { model: 'jev-latest', state: 'a;b;c', note: "it's; fine" }
+    const command = buildCurlCommand({
+      path: '/systemone/v1/systemone',
+      payload,
+      files: [{ part: 'photo', path: './photo.png' }],
+    })
+
+    // Undo the shell quoting the way the shell does, then compare the argument
+    // with the JSON the workbench would have sent.
+    const documentArg = /--form-string '((?:[^']|'\\'')*)'/u.exec(command)?.[1]
+    expect(documentArg).toBeDefined()
+    const unquoted = documentArg
+      ?.replaceAll("'\\''", "'")
+      .replace(/^request=/, '')
+    expect(JSON.parse(unquoted ?? '')).toEqual(payload)
   })
 
   it('escapes a single quote so the shell reads the body as one argument', () => {

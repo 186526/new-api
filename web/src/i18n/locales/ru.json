@@ -8114,6 +8114,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "Загрузка групп...",
     "Failed to load groups": "Не удалось загрузить группы",
-    "No groups are available to this account.": "Для этой учётной записи нет доступных групп."
+    "No groups are available to this account.": "Для этой учётной записи нет доступных групп.",
+    "Running...": "Выполняется..."
   }
 }

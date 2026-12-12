@@ -8100,6 +8100,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "Đang tải nhóm...",
     "Failed to load groups": "Không tải được nhóm",
-    "No groups are available to this account.": "Tài khoản này không có nhóm nào khả dụng."
+    "No groups are available to this account.": "Tài khoản này không có nhóm nào khả dụng.",
+    "Running...": "Đang chạy..."
   }
 }

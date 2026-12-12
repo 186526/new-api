@@ -8106,6 +8106,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "Loading groups...",
     "Failed to load groups": "Failed to load groups",
-    "No groups are available to this account.": "No groups are available to this account."
+    "No groups are available to this account.": "No groups are available to this account.",
+    "Running...": "Running..."
   }
 }

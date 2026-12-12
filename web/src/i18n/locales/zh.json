@@ -8100,6 +8100,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "正在加载分组...",
     "Failed to load groups": "加载分组失败",
-    "No groups are available to this account.": "当前账号没有可用分组。"
+    "No groups are available to this account.": "当前账号没有可用分组。",
+    "Running...": "运行中…"
   }
 }

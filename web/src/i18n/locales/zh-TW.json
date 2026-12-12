@@ -8100,6 +8100,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "正在載入分組...",
     "Failed to load groups": "載入分組失敗",
-    "No groups are available to this account.": "目前帳號沒有可用分組。"
+    "No groups are available to this account.": "目前帳號沒有可用分組。",
+    "Running...": "執行中…"
   }
 }

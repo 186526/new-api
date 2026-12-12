@@ -50,16 +50,39 @@ describe('WorkbenchLayout', () => {
     )
   })
 
-  it('gives each pane its own scroll and a bounded height from lg', () => {
+  it('gives each pane its own scroll inside the bounded container from lg', () => {
     render(
       <WorkbenchLayout request={<p>builder</p>} response={<p>answer</p>} />
     )
 
+    // The height comes from the parent, so no pane may subtract a viewport
+    // offset of its own: that breaks as soon as the toolbar renders.
     for (const name of ['Request builder', 'Response']) {
       const pane = screen.getByRole('region', { name })
       expect(pane.className).toContain('lg:overflow-y-auto')
-      expect(pane.className).toContain('lg:max-h-')
+      expect(pane.className).toContain('min-h-0')
+      expect(pane.className).not.toContain('max-h-')
+      expect(pane.className).not.toMatch(/\d+rem|dvh/)
     }
+  })
+
+  it('sizes the workbench to its container instead of the viewport', () => {
+    render(
+      <WorkbenchLayout
+        request={<p>builder</p>}
+        response={<p>answer</p>}
+        toolbar={<button type='button'>Run</button>}
+      />
+    )
+
+    const layout = document.querySelector('[data-slot="workbench-layout"]')
+    expect(layout?.className).toContain('size-full')
+    expect(layout?.className).not.toMatch(/dvh|rem/)
+    // The grid stretches the panes to the bounded row, or the panes could
+    // never scroll on their own.
+    expect(layout?.querySelector('.grid')?.className).not.toContain(
+      'lg:items-start'
+    )
   })
 
   it('renders the toolbar only when the caller supplies one', () => {

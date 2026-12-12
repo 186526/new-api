@@ -8100,6 +8100,7 @@
     "HTTP {{status}}": "HTTP {{status}}",
     "Loading groups...": "グループを読み込み中...",
     "Failed to load groups": "グループの読み込みに失敗しました",
-    "No groups are available to this account.": "このアカウントで利用できるグループはありません。"
+    "No groups are available to this account.": "このアカウントで利用できるグループはありません。",
+    "Running...": "実行中..."
   }
 }
