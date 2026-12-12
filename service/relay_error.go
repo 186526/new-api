@@ -17,10 +17,47 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const serverSearchExecutedKey = "server_search_executed"
+const (
+	serverSearchExecutedKey = "server_search_executed"
+	downstreamUpgradedKey   = "downstream_upgraded"
+)
 
 func MarkServerSearchExecuted(c *gin.Context) {
 	c.Set(serverSearchExecutedKey, true)
+}
+
+// MarkDownstreamUpgraded records that the relay actually upgraded this
+// connection. Only the handshake call site knows that: a request header merely
+// offering an upgrade proves nothing, and the hijacked writer reports itself as
+// written because the handshake settled the HTTP status.
+func MarkDownstreamUpgraded(c *gin.Context) {
+	c.Set(downstreamUpgradedKey, true)
+}
+
+// DownstreamUpgraded reports whether the relay upgraded this connection. The
+// handshake carries no relay answer, so the written state it settles does not
+// commit the response by itself.
+func DownstreamUpgraded(c *gin.Context) bool {
+	return c != nil && c.GetBool(downstreamUpgradedKey)
+}
+
+// DownstreamCommitted reports whether the attempt already reached the client.
+// A retry after that point would append a second answer to the body the client
+// already reads. An upgraded connection is exempt: the relay upgrades before it
+// dials the upstream, so the only failure the decision sees there is a failed
+// dial, before any relay answer was forwarded.
+func DownstreamCommitted(c *gin.Context) bool {
+	if c == nil || c.Writer == nil {
+		return false
+	}
+	if !c.Writer.Written() {
+		return false
+	}
+	return !DownstreamUpgraded(c)
+}
+
+func inboundRequestCanceled(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
@@ -31,6 +68,16 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	}
 	if c.GetBool(serverSearchExecutedKey) {
 		return PolicyDecision{Action: "stop", Reason: "server_search_executed", Source: "system"}
+	}
+	// A client that closed the request reads no further attempt, and the
+	// canceled context fails every attempt that follows.
+	if inboundRequestCanceled(c) {
+		return PolicyDecision{Action: "stop", Reason: "client_canceled", Source: "system"}
+	}
+	// The attempt already wrote to the client. A retry would append a second
+	// answer below the bytes the client already receives.
+	if DownstreamCommitted(c) {
+		return PolicyDecision{Action: "stop", Reason: "response_committed", Source: "system"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource

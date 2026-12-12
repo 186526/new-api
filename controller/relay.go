@@ -94,6 +94,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 		defer ws.Close()
+		service.MarkDownstreamUpgraded(c)
 	}
 
 	defer func() {
@@ -176,8 +177,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
-	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// attemptIndex counts the attempts of this request. The retry counter of
+	// retryParam restarts inside every Auto group, so it cannot size the header
+	// wait of a retry that crossed into the next group.
+	attemptIndex := 0
 
 relayAttempts:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
@@ -185,7 +189,15 @@ relayAttempts:
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relay.ResetRequestAttemptObservations(relayInfo)
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = attemptIndex
+		attemptIndex++
+		// A canceled client reads no further attempt, and the canceled context
+		// fails every attempt that would follow, so the loop stops before a
+		// channel is selected and the body is read again.
+		if requestErr := c.Request.Context().Err(); requestErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(requestErr, types.ErrorCodeDoRequestFailed, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+			break
+		}
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
@@ -644,9 +656,11 @@ func executeTaskSubmissionWith(
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
+	attemptIndex := 0
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = attemptIndex
+		attemptIndex++
 		relayInfo.RuntimeHeadersOverride = nil
 		relayInfo.UseRuntimeHeadersOverride = false
 
