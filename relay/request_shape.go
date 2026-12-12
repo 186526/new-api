@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -108,6 +109,27 @@ func RecordRequestShape(info *relaycommon.RelayInfo, facts RequestShapeFacts) {
 		return
 	}
 	info.RequestShape = ClassifyRequestShape(facts)
+}
+
+// stripDisabledResponsesFields serializes a converted Responses request and
+// removes the members the channel disables. A converter that returned a typed
+// request carrying none of those members skips the byte-level scan: the filter
+// would return the serialized body unchanged, so serializing the typed value
+// once is equivalent to serializing it and scanning the result.
+func stripDisabledResponsesFields(convertedRequest any, info *relaycommon.RelayInfo) ([]byte, error) {
+	if typed, ok := convertedRequest.(dto.OpenAIResponsesRequest); ok &&
+		!responsesRequestHasDisabledField(&typed, info.ChannelOtherSettings) {
+		return common.Marshal(typed)
+	}
+	jsonData, isRaw := convertedRequest.([]byte)
+	if !isRaw {
+		var err error
+		jsonData, err = common.Marshal(convertedRequest)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
 }
 
 // responsesRequestHasDisabledField reports whether the typed request carries a
