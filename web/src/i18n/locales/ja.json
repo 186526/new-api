@@ -8184,6 +8184,13 @@
     "TypeSafe-Danger-Zone-Images must be true to send assets": "アセットを送信するには TypeSafe-Danger-Zone-Images を有効にする必要があります",
     "TypeSafe-Danger-Zone-Images must be true to ask a box question": "範囲選択の質問には TypeSafe-Danger-Zone-Images を有効にする必要があります",
     "Request is longer than the model's context length (max_tokens_exceeded)": "リクエストがモデルのコンテキスト長を超えています（max_tokens_exceeded）",
-    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "状態と 1 つの質問を合わせると、質問ごとのコンテキスト長を超えます（max_tokens_exceeded）"
+    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "状態と 1 つの質問を合わせると、質問ごとのコンテキスト長を超えます（max_tokens_exceeded）",
+    "Option probabilities": "選択肢ごとの確率",
+    "Level probabilities": "各レベルの確率",
+    "View coordinates": "座標を表示",
+    "Selected": "選択済み",
+    "Show probabilities": "確率を表示",
+    "Hide probabilities": "確率を非表示",
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "信頼度は確率の集中度を表すもので、回答が正しい可能性を示すものではありません。"
   }
 }
