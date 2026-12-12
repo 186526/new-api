@@ -356,23 +356,26 @@ describe('Tools workbench', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('exports a curl command on the public path with a placeholder key', async () => {
+  it('exports a curl command on the absolute public URL with a placeholder key', async () => {
     show('?mode=tools&endpoint=tools/search&group=trial')
     fireEvent.change(screen.getByLabelText('Search query'), {
       target: { value: 'example query' },
     })
     fireEvent.click(screen.getByRole('tab', { name: 'cURL' }))
 
-    // The command calls `/v1` with a key, not `/pg` with the console session:
+    // The command names this site's origin, so a copied command runs outside
+    // the tab. It calls `/v1` with a key, not `/pg` with the console session:
     // `X-Playground-Group` is read only under `/pg`, so naming a group here
     // would produce a command whose header the server ignores.
-    const command = await screen.findByText(/curl \/v1\/tools\/search/)
-    expect(command.textContent).toContain(
-      '-H "Authorization: Bearer $NEW_API_KEY"'
-    )
-    expect(command.textContent).toContain('"query": "example query"')
-    expect(command.textContent).not.toContain('sk-')
-    expect(command.textContent).not.toContain('X-Playground-Group')
+    const command = await screen.findByText(/curl /)
+    const text = command.textContent ?? ''
+    expect(
+      text.startsWith(`curl ${window.location.origin}/v1/tools/search`)
+    ).toBe(true)
+    expect(text).toContain('-H "Authorization: Bearer $NEW_API_KEY"')
+    expect(text).toContain('"query": "example query"')
+    expect(text).not.toContain('sk-')
+    expect(text).not.toContain('X-Playground-Group')
   })
 
   it('shows how long the answered request took', async () => {

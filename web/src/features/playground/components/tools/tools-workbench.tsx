@@ -251,6 +251,7 @@ export function ToolsWorkbench(props: {
           curl={buildCurlCommand({
             path: TOOL_ENDPOINTS[endpoint],
             payload: buildToolPayload(values),
+            baseUrl: window.location.origin,
           })}
           pending={pendingRequest}
           formatted={
