@@ -560,10 +560,10 @@ func BenchmarkRouteStageDeepNesting(b *testing.B) {
 
 // TestScanRouteJSONDefersDecoding checks that a field is decoded only once the
 // payload is accepted and the value is kept. A refused or replaced field must
-// not be decoded at all, so a body holding 100 KiB of discarded escaped text
+// not be decoded at all, so a body holding 96 KiB of discarded escaped text
 // must cost about the same bytes as the same body with one short untaken value.
-// An eager decode would allocate the decoded text, tens of kilobytes, which the
-// comparison cannot miss under any build.
+// An eager decode would allocate the 16 KiB of text the 96 KiB of escapes stand
+// for, which the comparison cannot miss under any build.
 func TestScanRouteJSONDefersDecoding(t *testing.T) {
 	long := strings.Repeat(`\u0061`, 1<<14)
 	short := `\u0061`
@@ -600,23 +600,25 @@ func TestScanRouteJSONDefersDecoding(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			measure := func(body string) uint64 {
-				return routeJSONAllocatedBytes([]byte(body))
-			}
-			require.LessOrEqual(t, measure(testCase.withLong), measure(testCase.withShort),
-				"100 KiB of discarded text allocated more than a short one, so it was decoded")
+			longBytes := routeJSONAllocatedBytes([]byte(testCase.withLong))
+			shortBytes := routeJSONAllocatedBytes([]byte(testCase.withShort))
+			// How a payload is scanned is what this checks, not how much the
+			// runtime happens to allocate next to it, so the tolerance is set
+			// well under the 16 KiB an eager decode of the discarded text costs.
+			require.LessOrEqual(t, longBytes, shortBytes+1024,
+				"96 KiB of discarded text cost %d B, a short one %d B: it was decoded", longBytes, shortBytes)
 		})
 	}
 }
 
 // routeJSONAllocatedBytes answers the bytes one scan and its modelRequest
 // allocate, as the smallest total over a few runs: the payload is built outside
-// the measurement, and the smallest run drops whatever the runtime allocated
-// concurrently.
+// the measurement, and the smallest run drops whatever other goroutines
+// allocated meanwhile.
 func routeJSONAllocatedBytes(payload []byte) uint64 {
-	const iterations = 50
+	const iterations = 200
 	smallest := ^uint64(0)
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
