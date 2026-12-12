@@ -79,6 +79,11 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return true
 			}
 		}
+		// The response.failed event is the protocol terminal of this bridge, so
+		// the strict stream that ends on one is not also reported as missing
+		// its terminal. A failure the bridge could not write keeps the stream
+		// ended by the write itself.
+		info.StreamStatus.MarkProtocolFailure("", "", 0)
 		streamFailed = true
 		return true
 	}
@@ -177,7 +182,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return
 			}
 		}
-	})
+	}, helper.WithProtocolTerminalRequired())
 	if streamErr != nil {
 		return nil, streamErr
 	}

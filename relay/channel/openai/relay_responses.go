@@ -100,10 +100,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			sr.Done()
 		}
-	})
+	}, helper.WithProtocolTerminalRequired())
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-	info.StreamStatus.RequireTerminal()
 	return accumulator.Finish(), nil
 }
 
