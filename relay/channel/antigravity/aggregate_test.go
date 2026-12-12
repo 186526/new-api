@@ -243,6 +243,31 @@ data: [DONE]
 	assert.Equal(t, 1, reader.parsedFrames(), "the readable frame is counted as delivered")
 }
 
+// The reviewer's replay of a frame that is an object but carries no response:
+// the answer before it and the tail after it still reach the client, and the
+// refused frame is not counted as delivered.
+func TestUnwrapReaderClosesAnUndeliverableFrameWithoutLosingTheTail(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]}}]}}
+
+data: {"response":42}
+
+data: {"response":{"candidates":[{"content":{"parts":[{"text":"tail"}]},"finishReason":"STOP"}]}}
+
+data: [DONE]
+
+`
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
+	output, readErr := io.ReadAll(reader)
+	require.Error(t, readErr, "the read ends on the frame it refused")
+	assert.Contains(t, readerErrText(readErr), "invalid")
+	assert.Contains(t, readerErrText(readErr), "frame")
+	body := string(output)
+	assert.Contains(t, body, `"hello"`, "the frame before the refusal reaches the client")
+	assert.Contains(t, body, `"tail"`, "the frame after the refusal reaches the client")
+	assert.NotContains(t, body, "data: [DONE]", "a stream that lost a frame is not reported as complete")
+	assert.Equal(t, 2, reader.parsedFrames(), "only the frames handed to the client are counted")
+}
+
 func readerErrText(err error) string {
 	if err == nil {
 		return ""
@@ -272,12 +297,39 @@ data: [DONE]
 	assert.Equal(t, 1, body.closeCount(), "DoResponse owns the body it consumed")
 }
 
+// A stream whose first frame names a failure is refused before anything is
+// written, exactly like one whose first frame cannot be parsed. The earlier
+// code treated a null or a response.failed envelope as a missing member and
+// started the stream on it, so the client read a 200, a stop and [DONE].
+func TestStreamLaneRefusesAFirstFrameThatStatesAFailure(t *testing.T) {
+	for name, upstream := range map[string]string{
+		"null frame":      "data: null\n\ndata: [DONE]\n\n",
+		"scalar frame":    "data: 42\n\ndata: [DONE]\n\n",
+		"response.failed": "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n",
+		"error envelope":  "data: {\"error\":{\"code\":429,\"message\":\"quota exhausted\"}}\n\n",
+		"failed response": "data: {\"response\":{\"status\":\"failed\"}}\n\n",
+		"response is 42":  "data: {\"response\":42}\n\ndata: [DONE]\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setStreamingTimeout(t)
+			body := &recordingBody{reader: strings.NewReader(upstream)}
+			adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+			_, apiErr := adaptor.DoResponse(c, resp, info)
+			require.NotNil(t, apiErr, "a stream that never stated a deliverable frame produced nothing")
+			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+			assert.Empty(t, recorder.Body.String(), "no chunk is written when the answer never started")
+			assert.Equal(t, 1, body.closeCount(), "DoResponse owns the body it consumed")
+		})
+	}
+}
+
 // The reviewer's second replay: a frame arrives, then one cannot be read, then
-// the tail that concludes the answer. Everything the client could read was
-// delivered and the answer concluded, so the lane reports success and hands the
-// usage back for settlement. Returning a 502 with nil usage here made the
-// controller append an error frame after the success marker and sent the
-// reservation down the refund path.
+// the tail concludes the answer. Everything the client could read was delivered,
+// so the answer is billed for it and not refunded. The failure is still a
+// failure: the client reads exactly one error frame carrying the reason, the
+// stream is marked failed, and the consume log records the request as an error.
 func TestStreamLaneBillsAnAnswerThatLostAFrame(t *testing.T) {
 	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}}
 
@@ -289,7 +341,9 @@ data: [DONE]
 
 `
 	setStreamingTimeout(t)
+	billing := &billingReplay{quota: 100}
 	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader(upstream)))
+	info.Billing = billing
 
 	usage, apiErr := adaptor.DoResponse(c, resp, info)
 	require.Nil(t, apiErr, "the delivered answer is billed, not reported as a failed request")
@@ -297,6 +351,36 @@ data: [DONE]
 	body := recorder.Body.String()
 	assert.Contains(t, body, "partial", "the frame before the corruption reaches the client")
 	assert.Contains(t, body, `"finish_reason":"stop"`, "the upstream's own conclusion reaches the client")
+	assert.Equal(t, 1, countErrorFrames(body), "the client reads exactly one error frame")
+	assert.Contains(t, body, "invalid frame", "the error frame names the corruption")
+	assert.False(t, billing.refunded, "a delivered answer is not refunded")
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ResponseFailed(), "the stream is marked failed so the consume log reads error")
+	assert.True(t, info.StreamStatus.HasErrors(), "the recorded failure is what makes the stream an error")
+}
+
+// An answer that ends without [DONE] used to lose its recorded error on EOF, so
+// a stream that broke and then hung up settled as a clean answer. The error is
+// kept there too, exactly as it is when [DONE] follows.
+func TestStreamLaneKeepsTheErrorOfAStreamThatEndsWithoutDone(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}}
+
+data: {"response":{"candidates":[
+
+`
+	setStreamingTimeout(t)
+	billing := &billingReplay{quota: 100}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader(upstream)))
+	info.Billing = billing
+
+	usage, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "the delivered answer settles instead of being refunded")
+	require.NotNil(t, usage)
+	assert.Contains(t, recorder.Body.String(), "partial")
+	assert.Equal(t, 1, countErrorFrames(recorder.Body.String()), "the error is reported once, not dropped on EOF")
+	assert.False(t, billing.refunded)
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ResponseFailed())
 }
 
 // A stream that never concluded still has to be billed for the text it
@@ -322,11 +406,13 @@ data: [DONE]
 	require.NotNil(t, usage, "the usage of a delivered answer reaches the settlement path")
 	assert.False(t, billing.refunded, "a delivered answer is not refunded")
 	assert.Contains(t, recorder.Body.String(), "partial")
+	assert.Equal(t, 1, countErrorFrames(recorder.Body.String()))
 }
 
-// An {"error":…} envelope after frames is reported like a refused frame: the
-// answer it cut short was delivered and is billed, the message reaches the
-// caller as the error, and the envelope itself is never forwarded as a frame.
+// An {"error":…} envelope after frames is reported as the one error frame of
+// the stream: the answer it cut short was delivered and is billed, the message
+// reaches the caller, and the envelope itself is never forwarded as a data
+// frame of the answer.
 func TestStreamLaneBillsAnAnswerBeforeAnErrorEnvelope(t *testing.T) {
 	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}
 
@@ -346,7 +432,15 @@ data: [DONE]
 	assert.False(t, billing.refunded)
 	body := recorder.Body.String()
 	assert.Contains(t, body, "partial", "the frame before the refusal reaches the client")
-	assert.NotContains(t, body, "quota exhausted", "the envelope is not forwarded as a frame")
+	assert.Equal(t, 1, countErrorFrames(body), "the envelope is reported as exactly one error frame")
+	assert.Contains(t, body, "quota exhausted", "the upstream message reaches the caller")
+	assert.NotContains(t, body, `"code":429`, "the envelope itself is not forwarded as a frame of the answer")
+}
+
+// countErrorFrames counts the error frames a stream body carries. The error
+// frame of every format this lane serves starts with `data: {"error"`.
+func countErrorFrames(body string) int {
+	return strings.Count(body, `data: {"error"`)
 }
 
 // A prompt block reaches the chat lane as the 400 the controller already maps

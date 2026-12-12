@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -34,6 +36,14 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	info.ChannelSetting.HTTP2ConnectionShards = 1
 	if info.ChannelSetting.ResponseHeaderTimeoutSeconds == 0 {
 		info.ChannelSetting.ResponseHeaderTimeoutSeconds = dto.MaxResponseHeaderTimeoutSeconds
+	}
+	// The keepalive that api_request.go starts on an accepted attempt writes the
+	// first heartbeat immediately, which commits the 200 before DoResponse has
+	// read the first frame. Antigravity reads that frame ahead to answer a
+	// whole-answer error with a real status, so the heartbeat waits until the
+	// frame is known good; DoResponse turns it back on for the scanner.
+	if info.IsStream {
+		info.DisablePing = true
 	}
 }
 
@@ -191,23 +201,30 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			resp.Body.Close()
 			return nil, types.NewOpenAIError(firstErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
+		// The first frame is readable, so the headers are still uncommitted: the
+		// scanner may keep the connection alive before its first token from here
+		// on. Init held the heartbeat back for the look-ahead above.
+		info.DisablePing = false
 		unwrapped := newUnwrapReader(resp.Body)
 		resp.Body = unwrapped
 		usage, apiErr := a.streamResponse(c, resp, info)
 		if apiErr != nil {
 			return usage, apiErr
 		}
-		// The reader refused a frame the upstream wrote after the answer had
-		// already been delivered. The client read everything up to that point and
-		// the handler has ended the stream on the error, so the answer is billed
-		// for what it delivered instead of being refunded as a request that never
-		// produced anything: returning nil here skipped settlement and left the
-		// reservation to the refund path in RefundFailedRequestBilling.
-		if unwrapped.err != nil && unwrapped.parsedFrames() > 0 {
-			return usage, nil
-		}
+		// The reader refused a frame the upstream wrote, or an error envelope,
+		// after the answer had already been delivered. What the client read is
+		// billed and not refunded, so the answer settles for what it delivered;
+		// the failure itself is one frame of the stream the client already
+		// reads, written here because this lane owns the failure and the shared
+		// Gemini handler has already closed the body with its own terminal
+		// chunk. One error frame, then the same outcome the controller writes
+		// for a failed request.
 		if unwrapped.err != nil {
-			return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			if unwrapped.parsedFrames() == 0 {
+				return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			}
+			writeStreamErrorFrame(c, info, unwrapped.err)
+			return usage, nil
 		}
 		return usage, nil
 	}
@@ -227,6 +244,31 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	resp.Header.Set("Content-Type", "application/json")
 	resp.Header.Del("Content-Disposition")
 	return a.handleResponse(c, resp, info)
+}
+
+// writeStreamErrorFrame sends the failure this lane recorded as one frame of the
+// stream the client is already reading. The frame follows the client's own
+// format, so it is the same shape the controller writes for a failed stream: the
+// format decides, the header is never consulted, and the status of the response
+// is already settled. Marking the stream failed keeps the consume log and the
+// request policy from counting the delivered prefix as a successful request.
+func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure error) {
+	apiError := types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	if info.StreamStatus != nil {
+		info.StreamStatus.RecordError(failure.Error())
+		info.StreamStatus.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	}
+	upstreamURLs := common.UpstreamAddresses(c)
+	switch info.RelayFormat {
+	case types.RelayFormatClaude:
+		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+	case types.RelayFormatOpenAIResponses:
+		_ = helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}})
+	default:
+		_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+		helper.Done(c)
+	}
 }
 
 // streamResponse dispatches a streaming response to the handler the mode needs.

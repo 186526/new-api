@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +13,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -221,6 +224,64 @@ func TestAntigravityNonStreamAnswerKeepsGroundingCitations(t *testing.T) {
 	assert.Equal(t, 1, groundedPrompt.CallCount)
 }
 
+// A thought that arrives on one frame and two text parts that arrive on the
+// next stay three parts, and the citation the second frame writes against its
+// own position reaches the client. The merge used to join alpha and beta,
+// which moved beta and left its citation pointing at text it does not quote,
+// so the converter dropped it.
+func TestAntigravityNonStreamKeepsCitationsOfASecondFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const upstream = "data: " + `{"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"thinking","thought":true,"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
+		"data: " + `{"response":{"candidates":[{"index":0,"content":{"parts":[{"text":"alpha"},{"text":"beta"}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":["beta docs"],"groundingChunks":[{"web":{"uri":"https://beta.example","title":"Beta docs"}}],"groundingSupports":[{"segment":{"partIndex":1,"startIndex":0,"endIndex":4,"text":"beta"},"groundingChunkIndices":[0]}]}},{"index":1,"content":{"parts":[{"text":"other!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}}` + "\n\n" +
+		"data: [DONE]\n\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, upstream)
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(false),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+
+	require.Nil(t, TextHelper(ctx, info))
+
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content          string          `json:"content"`
+				ReasoningContent *string         `json:"reasoning_content"`
+				Annotations      json.RawMessage `json:"annotations"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Len(t, response.Choices, 2, "both choices reach the client")
+	assert.Equal(t, "alphabeta", response.Choices[0].Message.Content)
+	require.NotNil(t, response.Choices[0].Message.ReasoningContent)
+	assert.Equal(t, "thinking", *response.Choices[0].Message.ReasoningContent)
+	assert.Equal(t, "other!", response.Choices[1].Message.Content)
+	assert.Contains(t, string(response.Choices[0].Message.Annotations), "https://beta.example",
+		"the citation of the second frame follows the part it quotes")
+}
+
 // The Claude entry point reads the same grounding through the conversion and
 // answers with citations on the content block.
 func TestAntigravityNonStreamClaudeAnswerKeepsGroundingCitations(t *testing.T) {
@@ -250,6 +311,102 @@ func TestAntigravityNonStreamClaudeAnswerKeepsGroundingCitations(t *testing.T) {
 	assert.Contains(t, body, "citations", "the Claude answer carries citations")
 	assert.Contains(t, body, "https://docs.example/pong")
 	assert.Contains(t, body, "pong from the docs")
+}
+
+// A stream that delivered part of its answer and then lost a frame is still
+// billed for what the client read: the handler settles once and does not
+// refund, the client reads exactly one error frame, and the consume log records
+// the request as an error. This is the replay of the reviewer's first finding
+// through the real handler and the real settlement path.
+func TestAntigravityStreamKeepsTheErrorOfAPartlyDeliveredAnswer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const upstream = "data: " + `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}}` + "\n\n" +
+		"data: " + `{"response":{"candidates":[` + "\n\n" +
+		"data: [DONE]\n\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, upstream)
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(true),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	require.True(t, info.IsStream, "the client asked for a stream")
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	settler := &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+	info.Billing = settler
+
+	require.Nil(t, TextHelper(ctx, info), "the delivered prefix is billed, not reported as a failed request")
+
+	assert.Equal(t, 1, settler.settleCalls, "the delivered prefix is settled exactly once")
+	assert.Positive(t, settler.settledQuota, "the answer the client read is charged")
+	assert.False(t, settler.refunded, "a delivered answer is not refunded")
+
+	body := recorder.Body.String()
+	assert.Contains(t, body, "hello", "the frame before the corruption reaches the client")
+	assert.Equal(t, 1, strings.Count(body, `data: {"error"`), "the client reads exactly one error frame")
+	assert.Contains(t, body, "invalid frame", "the error frame names the corruption")
+
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ResponseFailed(), "the stream is marked failed")
+	streamStatus := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"].(map[string]any)
+	assert.Equal(t, "error", streamStatus["status"], "the consume log counts the request as an error")
+}
+
+// The heartbeat is held back until the first frame is known good. Without that
+// hold the keepalive commits a 200 and writes a ping before the look-ahead
+// reads a frame, so a stream whose only frame is unreadable reaches the client
+// as a successful start instead of the 502 it is.
+func TestAntigravityStreamHoldsTheHeartbeatUntilTheFirstFrameIsRead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled, previousSeconds := settings.PingIntervalEnabled, settings.PingIntervalSeconds
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = true, 1
+	t.Cleanup(func() {
+		settings.PingIntervalEnabled, settings.PingIntervalSeconds = previousEnabled, previousSeconds
+	})
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: "+`{"response":{"candidates":[`+"\n\n"+"data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	recorder := httptest.NewRecorder()
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(true),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+
+	apiErr := TextHelper(ctx, info)
+	require.NotNil(t, apiErr, "a stream whose only frame is unreadable produced nothing")
+	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	assert.NotContains(t, recorder.Body.String(), ": PING",
+		"the heartbeat must not commit the response before the first frame is validated")
+	assert.Empty(t, recorder.Body.String(), "no chunk reaches the client")
 }
 
 // An answer whose only frames are unreadable produced nothing, so the handler

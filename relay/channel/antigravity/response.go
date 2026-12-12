@@ -18,13 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
-// sseEnvelope 是 Antigravity 每个 SSE 帧的外层结构。
-type sseEnvelope struct {
-	Response json.RawMessage `json:"response"`
-	TraceID  string          `json:"traceId"`
-	Error    json.RawMessage `json:"error"`
-}
-
 type upstreamErrorEnvelope struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -81,24 +74,80 @@ func unwrapResponseBody(raw []byte) ([]byte, error) {
 }
 
 // unwrapFrame returns the Gemini response one frame carries, or the error it
-// states. A frame that names a response which is not an object states that it
-// carries no answer at all; treating it as a missing member silently merged the
-// frames after it as if nothing had gone wrong.
+// states. The frame has to be a JSON object: a null, an array or a bare scalar
+// states no answer, and treating it as a missing member silently merged the
+// frames after it as if nothing had gone wrong. A frame that names a failure —
+// a top-level error, a response.failed envelope, a response whose error or
+// status says failed — states that the answer ended badly, so it is refused
+// rather than delivered as content.
 func unwrapFrame(payload []byte) ([]byte, error) {
-	var envelope sseEnvelope
-	if err := common.Unmarshal(payload, &envelope); err != nil {
+	var envelope map[string]json.RawMessage
+	if err := common.Unmarshal(payload, &envelope); err != nil || envelope == nil {
+		if err == nil {
+			err = errors.New("frame is not a JSON object")
+		}
 		return nil, fmt.Errorf("antigravity channel: invalid frame: %w", err)
 	}
-	if len(envelope.Error) > 0 {
-		return nil, upstreamError(envelope.Error)
+	if failure, ok := statedFailure(envelope); ok {
+		return nil, failure
 	}
-	if len(envelope.Response) == 0 {
+	response, ok := envelope["response"]
+	if !ok {
 		return payload, nil
 	}
-	if !isPresentJSON(envelope.Response) {
+	if !isPresentJSON(response) {
 		return nil, invalidFrame("response", errors.New("frame carries no response object"))
 	}
-	return envelope.Response, nil
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(response, &fields); err != nil || fields == nil {
+		if err == nil {
+			err = errors.New("frame carries no response object")
+		}
+		return nil, invalidFrame("response", err)
+	}
+	if failure, ok := statedFailure(fields); ok {
+		return nil, failure
+	}
+	if status := statusOf(fields["status"]); status == "failed" {
+		return nil, fmt.Errorf("antigravity channel: upstream reported a failed response")
+	}
+	return response, nil
+}
+
+// statedFailure reports the failure a frame or a response states outright: a
+// top-level error, an explicit error envelope type, or an error member. An
+// explicit envelope names the failure even when the member is empty, so a
+// response.failed frame without details still ends the answer as failed.
+func statedFailure(fields map[string]json.RawMessage) (error, bool) {
+	if kind := statusOf(fields["type"]); kind == "response.failed" || kind == "error" {
+		if member, ok := fields["error"]; ok && isPresentJSON(member) {
+			return upstreamError(member), true
+		}
+		if nested, ok := fields["response"]; ok && isPresentJSON(nested) {
+			var inner map[string]json.RawMessage
+			if common.Unmarshal(nested, &inner) == nil {
+				if member, ok := inner["error"]; ok && isPresentJSON(member) {
+					return upstreamError(member), true
+				}
+			}
+		}
+		return fmt.Errorf("antigravity channel: upstream reported an error frame"), true
+	}
+	if member, ok := fields["error"]; ok && isPresentJSON(member) {
+		return upstreamError(member), true
+	}
+	return nil, false
+}
+
+func statusOf(raw json.RawMessage) string {
+	if !isPresentJSON(raw) {
+		return ""
+	}
+	var value string
+	if err := common.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	return value
 }
 
 // mergeFramesState accumulates the members of every frame. A Gemini answer can
@@ -121,6 +170,16 @@ type candidateState struct {
 	grounding      *groundingState
 	contentMembers map[string]json.RawMessage
 	members        map[string]json.RawMessage
+	// positions maps a part position inside the current frame to the part this
+	// candidate already delivered for it. Positions are per frame, so a frame
+	// that starts a new part at position 0 does not continue the part frame 1
+	// put there; a citation naming position 0 is rewritten through this map to
+	// the part it actually quotes.
+	positions []int
+	// frameSpan is the number of parts the frame being absorbed carried. A
+	// frame without parts states no positions, so its citations are left as
+	// written.
+	frameSpan int
 }
 
 type groundingState struct {
@@ -218,27 +277,32 @@ func (s *mergeFramesState) candidateFor(raw map[string]json.RawMessage) (*candid
 	return candidate, nil
 }
 
+// absorb merges one frame of this candidate. The members are handled in a fixed
+// order rather than map order: the parts of the frame decide what its citations
+// point at, so the content has to be placed before the grounding metadata that
+// names its positions is read.
 func (c *candidateState) absorb(raw map[string]json.RawMessage) error {
+	c.frameSpan = 0
+	if value, ok := raw["content"]; ok {
+		var content map[string]json.RawMessage
+		if err := common.Unmarshal(value, &content); err != nil {
+			return invalidFrame("content", err)
+		}
+		if err := c.absorbContent(content); err != nil {
+			return err
+		}
+	}
+	if value, ok := raw["groundingMetadata"]; ok && isPresentJSON(value) {
+		if c.grounding == nil {
+			c.grounding = &groundingState{members: make(map[string]json.RawMessage)}
+		}
+		if err := c.grounding.absorb(value, c.positionMap()); err != nil {
+			return err
+		}
+	}
 	for key, value := range raw {
 		switch key {
-		case "content":
-			var content map[string]json.RawMessage
-			if err := common.Unmarshal(value, &content); err != nil {
-				return invalidFrame(key, err)
-			}
-			if err := c.absorbContent(content); err != nil {
-				return err
-			}
-		case "groundingMetadata":
-			if !isPresentJSON(value) {
-				continue
-			}
-			if c.grounding == nil {
-				c.grounding = &groundingState{members: make(map[string]json.RawMessage)}
-			}
-			if err := c.grounding.absorb(value); err != nil {
-				return err
-			}
+		case "content", "groundingMetadata":
 		case "finishReason":
 			var reason string
 			if err := common.Unmarshal(value, &reason); err != nil {
@@ -254,10 +318,28 @@ func (c *candidateState) absorb(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// positionMap rewrites a part position inside the frame being absorbed to the
+// part this candidate delivered for it. Only the positions this frame wrote are
+// known to it: a frame that carried no parts states no positions of its own, and
+// a citation beyond the frame's own span names nothing this frame delivered, so
+// neither is rewritten.
+func (c *candidateState) positionMap() []int {
+	if c.frameSpan == 0 || len(c.positions) == 0 {
+		return nil
+	}
+	if c.frameSpan < len(c.positions) {
+		return c.positions[:c.frameSpan]
+	}
+	return c.positions
+}
+
 func (c *candidateState) absorbContent(content map[string]json.RawMessage) error {
 	// The parts of one frame are positions in the candidate: the streaming lane
-	// reads them that way, and grounding supports index them. Each part therefore
-	// continues the part already at its position, or starts one of its own.
+	// reads them that way, and grounding supports index them. A part continues
+	// the part this frame's position already delivered when the two are the same
+	// kind of text, and starts one of its own otherwise. The position is then
+	// recorded in positions, so a citation the same frame writes is rewritten to
+	// the part it actually quotes.
 	for key, value := range content {
 		switch key {
 		case "parts":
@@ -265,11 +347,13 @@ func (c *candidateState) absorbContent(content map[string]json.RawMessage) error
 			if err := common.Unmarshal(value, &parts); err != nil {
 				return invalidFrame(key, err)
 			}
+			c.frameSpan = len(parts)
 			for position, part := range parts {
 				if part == nil {
 					return invalidFrame(key, errors.New("part is not an object"))
 				}
-				c.parts = appendPart(c.parts, part, position)
+				out := c.placePart(part, position)
+				c.setPosition(position, out)
 			}
 		case "role":
 			var role string
@@ -288,7 +372,41 @@ func (c *candidateState) absorbContent(content map[string]json.RawMessage) error
 	return nil
 }
 
-func (g *groundingState) absorb(raw json.RawMessage) error {
+// placePart merges one part of the frame into the parts already delivered and
+// returns the index it landed on. Only the part this frame's own position
+// delivered is a candidate for continuation: a later position never joins the
+// part an earlier position just appended, which is what turned
+// [thought, alpha, beta] into [thought, alphabeta].
+func (c *candidateState) placePart(part map[string]any, position int) int {
+	if position < len(c.positions) {
+		out := c.positions[position]
+		if out >= 0 && out < len(c.parts) && partsMerge(c.parts[out], part) {
+			c.parts[out] = mergePart(c.parts[out], part)
+			return out
+		}
+	}
+	copied := make(map[string]any, len(part))
+	for key, value := range part {
+		copied[key] = value
+	}
+	c.parts = append(c.parts, copied)
+	return len(c.parts) - 1
+}
+
+// setPosition records the part a frame position delivered. Positions a frame
+// skipped stay unknown rather than borrowing a neighbour's part.
+func (c *candidateState) setPosition(position, out int) {
+	for len(c.positions) <= position {
+		c.positions = append(c.positions, -1)
+	}
+	c.positions[position] = out
+}
+
+// absorb merges the grounding metadata of one frame. supports names part
+// positions of the frame it arrived with, so the caller passes the mapping from
+// those positions to the parts the candidate delivered; a nil mapping leaves
+// the citations as written.
+func (g *groundingState) absorb(raw json.RawMessage, positions []int) error {
 	var members map[string]json.RawMessage
 	if err := common.Unmarshal(raw, &members); err != nil {
 		return invalidFrame("groundingMetadata", err)
@@ -314,7 +432,7 @@ func (g *groundingState) absorb(raw json.RawMessage) error {
 		case "groundingChunks":
 			g.chunks, err = appendRawItems(g.chunks, value)
 		case "groundingSupports":
-			g.supports, err = appendRawItems(g.supports, value)
+			g.supports, err = appendMappedSupports(g.supports, value, positions)
 		default:
 			g.members[key] = value
 		}
@@ -323,6 +441,74 @@ func (g *groundingState) absorb(raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// appendMappedSupports appends the supports of one frame, rewriting the part
+// each one cites to the part of the delivered answer it names. The upstream
+// numbers a support inside its own frame, while a client reads the merged
+// answer, so a support that arrived with the second frame of a candidate and
+// cites position 0 quotes the part that frame delivered at position 0 — not the
+// part frame 1 delivered there. A position the mapping does not know is left as
+// written; the converter skips a citation it cannot place.
+func appendMappedSupports(current []json.RawMessage, raw json.RawMessage, positions []int) ([]json.RawMessage, error) {
+	var items []json.RawMessage
+	if err := common.Unmarshal(raw, &items); err != nil {
+		return current, err
+	}
+	for _, item := range items {
+		if len(positions) > 0 {
+			mapped, err := mapSupportPart(item, positions)
+			if err != nil {
+				return current, err
+			}
+			item = mapped
+		}
+		current = append(current, item)
+	}
+	return current, nil
+}
+
+// mapSupportPart rewrites the segment.partIndex of one support through the
+// position mapping, keeping every other member byte for byte.
+func mapSupportPart(raw json.RawMessage, positions []int) (json.RawMessage, error) {
+	var support map[string]json.RawMessage
+	if err := common.Unmarshal(raw, &support); err != nil || support == nil {
+		if err == nil {
+			err = errors.New("support is not an object")
+		}
+		return nil, err
+	}
+	segment, ok := support["segment"]
+	if !ok || !isPresentJSON(segment) {
+		return raw, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(segment, &fields); err != nil || fields == nil {
+		if err == nil {
+			err = errors.New("segment is not an object")
+		}
+		return nil, err
+	}
+	position, ok := fields["partIndex"]
+	if !ok || !isPresentJSON(position) {
+		return raw, nil
+	}
+	var index int
+	if err := common.Unmarshal(position, &index); err != nil {
+		return nil, err
+	}
+	if index < 0 || index >= len(positions) || positions[index] < 0 {
+		return raw, nil
+	}
+	encoded, err := common.Marshal(positions[index])
+	if err != nil {
+		return nil, err
+	}
+	fields["partIndex"] = encoded
+	if support["segment"], err = common.Marshal(fields); err != nil {
+		return nil, err
+	}
+	return common.Marshal(support)
 }
 
 func invalidFrame(member string, err error) error {
@@ -340,27 +526,21 @@ func (s *mergeFramesState) render() ([]byte, error) {
 	order := append([]int(nil), s.order...)
 	sort.Ints(order)
 	candidates := make([]any, 0, len(order))
-	partCount := 0
-	filteredCount := 0
 	for _, index := range order {
 		candidate := s.candidates[index]
 		reason, err := candidate.conclusion()
 		if err != nil {
 			return nil, err
 		}
-		if len(candidate.parts) > 0 {
-			partCount += len(candidate.parts)
-		} else if isFilterTerminal(reason) {
-			filteredCount++
+		// A candidate with no parts that ended on a filter terminal is a refusal
+		// with no text, which is a complete answer: the safety ratings and the
+		// usage are what the client reads, and the converter maps the reason to
+		// content_filter. Any other candidate without parts is an empty choice,
+		// and a sibling that did answer does not vouch for it.
+		if len(candidate.parts) == 0 && !isFilterTerminal(reason) {
+			return nil, fmt.Errorf("antigravity channel: candidate %d ended on %s with no content parts", candidate.index, reason)
 		}
 		candidates = append(candidates, candidate.render())
-	}
-	// A candidate with no parts that ended on a filter terminal is a refusal with
-	// no text, which is a complete answer: the safety ratings and the usage are
-	// what the client reads, and the converter maps the reason to content_filter.
-	// Any other candidate without parts is an empty answer and stays an error.
-	if partCount == 0 && filteredCount == 0 {
-		return nil, errors.New("antigravity channel: upstream response has no content parts")
 	}
 	return s.renderMembers(candidates)
 }
@@ -372,7 +552,7 @@ func (s *mergeFramesState) render() ([]byte, error) {
 // the upstream left unfinished. FINISH_REASON_UNSPECIFIED is what the provider
 // writes when it means "not finished", so it concludes nothing either.
 func (c *candidateState) conclusion() (string, error) {
-	reason := finishReasonOf(c.members)
+	reason := strings.TrimSpace(finishReasonOf(c.members))
 	switch reason {
 	case "":
 		return "", fmt.Errorf("antigravity channel: candidate %d ended without a finishReason", c.index)
@@ -515,33 +695,29 @@ func isPresentJSON(value json.RawMessage) bool {
 	return len(value) > 0 && string(value) != "null"
 }
 
-// appendPart places one part of a frame at its position in the candidate. Parts
-// are positional: the provider streams an answer as the part at index i of each
-// frame, a grounding support names those indices, and the streaming lane reads
-// them the same way. A text or thought part therefore continues the part already
-// at its position, while anything else starts a part of its own. Joining text
-// across positions instead moved every later part and left the citations
-// pointing at text other than the one they quote.
-func appendPart(target []map[string]any, part map[string]any, position int) []map[string]any {
-	if position < len(target) {
-		existing := target[position]
-		if isThoughtPart(existing) && isThoughtPart(part) {
-			existing["text"] = textOf(existing) + textOf(part)
-			if signature, ok := thoughtSignatureOf(part); ok {
-				existing["thoughtSignature"] = signature
-			}
-			return target
-		}
-		if isPlainText(existing) && isPlainText(part) {
-			existing["text"] = textOf(existing) + textOf(part)
-			return target
-		}
+// partsMerge reports whether a part of the current frame continues the part
+// already delivered for the same frame position: thought continues thought and
+// plain text continues plain text. Any other pairing is a new part, so a
+// thought followed by text in one frame keeps two parts instead of losing the
+// boundary the citations are written against.
+func partsMerge(existing, incoming map[string]any) bool {
+	if isThoughtPart(existing) && isThoughtPart(incoming) {
+		return true
 	}
-	copied := make(map[string]any, len(part))
-	for key, value := range part {
-		copied[key] = value
+	return isPlainText(existing) && isPlainText(incoming)
+}
+
+// mergePart joins one part onto the part it continues.
+func mergePart(existing, incoming map[string]any) map[string]any {
+	if isThoughtPart(existing) {
+		existing["text"] = textOf(existing) + textOf(incoming)
+		if signature, ok := thoughtSignatureOf(incoming); ok {
+			existing["thoughtSignature"] = signature
+		}
+		return existing
 	}
-	return append(target, copied)
+	existing["text"] = textOf(existing) + textOf(incoming)
+	return existing
 }
 
 func isThoughtPart(part map[string]any) bool {
@@ -797,10 +973,10 @@ type unwrapReader struct {
 	// spot: a Read error there would cut the frames the provider wrote after it,
 	// while the non-stream lane returns the same failure as a 502 after reading
 	// the whole body. Read keeps delivering what it can parse and then ends with
-	// this error instead of a [DONE], so the handler never closes a broken answer
-	// as a complete one; DoResponse reports it once. A frame that ended the
-	// answer normally is followed by [DONE] and a clean EOF even when the error
-	// was recorded, because the error concerns what came after that frame.
+	// this error, whether the upstream wrote [DONE] or closed the stream, so the
+	// handler never closes a broken answer as a complete one. DoResponse reports
+	// it once as the only error frame the client reads, and marks the stream
+	// failed before the request settles.
 	err error
 }
 
@@ -825,6 +1001,13 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 			if err := r.scanner.Err(); err != nil {
 				return 0, err
 			}
+			// A stream that simply closed ends on the error it already recorded,
+			// the way one that wrote [DONE] does. Dropping it here let a stream
+			// that broke and then hung up end as a clean EOF, which read as the
+			// end of a complete answer.
+			if r.err != nil {
+				return 0, r.err
+			}
 			continue
 		}
 		line := strings.TrimSpace(r.scanner.Text())
@@ -839,14 +1022,11 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 			// The upstream says the answer is complete, but a frame before it was
 			// refused. Forwarding [DONE] here would tell the client the shortened
 			// answer it read is the whole one, so the scan ends on the recorded
-			// error instead. That ends the handler on ScannerErr: it writes no
-			// fabricated terminal chunk, DoResponse reports the failure once, and
-			// the frames already delivered are billed rather than refunded.
+			// error instead. DoResponse reports the failure once, and the frames
+			// already delivered are billed rather than refunded.
 			if r.err != nil {
-				err := r.err
-				r.err = nil
 				r.done = true
-				return 0, err
+				return 0, r.err
 			}
 			r.out.WriteString("data: [DONE]\n\n")
 			continue
@@ -854,9 +1034,10 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 		frame, err := unwrapFrame([]byte(payload))
 		if err != nil {
 			// Same corruption rule as the non-stream lane: a frame that cannot be
-			// parsed is refused instead of skipped. The scan goes on so the frames
-			// after it still reach the client, and DoResponse reports the recorded
-			// error once the readable frames are delivered.
+			// parsed, or one that states a failure, is refused instead of skipped.
+			// The scan goes on so the frames after it still reach the client, and
+			// DoResponse reports the recorded error once the readable frames are
+			// delivered.
 			if r.err == nil {
 				r.err = err
 			}
