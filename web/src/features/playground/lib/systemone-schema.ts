@@ -44,36 +44,41 @@ export const SYSTEM_ONE_LIMITS = {
 export const SYSTEM_ONE_IMAGES_HEADER = 'TypeSafe-Danger-Zone-Images'
 export const SYSTEM_ONE_LONG_CONTEXT_HEADER = 'TypeSafe-Danger-Zone-Long-Context'
 
+/** The multipart part that holds the document; no image may use this name. */
+export const SYSTEM_ONE_REQUEST_PART = 'request'
+
 export type SystemOneChoiceOption = {
   name: string
-  description: string
+  /** Absent when the document wrote the option with no description at all. */
+  description?: string
+}
+
+/** What the visual builder knows about one question beyond its fields. */
+type SystemOneQuestionBase = {
+  name: string
+  /** Absent when the document omitted `instructions` entirely. */
+  instructions?: string
 }
 
 export type SystemOneQuestion =
-  | {
-      name: string
+  | (SystemOneQuestionBase & {
       type: 'noul'
-      instructions: string
-      trueCriteria: string
-      falseCriteria: string
-    }
-  | {
-      name: string
+      trueCriteria?: string
+      falseCriteria?: string
+      /** True when the document wrote `criteria`, even as an empty object. */
+      hasCriteria?: boolean
+    })
+  | (SystemOneQuestionBase & {
       type: 'choice'
-      instructions: string
       options: SystemOneChoiceOption[]
-    }
-  | {
-      name: string
+    })
+  | (SystemOneQuestionBase & {
       type: 'score'
-      instructions: string
       levels: string[]
-    }
-  | {
-      name: string
+    })
+  | (SystemOneQuestionBase & {
       type: 'box'
-      instructions: string
-    }
+    })
 
 /** An image the request attaches; `part` is the multipart field name it uses. */
 export type SystemOneVisualAsset = {
@@ -82,10 +87,18 @@ export type SystemOneVisualAsset = {
   file: File | null
 }
 
+/**
+ * One value of `state`, held in the shape the document wrote it: a string stays
+ * a string even when it spells JSON, an object stays an object. Reading the
+ * text back into a field is `stateToText`, which is exact for all three.
+ */
+export type SystemOneState =
+  | { kind: 'string'; text: string }
+  | { kind: 'json'; value: SystemOneJsonObject | unknown[] }
+
 export type SystemOneVisualModel = {
   model: string
-  /** The state as edited: JSON text is sent as JSON, other text as a string. */
-  state: string
+  state: SystemOneState
   questions: SystemOneQuestion[]
   assets: SystemOneVisualAsset[]
 }
@@ -95,8 +108,11 @@ export type SystemOneJsonObject = Record<string, unknown>
 export type SystemOneProblem = {
   /** Field path the relay uses, without its leading "body". */
   loc: (string | number)[]
+  /** The English source text; `problemText` renders it in the interface language. */
   message: string
   type: string
+  /** Values the message names, such as the part name it repeats. */
+  values?: Record<string, string>
 }
 
 export type VisualConversion =
@@ -113,8 +129,10 @@ export const SYSTEM_ONE_PRESETS: {
     label: 'Choice + Score',
     model: {
       model: '',
-      state:
-        'A queue drops messages when the consumer is slower than the producer.',
+      state: {
+        kind: 'string',
+        text: 'A queue drops messages when the consumer is slower than the producer.',
+      },
       questions: [
         {
           name: 'verdict',
@@ -140,22 +158,20 @@ export const SYSTEM_ONE_PRESETS: {
     label: 'Boolean (noul)',
     model: {
       model: '',
-      state:
-        'The user wrote: "Please cancel my subscription immediately and refund this month."',
+      state: {
+        kind: 'string',
+        text: 'The user wrote: "Please cancel my subscription immediately and refund this month."',
+      },
       questions: [
         {
           name: 'wants_cancellation',
           type: 'noul',
           instructions: 'Is the user asking to cancel their subscription?',
-          trueCriteria: '',
-          falseCriteria: '',
         },
         {
           name: 'wants_refund',
           type: 'noul',
           instructions: 'Is the user requesting a refund?',
-          trueCriteria: '',
-          falseCriteria: '',
         },
       ],
       assets: [],
@@ -181,27 +197,48 @@ export function parseDocumentJson(
 }
 
 /**
- * Reads the state field as the editor writes it: text wrapped in braces or
- * brackets is sent as the JSON document it spells, anything else as a string.
- * The relay accepts a string, an object or an array and nothing else.
+ * Reads the state text a user typed into the value the relay receives. Text
+ * wrapped in braces or brackets is read as the JSON it spells, and anything
+ * else as a string, the only other shape the relay accepts.
+ *
+ * The conversion happens once, on entry: `documentToVisual` holds the result
+ * and `stateToText` writes it back exactly, so switching between the two views
+ * never changes the type the upstream sees.
  */
-function parseState(text: string): unknown {
+export function stateFromText(text: string): SystemOneState {
   const trimmed = text.trim()
   const bracketed =
     (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
     (trimmed.startsWith('[') && trimmed.endsWith(']'))
   if (bracketed) {
     try {
-      return JSON.parse(trimmed)
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed) || isJsonObject(parsed)) {
+        return { kind: 'json', value: parsed }
+      }
     } catch {
-      return text
+      // Not JSON after all: the text is the string the user wrote.
     }
   }
-  return text
+  return { kind: 'string', text }
 }
 
-function stateToText(state: unknown): string {
-  return typeof state === 'string' ? state : JSON.stringify(state, null, 2)
+/** The text the state is edited as; `stateFromText` reads it back exactly. */
+export function stateToText(state: SystemOneState): string {
+  return state.kind === 'string' ? state.text : JSON.stringify(state.value, null, 2)
+}
+
+function stateValue(state: SystemOneState): unknown {
+  return state.kind === 'string' ? state.text : state.value
+}
+
+/** Reads a document's `state` into the shape the builder holds it in. */
+function stateFromDocument(value: unknown): SystemOneState | null {
+  if (typeof value === 'string') return { kind: 'string', text: value }
+  if (Array.isArray(value) || isJsonObject(value)) {
+    return { kind: 'json', value }
+  }
+  return null
 }
 
 function textOrNull(value: unknown): string | null {
@@ -209,28 +246,35 @@ function textOrNull(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
 
+/**
+ * Writes one question back to the document. Every field the builder holds is
+ * written, including one the user cleared: a visual edit keeps an explicitly
+ * empty `instructions` and an empty choice description as `''`, so the
+ * document does not silently lose a key on its way through the builder.
+ */
 function questionToDocument(question: SystemOneQuestion): SystemOneJsonObject {
-  const instructions = question.instructions.trim()
   const document: SystemOneJsonObject = { type: question.type }
-  if (instructions) document.instructions = question.instructions
+  if (question.instructions !== undefined) {
+    document.instructions = question.instructions
+  }
 
   switch (question.type) {
     case 'noul': {
       const criteria: SystemOneJsonObject = {}
-      if (question.trueCriteria.trim()) {
-        criteria.true = question.trueCriteria
-      }
-      if (question.falseCriteria.trim()) {
+      if (question.trueCriteria !== undefined) criteria.true = question.trueCriteria
+      if (question.falseCriteria !== undefined) {
         criteria.false = question.falseCriteria
       }
-      if (Object.keys(criteria).length > 0) document.criteria = criteria
+      if (Object.keys(criteria).length > 0 || question.hasCriteria) {
+        document.criteria = criteria
+      }
       break
     }
     case 'choice':
       document.criteria = Object.fromEntries(
         question.options.map((option) => [
           option.name,
-          option.description.trim() ? option.description : null,
+          option.description ?? null,
         ])
       )
       break
@@ -251,7 +295,7 @@ export function visualToDocument(model: SystemOneVisualModel): SystemOneJsonObje
   }
   const document: SystemOneJsonObject = {
     model: model.model,
-    state: parseState(model.state),
+    state: stateValue(model.state),
     questions,
   }
   if (model.assets.length > 0) {
@@ -283,11 +327,8 @@ export function documentToVisual(
   if (typeof value.model !== 'string') {
     return { ok: false, reason: 'unrepresentable', field: 'model' }
   }
-  if (
-    typeof value.state !== 'string' &&
-    !Array.isArray(value.state) &&
-    !isJsonObject(value.state)
-  ) {
+  const state = stateFromDocument(value.state)
+  if (!state) {
     return { ok: false, reason: 'unrepresentable', field: 'state' }
   }
   if (!isJsonObject(value.questions) || Object.keys(value.questions).length === 0) {
@@ -337,28 +378,36 @@ export function documentToVisual(
     ok: true,
     model: {
       model: value.model,
-      state: stateToText(value.state),
+      state,
       questions,
       assets,
     },
   }
 }
 
+/**
+ * Reads one question, keeping the presence of every optional field so the
+ * builder can write the document back unchanged: an omitted `instructions`
+ * stays omitted, an explicit empty string stays empty, and an absent choice
+ * `criteria` (which the relay rejects) is carried until the builder supplies
+ * options rather than being invented as an empty option set.
+ */
 function questionFromDocument(
   name: string,
   raw: unknown
 ): SystemOneQuestion | null {
   if (!isJsonObject(raw)) return null
   if (Object.keys(raw).some((key) => !QUESTION_KEYS.has(key))) return null
-  const instructions = textOrNull(raw.instructions) ?? ''
-  if (raw.instructions !== undefined && raw.instructions !== null && textOrNull(raw.instructions) === null) {
-    return null
+  if (raw.instructions !== undefined && raw.instructions !== null) {
+    if (typeof raw.instructions !== 'string') return null
   }
+  const instructions =
+    typeof raw.instructions === 'string' ? raw.instructions : undefined
 
   switch (raw.type) {
     case 'noul': {
       if (raw.criteria === undefined || raw.criteria === null) {
-        return { name, type: 'noul', instructions, trueCriteria: '', falseCriteria: '' }
+        return { name, type: 'noul', instructions }
       }
       if (!isJsonObject(raw.criteria)) return null
       if (Object.keys(raw.criteria).some((key) => key !== 'true' && key !== 'false')) {
@@ -376,16 +425,25 @@ function questionFromDocument(
         name,
         type: 'noul',
         instructions,
-        trueCriteria: trueCriteria ?? '',
-        falseCriteria: falseCriteria ?? '',
+        hasCriteria: true,
+        ...(trueCriteria === null ? {} : { trueCriteria }),
+        ...(falseCriteria === null ? {} : { falseCriteria }),
       }
     }
     case 'choice': {
-      if (!isJsonObject(raw.criteria)) return null
+      if (raw.criteria !== undefined && raw.criteria !== null && !isJsonObject(raw.criteria)) {
+        return null
+      }
       const options: SystemOneChoiceOption[] = []
-      for (const [optionName, description] of Object.entries(raw.criteria)) {
-        if (description !== null && typeof description !== 'string') return null
-        options.push({ name: optionName, description: description ?? '' })
+      if (isJsonObject(raw.criteria)) {
+        for (const [optionName, description] of Object.entries(raw.criteria)) {
+          if (description !== null && typeof description !== 'string') return null
+          options.push(
+            description === null
+              ? { name: optionName }
+              : { name: optionName, description }
+          )
+        }
       }
       return { name, type: 'choice', instructions, options }
     }
@@ -413,55 +471,43 @@ export function emptyQuestion(
 ): SystemOneQuestion {
   switch (type) {
     case 'noul':
-      return {
-        name,
-        type,
-        instructions: '',
-        trueCriteria: '',
-        falseCriteria: '',
-      }
+      return { name, type }
     case 'choice':
       return {
         name,
         type,
-        instructions: '',
         options: [
           { name: 'yes', description: '' },
           { name: 'no', description: '' },
         ],
       }
     case 'score':
-      return {
-        name,
-        type,
-        instructions: '',
-        levels: ['low', 'medium', 'high'],
-      }
+      return { name, type, levels: ['low', 'medium', 'high'] }
     case 'box':
-      return { name, type, instructions: '' }
+      return { name, type }
   }
 }
 
 /**
  * Checks the visual model for the things a document cannot express: two
- * questions sharing a name would collapse into one key, and two assets sharing
- * a name or a part would make the multipart body ambiguous. Whether an asset
- * has its image is the document's question, so it is checked there.
+ * questions sharing a name would collapse into one key, a part named `request`
+ * would collide with the document's own multipart part, and two assets sharing
+ * a name or a part would make the body ambiguous.
+ *
+ * A blank question name carries no second path segment, so its message stays in
+ * the global alert: the builder looks a question's messages up by name, and
+ * there is no name to look up.
  */
 export function visualModelProblems(
   model: SystemOneVisualModel
 ): SystemOneProblem[] {
   const problems: SystemOneProblem[] = []
   const questionNames = new Set<string>()
-  model.questions.forEach((question, index) => {
+  for (const question of model.questions) {
     const name = question.name.trim()
     if (!name) {
       problems.push(
-        problem(
-          ['questions', String(index)],
-          'Every question needs a name.',
-          'value_error'
-        )
+        problem(['questions'], 'Every question needs a name.', 'value_error')
       )
     } else if (questionNames.has(name)) {
       problems.push(
@@ -473,7 +519,7 @@ export function visualModelProblems(
       )
     }
     questionNames.add(name)
-  })
+  }
 
   const assetNames = new Set<string>()
   const parts = new Set<string>()
@@ -490,6 +536,15 @@ export function visualModelProblems(
     if (!part) {
       problems.push(
         problem(['assets', name], 'Every asset needs a part name.', 'value_error')
+      )
+    } else if (part === SYSTEM_ONE_REQUEST_PART) {
+      problems.push(
+        problem(
+          ['assets', name],
+          '"{{part}}" is reserved for the document. Use another part name.',
+          'value_error',
+          { part: SYSTEM_ONE_REQUEST_PART }
+        )
       )
     } else if (parts.has(part)) {
       problems.push(
@@ -521,9 +576,29 @@ function nestingDepth(value: unknown): number {
 function problem(
   loc: (string | number)[],
   message: string,
-  type: string
+  type: string,
+  values?: Record<string, string>
 ): SystemOneProblem {
-  return { loc, message, type }
+  return { loc, message, type, ...(values ? { values } : {}) }
+}
+
+/** The translation function `problemText` renders through. */
+export type SystemOneTranslator = (
+  key: string,
+  values?: Record<string, string>
+) => string
+
+/**
+ * Renders one problem in the interface language. Messages come from two
+ * places — this module's own checks and the relay's 422 `msg` — and both are
+ * English source text, so both are looked up as translation keys. A message a
+ * locale does not carry yet falls back to the text itself.
+ */
+export function problemText(
+  problem: SystemOneProblem,
+  t: SystemOneTranslator
+): string {
+  return t(problem.message, problem.values)
 }
 
 /**
@@ -599,8 +674,9 @@ export function validateSystemOneDocument(
       problems.push(
         problem(
           ['assets'],
-          `${SYSTEM_ONE_IMAGES_HEADER} must be true to send assets.`,
-          'header_missing'
+          '{{header}} must be true to send assets.',
+          'header_missing',
+          { header: SYSTEM_ONE_IMAGES_HEADER }
         )
       )
     }
@@ -608,8 +684,9 @@ export function validateSystemOneDocument(
       problems.push(
         problem(
           ['questions'],
-          `${SYSTEM_ONE_IMAGES_HEADER} must be true to ask a box question.`,
-          'header_missing'
+          '{{header}} must be true to ask a box question.',
+          'header_missing',
+          { header: SYSTEM_ONE_IMAGES_HEADER }
         )
       )
     }
@@ -920,13 +997,13 @@ function validateContextBudget(
 export function problemsByName(
   problems: SystemOneProblem[],
   head: 'questions' | 'assets'
-): Map<string, string[]> {
-  const grouped = new Map<string, string[]>()
+): Map<string, SystemOneProblem[]> {
+  const grouped = new Map<string, SystemOneProblem[]>()
   for (const item of problems) {
     const [field, name] = item.loc
     if (field !== head || typeof name !== 'string') continue
     const messages = grouped.get(name) ?? []
-    messages.push(item.message)
+    messages.push(item)
     grouped.set(name, messages)
   }
   return grouped

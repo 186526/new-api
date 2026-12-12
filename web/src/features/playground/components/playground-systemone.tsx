@@ -40,7 +40,10 @@ import {
   documentToVisual,
   parseAnswered,
   parseDocumentJson,
+  problemText,
   problemsByName,
+  stateFromText,
+  stateToText,
   systemOneProblems,
   visualModelProblems,
   visualToDocument,
@@ -180,9 +183,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
       : []
   const questionProblems = problemsByName(cardProblems, 'questions')
   const assetProblems = problemsByName(cardProblems, 'assets')
-  const stateProblems = shownProblems
-    .filter((item) => item.loc[0] === 'state')
-    .map((item) => item.message)
+  const stateProblems = shownProblems.filter((item) => item.loc[0] === 'state')
   const alertProblems = shownProblems.filter(
     (item) => item.loc[0] !== 'state' && !cardProblems.includes(item)
   )
@@ -420,16 +421,21 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
             <Textarea
               id={`${id}-state`}
               rows={4}
-              value={visual.state}
+              value={stateToText(visual.state)}
               disabled={isRunning}
               onChange={(event) => {
-                const state = event.currentTarget.value
+                // Read the typed text into its document value once, here; the
+                // rest of the page only ever reads `visual.state` back.
+                const state = stateFromText(event.currentTarget.value)
                 setVisual((current) => ({ ...current, state }))
               }}
             />
-            {stateProblems.map((message) => (
-              <FieldDescription key={message} className='text-destructive'>
-                {message}
+            {stateProblems.map((item) => (
+              <FieldDescription
+                key={`${item.loc.join('.')}:${item.message}`}
+                className='text-destructive'
+              >
+                {problemText(item, t)}
               </FieldDescription>
             ))}
           </Field>
@@ -500,7 +506,9 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
               <AlertDescription>
                 <ul className='flex flex-col gap-1'>
                   {alertProblems.map((item) => (
-                    <li key={item.message}>{item.message}</li>
+                    <li key={`${item.loc.join('.')}:${item.message}`}>
+                      {problemText(item, t)}
+                    </li>
                   ))}
                 </ul>
               </AlertDescription>

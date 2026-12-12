@@ -29,21 +29,24 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   SYSTEM_ONE_LIMITS,
   SYSTEM_ONE_QUESTION_TYPES,
+  problemText,
   type SystemOneChoiceOption,
+  type SystemOneProblem,
   type SystemOneQuestion,
   type SystemOneQuestionType,
+  type SystemOneTranslator,
 } from '../../lib/systemone-schema'
 
-function typeLabel(type: SystemOneQuestionType): string {
+function typeLabel(type: SystemOneQuestionType, t: SystemOneTranslator): string {
   switch (type) {
     case 'noul':
-      return 'Noul'
+      return t('Noul')
     case 'choice':
-      return 'Choice'
+      return t('Choice')
     case 'score':
-      return 'Score'
+      return t('Score')
     case 'box':
-      return 'Box'
+      return t('Box')
   }
 }
 
@@ -106,7 +109,7 @@ function ChoiceOptions(props: {
             </FieldLabel>
             <Input
               id={`${baseId}-description-${index}`}
-              value={option.description}
+              value={option.description ?? ''}
               disabled={props.disabled}
               onChange={(event) => {
                 const next = [...props.options]
@@ -226,7 +229,7 @@ function QuestionCard(props: {
   question: SystemOneQuestion
   index: number
   disabled?: boolean
-  problems: string[]
+  problems: SystemOneProblem[]
   onChange: (question: SystemOneQuestion) => void
   onRemove: () => void
   onDuplicate: () => void
@@ -241,13 +244,7 @@ function QuestionCard(props: {
     const instructions = question.instructions
     switch (type) {
       case 'noul':
-        props.onChange({
-          name: question.name,
-          type,
-          instructions,
-          trueCriteria: '',
-          falseCriteria: '',
-        })
+        props.onChange({ name: question.name, type, instructions })
         break
       case 'choice':
         props.onChange({
@@ -299,7 +296,7 @@ function QuestionCard(props: {
           >
             {SYSTEM_ONE_QUESTION_TYPES.map((type) => (
               <NativeSelectOption key={type} value={type}>
-                {typeLabel(type)}
+                {typeLabel(type, t)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -333,7 +330,7 @@ function QuestionCard(props: {
         <Textarea
           id={`${baseId}-instructions`}
           rows={2}
-          value={question.instructions}
+          value={question.instructions ?? ''}
           disabled={props.disabled}
           onChange={(event) =>
             props.onChange({ ...question, instructions: event.currentTarget.value })
@@ -348,7 +345,7 @@ function QuestionCard(props: {
             <Textarea
               id={`${baseId}-true`}
               rows={2}
-              value={question.trueCriteria}
+              value={question.trueCriteria ?? ''}
               disabled={props.disabled}
               onChange={(event) =>
                 props.onChange({
@@ -365,7 +362,7 @@ function QuestionCard(props: {
             <Textarea
               id={`${baseId}-false`}
               rows={2}
-              value={question.falseCriteria}
+              value={question.falseCriteria ?? ''}
               disabled={props.disabled}
               onChange={(event) =>
                 props.onChange({
@@ -402,8 +399,10 @@ function QuestionCard(props: {
 
       {props.problems.length > 0 && (
         <ul className='text-destructive flex flex-col gap-1 text-xs'>
-          {props.problems.map((message) => (
-            <li key={message}>{message}</li>
+          {props.problems.map((item) => (
+            <li key={`${item.loc.join('.')}:${item.message}`}>
+              {problemText(item, t)}
+            </li>
           ))}
         </ul>
       )}
@@ -419,7 +418,7 @@ function QuestionCard(props: {
 export function QuestionBuilder(props: {
   questions: SystemOneQuestion[]
   disabled?: boolean
-  problems: Map<string, string[]>
+  problems: Map<string, SystemOneProblem[]>
   onChange: (questions: SystemOneQuestion[]) => void
 }) {
   const { t } = useTranslation()
@@ -474,16 +473,7 @@ export function QuestionBuilder(props: {
         onClick={() => {
           props.onChange([
             ...props.questions,
-            {
-              name: uniqueName(
-                'question',
-                props.questions.map((entry) => entry.name)
-              ),
-              type: 'noul',
-              instructions: '',
-              trueCriteria: '',
-              falseCriteria: '',
-            },
+            { name: uniqueName('question', props.questions.map((entry) => entry.name)), type: 'noul' },
           ])
         }}
       >

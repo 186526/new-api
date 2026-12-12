@@ -431,6 +431,45 @@ describe('System One workbench', () => {
     expect((json as HTMLTextAreaElement).value).toContain('"state":"Anything."')
   })
 
+  it('keeps a blank question name visible and blocks the send', async () => {
+    const user = show()
+    await ready()
+
+    // The first question card's name field; clearing it removes the only key
+    // the answer could come back under.
+    const name = screen.getAllByLabelText('Name')[0]
+    await user.clear(name)
+    await user.click(runButton())
+
+    expect(await screen.findByText('Every question needs a name.')).toBeVisible()
+    expect(submissions()).toHaveLength(0)
+    expect(name).toHaveValue('')
+  })
+
+  it('rejects the reserved request part name and blocks the send', async () => {
+    const user = show()
+    await ready()
+    await user.click(screen.getByLabelText('Images'))
+
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
+      type: 'image/png',
+    })
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      png
+    )
+    await user.clear(screen.getByLabelText('Part'))
+    await user.type(screen.getByLabelText('Part'), 'request')
+    await user.click(runButton())
+
+    expect(
+      await screen.findByText(
+        '"request" is reserved for the document. Use another part name.'
+      )
+    ).toBeVisible()
+    expect(submissions()).toHaveLength(0)
+  })
+
   it('offers the retry only after discovery fails and keeps Run disabled', async () => {
     fetchRequest.mockRejectedValueOnce(new TypeError('Network error'))
     show()

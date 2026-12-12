@@ -24,7 +24,11 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
-import type { SystemOneVisualAsset } from '../../lib/systemone-schema'
+import {
+  problemText,
+  type SystemOneProblem,
+  type SystemOneVisualAsset,
+} from '../../lib/systemone-schema'
 
 /** A file name without its extension, safe as a JSON key. */
 function assetNameFromFile(fileName: string): string {
@@ -69,7 +73,7 @@ function AssetRow(props: {
   asset: SystemOneVisualAsset
   index: number
   disabled?: boolean
-  problems: string[]
+  problems: SystemOneProblem[]
   onChange: (asset: SystemOneVisualAsset) => void
   onRemove: () => void
 }) {
@@ -135,8 +139,10 @@ function AssetRow(props: {
       )}
       {props.problems.length > 0 && (
         <ul className='text-destructive flex flex-col gap-1 text-xs'>
-          {props.problems.map((message) => (
-            <li key={message}>{message}</li>
+          {props.problems.map((item) => (
+            <li key={`${item.loc.join('.')}:${item.message}`}>
+              {problemText(item, t)}
+            </li>
           ))}
         </ul>
       )}
@@ -153,7 +159,7 @@ function AssetRow(props: {
 export function AssetUploader(props: {
   assets: SystemOneVisualAsset[]
   disabled?: boolean
-  problems: Map<string, string[]>
+  problems: Map<string, SystemOneProblem[]>
   onChange: (assets: SystemOneVisualAsset[]) => void
 }) {
   const { t } = useTranslation()

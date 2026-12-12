@@ -26,7 +26,11 @@ import {
 } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
-import type { SystemOneQuestion, SystemOneVisualAsset } from '../../lib/systemone-schema'
+import type {
+  SystemOneProblem,
+  SystemOneQuestion,
+  SystemOneVisualAsset,
+} from '../../lib/systemone-schema'
 import { AssetUploader } from './asset-uploader'
 import { QuestionBuilder } from './question-builder'
 
@@ -45,8 +49,8 @@ export function DocumentEditor(props: {
   questions: SystemOneQuestion[]
   assets: SystemOneVisualAsset[]
   disabled?: boolean
-  questionProblems: Map<string, string[]>
-  assetProblems: Map<string, string[]>
+  questionProblems: Map<string, SystemOneProblem[]>
+  assetProblems: Map<string, SystemOneProblem[]>
   onModeChange: (mode: DocumentMode) => void
   onJsonTextChange: (text: string) => void
   onQuestionsChange: (questions: SystemOneQuestion[]) => void
