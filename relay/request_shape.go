@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
 // The plan and reason vocabulary lives in relay/common because RelayInfo
@@ -112,14 +113,21 @@ func RecordRequestShape(info *relaycommon.RelayInfo, facts RequestShapeFacts) {
 }
 
 // stripDisabledResponsesFields serializes a converted Responses request and
-// removes the members the channel disables. A converter that returned a typed
-// request carrying none of those members skips the byte-level scan: the filter
-// would return the serialized body unchanged, so serializing the typed value
-// once is equivalent to serializing it and scanning the result.
+// removes the members the channel disables.
 func stripDisabledResponsesFields(convertedRequest any, info *relaycommon.RelayInfo) ([]byte, error) {
-	if typed, ok := convertedRequest.(dto.OpenAIResponsesRequest); ok &&
-		!responsesRequestHasDisabledField(&typed, info.ChannelOtherSettings) {
+	switch typed := convertedRequest.(type) {
+	case dto.OpenAIResponsesRequest:
+		stripResponsesFields(&typed, info)
 		return common.Marshal(typed)
+	case *dto.OpenAIResponsesRequest:
+		if typed == nil {
+			return common.Marshal(convertedRequest)
+		}
+		// Copy before rewriting: the pointer may belong to an adaptor that
+		// reuses it across attempts.
+		copied := *typed
+		stripResponsesFields(&copied, info)
+		return common.Marshal(copied)
 	}
 	jsonData, isRaw := convertedRequest.([]byte)
 	if !isRaw {
@@ -130,6 +138,41 @@ func stripDisabledResponsesFields(convertedRequest any, info *relaycommon.RelayI
 		}
 	}
 	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+}
+
+// stripResponsesFields clears the members the channel disables. It mirrors
+// RemoveDisabledFields: a pass-through channel keeps the body as the client
+// sent it, and a member is cleared only when the filter would delete it.
+func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.RelayInfo) {
+	if typed == nil || info == nil {
+		return
+	}
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		return
+	}
+	settings := info.ChannelOtherSettings
+	if !settings.AllowServiceTier {
+		typed.ServiceTier = ""
+	}
+	if settings.DisableStore {
+		typed.Store = nil
+	}
+	if !settings.AllowSafetyIdentifier {
+		typed.SafetyIdentifier = nil
+	}
+	if !settings.AllowIncludeObfuscation && typed.StreamOptions != nil && typed.StreamOptions.IncludeObfuscation {
+		// Replace the object instead of mutating it: the converted request is a
+		// value copy whose pointer members may still be read by the adaptor.
+		streamOptions := *typed.StreamOptions
+		streamOptions.IncludeObfuscation = false
+		if !streamOptions.IncludeUsage && len(streamOptions.ReasoningSummaryDelivery) == 0 {
+			typed.StreamOptions = nil
+		} else {
+			typed.StreamOptions = &streamOptions
+		}
+	}
+	// inference_geo and speed are Claude-only members; a Responses request has
+	// no field for either, so a body serialized from one cannot carry them.
 }
 
 // responsesRequestHasDisabledField reports whether the typed request carries a

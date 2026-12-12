@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"reflect"
 	"testing"
 
 	common "github.com/QuantumNous/new-api/common"
@@ -25,9 +26,25 @@ func legacyResponsesBody(convertedRequest any, info *relaycommon.RelayInfo) ([]b
 	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
 }
 
-// TestStripDisabledResponsesFieldsMatchesLegacy proves the typed fast path is
-// byte-identical to the whole-body filter it replaces, on every combination of
-// the channel switches and on every member the filter can remove.
+// sameJSONDocument reports whether two encodings carry the same members with
+// the same values. A struct rewrites members in field order; the map round trip
+// it replaces sorted top-level keys, so byte equality no longer holds and the
+// document is what must match.
+func sameJSONDocument(t *testing.T, left, right []byte) bool {
+	t.Helper()
+	var leftDoc, rightDoc any
+	if err := common.Unmarshal(left, &leftDoc); err != nil {
+		t.Fatalf("unmarshal left: %v", err)
+	}
+	if err := common.Unmarshal(right, &rightDoc); err != nil {
+		t.Fatalf("unmarshal right: %v", err)
+	}
+	return reflect.DeepEqual(leftDoc, rightDoc)
+}
+
+// TestStripDisabledResponsesFieldsMatchesLegacy proves the typed rewrite is
+// the same document as the whole-body filter it replaces, on every combination
+// of the channel switches and on every member the filter can remove.
 func TestStripDisabledResponsesFieldsMatchesLegacy(t *testing.T) {
 	bodies := map[string]string{
 		"plain":             `{"model":"gpt-4o","input":"hi"}`,
@@ -69,11 +86,31 @@ func TestStripDisabledResponsesFieldsMatchesLegacy(t *testing.T) {
 				if err != nil {
 					t.Fatalf("strip: %v", err)
 				}
-				if !bytes.Equal(got, want) {
-					t.Fatalf("bytes differ:\n got = %s\nwant = %s", got, want)
+				if !sameJSONDocument(t, got, want) {
+					t.Fatalf("documents differ:\n got = %s\nwant = %s", got, want)
 				}
 			})
 		}
+	}
+}
+
+// TestStripDisabledResponsesFieldsKeepsMembersOutsideTheFilter pins the key
+// order the typed rewrite now emits: field order, with the removed members
+// gone, instead of the alphabetical order the map round trip produced.
+func TestStripDisabledResponsesFieldsKeepsMembersOutsideTheFilter(t *testing.T) {
+	var request dto.OpenAIResponsesRequest
+	const body = `{"service_tier":"auto","store":true,"input":"hi","model":"gpt-4o","safety_identifier":"u1"}`
+	if err := common.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelOtherSettings: dto.ChannelOtherSettings{DisableStore: true}}}
+	got, err := stripDisabledResponsesFields(request, info)
+	if err != nil {
+		t.Fatalf("strip: %v", err)
+	}
+	const want = `{"model":"gpt-4o","input":"hi"}`
+	if string(got) != want {
+		t.Fatalf("body = %s, want %s", got, want)
 	}
 }
 

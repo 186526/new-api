@@ -71,6 +71,47 @@ func BenchmarkPrepareResponsesShape(b *testing.B) {
 	}
 }
 
+// responsesDisabledMemberBody is the same long body with one filtered member
+// present, so the attempt takes the local rewrite instead of reusing the
+// request untouched.
+func responsesDisabledMemberBody(size int) []byte {
+	const member = `"service_tier":"auto",`
+	body := responsesShapeBody(size)
+	insert := len(`{"model":"gpt-4o",`)
+	out := make([]byte, 0, len(body)+len(member))
+	out = append(out, body[:insert]...)
+	out = append(out, member...)
+	out = append(out, body[insert:]...)
+	return out
+}
+
+// BenchmarkPrepareResponsesLocalRewrite measures the attempt that has to strip
+// a disabled member. Before the local rewrite this decoded the serialized body
+// into a map and re-encoded it; now it clears the member on the typed request.
+func BenchmarkPrepareResponsesLocalRewrite(b *testing.B) {
+	for _, size := range []int{1 << 10, 128 << 10, 1 << 20} {
+		body := responsesDisabledMemberBody(size)
+		b.Run(byteSizeLabel(size), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for i := 0; i < b.N; i++ {
+				c, req, info := newShapeContext(b, body)
+				_, replay, closer, apiErr := PrepareResponsesRequest(c, info, req)
+				if apiErr != nil {
+					b.Fatalf("prepare: %v", apiErr)
+				}
+				if _, err := io.Copy(io.Discard, replay); err != nil {
+					b.Fatalf("read body: %v", err)
+				}
+				if err := closer.Close(); err != nil {
+					b.Fatalf("close: %v", err)
+				}
+				common.CleanupBodyStorage(c)
+			}
+		})
+	}
+}
+
 func byteSizeLabel(size int) string {
 	switch {
 	case size >= 1<<20:
