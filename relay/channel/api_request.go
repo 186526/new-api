@@ -64,6 +64,40 @@ func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	helper.StartStreamKeepAlive(c, pingInterval)
 }
 
+// streamErrorsSkipRetry reports whether every error this channel can raise
+// after a stream is committed is exempt from the retry loop, which is what
+// lets doRequest release the client's body. A retry replays the body through
+// GetBodyStorage, so releasing it while a retryable error can still follow the
+// 2xx would turn that retry into a 400 the client cannot act on.
+//
+// Only the OpenAI chat lane qualifies: openai.OaiStreamHandler raises its
+// in-stream errors with ErrOptionWithSkipRetry or ErrorCodeBadResponseBody,
+// both of which stop the retry loop. Every other lane can still retry after
+// the stream started:
+//
+//   - the Claude handlers turn an error envelope inside a 2xx stream into a
+//     500 (relay-claude.go, relay_responses.go), which the retry policy
+//     matches;
+//   - the Responses lane's buffered and streaming converters raise
+//     ErrorCodeBadResponse with a 500 for a failed or unsupported event
+//     (chat_via_responses.go, gemini/relay_responses.go);
+//   - the image lane's stream handler does the same for an unreadable frame.
+//
+// RelayMode is checked as well as ApiType because the OpenAI adaptor serves
+// several modes whose 2xx answer is not a chat stream, and because the
+// chat-to-Responses upgrade and the server-search rounds rewrite the mode
+// before the send.
+func streamErrorsSkipRetry(info *common.RelayInfo) bool {
+	if info == nil || info.ApiType != appconstant.APITypeOpenAI {
+		return false
+	}
+	switch info.RelayMode {
+	case constant.RelayModeChatCompletions, constant.RelayModeCompletions:
+		return true
+	}
+	return false
+}
+
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
 	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeAntigravity {
 		req.Set("Content-Type", c.GetHeader("Content-Type"))
@@ -537,12 +571,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// is read, so a slow prefill cannot leave the connection silent.
 	if info.IsStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		StartRelayStreamKeepAlive(c, info)
-		// An accepted stream is never retried and never replays its request body
-		// (controller/relay.go stops on a 2xx, and every error raised while the
-		// body is read carries ErrOptionWithSkipRetry), so the client's own bytes
-		// are no longer needed. The rewritten body a preprocessing pass installed
-		// is not touched; it belongs to that pass.
-		if clientWantsStream && info.RelayMode != constant.RelayModeRealtime {
+		// The rewritten body a preprocessing pass installed is not touched; it
+		// belongs to that pass.
+		if clientWantsStream && info.RelayMode != constant.RelayModeRealtime && streamErrorsSkipRetry(info) {
 			common2.ReleaseRequestBodyStorage(c)
 		}
 	}
