@@ -739,7 +739,7 @@ func TestUpstreamTraceIgnoresFailedBodyWrite(t *testing.T) {
 // another tier.
 func TestReleaseBillingRequestBodyDropsOnlyUnreadPayload(t *testing.T) {
 	t.Run("expression without a request probe drops the body", func(t *testing.T) {
-		expr := `p <= 100000 ? tier("small", p * 1) : tier("large", p * 2)`
+		expr := `len <= 100000 ? tier("small", p * 1 + c * 2) : tier("large", p * 2 + c * 4)`
 		info := &relaycommon.RelayInfo{
 			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
 				BillingMode:   "tiered_expr",
@@ -753,6 +753,35 @@ func TestReleaseBillingRequestBodyDropsOnlyUnreadPayload(t *testing.T) {
 		releaseBillingRequestBody(info)
 
 		assert.Nil(t, info.BillingRequestInput.Body, "an unread payload is released with the storage")
+	})
+
+	t.Run("enumerable probes are required before the body goes", func(t *testing.T) {
+		payload := []byte(`{"service_tier":"fast"}`)
+		cases := map[string]*billingexpr.BillingSnapshot{
+			"expression missing from the cache and unparsable": {
+				BillingMode: "tiered_expr",
+				ExprString:  `p +`,
+				ExprHash:    "not-a-hash-of-this-expression",
+			},
+			"empty expression": {
+				BillingMode: "tiered_expr",
+				ExprString:  "",
+				ExprHash:    billingexpr.ExprHashString(""),
+			},
+		}
+		for name, snapshot := range cases {
+			t.Run(name, func(t *testing.T) {
+				info := &relaycommon.RelayInfo{
+					TieredBillingSnapshot: snapshot,
+					BillingRequestInput:   &billingexpr.RequestInput{Body: payload},
+				}
+
+				releaseBillingRequestBody(info)
+
+				assert.Equal(t, payload, info.BillingRequestInput.Body,
+					"a nil used-var set means the probes could not be enumerated, so the body must stay readable")
+			})
+		}
 	})
 
 	t.Run("expression reading param keeps the body for settlement", func(t *testing.T) {

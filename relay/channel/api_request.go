@@ -646,13 +646,18 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 // the two probes that read RequestInput fields, and a paid tier can depend on
 // either. When the expression does call one of them the alias is left in place
 // and the release saves only the storage's own copy.
+//
+// UsedVarsByHash returns nil when the expression is empty, fails to compile, or
+// is missing from the cache, and reading a nil map yields false. A nil result
+// means the probes could not be enumerated, not that they are absent, so only a
+// non-nil set that names neither is proof the payload can go.
 func releaseBillingRequestBody(info *common.RelayInfo) {
 	if info == nil || info.TieredBillingSnapshot == nil || info.BillingRequestInput == nil {
 		return
 	}
 	snapshot := info.TieredBillingSnapshot
 	usedVars := billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash)
-	if usedVars["param"] || usedVars["header"] {
+	if usedVars == nil || usedVars["param"] || usedVars["header"] {
 		return
 	}
 	info.BillingRequestInput.Body = nil
