@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -75,17 +76,46 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 	if !isJSONArray(raw) {
 		return raw, false, nil
 	}
+	hasCompaction, err := responsesInputHasCompaction(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
+	}
+	// The host validators expand compaction before conversion, and most bodies
+	// never had a compaction item: those requests must not pay for decoding
+	// every item just to find out.
+	if !hasCompaction {
+		return raw, false, nil
+	}
+	items, changed, err := ResponsesInputItems(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to encode expanded responses input: %w", err)
+	}
+	return encoded, true, nil
+}
+
+// ResponsesInputItems decodes a Responses input array and replaces every
+// compaction item this relay produced with the summary message
+// ExpandResponsesInput writes. A converter that reads the items uses this
+// rather than expanding the bytes and decoding them again. changed reports
+// whether the items differ from the array as received.
+func ResponsesInputItems(raw json.RawMessage) ([]map[string]any, bool, error) {
 	var items []map[string]any
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
 	}
+	return expandResponsesItems(items)
+}
 
-	readableText := strings.Builder{}
-	for _, item := range items {
-		readableText.WriteString(responsesItemText(item))
-	}
-	existing := readableText.String()
-
+func expandResponsesItems(items []map[string]any) ([]map[string]any, bool, error) {
+	existing := ""
+	existingCollected := false
 	inserted := make(map[string]bool, 2)
 	expanded := make([]map[string]any, 0, len(items))
 	changed := false
@@ -104,6 +134,13 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 			changed = true
 			continue
 		}
+		if !existingCollected {
+			// Whether the summary is already spelled out decides whether the item
+			// is duplicated, so the readable text is only collected once a
+			// compaction item is there to need it.
+			existing = readableResponsesText(items)
+			existingCollected = true
+		}
 		trimmed := strings.TrimSpace(summary)
 		// An empty summary carries nothing a model can read, and a summary the
 		// input already spells out in a message would be read twice.
@@ -116,18 +153,56 @@ func ExpandResponsesInput(raw json.RawMessage) (json.RawMessage, bool, error) {
 		changed = true
 	}
 	if !changed {
-		return raw, false, nil
+		return items, false, nil
 	}
-	encoded, err := json.Marshal(expanded)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to encode expanded responses input: %w", err)
+	return expanded, true, nil
+}
+
+// responsesInputHasCompaction reports whether the array holds a compaction
+// item. It rejects an array a full item decode would reject, without decoding
+// the items it accepts.
+func responsesInputHasCompaction(raw json.RawMessage) (bool, error) {
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(raw, &rawItems); err != nil {
+		return false, err
 	}
-	return encoded, true, nil
+	for _, rawItem := range rawItems {
+		trimmed := bytes.TrimSpace(rawItem)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			// null decodes into a nil item; every other non-object is the error
+			// a full item decode reports.
+			var item map[string]any
+			if err := json.Unmarshal(trimmed, &item); err != nil {
+				return false, err
+			}
+			continue
+		}
+		var itemType struct {
+			Type string `json:"type"`
+		}
+		// A non-string type is read as no compaction item, the way the item map
+		// is read.
+		if err := json.Unmarshal(trimmed, &itemType); err != nil {
+			continue
+		}
+		if strings.TrimSpace(itemType.Type) == CompactionItemType {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func readableResponsesText(items []map[string]any) string {
+	var text strings.Builder
+	for _, item := range items {
+		text.WriteString(responsesItemText(item))
+	}
+	return text.String()
 }
 
 func isJSONArray(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	return strings.HasPrefix(trimmed, "[")
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
 }
 
 // compactionContent reports the encrypted_content of a compaction item.

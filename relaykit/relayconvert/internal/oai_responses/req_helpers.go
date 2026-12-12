@@ -51,13 +51,9 @@ func responsesInputItems(raw []byte) ([]map[string]any, error) {
 		// converters below read messages, so the summary replaces the item here
 		// even when the body reached them without passing the HTTP validators,
 		// such as an Advanced Custom route or a hosted-tool history append.
-		expanded, _, err := dto.ExpandResponsesInput(raw)
+		items, _, err := dto.ResponsesInputItems(raw)
 		if err != nil {
 			return nil, err
-		}
-		var items []map[string]any
-		if err := kitutil.Unmarshal(expanded, &items); err != nil {
-			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		return items, nil
 	default:
