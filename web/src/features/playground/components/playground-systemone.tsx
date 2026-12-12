@@ -45,10 +45,10 @@ import {
   resolveQuestionImageParts,
   stateFromText,
   stateToText,
+  submittedImagePart,
   systemOneProblems,
   visualModelProblems,
   visualToDocument,
-  type SystemOneAnswered,
   type SystemOneJsonObject,
   type SystemOneProblem,
   type SystemOneVisualModel,
@@ -88,22 +88,35 @@ type SystemOneRun = {
 
 const NO_PARTS: { part: string; file: File }[] = []
 
-/** A URL per submitted image part, revoked when the submission is replaced. */
+const NO_URLS: Map<string, string> = new Map()
+
+type PartUrlBatch = { parts: { part: string; file: File }[]; urls: Map<string, string> }
+
+/** A URL per submitted image part, created and revoked in one effect. */
 function usePartUrls(parts: { part: string; file: File }[]): Map<string, string> {
-  const urls = useMemo(
-    () =>
-      new Map(
-        parts.map((entry) => [entry.part, URL.createObjectURL(entry.file)])
-      ),
-    [parts]
-  )
-  useEffect(
-    () => () => {
+  const [batch, setBatch] = useState<PartUrlBatch>(() => ({
+    parts: NO_PARTS,
+    urls: NO_URLS,
+  }))
+  useEffect(() => {
+    const urls = new Map<string, string>()
+    try {
+      for (const entry of parts) {
+        urls.set(entry.part, URL.createObjectURL(entry.file))
+      }
+    } catch {
       for (const url of urls.values()) URL.revokeObjectURL(url)
-    },
-    [urls]
-  )
-  return urls
+      setBatch({ parts, urls: NO_URLS })
+      return
+    }
+    setBatch({ parts, urls })
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+    }
+  }, [parts])
+  // A batch is only ever read against the parts it was made for, so a new
+  // submission never draws on the previous submission's URLs.
+  return batch.parts === parts ? batch.urls : NO_URLS
 }
 
 /**
@@ -196,11 +209,12 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
       ),
     [questionParts, partUrls]
   )
-  // A single image keeps the one `image` prop the card already draws a box on.
-  const image =
-    result?.submission.parts.length === 1
-      ? partUrls.get(result.submission.parts[0].part)
-      : undefined
+  // The one image a request carried keeps the single `image` prop the card
+  // draws a box on; a question that named its own image gets that one.
+  const onlyPart = result?.ok
+    ? submittedImagePart(result.submission.document)
+    : undefined
+  const image = onlyPart ? partUrls.get(onlyPart) : undefined
 
   const documentProblems = useMemo(() => {
     if (jsonDraft && !jsonDraft.ok) return []
@@ -600,7 +614,7 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
               answered ? (
                 <DecisionResult
                   {...{
-                    answered: answered as SystemOneAnswered,
+                    answered,
                     image,
                     images: imagesByQuestion,
                   }}

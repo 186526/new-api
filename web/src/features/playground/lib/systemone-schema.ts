@@ -1132,7 +1132,7 @@ function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
     const value = unit(raw)
     if (value !== null) entries.push({ name, value })
   }
-  return entries.sort((left, right) => right.value - left.value)
+  return entries
 }
 
 /** The numeric level a probability key names, after any non-numeric key. */
@@ -1141,23 +1141,32 @@ function levelOrder(name: string): number {
   return Number.isFinite(level) ? level : Number.MAX_SAFE_INTEGER
 }
 
-/** Score probabilities, in the order of the levels they name. */
-function levelProbabilityEntries(probabilities: unknown): ProbabilityEntry[] {
-  return probabilityEntries(probabilities).sort(
-    (left, right) => levelOrder(left.name) - levelOrder(right.name)
-  )
-}
-
 /** A legend value as the text a card can show: strings stay as written. */
 function legendLabel(value: unknown): string | null {
   if (typeof value === 'string') return value
-  if (!isJsonObject(value)) return null
-  const what = textOrNull(value.what) ?? ''
-  const examples = Array.isArray(value.examples)
-    ? value.examples.filter((example): example is string => typeof example === 'string')
-    : []
-  if (!what && examples.length === 0) return null
-  return examples.length > 0 ? `${what}: ${examples.join(', ')}` : what
+  if (value === undefined || value === null) return null
+  if (isLosslessLabel(value)) {
+    const what = textOrNull(value.what) ?? ''
+    return value.examples && value.examples.length > 0
+      ? `${what}: ${value.examples.join(', ')}`
+      : what
+  }
+  return JSON.stringify(value)
+}
+
+type LosslessLabel = { what: string; examples?: string[] }
+
+/** Whether a legend object is exactly `{what, examples}` and loses nothing. */
+function isLosslessLabel(value: unknown): value is LosslessLabel {
+  if (!isJsonObject(value)) return false
+  const keys = Object.keys(value)
+  if (keys.some((key) => key !== 'what' && key !== 'examples')) return false
+  if (typeof value.what !== 'string') return false
+  if (value.examples === undefined) return true
+  return (
+    Array.isArray(value.examples) &&
+    value.examples.every((example) => typeof example === 'string')
+  )
 }
 
 /**
@@ -1208,11 +1217,14 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
     }
     case 'choice': {
       if (typeof raw.choice !== 'string') return null
+      const probabilities = probabilityEntries(raw.probabilities).sort(
+        (left, right) => right.value - left.value
+      )
       return {
         type: 'choice',
         choice: raw.choice,
         confidence,
-        probabilities: probabilityEntries(raw.probabilities),
+        probabilities,
       }
     }
     case 'score': {
@@ -1225,12 +1237,15 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
           if (label !== null) legend.push({ level, label })
         }
       }
+      const probabilities = probabilityEntries(raw.probabilities).sort(
+        (left, right) => levelOrder(left.name) - levelOrder(right.name)
+      )
       return {
         type: 'score',
         score,
         confidence,
         legend,
-        probabilities: levelProbabilityEntries(raw.probabilities),
+        probabilities,
       }
     }
     case 'box': {
@@ -1305,55 +1320,143 @@ export function parseAnswered(
 }
 
 /**
- * The image part each box question asks about, keyed by question name. The
- * contract names an image with a backticked token that is a key of `state`,
- * whose value is the name of an asset; that asset's value names its part.
+ * The image part each box question asks about, keyed by question name.
  *
- * Only a box question asks about an image. A question that resolves to more
- * than one image, or to none while several were sent, names no single picture
- * this page could draw the box on, so it is left out rather than guessed. When
- * the request attached exactly one image, a box question without a resolvable
- * reference is drawn on that image.
+ * The contract names an image in two ways. A backticked token is a path into
+ * `state` (`photo`, `frames[2].frame`, `faces.happy`); the string it reaches is
+ * the name of an asset. An asset name written anywhere in the instruction is a
+ * reference to that asset too, and a token wins over such a mention. In both
+ * cases the asset is what the box is drawn on; an asset that only carries
+ * `data_base64` has no local picture, so nothing is drawn rather than guessing.
+ *
+ * Only a box question asks about an image. A question that names more than one
+ * image, or names none while several were sent, names no single picture this
+ * page could draw the box on, so it is left out. When the request attached
+ * exactly one image and a question names none, that image is the canvas.
  */
 export function resolveQuestionImageParts(
   document: SystemOneJsonObject
 ): Map<string, string> {
   const resolved = new Map<string, string>()
-  if (!isJsonObject(document.questions) || !isJsonObject(document.assets)) {
-    return resolved
-  }
+  if (!isJsonObject(document.questions)) return resolved
 
+  const assets = isJsonObject(document.assets) ? document.assets : {}
+  const assetNames = Object.keys(assets)
   const assetParts = new Map<string, string>()
-  for (const [name, raw] of Object.entries(document.assets)) {
+  for (const name of assetNames) {
+    const raw = assets[name]
     if (!isJsonObject(raw)) continue
     const part = textOrNull(raw.part)
     if (part) assetParts.set(name, part)
   }
-  const [onlyPart] = [...new Set(assetParts.values())]
-  const singlePart =
-    new Set(assetParts.values()).size === 1 ? onlyPart : undefined
-  const state = isJsonObject(document.state) ? document.state : {}
+  const state = document.state
+  const onlyPart = submittedImagePart(document)
 
   for (const [name, raw] of Object.entries(document.questions)) {
     if (!isJsonObject(raw) || raw.type !== 'box') continue
-    const token = backtickedTokens(raw.instructions)
-    const parts = new Set<string>()
-    for (const key of token) {
-      const asset = state[key]
-      if (typeof asset !== 'string') continue
-      const part = assetParts.get(asset)
-      if (part) parts.add(part)
+    const texts = instructionStrings(raw.instructions)
+    const tokens = texts.flatMap(backtickedTokens)
+    const namedByToken = new Set<string>()
+    for (const token of tokens) {
+      const value = stateValueAt(state, token)
+      if (typeof value === 'string' && assetNames.includes(value)) {
+        namedByToken.add(value)
+      }
     }
-    const [part] = parts
-    if (parts.size === 1) resolved.set(name, part)
-    else if (parts.size === 0 && singlePart) resolved.set(name, singlePart)
+
+    let selected: string | undefined
+    if (namedByToken.size === 1) {
+      selected = [...namedByToken][0]
+    } else if (namedByToken.size === 0) {
+      const mentioned = mentionedAssets(texts, assetNames)
+      if (mentioned.length === 1) {
+        selected = mentioned[0]
+      } else if (mentioned.length === 0 && onlyPart) {
+        resolved.set(name, onlyPart)
+        continue
+      }
+    }
+    const part = selected ? assetParts.get(selected) : undefined
+    if (part) resolved.set(name, part)
   }
   return resolved
 }
 
+/**
+ * The image part a request carried when it carried exactly one image. A
+ * request that sent several images, or an inline image beside a local one,
+ * names no single picture a box answer could be drawn on.
+ */
+export function submittedImagePart(
+  document: SystemOneJsonObject
+): string | undefined {
+  if (!isJsonObject(document.assets)) return undefined
+  const assets = Object.values(document.assets)
+  if (assets.length !== 1) return undefined
+  const [asset] = assets
+  if (!isJsonObject(asset)) return undefined
+  return textOrNull(asset.part) ?? undefined
+}
+
+/** Every string an instruction is written with, at any depth. */
+function instructionStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value)) return value.flatMap(instructionStrings)
+  if (isJsonObject(value)) return Object.values(value).flatMap(instructionStrings)
+  return []
+}
+
+/** The segments of a state path: `frames[2].frame` reads as three steps. */
+function pathSegments(path: string): (string | number)[] {
+  const segments: (string | number)[] = []
+  for (const match of path.matchAll(/\[\s*(\d+)\s*\]|([^.[\]]+)/g)) {
+    if (match[1] !== undefined) {
+      segments.push(Number(match[1]))
+      continue
+    }
+    const name = match[2].trim()
+    if (!name) return []
+    segments.push(name)
+  }
+  return segments
+}
+
+/** The value a state path reaches, or undefined when the path does not. */
+function stateValueAt(state: unknown, path: string): unknown {
+  const segments = pathSegments(path)
+  if (segments.length === 0) return undefined
+  let current = state
+  for (const segment of segments) {
+    if (typeof segment === 'number') {
+      if (!Array.isArray(current) || segment >= current.length) return undefined
+      current = current[segment]
+      continue
+    }
+    if (!isJsonObject(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
+/** The assets an instruction writes out, an exact match counting first. */
+function mentionedAssets(texts: string[], names: string[]): string[] {
+  const exact = new Set<string>()
+  for (const text of texts) {
+    const trimmed = text.trim()
+    if (names.includes(trimmed)) exact.add(trimmed)
+  }
+  if (exact.size > 0) return [...exact]
+  const mentioned = new Set<string>()
+  for (const text of texts) {
+    for (const name of names) {
+      if (text.includes(name)) mentioned.add(name)
+    }
+  }
+  return [...mentioned]
+}
+
 /** The names written between backticks in an instruction, in order. */
-function backtickedTokens(instructions: unknown): string[] {
-  if (typeof instructions !== 'string') return []
+function backtickedTokens(instructions: string): string[] {
   return [...instructions.matchAll(/`([^`]+)`/g)].map((match) => match[1])
 }
 

@@ -144,6 +144,32 @@ describe('parseAnswered against the submitted document', () => {
     })
   })
 
+  it('keeps a legend level whose value is not a lossless label', () => {
+    const answered = parseAnswered(
+      response({
+        confidence: {
+          type: 'score',
+          score: 2,
+          legend: {
+            '0': [],
+            '1': { description: 'medium' },
+            '2': { what: 'high', exception: 'late' },
+            '3': { description: 'critical', examples: ['full'] },
+          },
+        },
+      })
+    )
+
+    expect(answered?.answers[0].answer).toMatchObject({
+      legend: [
+        { level: '0', label: '[]' },
+        { level: '1', label: '{"description":"medium"}' },
+        { level: '2', label: '{"what":"high","exception":"late"}' },
+        { level: '3', label: '{"description":"critical","examples":["full"]}' },
+      ],
+    })
+  })
+
   it('orders score probabilities by level rather than by probability', () => {
     const answered = parseAnswered(
       response({

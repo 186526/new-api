@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   resolveQuestionImageParts,
+  submittedImagePart,
   type SystemOneJsonObject,
 } from '../systemone-schema'
 
@@ -149,5 +150,200 @@ describe('resolveQuestionImageParts', () => {
     )
 
     expect(parts.size).toBe(0)
+  })
+
+  it('resolves nothing for a question whose token names an inline image beside a local one', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        {
+          person: {
+            type: 'box',
+            instructions:
+              'the person in `photo` who matches this badge photo: ref-local',
+          },
+        },
+        {
+          state: { photo: 'scene' },
+          assets: {
+            scene: { data_base64: 'AAAA', format: 'jpeg' },
+            'ref-local': { part: 'badge-photo' },
+          },
+        }
+      )
+    )
+
+    // The token names the inline scene, which has no local file to draw on.
+    // The local badge is the image to compare against, not the canvas.
+    expect(parts.size).toBe(0)
+  })
+
+  it('resolves nested state paths that reach an asset', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        {
+          person: {
+            type: 'box',
+            instructions: 'Locate the person in `frames[2].frame`.',
+          },
+          smile: {
+            type: 'box',
+            instructions: 'Locate the smile in `faces.happy`.',
+          },
+          winner: {
+            type: 'box',
+            instructions: 'Locate the winner in `lineup[2]`.',
+          },
+        },
+        {
+          state: {
+            frames: [
+              { frame: 'frame' },
+              { frame: 'frame' },
+              { frame: 'frame' },
+            ],
+            faces: { happy: 'face' },
+            lineup: ['first', 'second', 'third'],
+          },
+          assets: {
+            frame: { part: 'frame-photo' },
+            face: { part: 'face-photo' },
+            third: { part: 'third-photo' },
+          },
+        }
+      )
+    )
+
+    expect([...parts.entries()]).toEqual([
+      ['person', 'frame-photo'],
+      ['smile', 'face-photo'],
+      ['winner', 'third-photo'],
+    ])
+  })
+
+  it('reads backticked tokens out of a structured instruction', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        {
+          mug: {
+            type: 'box',
+            instructions: {
+              what: 'Locate the mug',
+              examples: ['the mug in `photo`'],
+            },
+          },
+          shelf: {
+            type: 'box',
+            instructions: ['Check the shelf in `scene`.'],
+          },
+        },
+        { state: twoStates, assets: twoAssets }
+      )
+    )
+
+    expect([...parts.entries()]).toEqual([
+      ['mug', 'kitchen-photo'],
+      ['shelf', 'room-photo'],
+    ])
+  })
+
+  it('resolves an asset the instruction writes out when no token names one', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        { mug: { type: 'box', instructions: 'Find the mug in kitchen.' } },
+        { state: 'anything', assets: twoAssets }
+      )
+    )
+
+    expect([...parts.entries()]).toEqual([['mug', 'kitchen-photo']])
+  })
+
+  it('keeps the token over an asset the same instruction writes out', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        {
+          mug: {
+            type: 'box',
+            instructions: 'Locate the mug in `photo`, not room.',
+          },
+        },
+        { state: { photo: 'kitchen' }, assets: twoAssets }
+      )
+    )
+
+    expect([...parts.entries()]).toEqual([['mug', 'kitchen-photo']])
+  })
+
+  it('resolves nothing when a token-less question could mean either of two images', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        { mug: { type: 'box', instructions: 'Locate the mug.' } },
+        {
+          state: 'anything',
+          assets: {
+            scene: { data_base64: 'AAAA', format: 'jpeg' },
+            badge: { part: 'badge-photo' },
+          },
+        }
+      )
+    )
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('resolves nothing when the only asset is inline and carries no part', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        { mug: { type: 'box', instructions: 'Locate the mug in `photo`.' } },
+        {
+          state: { photo: 'scene' },
+          assets: { scene: { data_base64: 'AAAA', format: 'jpeg' } },
+        }
+      )
+    )
+
+    expect(parts.size).toBe(0)
+  })
+
+  it('resolves nothing when one instruction writes out two different assets', () => {
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        {
+          mug: {
+            type: 'box',
+            instructions: 'Match kitchen against room.',
+          },
+        },
+        { state: 'anything', assets: twoAssets }
+      )
+    )
+
+    expect(parts.size).toBe(0)
+  })
+})
+
+describe('submittedImagePart', () => {
+  it('returns the part when the request carried exactly one image', () => {
+    expect(
+      submittedImagePart({ assets: { shot: { part: 'shot-photo' } } })
+    ).toBe('shot-photo')
+  })
+
+  it('returns nothing when an inline image was sent beside a local one', () => {
+    expect(
+      submittedImagePart({
+        assets: {
+          scene: { data_base64: 'AAAA', format: 'jpeg' },
+          badge: { part: 'badge-photo' },
+        },
+      })
+    ).toBeUndefined()
+  })
+
+  it('returns nothing when several local images were sent', () => {
+    expect(submittedImagePart({ assets: twoAssets })).toBeUndefined()
+  })
+
+  it('returns nothing when no image was sent', () => {
+    expect(submittedImagePart(documentWith({}))).toBeUndefined()
   })
 })
