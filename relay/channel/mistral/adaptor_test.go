@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,11 +138,43 @@ func TestConvertOpenAIResponsesRequestRefusesTheProtocol(t *testing.T) {
 
 func TestSetupRequestHeaderUsesVibeUserAgentForPlanKeys(t *testing.T) {
 	header := setupHeaderForAPIKey(t, "mstrl_test_key_123")
-	if got := header.Get("User-Agent"); got != "mistral-client-python/Mistral-Vibe/3.2.0" {
-		t.Errorf("User-Agent = %q, want the pinned Vibe 3.2.0 agent", got)
+	if got := header.Get("User-Agent"); got != "mistral-client-python/Mistral-Vibe/"+constant.MistralVibeVersion {
+		t.Errorf("User-Agent = %q, want the Vibe %s agent", got, constant.MistralVibeVersion)
+	}
+	if got, want := constant.MistralVibeVersion, "3.2.3"; got != want {
+		t.Errorf("MistralVibeVersion = %q, want %q: the release the relay copies", got, want)
 	}
 	if got := header.Get("Authorization"); got != "Bearer mstrl_test_key_123" {
 		t.Errorf("Authorization = %q, want the bearer key", got)
+	}
+}
+
+// The model list drives the /v1/models answer and the model selector of the
+// channel form, so it is checked through the adaptor rather than the variable.
+func TestGetModelListMatchesTheMistralCatalogue(t *testing.T) {
+	listed := (&Adaptor{}).GetModelList()
+
+	required := []string{"mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "mistral-large-4-0", "mistral-embed"}
+	for _, name := range required {
+		if !slices.Contains(listed, name) {
+			t.Errorf("GetModelList() = %v, missing %q", listed, name)
+		}
+	}
+	for _, retired := range []string{"open-mistral-7b", "open-mixtral-8x7b"} {
+		if slices.Contains(listed, retired) {
+			t.Errorf("GetModelList() = %v, still lists %q, retired on 2025-03-30", listed, retired)
+		}
+	}
+	if len(listed) != len(required) {
+		t.Errorf("GetModelList() = %v, want exactly the five catalogue entries %v", listed, required)
+	}
+}
+
+// Vibe 3.2.3 starts on mistral-large-4-0, so a channel that copies the Vibe
+// request picture must be able to name that model.
+func TestModelListCarriesTheVibeDefaultModel(t *testing.T) {
+	if !slices.Contains((&Adaptor{}).GetModelList(), "mistral-large-4-0") {
+		t.Error("GetModelList() lacks mistral-large-4-0, the model Vibe 3.2.3 starts on")
 	}
 }
 

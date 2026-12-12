@@ -41,15 +41,26 @@ type vibeRequestHints struct {
 	lastUserText            string
 	lastIsToolResult        bool
 	messageCount            int
+	modelProbe              bool
+	maxTokens               uint
 }
 
 const (
 	mistralVibeCallTypeMain  = "main_call"
 	mistralVibeCallTypeSub   = "secondary_call"
+	mistralVibeCallTypeProbe = "model_probe"
 	mistralVibeAgentEntry    = "cli"
-	mistralVibeClientName    = "vibe_client"
-	mistralVibeTerminal      = "unknown"
-	mistralVibeHostKindLocal = "local"
+	// mistralVibeClientName is `ClientInfo.name` of the Rust CLI entry
+	// (vibe/cli-rust/src/startup/mod.rs, CLIENT_NAME), which is what the
+	// server copies into the request metadata's client_name.
+	mistralVibeClientName      = "vibe_rs"
+	mistralVibeHostKindLocal   = "local"
+	mistralVibeUnknownTerminal = "unknown"
+	// mistralVibeProbePrompt and mistralVibeProbeMaxTokens are the one-token
+	// "ping" completion Vibe sends as its fast-model availability probe
+	// (vibe/core/llm/model_probe.py: _PROBE_PROMPT, _PROBE_MAX_TOKENS).
+	mistralVibeProbePrompt    = "ping"
+	mistralVibeProbeMaxTokens = 1
 )
 
 // resolveVibeRequestIdentity reads the session identity of a request from the
@@ -63,7 +74,7 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 	}
 	hints := collectVibeRequestHints(c, request)
 	identity := vibeRequestIdentity{
-		CallType: inferredCallType(hints.lastIsToolResult),
+		CallType: inferredCallType(hints),
 	}
 	caller := callerIdentity(info)
 	explicit, affinitySource := explicitVibeIdentity(hints)
@@ -120,16 +131,21 @@ func buildVibeRequestMetadata(c *gin.Context, request *dto.GeneralOpenAIRequest,
 		"agent_version":          mistralVibeVersion,
 		"client_name":            mistralVibeClientName,
 		"client_version":         mistralVibeVersion,
-		"terminal_emulator":      mistralVibeTerminal,
+		"terminal_emulator":      vibeTerminalEmulator(),
 	}
 	if version := hostOSVersion(); version != "" {
 		metadata["os_version"] = version
 	}
-	if identity.SessionID != "" {
-		metadata["session_id"] = identity.SessionID
-	}
-	if identity.MessageID != "" {
-		metadata["message_id"] = identity.MessageID
+	// A probe is not a conversation: Vibe sends it with session_id=None, so the
+	// profile writes neither a session nor a message id for one. The cache
+	// route still comes from x-affinity, which the header carries separately.
+	if identity.CallType != mistralVibeCallTypeProbe {
+		if identity.SessionID != "" {
+			metadata["session_id"] = identity.SessionID
+		}
+		if identity.MessageID != "" {
+			metadata["message_id"] = identity.MessageID
+		}
 	}
 	return metadata
 }
@@ -185,11 +201,21 @@ func conversationHasHistory(hints vibeRequestHints) bool {
 	return hints.messageCount > 1
 }
 
-func inferredCallType(lastIsToolResult bool) string {
-	if lastIsToolResult {
+// inferredCallType labels the call the request makes, in the vocabulary of
+// Vibe 3.2.3's TelemetryCallType (vibe/core/telemetry/types.py). The
+// availability probe is recognised by its exact shape rather than by its
+// wording alone: one user message reading "ping" and a one-token cap, which is
+// what vibe/core/llm/model_probe.py sends. Everything else is a tool result
+// (secondary_call) or a top-level turn (main_call).
+func inferredCallType(hints vibeRequestHints) string {
+	switch {
+	case hints.modelProbe:
+		return mistralVibeCallTypeProbe
+	case hints.lastIsToolResult:
 		return mistralVibeCallTypeSub
+	default:
+		return mistralVibeCallTypeMain
 	}
-	return mistralVibeCallTypeMain
 }
 
 func callerIdentity(info *relaycommon.RelayInfo) string {
@@ -253,6 +279,110 @@ func vibeMachineArch() string {
 	}
 }
 
+// vibeTerminalEmulator is the host terminal in Vibe's TerminalEmulator
+// vocabulary (vibe/cli-rust/src/terminal_detect.rs, detect_from). The relay
+// never sees the client's terminal, so it reports the one its own process runs
+// under, the same way os and os_version describe the host; a server process
+// with no terminal markers answers unknown, which is also the enum's own
+// default. Every value comes from an environment variable Vibe reads, so the
+// answer is a legal wire value and never a free-form terminal name.
+func vibeTerminalEmulator() string {
+	termProgram := strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM")))
+	if termProgram == "vscode" {
+		if isVSCodeInsiders(os.Getenv("TERM_PROGRAM_VERSION")) {
+			return "vscode_insiders"
+		}
+		return vscodeFamilyByPath()
+	}
+	if terminal, ok := terminalFromTermProgram(termProgram); ok {
+		return terminal
+	}
+	if terminal, ok := terminalFromEnvMarkers(); ok {
+		return terminal
+	}
+	if strings.Contains(strings.ToLower(os.Getenv("TERMINAL_EMULATOR")), "jetbrains") {
+		return "jetbrains"
+	}
+	return mistralVibeUnknownTerminal
+}
+
+// isVSCodeInsiders reports whether the TERM_PROGRAM_VERSION names an Insiders
+// build, which Vibe marks by a version ending in -insider.
+func isVSCodeInsiders(version string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(version)), "-insider")
+}
+
+// vscodeFamilyByPath tells Cursor, VS Code Insiders and VS Code apart from the
+// install paths their VSCODE_* variables carry.
+func vscodeFamilyByPath() string {
+	if vscodePathsMention("cursor") {
+		return "cursor"
+	}
+	if vscodePathsMention("insiders") {
+		return "vscode_insiders"
+	}
+	return "vscode"
+}
+
+func vscodePathsMention(needle string) bool {
+	for _, name := range []string{
+		"VSCODE_GIT_ASKPASS_NODE",
+		"VSCODE_GIT_ASKPASS_MAIN",
+		"VSCODE_IPC_HOOK_CLI",
+		"VSCODE_NLS_CONFIG",
+	} {
+		if strings.Contains(strings.ToLower(os.Getenv(name)), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// terminalFromTermProgram maps the TERM_PROGRAM values other than vscode.
+func terminalFromTermProgram(termProgram string) (string, bool) {
+	switch termProgram {
+	case "apple_terminal":
+		return "apple_terminal", true
+	case "iterm.app":
+		return "iterm2", true
+	case "wezterm":
+		return "wezterm", true
+	case "ghostty":
+		return "ghostty", true
+	case "alacritty":
+		return "alacritty", true
+	case "kitty":
+		return "kitty", true
+	case "hyper":
+		return "hyper", true
+	default:
+		return "", false
+	}
+}
+
+// terminalFromEnvMarkers maps the multiplexer and terminal variables that
+// remain when TERM_PROGRAM names none of them.
+func terminalFromEnvMarkers() (string, bool) {
+	markers := []struct {
+		name     string
+		terminal string
+	}{
+		{"WEZTERM_PANE", "wezterm"},
+		{"GHOSTTY_RESOURCES_DIR", "ghostty"},
+		{"KITTY_WINDOW_ID", "kitty"},
+		{"ALACRITTY_SOCKET", "alacritty"},
+		{"ALACRITTY_LOG", "alacritty"},
+		{"WT_SESSION", "windows_terminal"},
+		{"WT_PROFILE_ID", "windows_terminal"},
+	}
+	for _, marker := range markers {
+		if os.Getenv(marker.name) != "" {
+			return marker.terminal, true
+		}
+	}
+	return "", false
+}
+
 func firstNonEmptyString(values ...string) string {
 	for _, value := range values {
 		if value != "" {
@@ -285,6 +415,7 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 				hints.userIdentity = strings.TrimSpace(jsonString(members["user"]))
 			}
 			hints.firstUserText, hints.lastUserText, hints.lastIsToolResult, hints.messageCount = conversationHints(members)
+			hints.maxTokens = jsonUint(members["max_tokens"])
 		}
 	}
 
@@ -302,7 +433,14 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 			hints.firstUserText, hints.lastUserText = requestUserTexts(request.Messages)
 			hints.lastIsToolResult = lastRequestMessageIsToolResult(request.Messages)
 		}
+		if request.MaxTokens != nil {
+			hints.maxTokens = *request.MaxTokens
+		}
 	}
+	hints.modelProbe = hints.messageCount == 1 &&
+		hints.firstUserText == mistralVibeProbePrompt &&
+		hints.lastUserText == mistralVibeProbePrompt &&
+		hints.maxTokens == mistralVibeProbeMaxTokens
 	return hints
 }
 
