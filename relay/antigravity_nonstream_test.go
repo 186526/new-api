@@ -142,6 +142,23 @@ func newAntigravityRelayContext(t *testing.T, recorder *httptest.ResponseRecorde
 	return ctx, info
 }
 
+// settlementReplay records what the handler settled, so a test can tell
+// "settled at zero" from "never settled at all". Refunds are recorded by the
+// embedded recorder the package's other billing tests use.
+type settlementReplay struct {
+	*recordingBillingSettler
+	settleCalls  int
+	settledQuota int
+}
+
+func (s *settlementReplay) Settle(actualQuota int) error {
+	s.settleCalls++
+	s.settledQuota = actualQuota
+	return nil
+}
+
+var _ relaycommon.BillingSettler = (*settlementReplay)(nil)
+
 // A grounded non-streaming answer keeps the citations the upstream sent on a
 // later frame, and the grounding that produced them is billed.
 func TestAntigravityNonStreamAnswerKeepsGroundingCitations(t *testing.T) {
@@ -164,8 +181,19 @@ func TestAntigravityNonStreamAnswerKeepsGroundingCitations(t *testing.T) {
 		Messages: []dto.Message{{Role: "user", Content: "ping"}},
 	}
 	ctx, info := newAntigravityRelayContext(t, recorder, "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	// Price the model the way the controller's price helper would, so a
+	// delivered answer is billed a positive amount rather than zero.
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	settler := &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+	info.Billing = settler
 
 	require.Nil(t, TextHelper(ctx, info))
+
+	require.Equal(t, 1, settler.settleCalls, "a delivered answer is settled exactly once")
+	require.Positive(t, settler.settledQuota, "the answer and its grounding are charged")
+	require.False(t, settler.refunded, "a delivered answer is not refunded")
 
 	body := recorder.Body.Bytes()
 	require.True(t, json.Valid(body), "client received a non-JSON body: %q", string(body))
@@ -222,4 +250,40 @@ func TestAntigravityNonStreamClaudeAnswerKeepsGroundingCitations(t *testing.T) {
 	assert.Contains(t, body, "citations", "the Claude answer carries citations")
 	assert.Contains(t, body, "https://docs.example/pong")
 	assert.Contains(t, body, "pong from the docs")
+}
+
+// An answer whose only frames are unreadable produced nothing, so the handler
+// fails the request and the pre-consumed quota is refunded instead of settled.
+func TestAntigravityNonStreamRefundsACorruptUpstream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: "+`{"response":{"candidates":[`+"\n\n"+"data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	const modelName = "gemini-4-hydrogen-medium"
+	request := &dto.GeneralOpenAIRequest{
+		Model:    modelName,
+		Stream:   common.GetPointer(false),
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	ctx, info := newAntigravityRelayContext(t, httptest.NewRecorder(), "/v1/chat/completions", server, modelName, types.RelayFormatOpenAI, request)
+	settler := &settlementReplay{recordingBillingSettler: &recordingBillingSettler{quota: 120}}
+	info.Billing = settler
+
+	apiErr := TextHelper(ctx, info)
+	require.NotNil(t, apiErr, "a body with no readable frame is a failure")
+	assert.Zero(t, settler.settleCalls, "nothing was delivered, so nothing is settled")
+
+	RefundFailedRequestBilling(ctx, info, apiErr)
+	assert.True(t, settler.refunded, "the pre-consumed quota is returned")
 }

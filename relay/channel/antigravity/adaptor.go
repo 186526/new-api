@@ -193,10 +193,23 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		}
 		unwrapped := newUnwrapReader(resp.Body)
 		resp.Body = unwrapped
-		if usage, apiErr := a.streamResponse(c, resp, info); apiErr != nil || unwrapped.err == nil {
+		usage, apiErr := a.streamResponse(c, resp, info)
+		if apiErr != nil {
 			return usage, apiErr
 		}
-		return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		// The reader refused a frame the upstream wrote after the answer had
+		// already been delivered. The client read everything up to that point and
+		// the handler has ended the stream on the error, so the answer is billed
+		// for what it delivered instead of being refunded as a request that never
+		// produced anything: returning nil here skipped settlement and left the
+		// reservation to the refund path in RefundFailedRequestBilling.
+		if unwrapped.err != nil && unwrapped.parsedFrames() > 0 {
+			return usage, nil
+		}
+		if unwrapped.err != nil {
+			return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		return usage, nil
 	}
 
 	raw, err := io.ReadAll(resp.Body)

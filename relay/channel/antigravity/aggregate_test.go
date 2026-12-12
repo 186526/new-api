@@ -222,8 +222,9 @@ func TestUnwrapResponseBodyRejectsACorruptFrame(t *testing.T) {
 }
 
 // The streaming reader cannot fail a Read for a frame mid-stream without
-// cutting the frames after it, so it records the first failure and keeps
-// delivering what it can read; DoResponse reports the error afterwards.
+// cutting the frames after it, so it records the first failure, keeps delivering
+// what it can read, and ends on that failure instead of a [DONE] once the
+// upstream says the answer is complete.
 func TestUnwrapReaderRecordsACorruptFrame(t *testing.T) {
 	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"kept"}]}}]}}
 
@@ -234,20 +235,55 @@ data: [DONE]
 `
 	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
 	output, readErr := io.ReadAll(reader)
-	require.NoError(t, readErr, "the scan continues past a corrupt frame")
+	require.Error(t, readErr, "the read ends on the refused frame")
+	assert.Contains(t, readerErrText(readErr), "invalid")
+	assert.Contains(t, readerErrText(readErr), "frame")
 	assert.Contains(t, string(output), `"parts":[{"text":"kept"}]`, "the readable frame still reaches the client")
-	assert.Contains(t, string(output), "data: [DONE]", "the reader ends normally")
-	require.Error(t, reader.err, "the corrupt frame is recorded")
-	assert.Contains(t, reader.err.Error(), "invalid")
-	assert.Contains(t, reader.err.Error(), "frame")
+	assert.NotContains(t, string(output), "data: [DONE]", "a refused frame must not be reported as a complete answer")
+	assert.Equal(t, 1, reader.parsedFrames(), "the readable frame is counted as delivered")
 }
 
-// The publisher of the recorded error is DoResponse, with the code and status
-// the non-stream lane uses for the same corruption.
-func TestStreamLaneReportsACorruptFrame(t *testing.T) {
-	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"kept"}]}}]}}
+func readerErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// The reviewer's first replay: the whole answer is one unreadable frame and a
+// [DONE]. It must be refused before the handler writes anything, so the client
+// never reads a start chunk, a fabricated stop and a success marker for an
+// answer that never existed.
+func TestStreamLaneRefusesACorruptFirstFrame(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[
+
+data: [DONE]
+
+`
+	setStreamingTimeout(t)
+	body := &recordingBody{reader: strings.NewReader(upstream)}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, body)
+
+	_, apiErr := adaptor.DoResponse(c, resp, info)
+	require.NotNil(t, apiErr, "a stream whose only frame is unreadable produced nothing")
+	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
+	assert.Empty(t, recorder.Body.String(), "no chunk is written when the answer never started")
+	assert.Equal(t, 1, body.closeCount(), "DoResponse owns the body it consumed")
+}
+
+// The reviewer's second replay: a frame arrives, then one cannot be read, then
+// the tail that concludes the answer. Everything the client could read was
+// delivered and the answer concluded, so the lane reports success and hands the
+// usage back for settlement. Returning a 502 with nil usage here made the
+// controller append an error frame after the success marker and sent the
+// reservation down the refund path.
+func TestStreamLaneBillsAnAnswerThatLostAFrame(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}}
 
 data: {"response":{"candidates":[
+
+data: {"response":{"candidates":[{"content":{"parts":[{"text":"tail"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}}
 
 data: [DONE]
 
@@ -255,11 +291,62 @@ data: [DONE]
 	setStreamingTimeout(t)
 	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader(upstream)))
 
-	_, apiErr := adaptor.DoResponse(c, resp, info)
-	require.NotNil(t, apiErr, "a corrupt frame must surface after the readable frames")
-	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
-	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
-	assert.Contains(t, recorder.Body.String(), "kept", "the frames before the corruption still reach the client")
+	usage, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "the delivered answer is billed, not reported as a failed request")
+	require.NotNil(t, usage, "the usage of a delivered answer must reach the settlement path")
+	body := recorder.Body.String()
+	assert.Contains(t, body, "partial", "the frame before the corruption reaches the client")
+	assert.Contains(t, body, `"finish_reason":"stop"`, "the upstream's own conclusion reaches the client")
+}
+
+// A stream that never concluded still has to be billed for the text it
+// delivered, and the adaptor must not report the request as failed: the
+// reservation would go down the refund path for an answer the client read. The
+// terminal chunk the Gemini handler adds on such a stream is its own existing
+// behaviour for every truncated Gemini answer, not something this lane decides.
+func TestStreamLaneBillsATruncatedAnswer(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}
+
+data: {"response":{"candidates":[
+
+data: [DONE]
+
+`
+	setStreamingTimeout(t)
+	billing := &billingReplay{quota: 100}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader(upstream)))
+	info.Billing = billing
+
+	usage, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "the delivered text is billed, not refunded")
+	require.NotNil(t, usage, "the usage of a delivered answer reaches the settlement path")
+	assert.False(t, billing.refunded, "a delivered answer is not refunded")
+	assert.Contains(t, recorder.Body.String(), "partial")
+}
+
+// An {"error":…} envelope after frames is reported like a refused frame: the
+// answer it cut short was delivered and is billed, the message reaches the
+// caller as the error, and the envelope itself is never forwarded as a frame.
+func TestStreamLaneBillsAnAnswerBeforeAnErrorEnvelope(t *testing.T) {
+	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}
+
+data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}
+
+data: [DONE]
+
+`
+	setStreamingTimeout(t)
+	billing := &billingReplay{quota: 100}
+	adaptor, c, recorder, info, resp := newStreamResponse(t, io.NopCloser(strings.NewReader(upstream)))
+	info.Billing = billing
+
+	usage, apiErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, apiErr, "the frames before the envelope were delivered and are billed")
+	require.NotNil(t, usage, "the usage of the delivered answer reaches the settlement path")
+	assert.False(t, billing.refunded)
+	body := recorder.Body.String()
+	assert.Contains(t, body, "partial", "the frame before the refusal reaches the client")
+	assert.NotContains(t, body, "quota exhausted", "the envelope is not forwarded as a frame")
 }
 
 // A prompt block reaches the chat lane as the 400 the controller already maps
@@ -288,4 +375,127 @@ func TestNonStreamPromptFeedbackReportsBlocked(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "prompt_blocked")
 	assert.Contains(t, recorder.Body.String(), "SAFETY")
+}
+
+// everyCandidateNeedsAFinishReason is finding 2: a candidate that never named
+// a conclusion is a truncated answer, even when a sibling candidate did finish.
+// The merge used to accept the whole answer as soon as one candidate had a
+// reason, so the truncated choice reached the client as a completed one.
+func TestMergeFramesRequiresAFinishReasonPerCandidate(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"candidates":[{"index":0,"content":{"parts":[{"text":"A"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"X"}]}}]}`),
+	}
+	merged, err := mergeFrames(frames)
+	require.Error(t, err, "candidate 1 has no conclusion")
+	assert.Nil(t, merged)
+	assert.Contains(t, err.Error(), "finishReason")
+}
+
+// FINISH_REASON_UNSPECIFIED is what the provider writes when it means "not
+// finished". It is not a conclusion either.
+func TestMergeFramesRejectsUnspecifiedFinishReason(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}`),
+	}
+	_, err := mergeFrames(frames)
+	require.Error(t, err, "FINISH_REASON_UNSPECIFIED is not a conclusion")
+	assert.Contains(t, err.Error(), "finishReason")
+}
+
+// A filter terminal is a complete answer with no text. The merge used to refuse
+// it as "no content parts", so the content_filter mapping below never ran.
+func TestMergeFramesAcceptsAFilteredCandidateWithoutParts(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"SAFETY","safetyRatings":[{"category":"HARM_CATEGORY_HATE_SPEECH","probability":"HIGH"}]}],"usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}`),
+	}
+	merged, err := mergeFrames(frames)
+	require.NoError(t, err, "a filtered answer is complete, not empty")
+	payload := decodeMerged(t, merged)
+	require.Len(t, payload.Candidates, 1)
+	assert.Equal(t, "SAFETY", payload.Candidates[0].FinishReason)
+	require.Len(t, payload.Candidates[0].SafetyRatings, 1, "the safety ratings reach the client")
+	assert.Empty(t, payload.Candidates[0].Content.Parts)
+	require.NotNil(t, payload.UsageMetadata, "a filtered answer still carries its usage")
+	assert.Equal(t, 4, payload.UsageMetadata.PromptTokenCount)
+}
+
+// A candidate with no parts and an ordinary terminal is still an empty answer.
+func TestMergeFramesRejectsAnEmptyCandidateWithAnOrdinaryTerminal(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}`),
+	}
+	_, err := mergeFrames(frames)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no content parts")
+}
+
+// A member of the wrong JSON type used to be dropped as if it were absent, so
+// the answer looked complete and billed no search.
+func TestMergeFramesRejectsAMemberOfTheWrongType(t *testing.T) {
+	for name, frames := range map[string][][]byte{
+		"webSearchQueries is a string": {
+			[]byte(`{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":"weather tokyo"}}]}`),
+		},
+		"groundingChunks is an object": {
+			[]byte(`{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP","groundingMetadata":{"groundingChunks":{"web":{"uri":"https://a.example"}}}}]}`),
+		},
+		"groundingSupports is a string": {
+			[]byte(`{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP","groundingMetadata":{"groundingSupports":"none"}}]}`),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := mergeFrames(frames)
+			require.Error(t, err, "a member of the wrong type is a corrupt frame, not an absent one")
+			assert.Contains(t, err.Error(), "invalid")
+			assert.Contains(t, err.Error(), "frame")
+		})
+	}
+}
+
+// The rest of the swallow-on-error branches: a finishReason that is not a
+// string, a role that is not a string, a candidate index that is not a number,
+// and a candidate that is not an object.
+func TestMergeFramesRejectsAMalformedCandidateShape(t *testing.T) {
+	for name, frame := range map[string]string{
+		"finishReason is a number":   `{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":7}]}`,
+		"role is a number":           `{"candidates":[{"content":{"role":7,"parts":[{"text":"A"}]},"finishReason":"STOP"}]}`,
+		"index is a string":          `{"candidates":[{"index":"zero","content":{"parts":[{"text":"A"}]},"finishReason":"STOP"}]}`,
+		"candidate is not an object": `{"candidates":[null]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := mergeFrames([][]byte{[]byte(frame)})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "invalid")
+			assert.Contains(t, err.Error(), "frame")
+		})
+	}
+}
+
+// response:null is not a missing envelope: it states that the frame carries no
+// response, so the frames after it must not be merged as if nothing happened.
+func TestMergeFramesRejectsANullResponseEnvelope(t *testing.T) {
+	_, err := unwrapResponseBody([]byte("data: {\"response\":null}\n\ndata: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"tail\"}]},\"finishReason\":\"STOP\"}]}}\n\n"))
+	require.Error(t, err, "a null response envelope is a corrupt frame")
+	assert.Contains(t, err.Error(), "invalid")
+	assert.Contains(t, err.Error(), "frame")
+}
+
+// A segment index names a position in the candidate's parts, so the parts must
+// keep the boundaries the index was written against. Joining adjacent text
+// moved every later part and the citation was dropped.
+func TestMergeFramesKeepsEachTextPartIndexable(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"candidates":[{"content":{"parts":[{"text":"one"},{"text":"two"}]},"finishReason":"STOP","groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://two.example"}}],"groundingSupports":[{"segment":{"partIndex":1,"startIndex":0,"endIndex":3,"text":"two"},"groundingChunkIndices":[0]}]}}]}`),
+	}
+	merged, err := mergeFrames(frames)
+	require.NoError(t, err)
+	payload := decodeMerged(t, merged)
+	require.Len(t, payload.Candidates, 1)
+	parts := payload.Candidates[0].Content.Parts
+	require.Len(t, parts, 2, "each text part keeps its own position")
+	assert.Equal(t, "one", parts[0].Text)
+	assert.Equal(t, "two", parts[1].Text)
+	require.NotNil(t, payload.Candidates[0].GroundingMetadata)
+	require.Len(t, payload.Candidates[0].GroundingMetadata.GroundingSupports, 1)
+	assert.Equal(t, 1, payload.Candidates[0].GroundingMetadata.GroundingSupports[0].Segment.PartIndex)
 }
