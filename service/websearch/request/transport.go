@@ -10,8 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -120,14 +123,15 @@ func Forward(ctx context.Context, channel abstract.ChannelContext, build func(co
 	if err != nil {
 		return Upstream{}, notSent(err)
 	}
-	client, err := channelHTTPClient(channel)
+	client, err := forwardClient(channel)
 	if err != nil {
 		return Upstream{}, notSent(err)
 	}
+	trusted := trustedTransport(client)
 	fetch := func(ctx context.Context) (forwardEntry, error) {
 		attemptCtx, cancel := context.WithTimeout(ctx, headerWait)
 		defer cancel()
-		entry, err := forwardOnce(attemptCtx, client, plan)
+		entry, err := forwardOnce(attemptCtx, client, plan, trusted)
 		if err != nil || options.normalize == nil {
 			return entry, err
 		}
@@ -252,17 +256,20 @@ func (plan forwardPlan) request(ctx context.Context) *http.Request {
 	return req.WithContext(ctx)
 }
 
-func forwardOnce(ctx context.Context, client *http.Client, plan forwardPlan) (forwardEntry, error) {
+func forwardOnce(ctx context.Context, client *http.Client, plan forwardPlan, trusted bool) (forwardEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return forwardEntry{}, notSent(err)
 	}
 
 	// The client is shared with other relays. Do not change their redirect policy.
 	oneShot := *client
-	oneShot.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := oneShot.Do(plan.request(ctx))
+	oneShot.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	delivery := &forwardDelivery{}
+	req := plan.request(ctx)
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), delivery.clientTrace()))
+	resp, err := oneShot.Do(req)
 	if err != nil {
-		return forwardEntry{}, classifyForwardError(err)
+		return forwardEntry{}, classifyForwardError(err, trusted, delivery)
 	}
 	defer resp.Body.Close()
 
@@ -283,16 +290,42 @@ func forwardOnce(ctx context.Context, client *http.Client, plan forwardPlan) (fo
 	}, nil
 }
 
-// classifyForwardError separates the one send failure that provably precedes
-// transmission from the rest. A dial, including the CONNECT a proxy needs, fails
-// before any request byte reaches the upstream, so another candidate may still
-// be tried. Every other error — a TLS handshake, a write after the request went
-// out, an error from a RoundTripper this package does not know, or a plain
-// error — may already have been billed and is reported as sent.
-func classifyForwardError(err error) error {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
-		return notSent(err)
+// forwardDelivery records what the transport reported about the wire of one
+// attempt. It is the evidence that decides whether a dial error really happened
+// before the request was written.
+type forwardDelivery struct {
+	gotConn atomic.Bool
+	wrote   atomic.Bool
+}
+
+func (delivery *forwardDelivery) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { delivery.gotConn.Store(true) },
+		WroteHeaders: func() { delivery.wrote.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { delivery.wrote.Store(true) },
+	}
+}
+
+// provesNothingWritten reports whether no connection was obtained and no
+// request byte was written, which is what a dial failure looks like when it
+// really preceded transmission.
+func (delivery *forwardDelivery) provesNothingWritten() bool {
+	return !delivery.gotConn.Load() && !delivery.wrote.Load()
+}
+
+// classifyForwardError separates the send failures that provably precede
+// transmission from the rest. Three facts must hold together: the transport is
+// one this package can trust, the error is a dial or the CONNECT a proxy needs,
+// and the trace saw neither a connection nor a written request. Every other error
+// — a TLS handshake, a write after the request went out, an error from a
+// RoundTripper this package does not know, or a plain error — may already have
+// been billed and is reported as sent.
+func classifyForwardError(err error, trusted bool, delivery *forwardDelivery) error {
+	if trusted && delivery != nil && delivery.provesNothingWritten() {
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+			return notSent(err)
+		}
 	}
 	return sentError{err}
 }
@@ -338,6 +371,42 @@ func WasSent(err error) bool {
 	}
 	var unsent *unsentError
 	return !errors.As(err, &unsent)
+}
+
+// forwardClient builds the client one forwarded request is sent through. It is a
+// variable so a test can drive a transport this package cannot build, such as one
+// that answers a request and then reports a dial failure; trust is still decided
+// by trustedTransport, so an injected transport never licenses a second candidate.
+var forwardClient = channelHTTPClient
+
+// trustedTransport reports whether a dial failure from this client proves that
+// nothing was written. Only a transport that dials, then writes, and reports both
+// through httptrace keeps that property. A transport this package cannot name — a
+// wrapper, a replacement, one that answers a request and then reports a dial — is
+// treated as possibly sent, so it never licenses a second billed candidate.
+func trustedTransport(client *http.Client) bool {
+	if client == nil {
+		return false
+	}
+	if client.Transport == nil {
+		return true
+	}
+	return trustedRoundTripper(client.Transport)
+}
+
+// trustedRoundTripper accepts net/http's own transport and the client pool's
+// sharded transport, which lives in the service package: the fan-out delegates
+// every request to a net/http transport with the same request context, so the
+// recorded trace still describes the wire. Anything else is unknown.
+func trustedRoundTripper(transport http.RoundTripper) bool {
+	if _, standard := transport.(*http.Transport); standard {
+		return true
+	}
+	concrete := reflect.TypeOf(transport)
+	if concrete.Kind() == reflect.Pointer {
+		concrete = concrete.Elem()
+	}
+	return concrete.PkgPath() == "github.com/QuantumNous/new-api/service" && concrete.Name() == "shardedRoundTripper"
 }
 
 // channelHTTPClient builds the client a channel's proxy and transport settings

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
 
@@ -434,30 +435,98 @@ func TestForwardSendsTheCapturedBodyVerbatim(t *testing.T) {
 
 // TestClassifyForwardErrorSeparatesDialFailures pins the send classification
 // itself: a dial and a proxy CONNECT fail before any request byte is sent, and
-// everything else may already have reached the upstream.
+// everything else may already have reached the upstream. A dial error also has to
+// come from a transport this package built and from an attempt that never
+// obtained a connection nor wrote a request, otherwise it is only possibly sent.
 func TestClassifyForwardErrorSeparatesDialFailures(t *testing.T) {
 	dial := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	proxy := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("proxy refused")}
 	write := &net.OpError{Op: "write", Net: "tcp", Err: errors.New("broken pipe")}
+	untouched := &forwardDelivery{}
+	connected := &forwardDelivery{}
+	connected.gotConn.Store(true)
+	written := &forwardDelivery{}
+	written.wrote.Store(true)
 
 	for _, tc := range []struct {
-		name string
-		err  error
-		sent bool
+		name     string
+		err      error
+		trusted  bool
+		delivery *forwardDelivery
+		sent     bool
 	}{
-		{"a dial failure", dial, false},
-		{"a wrapped dial failure", fmt.Errorf("post: %w", dial), false},
-		{"a proxy CONNECT failure", proxy, false},
-		{"a write failure", write, true},
-		{"a TLS handshake failure", errors.New("tls: handshake failure"), true},
-		{"an error from an unknown round tripper", errors.New("round tripper failed"), true},
+		{"a dial failure before any connection", dial, true, untouched, false},
+		{"a wrapped dial failure before any connection", fmt.Errorf("post: %w", dial), true, untouched, false},
+		{"a proxy CONNECT failure before any connection", proxy, true, untouched, false},
+		{"a dial failure from a transport this package did not build", dial, false, untouched, true},
+		{"a dial failure after a connection was obtained", dial, true, connected, true},
+		{"a dial failure after a request was written", dial, true, written, true},
+		{"a write failure", write, true, written, true},
+		{"a TLS handshake failure", errors.New("tls: handshake failure"), true, connected, true},
+		{"an error from an unknown round tripper", errors.New("round tripper failed"), true, untouched, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := WasSent(classifyForwardError(tc.err)); got != tc.sent {
+			if got := WasSent(classifyForwardError(tc.err, tc.trusted, tc.delivery)); got != tc.sent {
 				t.Fatalf("WasSent = %v, want %v", got, tc.sent)
 			}
 		})
 	}
+}
+
+// TestTrustedTransportAcceptsOnlyTheStandardTransport pins which clients may
+// report a dial as proof that nothing was sent. A wrapped client is the case the
+// rule exists for: the wrapper can answer a request and then return a dial error,
+// so neither it nor any other foreign transport may license another candidate.
+func TestTrustedTransportAcceptsOnlyTheStandardTransport(t *testing.T) {
+	sharded, err := service.GetHttpClientWithProxySettings("", dto.ChannelSettings{HTTP2ConnectionShards: 3})
+	if err != nil {
+		t.Fatalf("sharded client: %v", err)
+	}
+	if _, ok := sharded.Transport.(*http.Transport); ok {
+		t.Fatal("the sharded client unexpectedly used a bare transport")
+	}
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+		want   bool
+	}{
+		{"a standard transport", &http.Client{Transport: &http.Transport{}}, true},
+		{"a client with no transport", &http.Client{}, true},
+		{"the client pool's sharded transport", sharded, true},
+		{"a wrapped standard transport", &http.Client{Transport: answeringRoundTripper{&http.Transport{}}}, false},
+		{"a foreign transport", &http.Client{Transport: &countingRoundTripper{}}, false},
+		{"no client", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trustedTransport(tc.client); got != tc.want {
+				t.Fatalf("trustedTransport = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// answeringRoundTripper wraps a transport and reports a dial failure instead of
+// forwarding the request, which is how a transport can claim a send that never
+// happened.
+type answeringRoundTripper struct{ inner http.RoundTripper }
+
+func (r answeringRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+}
+
+// countingRoundTripper answers with a fixed body and counts how often it was
+// asked, so a test can prove an attempt was or was not made.
+type countingRoundTripper struct {
+	calls atomic.Int32
+}
+
+func (r *countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	r.calls.Add(1)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"results":[{"url":"https://example.com"}]}`)),
+	}, nil
 }
 
 // TestForwardBuildsTheRequestOnce pins the gin-context rule: the builder runs
