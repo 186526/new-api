@@ -8184,6 +8184,13 @@
     "TypeSafe-Danger-Zone-Images must be true to send assets": "TypeSafe-Danger-Zone-Images 必须设为 true 才能发送素材",
     "TypeSafe-Danger-Zone-Images must be true to ask a box question": "TypeSafe-Danger-Zone-Images 必须设为 true 才能提出框选问题",
     "Request is longer than the model's context length (max_tokens_exceeded)": "请求超出了模型的上下文长度（max_tokens_exceeded）",
-    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "状态加上一个问题后，超出了每个问题的上下文长度上限（max_tokens_exceeded）"
+    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "状态加上一个问题后，超出了每个问题的上下文长度上限（max_tokens_exceeded）",
+    "Option probabilities": "选项概率",
+    "Level probabilities": "等级概率",
+    "View coordinates": "查看坐标",
+    "Selected": "已选中",
+    "Show probabilities": "显示概率",
+    "Hide probabilities": "隐藏概率",
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "置信度衡量概率的集中程度，并不代表答案正确的可能性。"
   }
 }

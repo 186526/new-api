@@ -8184,6 +8184,13 @@
     "TypeSafe-Danger-Zone-Images must be true to send assets": "Phải bật TypeSafe-Danger-Zone-Images để gửi tài nguyên",
     "TypeSafe-Danger-Zone-Images must be true to ask a box question": "Phải bật TypeSafe-Danger-Zone-Images để đặt câu hỏi chọn vùng",
     "Request is longer than the model's context length (max_tokens_exceeded)": "Yêu cầu vượt quá độ dài ngữ cảnh của mô hình (max_tokens_exceeded)",
-    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "Trạng thái cộng với một câu hỏi vượt quá độ dài ngữ cảnh cho mỗi câu hỏi (max_tokens_exceeded)"
+    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "Trạng thái cộng với một câu hỏi vượt quá độ dài ngữ cảnh cho mỗi câu hỏi (max_tokens_exceeded)",
+    "Option probabilities": "Xác suất từng lựa chọn",
+    "Level probabilities": "Xác suất từng mức",
+    "View coordinates": "Xem tọa độ",
+    "Selected": "Đã chọn",
+    "Show probabilities": "Hiện xác suất",
+    "Hide probabilities": "Ẩn xác suất",
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "Độ tin cậy cho biết mức độ tập trung của các xác suất, không phải khả năng câu trả lời đúng."
   }
 }

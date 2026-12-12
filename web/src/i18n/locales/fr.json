@@ -8194,6 +8194,13 @@
     "TypeSafe-Danger-Zone-Images must be true to send assets": "TypeSafe-Danger-Zone-Images doit être activé pour envoyer des ressources",
     "TypeSafe-Danger-Zone-Images must be true to ask a box question": "TypeSafe-Danger-Zone-Images doit être activé pour poser une question de sélection",
     "Request is longer than the model's context length (max_tokens_exceeded)": "La requête dépasse la longueur de contexte du modèle (max_tokens_exceeded)",
-    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "L’état et une question dépassent la longueur de contexte par question (max_tokens_exceeded)"
+    "State plus one question is longer than the per-question context length (max_tokens_exceeded)": "L’état et une question dépassent la longueur de contexte par question (max_tokens_exceeded)",
+    "Option probabilities": "Probabilités par option",
+    "Level probabilities": "Probabilités par niveau",
+    "View coordinates": "Voir les coordonnées",
+    "Selected": "Sélectionné",
+    "Show probabilities": "Afficher les probabilités",
+    "Hide probabilities": "Masquer les probabilités",
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "La confiance mesure la concentration des probabilités, et non la chance que la réponse soit correcte."
   }
 }
