@@ -18,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
@@ -43,6 +42,15 @@ func Distribute() func(c *gin.Context) {
 		}()
 		constraints := service.GetChannelConstraints(c)
 		requestPath := common.NormalizeRelayPath(c.Request.URL.Path)
+		// The console playground names the group it wants outside the body, so it
+		// is resolved before anything reads the model and before a pinned channel
+		// can bypass channel selection.
+		if relayconstant.IsPlaygroundPath(c.Request.URL.Path) {
+			if status, resolved := ResolvePlaygroundGroup(c); !resolved {
+				abortWithOpenAiMessage(c, status, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+				return
+			}
+		}
 		// A System One request arrived under the contract prefix but is sent to
 		// the upstream under its own path, so channel route declarations are
 		// matched against the path the request will use.
@@ -95,23 +103,6 @@ func Distribute() func(c *gin.Context) {
 					abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorModelNameRequired))
 					return
 				}
-				// check path is /pg/chat/completions
-				if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
-					usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-					playgroundRequest := &dto.PlayGroundRequest{}
-					err = common.UnmarshalBodyReusable(c, playgroundRequest)
-					if err != nil {
-						abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
-						return
-					}
-					if playgroundRequest.Group != "" {
-						if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group) && playgroundRequest.Group != usingGroup {
-							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-							return
-						}
-						common.SetContextKey(c, constant.ContextKeyUsingGroup, playgroundRequest.Group)
-					}
-				}
 			}
 		}
 		if pinned || shouldSelectChannel {
@@ -148,7 +139,7 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		switch c.Request.URL.Path {
+		switch requestPath {
 		case "/v1/tools/search", "/v1/tools/fetch", "/v1/alpha/search", relayconstant.MoonshotSearchPath, relayconstant.MoonshotFetchPath:
 			c.Request = c.Request.WithContext(abstract.WithCacheTenant(c.Request.Context(), common.GetContextKeyInt(c, constant.ContextKeyUserId)))
 		}
@@ -391,10 +382,13 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
+	// The console playground names the API path it relays, so every route family
+	// below matches the canonical path rather than the /pg prefix.
+	path := relayconstant.PlaygroundAPIPath(c.Request.URL.Path)
 	if modelName := c.GetString("resolved_task_model"); modelName != "" {
 		modelRequest.Model = modelName
-	} else if strings.Contains(c.Request.URL.Path, "/mj/") {
-		relayMode := relayconstant.Path2RelayModeMidjourney(c.Request.URL.Path)
+	} else if strings.Contains(path, "/mj/") {
+		relayMode := relayconstant.Path2RelayModeMidjourney(path)
 		if relayMode == relayconstant.RelayModeMidjourneyTaskFetch ||
 			relayMode == relayconstant.RelayModeMidjourneyTaskFetchByCondition ||
 			relayMode == relayconstant.RelayModeMidjourneyNotify ||
@@ -421,11 +415,11 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = midjourneyModel
 		}
 		c.Set("relay_mode", relayMode)
-	} else if strings.Contains(c.Request.URL.Path, "/v1/videos/") && strings.HasSuffix(c.Request.URL.Path, "/remix") {
+	} else if strings.Contains(path, "/v1/videos/") && strings.HasSuffix(path, "/remix") {
 		relayMode := relayconstant.RelayModeVideoSubmit
 		c.Set("relay_mode", relayMode)
 		shouldSelectChannel = false
-	} else if strings.Contains(c.Request.URL.Path, "/v1/videos") {
+	} else if strings.Contains(path, "/v1/videos") {
 		//curl https://api.openai.com/v1/videos \
 		//  -H "Authorization: Bearer $OPENAI_API_KEY" \
 		//  -F "model=sora-2" \
@@ -447,7 +441,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = getTaskOriginModelName(c)
 		}
 		c.Set("relay_mode", relayMode)
-	} else if strings.Contains(c.Request.URL.Path, "/v1/video/generations") {
+	} else if strings.Contains(path, "/v1/video/generations") {
 		relayMode := relayconstant.RelayModeUnknown
 		if c.Request.Method == http.MethodPost {
 			req, err := getModelFromRequest(c)
@@ -464,15 +458,15 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if _, ok := c.Get("relay_mode"); !ok {
 			c.Set("relay_mode", relayMode)
 		}
-	} else if strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
+	} else if strings.HasPrefix(path, "/v1beta/models/") || strings.HasPrefix(path, "/v1/models/") {
 		// Gemini API 路径处理: /v1beta/models/gemini-2.0-flash:generateContent
 		relayMode := relayconstant.RelayModeGemini
-		modelName := extractModelNameFromGeminiPath(c.Request.URL.Path)
+		modelName := extractModelNameFromGeminiPath(path)
 		if modelName != "" {
 			modelRequest.Model = modelName
 		}
 		c.Set("relay_mode", relayMode)
-	} else if relayconstant.IsSystemOnePath(c.Request.URL.Path) && common.IsMultipartFormContentType(c.GetHeader("Content-Type")) {
+	} else if relayconstant.IsSystemOnePath(path) && common.IsMultipartFormContentType(c.GetHeader("Content-Type")) {
 		request, problems, err := common.ReadSystemOneMultipart(c)
 		if err != nil {
 			return nil, false, err
@@ -481,23 +475,23 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			return nil, false, errors.New("invalid System One multipart request")
 		}
 		modelRequest.Model = request.Model
-	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && !common.IsMultipartFormContentType(c.Request.Header.Get("Content-Type")) {
+	} else if !strings.HasPrefix(path, "/v1/audio/transcriptions") && !common.IsMultipartFormContentType(c.Request.Header.Get("Content-Type")) {
 		req, err := getModelFromRequest(c)
 		if err != nil {
 			return nil, false, err
 		}
 		modelRequest.Model = req.Model
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
+	if strings.HasPrefix(path, "/v1/realtime") {
 		//wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-10-01
 		modelRequest.Model = c.Query("model")
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/moderations") {
+	if strings.HasPrefix(path, "/v1/moderations") {
 		if modelRequest.Model == "" {
 			modelRequest.Model = "text-moderation-stable"
 		}
 	}
-	if strings.HasSuffix(c.Request.URL.Path, "embeddings") {
+	if strings.HasSuffix(path, "embeddings") {
 		if modelRequest.Model == "" {
 			modelRequest.Model = c.Param("model")
 		}
@@ -506,16 +500,16 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	// must not replace it: DeepSeek ignores that field. Both route families
 	// assign the same capability name, because the capability, not the protocol,
 	// is what a channel serves and what a call costs.
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/search") ||
-		strings.HasPrefix(c.Request.URL.Path, relayconstant.MoonshotSearchPath) {
+	if strings.HasPrefix(path, "/v1/tools/search") ||
+		strings.HasPrefix(path, relayconstant.MoonshotSearchPath) {
 		modelRequest.Model = constant.ToolsSearchModel
-	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/fetch") ||
-		strings.HasPrefix(c.Request.URL.Path, relayconstant.MoonshotFetchPath) {
+	} else if strings.HasPrefix(path, "/v1/tools/fetch") ||
+		strings.HasPrefix(path, relayconstant.MoonshotFetchPath) {
 		modelRequest.Model = constant.ToolsFetchModel
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
+	if strings.HasPrefix(path, "/v1/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
-	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {
+	} else if strings.HasPrefix(path, "/v1/images/edits") {
 		//modelRequest.Model = common.GetStringIfEmpty(c.PostForm("model"), "gpt-image-1")
 		contentType := c.ContentType()
 		if slices.Contains([]string{gin.MIMEPOSTForm, gin.MIMEMultipartPOSTForm}, contentType) {
@@ -525,19 +519,19 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			}
 		}
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/audio") {
+	if strings.HasPrefix(path, "/v1/audio") {
 		relayMode := relayconstant.RelayModeAudioSpeech
-		if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/speech") {
+		if strings.HasPrefix(path, "/v1/audio/speech") {
 
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "tts-1")
-		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/translations") {
+		} else if strings.HasPrefix(path, "/v1/audio/translations") {
 			// 先尝试从请求读取
 			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "whisper-1")
 			relayMode = relayconstant.RelayModeAudioTranslation
-		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") {
+		} else if strings.HasPrefix(path, "/v1/audio/transcriptions") {
 			// 先尝试从请求读取
 			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
@@ -546,16 +540,6 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			relayMode = relayconstant.RelayModeAudioTranscription
 		}
 		c.Set("relay_mode", relayMode)
-	}
-	if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
-		// playground chat completions
-		req, err := getModelFromRequest(c)
-		if err != nil {
-			return nil, false, err
-		}
-		modelRequest.Model = req.Model
-		modelRequest.Group = req.Group
-		common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
 	}
 
 	return &modelRequest, shouldSelectChannel, nil

@@ -19,6 +19,9 @@ import (
 // upstream declares: {"models":[{name,description,release_date}]}, naming only
 // enabled decision models in the caller's groups that the token permits. This
 // gateway writes an empty release date because it keeps no release dates.
+//
+// The console playground serves the same document from /pg/systemone/v1/models,
+// where a temporary token stands in for the session's token.
 func ListSystemOneModels(c *gin.Context) {
 	groups, err := getModelListGroups(c)
 	if err != nil {

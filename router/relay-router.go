@@ -249,13 +249,50 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 
 // SetPlaygroundRouter serves the console playground. It authenticates with the
 // dashboard session rather than an API token, so the admin instance owns it
-// even though it relays upstream calls.
+// even though it relays upstream calls. The group the request relays under is
+// resolved here, once, for every path; the System One sub-group answers in its
+// own document family, so its errors are shaped before authentication can refuse
+// the request.
 func SetPlaygroundRouter(router *gin.Engine) {
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
-	playgroundRouter.Use(middleware.UserAuth(), middleware.Distribute())
+	playgroundRouter.Use(middleware.SystemOneErrorShape())
+	playgroundRouter.Use(middleware.UserAuth())
 	{
-		playgroundRouter.POST("/chat/completions", controller.Playground)
+		relay := playgroundRouter.Group("")
+		relay.Use(middleware.Distribute())
+		relay.POST("/chat/completions", controller.Playground)
+		relay.POST("/tools/search", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatDeepSeekTools)
+		})
+		relay.POST("/tools/fetch", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatDeepSeekTools)
+		})
+		relay.POST("/alpha/search", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatOpenAIAlphaSearch)
+		})
+		relay.POST("/moonshot.service/v1/search", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatMoonshotService)
+		})
+		relay.POST("/moonshot.service/v1/fetch", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatMoonshotService)
+		})
+	}
+
+	// The System One model list carries no body and selects no channel, so it
+	// answers without the distributor; the guard and the body limit act on the
+	// decision request only. It still names the group it lists, which the same
+	// resolver writes to the context.
+	systemOne := playgroundRouter.Group("/systemone/v1")
+	systemOne.GET("/models", middleware.PlaygroundGroupMiddleware(), controller.PlaygroundSystemOneModels)
+	decision := systemOne.Group("")
+	decision.Use(middleware.SystemOneBodyLimit())
+	decision.Use(middleware.SystemOneModelGuard())
+	decision.Use(middleware.Distribute())
+	{
+		decision.POST("/systemone", func(c *gin.Context) {
+			controller.PlaygroundRelay(c, types.RelayFormatSystemOne)
+		})
 	}
 }

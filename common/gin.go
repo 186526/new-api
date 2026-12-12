@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/pkg/errors"
 
@@ -39,13 +40,11 @@ func IsRequestBodyTooLargeError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
-// NormalizeRelayPath maps Playground relay paths (/pg/...) onto their canonical
-// API path (/v1/...) for route matching while leaving other paths unchanged.
+// NormalizeRelayPath maps a console playground path (/pg/...) onto the API path
+// it relays. The playground namespaces its own paths, so the mapping is the one
+// the router uses, not a blind /v1 prefix.
 func NormalizeRelayPath(path string) string {
-	if rest, ok := strings.CutPrefix(path, "/pg/"); ok {
-		return "/v1/" + rest
-	}
-	return path
+	return relayconstant.PlaygroundAPIPath(path)
 }
 
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {

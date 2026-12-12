@@ -60,13 +60,14 @@ const (
 )
 
 func Path2RelayMode(path string) int {
+	path = PlaygroundAPIPath(path)
 	relayMode := RelayModeUnknown
 	if strings.HasPrefix(path, MoonshotSearchPath) {
 		return RelayModeMoonshotSearch
 	} else if strings.HasPrefix(path, MoonshotFetchPath) {
 		return RelayModeMoonshotFetch
 	}
-	if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {
+	if strings.HasPrefix(path, "/v1/chat/completions") {
 		relayMode = RelayModeChatCompletions
 	} else if strings.HasPrefix(path, "/v1/completions") {
 		relayMode = RelayModeCompletions
