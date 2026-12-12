@@ -491,6 +491,10 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 }
 
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	// A handler may rewrite info.IsStream from the answer's media type once this
+	// call returns (chat_completions_via_responses, gemini_handler, image_handler),
+	// so the release decision below is taken on the flag the request was sent with.
+	clientWantsStream := info.IsStream
 	client, err := service.GetHttpClientWithProxySettingsAttempt(info.ChannelSetting.Proxy, info.ChannelSetting, info.RetryIndex)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
@@ -533,6 +537,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// is read, so a slow prefill cannot leave the connection silent.
 	if info.IsStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		StartRelayStreamKeepAlive(c, info)
+		// An accepted stream is never retried and never replays its request body
+		// (controller/relay.go stops on a 2xx, and every error raised while the
+		// body is read carries ErrOptionWithSkipRetry), so the client's own bytes
+		// are no longer needed. The rewritten body a preprocessing pass installed
+		// is not touched; it belongs to that pass.
+		if clientWantsStream && info.RelayMode != constant.RelayModeRealtime {
+			common2.ReleaseRequestBodyStorage(c)
+		}
 	}
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)
