@@ -73,9 +73,10 @@ function bodyArgs(input: CurlPreviewInput): string[] {
     // semicolon inside the JSON would truncate the document. `--form-string`
     // sends the value verbatim and needs no Content-Type: the handler decodes
     // the `request` part as JSON without reading its declared type, and
-    // identifies image parts by their magic bytes. A leading `@` would still be
-    // read as a file, which cannot happen here because the document is always
-    // a JSON object.
+    // identifies image parts by their magic bytes. `--form-string` also never
+    // reads `@` as a filename, and the value could not start with one anyway:
+    // JSON.stringify renders any document as a quoted string, `{...}`,
+    // `[...]`, `null` or `undefined`.
     return [
       `--form-string ${shellQuote(`request=${indentedJson(input.payload, '     ')}`)}`,
       ...input.files.map(

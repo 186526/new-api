@@ -56,11 +56,15 @@ describe('WorkbenchLayout', () => {
     )
 
     // The height comes from the parent, so no pane may subtract a viewport
-    // offset of its own: that breaks as soon as the toolbar renders.
+    // offset of its own: that breaks as soon as the toolbar renders. The
+    // minimum stays scoped to `lg`, because below it the panes have to keep
+    // their content height so the whole stack scrolls instead of the request
+    // form painting under the response.
     for (const name of ['Request builder', 'Response']) {
       const pane = screen.getByRole('region', { name })
       expect(pane.className).toContain('lg:overflow-y-auto')
-      expect(pane.className).toContain('min-h-0')
+      expect(pane.className).toContain('lg:min-h-0')
+      expect(pane.className).not.toMatch(/(?:^|\s)min-h-0(?:\s|$)/)
       expect(pane.className).not.toContain('max-h-')
       expect(pane.className).not.toMatch(/\d+rem|dvh/)
     }

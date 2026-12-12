@@ -57,14 +57,14 @@ export function WorkbenchLayout(props: {
         <section
           data-slot='workbench-request'
           aria-label={t('Request builder')}
-          className='flex min-h-0 min-w-0 flex-col gap-4 lg:overflow-y-auto lg:pr-1'
+          className='flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1'
         >
           {props.request}
         </section>
         <section
           data-slot='workbench-response'
           aria-label={t('Response')}
-          className='flex min-h-0 min-w-0 flex-col gap-4 lg:overflow-y-auto lg:pr-1'
+          className='flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1'
         >
           {props.response}
         </section>
