@@ -800,6 +800,22 @@ describe('System One workbench', () => {
     expect(await screen.findByText('422')).toBeInTheDocument()
     expect(created).toBe(createdBySuccess)
 
+    // A run that succeeds again draws again, so a rejected run in the middle
+    // neither keeps a stale URL nor blocks the next answer.
+    fetchRequest.mockResolvedValueOnce(
+      Response.json({
+        model: 'jev-stable',
+        answers: {
+          item: {
+            type: 'box',
+            box: { top: 0.3, bottom: 0.6, left: 0.2, right: 0.5 },
+          },
+        },
+      })
+    )
+    await user.click(runButton())
+    await screen.findByRole('img', { name: 'Box item' })
+
     const revoked = new Set(
       vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url)
     )
