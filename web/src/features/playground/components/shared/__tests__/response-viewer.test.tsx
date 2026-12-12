@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
@@ -45,6 +45,30 @@ describe('ResponseViewer', () => {
     expect(screen.getByLabelText('HTTP 200')).toHaveTextContent('200')
     expect(screen.getByText('412ms')).toBeInTheDocument()
     expect(screen.queryByText('Request failed')).toBeNull()
+  })
+
+  it('shows the answered model in the status header', () => {
+    const { container } = render(
+      <ResponseViewer
+        response={{ status: 200, ok: true }}
+        body='{"model":"jev-stable"}'
+        model='jev-stable'
+      />
+    )
+
+    const header = container.querySelector('header')
+    expect(header).not.toBeNull()
+    expect(within(header as HTMLElement).getByText('jev-stable')).toBeVisible()
+    expect(header?.className).toContain('flex-wrap')
+    expect(
+      screen.getByRole('heading', { name: 'Response' })
+    ).toBeInTheDocument()
+  })
+
+  it('renders no model text until a model is passed', () => {
+    render(<ResponseViewer response={{ status: 200, ok: true }} body='{}' />)
+
+    expect(screen.queryByText('jev-stable')).toBeNull()
   })
 
   it('marks a failed request and totals the token usage', () => {
