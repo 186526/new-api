@@ -2,11 +2,14 @@ package channel
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
@@ -34,17 +37,25 @@ func newRelayRequestForStorage(t *testing.T, c *gin.Context, url string, storage
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, url, body)
 	require.NoError(t, err)
 	ApplyUpstreamBodyMetadata(req, body)
-	return req
+	// DoApiRequest attaches the upstream trace to every attempt; the body-written
+	// signal it records is what tells doRequest the body is safe to release.
+	return attachUpstreamTrace(req)
 }
 
 func newStreamChatContext(t *testing.T, payload []byte) (*gin.Context, common2.BodyStorage) {
+	t.Helper()
+	c, storage := newChatContextWithStorage(t, payload)
+	require.False(t, storage.IsDisk())
+	return c, storage
+}
+
+func newChatContextWithStorage(t *testing.T, payload []byte) (*gin.Context, common2.BodyStorage) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload))
 	storage, err := common2.GetBodyStorage(c)
 	require.NoError(t, err)
-	require.False(t, storage.IsDisk())
 	return c, storage
 }
 
@@ -57,6 +68,11 @@ func newEventStreamServer(t *testing.T, expected []byte, received chan<- []byte)
 		if received != nil {
 			received <- body
 		}
+		// The body-written signal fires in the transport's write goroutine right
+		// after the last chunk is written. The pause lets that callback land
+		// before the response reaches doRequest, as it does against a real
+		// upstream that takes longer to answer than to read.
+		time.Sleep(5 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -283,4 +299,257 @@ func TestDoRequestKeepsClientBodyForResponsesStream(t *testing.T) {
 		RelayMode:   relayconstant.RelayModeResponses,
 		IsStream:    true,
 	})
+}
+
+// fullDuplexUpstream answers 200 before it has read the request body, which a
+// real upstream may do as soon as it sees the headers. Releasing the client body
+// on the response alone would close the reader the transport is still copying
+// from and truncate the request, so the full body must arrive and the client
+// must still receive the terminal frame.
+func fullDuplexUpstream(t *testing.T, bodySize int, beforeRead time.Duration) (*httptest.Server, <-chan error) {
+	t.Helper()
+	type result struct {
+		read int64
+		err  error
+	}
+	results := make(chan result, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, http.NewResponseController(w).EnableFullDuplex(), "the test upstream must read the body after answering")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		if beforeRead > 0 {
+			time.Sleep(beforeRead)
+		}
+		n, err := io.Copy(io.Discard, r.Body)
+		results <- result{read: n, err: err}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	server.Start()
+	t.Cleanup(server.Close)
+	done := make(chan error, 1)
+	go func() {
+		outcome := <-results
+		if outcome.err != nil {
+			done <- fmt.Errorf("upstream read %d of %d bytes: %w", outcome.read, bodySize, outcome.err)
+			return
+		}
+		if outcome.read != int64(bodySize) {
+			done <- fmt.Errorf("upstream read %d of %d bytes: %w", outcome.read, bodySize, io.ErrUnexpectedEOF)
+			return
+		}
+		done <- nil
+	}()
+	return server, done
+}
+
+func largeStreamPayload(size int) []byte {
+	prefix := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"`)
+	suffix := []byte(`"}]}`)
+	pad := size - len(prefix) - len(suffix)
+	return append(append(append([]byte{}, prefix...), bytes.Repeat([]byte("a"), pad)...), suffix...)
+}
+
+func assertFullDuplexStreamSurvives(t *testing.T, c *gin.Context, storage common2.BodyStorage, url string, payload []byte, upstreamDone <-chan error) {
+	t.Helper()
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, url, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		upstreamErr := <-upstreamDone
+		require.NoError(t, fmt.Errorf("client read failed (%v); upstream result: %v", err, upstreamErr),
+			"the client must receive the whole answer, not a closed connection")
+	}
+	require.Contains(t, string(body), "data: [DONE]")
+	require.NoError(t, <-upstreamDone, "the upstream must receive the whole request body")
+}
+
+func TestDoRequestSendsWholeMemoryBodyWhenUpstreamAnswersFirst(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	payload := largeStreamPayload(16 << 20)
+	c, storage := newStreamChatContext(t, payload)
+	require.False(t, storage.IsDisk())
+	upstream, upstreamDone := fullDuplexUpstream(t, len(payload), 50*time.Millisecond)
+
+	assertFullDuplexStreamSurvives(t, c, storage, upstream.URL, payload, upstreamDone)
+}
+
+func TestDoRequestSendsWholeDiskBodyWhenUpstreamAnswersFirst(t *testing.T) {
+	previous := common2.GetDiskCacheConfig()
+	t.Cleanup(func() { common2.SetDiskCacheConfig(previous) })
+	common2.SetDiskCacheConfig(common2.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	payload := largeStreamPayload(16 << 20)
+	c, storage := newChatContextWithStorage(t, payload)
+	require.True(t, storage.IsDisk())
+	upstream, upstreamDone := fullDuplexUpstream(t, len(payload), 50*time.Millisecond)
+
+	assertFullDuplexStreamSurvives(t, c, storage, upstream.URL, payload, upstreamDone)
+}
+
+// A 201 or 202 is a 2xx but not an accepted stream: the handler only treats 200
+// as one. Such a status still runs the error path and can be mapped to a
+// retryable code, so the client body has to survive for the replay.
+func assertNonOK2xxKeepsBodyForRetry(t *testing.T, status int) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Equal(t, payload, body)
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"error":{"message":"envelope in a 2xx"}}`)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	c, storage := newStreamChatContext(t, payload)
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, status, resp.StatusCode)
+
+	// The real relay reads the error, applies the channel's status mapping and
+	// asks the retry policy, in that order.
+	apiErr := service.RelayErrorHandler(c.Request.Context(), resp, false)
+	require.NotNil(t, apiErr)
+	mapping := fmt.Sprintf(`{"%d":500}`, status)
+	c.Set(string(appconstant.ContextKeyChannelStatusCodeMapping), mapping)
+	service.ResetStatusCode(apiErr, mapping)
+	decision := service.DecideRelayRetry(c, apiErr, 3)
+	require.Equal(t, "retry", decision.Action, "the mapping makes the status retryable")
+
+	retryStorage, err := common2.GetBodyStorage(c)
+	require.NoError(t, err, "GetBodyStorage must still hand the retry its body")
+	require.Equal(t, common2.BodyStorage(storage), retryStorage)
+	kept, err := retryStorage.Bytes()
+	require.NoError(t, err, "the body must not be closed by a non-200 2xx")
+	assert.Equal(t, payload, kept)
+
+	resp2, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, retryStorage), info)
+	require.NoError(t, err)
+	defer resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	require.EqualValues(t, 2, attempts.Load(), "the retry must reach the upstream with the whole body")
+
+	_, err = storage.Bytes()
+	require.ErrorIs(t, err, common2.ErrStorageClosed, "the accepted 200 retry releases the body")
+}
+
+func TestDoRequestKeepsClientBodyForCreatedStatus(t *testing.T) {
+	assertNonOK2xxKeepsBodyForRetry(t, http.StatusCreated)
+}
+
+func TestDoRequestKeepsClientBodyForAcceptedStatus(t *testing.T) {
+	assertNonOK2xxKeepsBodyForRetry(t, http.StatusAccepted)
+}
+
+// The completions lane shares the OpenAI chat stream handler, so it is in the
+// release set too.
+func TestDoRequestReleasesClientBodyForCompletionsStream(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	payload := []byte(`{"model":"test-model","stream":true,"prompt":"hello"}`)
+	received := make(chan []byte, 1)
+	upstream := newEventStreamServer(t, payload, received)
+	defer upstream.Close()
+
+	c, storage := newStreamChatContext(t, payload)
+	info := streamChatInfo()
+	info.RelayMode = relayconstant.RelayModeCompletions
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, payload, <-received)
+
+	_, err = storage.Bytes()
+	require.ErrorIs(t, err, common2.ErrStorageClosed, "the completions lane cannot retry a committed stream")
+}
+
+// An accepted stream on a lane that can still raise a retryable in-stream error
+// keeps the body; the retry that follows must still find it, or the loop would
+// turn into a 400 instead of a second attempt.
+func TestDoRequestReplaysClaudeStreamBodyOnRetry(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	payload := []byte(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Equal(t, payload, body)
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if attempts.Add(1) == 1 {
+			// The stream ends with an error envelope the Claude handler turns
+			// into a retryable 500.
+			_, _ = io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	c, storage := newStreamChatContext(t, payload)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ApiType: appconstant.APITypeAnthropic},
+		RelayMode:   relayconstant.RelayModeChatCompletions,
+		IsStream:    true,
+	}
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, storage), info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	kept, err := storage.Bytes()
+	require.NoError(t, err, "a lane that can still retry keeps the client body")
+	assert.Equal(t, payload, kept)
+
+	retryStorage, err := common2.GetBodyStorage(c)
+	require.NoError(t, err)
+	resp2, err := doRequest(c, newRelayRequestForStorage(t, c, upstream.URL, retryStorage), info)
+	require.NoError(t, err)
+	defer resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	require.EqualValues(t, 2, attempts.Load(), "the retry must reach the upstream instead of failing on a closed body")
+}
+
+// A write that failed never proves the body reached the upstream, so the trace
+// must not turn a failed WroteRequest into the release signal.
+func TestUpstreamTraceIgnoresFailedBodyWrite(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "http://example.com", strings.NewReader("body"))
+	require.NoError(t, err)
+	req = attachUpstreamTrace(req)
+	trace, ok := req.Context().Value(upstreamTraceContextKey{}).(*upstreamTrace)
+	require.True(t, ok)
+	require.False(t, upstreamRequestBodyWritten(req))
+
+	trace.markBodyWritten(io.ErrUnexpectedEOF)
+	assert.False(t, upstreamRequestBodyWritten(req), "a failed write is not a completed body")
+
+	trace.markBodyWritten(nil)
+	assert.True(t, upstreamRequestBodyWritten(req))
 }

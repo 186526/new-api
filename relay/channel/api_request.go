@@ -571,9 +571,21 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// is read, so a slow prefill cannot leave the connection silent.
 	if info.IsStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		StartRelayStreamKeepAlive(c, info)
+		// The release is narrower than the keepalive. A non-200 2xx goes through
+		// RelayErrorHandler (compatible_handler.go:176 accepts only 200 as a
+		// stream) and may be mapped to a retryable code by status_code_mapping,
+		// which needs the body again. And the response can arrive while the
+		// transport is still writing a large body, so client.Do alone does not
+		// prove the body was sent; the trace's WroteRequest is the only signal
+		// that does.
+		//
 		// The rewritten body a preprocessing pass installed is not touched; it
 		// belongs to that pass.
-		if clientWantsStream && info.RelayMode != constant.RelayModeRealtime && streamErrorsSkipRetry(info) {
+		if resp.StatusCode == http.StatusOK &&
+			clientWantsStream &&
+			info.RelayMode != constant.RelayModeRealtime &&
+			streamErrorsSkipRetry(info) &&
+			upstreamRequestBodyWritten(req) {
 			common2.ReleaseRequestBodyStorage(c)
 		}
 	}

@@ -153,6 +153,10 @@ func CleanupBodyStorage(c *gin.Context) {
 // count stays readable through KeyRequestBodyBytes, so request-size metrics and
 // logs are unaffected. It acts only on the client body, never on an outbound
 // body that a preprocessing pass installed under KeyBodyStorage.
+//
+// c.Request.Body is left alone: the transport closes or replaces the body it
+// was given, and a preprocessing pass installs its own reader there for the
+// duration of the attempt, which it restores afterwards.
 func ReleaseRequestBodyStorage(c *gin.Context) {
 	if c == nil {
 		return

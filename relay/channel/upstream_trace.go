@@ -56,8 +56,8 @@ func attachUpstreamTrace(req *http.Request) *http.Request {
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
 			trace.markTLSDone(err)
 		},
-		WroteRequest: func(httptrace.WroteRequestInfo) {
-			trace.markBodyWritten()
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			trace.markBodyWritten(info.Err)
 		},
 		GotFirstResponseByte: func() {
 			trace.markFirstByte()
@@ -141,12 +141,38 @@ func (t *upstreamTrace) markTLSDone(err error) {
 	}
 }
 
-func (t *upstreamTrace) markBodyWritten() {
+// markBodyWritten records a successful write. WroteRequest also fires when the
+// write failed, and a failed write never proves the body reached the upstream.
+func (t *upstreamTrace) markBodyWritten(err error) {
+	if err != nil {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.bodyWritten.IsZero() {
 		t.bodyWritten = time.Now()
 	}
+}
+
+// requestBodyWritten reports whether the transport finished writing the request
+// body for this attempt. Response headers can arrive while the body is still
+// being sent, so this is the only signal that lets doRequest hand the body's
+// memory back early without truncating the request.
+func (t *upstreamTrace) requestBodyWritten() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.bodyWritten.IsZero()
+}
+
+// upstreamRequestBodyWritten reports whether the attempt that produced this
+// request already wrote its whole body. A request without a trace never
+// qualifies.
+func upstreamRequestBodyWritten(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	trace, _ := req.Context().Value(upstreamTraceContextKey{}).(*upstreamTrace)
+	return trace != nil && trace.requestBodyWritten()
 }
 
 func (t *upstreamTrace) markFirstByte() {

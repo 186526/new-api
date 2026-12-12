@@ -60,7 +60,18 @@ Files: `controller/relay.go`, `common/gin.go`, `pkg/metrics/relay.go`.
 - The request body size comes from the bytes `GetBodyStorage` recorded (`common.GetRequestBodyBytes`), because a streamed request reports `Content-Length: -1` and would be sized from nothing.
 - The histogram buckets are whole kilobytes, so the `le` label reads as an exact size.
 - `DoApiRequest` and `DoFormRequest` build the upstream request with the client's own context, so a client disconnect cancels the upstream call. `relay/channel/upstream_trace.go` attaches an `httptrace` to each attempt recording DNS, connect, TLS, body-written and first-byte times; `commitUpstreamTrace` copies the successful attempt's phases to `RelayInfo.UpstreamWireTrace`. The log writer emits them as admin fields (`upstream_dns_ms`, `upstream_connect_ms`, `upstream_tls_ms`, `upstream_body_written_ms`, `upstream_first_byte_ms`, connect attempts, reuse, remote address and HTTP protocol), plus `upstream_header_to_first_token_ms`, which separates the wait for headers from the wait for the first token. `diagnosticUpstreamHeaders` keeps only `x-envoy-upstream-service-time`, `x-kong-upstream-latency`, `x-kong-request-id`, `mistral-correlation-id` and `cf-ray`, truncated to 128 bytes; quota and cookie headers never reach a log.
+- `WroteRequest` fires with a non-nil `Err` when the write failed, so `markBodyWritten` records nothing in that case. `upstreamRequestBodyWritten(req)` is the resulting signal that the transport finished sending the body; `doRequest` requires it before releasing the client body, because response headers can arrive while the body is still being written.
 - `newapi_upstream_header_seconds{channel,model,stream}` is the wait from request start to upstream response headers, so it can be compared with `frt` (`upstream_header_to_first_token_ms`) to tell an upstream queue wait from generation. `newapi_mistral_affinity_source_total{source}` counts where a Mistral `x-affinity` came from.
+
+## Client body release
+
+Files: `common/gin.go`, `common/body_storage.go`, `relay/channel/api_request.go`, `relay/channel/upstream_trace.go`.
+
+- `common.GetRequestBody` records the client body under `KeyBodyStorage` and `KeyRawBodyStorage`; `KeyRequestBodyBytes` holds the byte count separately. `common.ReleaseRequestBodyStorage` closes only the raw anchor, clears it, and leaves the recorded byte count alone, so metrics and logs keep sizing the request.
+- `doRequest` releases the client body only when every following condition holds: the upstream answered exactly `200`, the client asked for a stream, the relay mode is not Realtime, and the lane is the OpenAI chat/completions lane, whose in-stream errors all skip the retry loop. It also requires `upstreamRequestBodyWritten(req)`.
+- A non-200 2xx is not an accepted stream (`relay/compatible_handler.go` accepts only 200), and `status_code_mapping` may rewrite it into a retryable code, so the body must survive for the replay.
+- `memoryStorage.Close` drops `data` and `reader`; `diskStorage.Close` closes the file, unlinks it, then decrements the disk accounting. `Close` stays idempotent in both.
+- `ReleaseRequestBodyStorage` does not replace `c.Request.Body`: a preprocessing pass installs its own reader there for the attempt and restores it afterwards.
 
 ## WebSocket username label
 

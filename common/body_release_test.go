@@ -32,12 +32,17 @@ func TestReleaseRequestBodyStorageClosesMemoryStorage(t *testing.T) {
 	storage, err := GetBodyStorage(c)
 	require.NoError(t, err)
 	require.False(t, storage.IsDisk())
+	memory := storage.(*memoryStorage)
+	require.Len(t, memory.data, len(payload))
 	assert.EqualValues(t, len(payload), GetRequestBodyBytes(c))
 
 	ReleaseRequestBodyStorage(c)
 
 	_, err = storage.Bytes()
 	require.ErrorIs(t, err, ErrStorageClosed, "the inbound body must be released")
+	assert.Empty(t, memory.data, "closing a memory storage must drop the backing array")
+	assert.Nil(t, memory.reader, "closing a memory storage must drop the reader over the backing array")
+	assert.EqualValues(t, len(payload), memory.Size(), "the recorded size stays readable after the release")
 	assert.EqualValues(t, len(payload), GetRequestBodyBytes(c), "request-size reporting must survive the release")
 }
 
