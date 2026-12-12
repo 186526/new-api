@@ -53,6 +53,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	}
 	adaptor.Init(info)
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		RecordRequestShape(info, RequestShapeFacts{PassThrough: true})
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
@@ -101,13 +102,25 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		}
 	}
 
-	if finalizer, ok := adaptor.(relaychannel.ResponsesRequestFinalizer); ok {
+	finalizer, hasFinalizer := adaptor.(relaychannel.ResponsesRequestFinalizer)
+	if hasFinalizer {
 		jsonData, err = finalizer.FinalizeResponsesRequest(info, jsonData)
 		if err != nil {
 			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 		}
 	}
 
+	RecordRequestShape(info, RequestShapeFacts{
+		Bridged:         info.ProtocolBridgeApplied != "",
+		CrossProtocol:   len(info.RequestConversionChain) > 1,
+		ModelRewritten:  request.Model != info.OriginModelName,
+		ReasoningIntent: info.ReasoningState() != nil,
+		ParamOverride:   len(info.ParamOverride) > 0,
+		DisabledFields:  responsesRequestHasDisabledField(request, info.ChannelOtherSettings),
+		Finalizer:       hasFinalizer,
+		Preprocessed:    info.ImageCompression != nil,
+		AdaptorBytes:    isRaw,
+	})
 	logger.LogDebug(c, "requestBody: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {

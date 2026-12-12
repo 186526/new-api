@@ -92,6 +92,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if request.StreamOptions != nil {
 		includeUsage = request.StreamOptions.IncludeUsage
 	}
+	streamOptionsBefore := request.StreamOptions
 
 	// 如果不支持StreamOptions，将StreamOptions设置为nil
 	if !info.SupportStreamOptions || !lo.FromPtrOr(request.Stream, false) {
@@ -114,9 +115,13 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	adaptor.Init(info)
 
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
-	round := textRound{adaptor: adaptor, passThrough: passThrough, viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions &&
-		!passThrough && (info.ChannelType == constant.ChannelTypeCodex ||
-		ShouldUpgradeChatToResponses(info, request))}
+	round := textRound{
+		adaptor:                adaptor,
+		passThrough:            passThrough,
+		streamOptionsRewritten: !sameStreamOptions(streamOptionsBefore, request.StreamOptions),
+		viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions && !passThrough &&
+			(info.ChannelType == constant.ChannelTypeCodex || ShouldUpgradeChatToResponses(info, request)),
+	}
 	if !round.viaResponses && !passThrough {
 		round.bridged = bridgeApplies(info, types.RelayFormatOpenAI)
 	}
@@ -141,6 +146,9 @@ type textRound struct {
 	adaptor      channel.Adaptor
 	passThrough  bool
 	viaResponses bool
+	// streamOptionsRewritten records that TextHelper dropped or defaulted
+	// stream_options before the body was built.
+	streamOptionsRewritten bool
 	// bridged is set when the request was converted into the channel's native
 	// format by the protocol bridge, so the response writer converts the
 	// answer back into the inbound one.
@@ -188,6 +196,7 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 
 func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (io.Reader, io.Closer, *types.NewAPIError) {
 	if round.passThrough {
+		RecordRequestShape(info, RequestShapeFacts{PassThrough: true})
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -226,8 +235,14 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		convertedRequest = nativeRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
+	systemPromptRewritten := false
 	if req, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
+		before := len(req.Messages)
 		applySystemPromptIfNeeded(c, info, req)
+		// An insertion prepends one message; an override rewrites the first
+		// system message in place and raises the context flag.
+		systemPromptRewritten = len(req.Messages) != before ||
+			common.GetContextKeyBool(c, constant.ContextKeySystemPromptOverride)
 	}
 	jsonData, isRaw := convertedRequest.([]byte)
 	if !isRaw {
@@ -264,10 +279,35 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, nil, apiErr
 		}
 	}
+	RecordRequestShape(info, RequestShapeFacts{
+		Bridged:         round.bridged,
+		CrossProtocol:   len(info.RequestConversionChain) > 1,
+		ModelRewritten:  request.Model != info.OriginModelName,
+		ReasoningIntent: info.ReasoningState() != nil,
+		ParamOverride:   len(info.ParamOverride) > 0,
+		DisabledFields:  chatRequestHasDisabledField(request, info.ChannelOtherSettings),
+		Preprocessed:    info.ImageCompression != nil,
+		ServerSearch:    c.GetBool(ginKeyServerSearchRound),
+		StreamOptions:   round.streamOptionsRewritten,
+		SystemPrompt:    systemPromptRewritten,
+		AdaptorBytes:    isRaw,
+	})
 	logger.LogDebug(c, "text request body: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	return body, closer, nil
+}
+
+// sameStreamOptions reports whether the two optional members carry the same
+// fields, so a handler that dropped or defaulted the member can be told apart
+// from one that left it alone.
+func sameStreamOptions(left, right *dto.StreamOptions) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.IncludeUsage == right.IncludeUsage &&
+		left.IncludeObfuscation == right.IncludeObfuscation &&
+		string(left.ReasoningSummaryDelivery) == string(right.ReasoningSummaryDelivery)
 }

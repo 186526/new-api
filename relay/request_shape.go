@@ -1,0 +1,178 @@
+package relay
+
+import (
+	"bytes"
+
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
+
+// The plan and reason vocabulary lives in relay/common because RelayInfo
+// carries the probe; this package classifies and records it.
+type RequestShapePlan = relaycommon.RequestShapePlan
+
+const (
+	RequestShapeFullConversion = relaycommon.RequestShapeFullConversion
+	RequestShapeLocalRewrite   = relaycommon.RequestShapeLocalRewrite
+	RequestShapeReuseOriginal  = relaycommon.RequestShapeReuseOriginal
+)
+
+type RequestShapeReason = relaycommon.RequestShapeReason
+
+// RequestShapeDecision is the plan an attempt was prepared under and the facts
+// that decided it.
+type RequestShapeDecision = relaycommon.RequestShape
+
+// RequestShapeFacts are the pipeline facts the plan is decided from. Every
+// field is filled by the callers from state they already hold, so recording the
+// decision costs no extra decode.
+type RequestShapeFacts struct {
+	PassThrough     bool
+	Bridged         bool
+	CrossProtocol   bool
+	ModelRewritten  bool
+	ReasoningIntent bool
+	ParamOverride   bool
+	DisabledFields  bool
+	Finalizer       bool
+	Preprocessed    bool
+	ServerSearch    bool
+	// StreamOptions and SystemPrompt are chat-only rewrites: the handler drops
+	// or inserts stream_options, and can insert the channel's system prompt
+	// into the message list.
+	StreamOptions bool
+	SystemPrompt  bool
+	// AdaptorBytes marks a converter that returned bytes instead of a typed
+	// request; the serialized body is the converter's own output.
+	AdaptorBytes bool
+}
+
+// ClassifyRequestShape maps the attempt's facts onto the cheapest plan they
+// prove. Every fact that rewrites more than the model name and the disabled
+// members forces a full conversion; the model name and the disabled-member
+// filter alone allow a local rewrite; nothing at all allows reuse of the
+// client's bytes.
+func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
+	// The zero plan is the full conversion, so a probe nobody recorded reads
+	// conservatively. Classification starts from the cheapest plan instead.
+	decision := RequestShapeDecision{Plan: RequestShapeReuseOriginal}
+	add := func(reason RequestShapeReason) {
+		decision.Reasons |= reason
+	}
+	if facts.PassThrough {
+		add(relaycommon.ShapeReasonPassThrough)
+		decision.Plan = RequestShapeFullConversion
+		return decision
+	}
+	for _, full := range []struct {
+		reason RequestShapeReason
+		set    bool
+	}{
+		{relaycommon.ShapeReasonProtocolBridge, facts.Bridged},
+		{relaycommon.ShapeReasonCrossProtocol, facts.CrossProtocol},
+		{relaycommon.ShapeReasonReasoningIntent, facts.ReasoningIntent},
+		{relaycommon.ShapeReasonParamOverride, facts.ParamOverride},
+		{relaycommon.ShapeReasonAdaptorFinalizer, facts.Finalizer},
+		{relaycommon.ShapeReasonPreprocessed, facts.Preprocessed},
+		{relaycommon.ShapeReasonServerSearch, facts.ServerSearch},
+		{relaycommon.ShapeReasonStreamOptions, facts.StreamOptions},
+		{relaycommon.ShapeReasonSystemPrompt, facts.SystemPrompt},
+		{relaycommon.ShapeReasonAdaptorBytes, facts.AdaptorBytes},
+	} {
+		if full.set {
+			add(full.reason)
+			decision.Plan = RequestShapeFullConversion
+		}
+	}
+	if decision.Plan == RequestShapeFullConversion {
+		return decision
+	}
+	if facts.ModelRewritten {
+		add(relaycommon.ShapeReasonModelRewritten)
+		decision.Plan = RequestShapeLocalRewrite
+	}
+	if facts.DisabledFields {
+		add(relaycommon.ShapeReasonDisabledFields)
+		if decision.Plan == RequestShapeReuseOriginal {
+			decision.Plan = RequestShapeLocalRewrite
+		}
+	}
+	return decision
+}
+
+// RecordRequestShape stores the attempt's plan on the relay info as a probe.
+// Nothing in the request path reads the value back, so recording it cannot
+// change what is sent; the tests read it.
+func RecordRequestShape(info *relaycommon.RelayInfo, facts RequestShapeFacts) {
+	if info == nil {
+		return
+	}
+	info.RequestShape = ClassifyRequestShape(facts)
+}
+
+// responsesRequestHasDisabledField reports whether the typed request carries a
+// member RemoveDisabledFields would delete for this channel. It answers from
+// the request the body is serialized from, so it agrees with the byte-level
+// scan without reading the bytes.
+func responsesRequestHasDisabledField(request *dto.OpenAIResponsesRequest, settings dto.ChannelOtherSettings) bool {
+	if request == nil {
+		return false
+	}
+	if !settings.AllowServiceTier && request.ServiceTier != "" {
+		return true
+	}
+	if settings.DisableStore && len(request.Store) > 0 {
+		return true
+	}
+	if !settings.AllowSafetyIdentifier && len(request.SafetyIdentifier) > 0 {
+		return true
+	}
+	if !settings.AllowIncludeObfuscation && request.StreamOptions != nil && request.StreamOptions.IncludeObfuscation {
+		return true
+	}
+	// inference_geo and speed are Claude-only members; a Responses request has
+	// no field for either, so a body serialized from one cannot carry them.
+	return false
+}
+
+// outboundBodyIsClientBytes reports whether the body about to be sent is the
+// client's own bytes. A true answer lets the attempt hand out the inbound body
+// storage instead of registering a second copy of the same payload, which is
+// what RequestShapeReuseOriginal names.
+func outboundBodyIsClientBytes(outbound, inbound []byte) bool {
+	return len(outbound) > 0 && bytes.Equal(outbound, inbound)
+}
+
+// chatRequestHasDisabledField reports whether the typed chat request carries a
+// member RemoveDisabledFields would delete for this channel. The chat DTO keeps
+// each filtered member as raw JSON, so a non-empty value means the key is
+// present in the body serialized from it.
+func chatRequestHasDisabledField(request *dto.GeneralOpenAIRequest, settings dto.ChannelOtherSettings) bool {
+	if request == nil {
+		return false
+	}
+	if !settings.AllowServiceTier && len(request.ServiceTier) > 0 {
+		return true
+	}
+	if settings.DisableStore && len(request.Store) > 0 {
+		return true
+	}
+	if !settings.AllowSafetyIdentifier && len(request.SafetyIdentifier) > 0 {
+		return true
+	}
+	if !settings.AllowIncludeObfuscation && request.StreamOptions != nil && request.StreamOptions.IncludeObfuscation {
+		return true
+	}
+	return false
+}
+
+// sameShapeFloat reports whether the two optional numbers carry the same
+// value. A model modifier replaces the member with a fresh pointer, so the
+// comparison is by value: two pointers to equal numbers did not change what
+// the client sent.
+func sameShapeFloat(left, right *float64) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
