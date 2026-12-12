@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -219,6 +220,13 @@ var routeJSONCorpus = []string{
 	`{"model":"a","s":"\"quote\" \/ slash \\ back \b\f\n\r\t"}`,
 	`{"model":"a","nested":{"model":"b","group":"c"}}`,
 	`{"model":"a","list":[{"model":"b"},{"group":"c"}]}`,
+	`{"model":"` + strings.Repeat("m", 1<<16) + `","model":"` + strings.Repeat("n", 1<<16) + `"}`,
+	`{"model":"` + strings.Repeat("m", 1<<16) + `"}x`,
+	`{"model":"` + strings.Repeat("m", 1<<16) + `"`,
+	`{"` + strings.Repeat(`\u0061`, 1<<14) + `":"x"}`,
+	`{"model":"a","` + strings.Repeat(`\u0061`, 1<<14) + `":"x"}`,
+	`{"model":"a","group":"` + strings.Repeat("g", 1<<16) + `","group":"` + strings.Repeat("h", 1<<16) + `"}`,
+	`{"group":"` + strings.Repeat("g", 1<<16) + `","model":123}`,
 }
 
 // routeJSONMutatedCorpus derives further inputs by deleting, duplicating and
@@ -361,6 +369,86 @@ func TestScanRouteJSONHandlesDeepNesting(t *testing.T) {
 	require.False(t, scanRouteJSON([]byte(`{"a":`+strings.Repeat("[", depth))).valid)
 }
 
+// routeDeepBody builds a legal body nested depth containers deep, with a
+// routing field at the root and objects alternating with arrays so both paths
+// of the stack are exercised. The closing brackets are left off when closed is
+// false, which is the truncated input a client can send.
+func routeDeepBody(depth int, closed bool) []byte {
+	var builder bytes.Buffer
+	builder.Grow(4*depth + 64)
+	builder.WriteString(`{"model":"gpt-4o","group":"g","nested":`)
+	for level := range depth {
+		if level%2 == 0 {
+			builder.WriteString(`[`)
+		} else {
+			builder.WriteString(`{"a":`)
+		}
+	}
+	if closed {
+		// The innermost object still needs a value before its closing brace.
+		builder.WriteString(`0`)
+		for level := depth - 1; level >= 0; level-- {
+			if level%2 == 0 {
+				builder.WriteString(`]`)
+			} else {
+				builder.WriteString(`}`)
+			}
+		}
+		builder.WriteString(`}`)
+	}
+	return builder.Bytes()
+}
+
+func TestScanRouteJSONDeepBodyDepthAccounting(t *testing.T) {
+	body := routeDeepBody(200000, true)
+	scan := scanRouteJSON(body)
+	require.True(t, scan.valid)
+	require.Equal(t, 1, scan.modelCount)
+	request, err := scan.modelRequest()
+	require.NoError(t, err)
+	require.Equal(t, ModelRequest{Model: "gpt-4o", Group: "g"}, request)
+
+	// A truncated deep body is undone by no closing bracket: the scan must stop
+	// at the end of the payload and report it invalid rather than read on.
+	require.False(t, scanRouteJSON(routeDeepBody(200000, false)).valid)
+}
+
+// TestRouteJSONContainersStackBound pins the memory the container stack may
+// hold: one bit per open container beyond the inline head, in chunks that are
+// appended and never copied, so the last chunk of a very deep body does not
+// double the stack.
+func TestRouteJSONContainersStackBound(t *testing.T) {
+	depth := 1 << 20
+	var stack routeJSONContainers
+	for index := range depth {
+		stack.push(index%2 == 0)
+		beyond := index + 1 - routeJSONHeadBits
+		if beyond < 0 {
+			beyond = 0
+		}
+		chunks := (beyond + routeJSONChunkBits - 1) / routeJSONChunkBits
+		held := len(stack.extra) * routeJSONChunkWords * 8
+		require.LessOrEqual(t, held, chunks*routeJSONChunkWords*8, "at depth %d", index+1)
+	}
+	require.Equal(t, depth, stack.depth)
+	require.False(t, stack.topObject())
+}
+
+// TestRouteJSONContainersCrossChunk keeps the bit stack consistent when the
+// depth walks out of the inline head and back: the kind of every container must
+// survive the boundary.
+func TestRouteJSONContainersCrossChunk(t *testing.T) {
+	var stack routeJSONContainers
+	for index := range routeJSONHeadBits + routeJSONChunkBits + 3 {
+		stack.push(index%3 == 0)
+	}
+	require.Equal(t, routeJSONHeadBits+routeJSONChunkBits+3, stack.depth)
+	for index := stack.depth - 1; index >= 0; index-- {
+		require.Equal(t, index%3 == 0, stack.pop(), "depth %d", index)
+	}
+	require.Zero(t, stack.depth)
+}
+
 func TestGetModelFromJSONBodyMatchesLegacyOnRequestBody(t *testing.T) {
 	bodies := append(append([]string{}, routeJSONCorpus...), routeJSONMutatedCorpus()...)
 	for _, body := range bodies {
@@ -449,6 +537,100 @@ func TestRouteBenchBodyIsWellFormed(t *testing.T) {
 }
 
 var routeBenchSizes = []int{1 << 10, 128 << 10, 1 << 20}
+
+// BenchmarkRouteStageDeepNesting measures the container stack on legal and
+// truncated nesting. The two costs it has to keep bounded are the stack itself,
+// one bit per open container, and the payload it reads.
+func BenchmarkRouteStageDeepNesting(b *testing.B) {
+	for _, depth := range []int{1 << 10, 1 << 16, 1 << 20} {
+		for _, closed := range []bool{true, false} {
+			body := routeDeepBody(depth, closed)
+			name := fmt.Sprintf("depth=%d/closed=%t", depth, closed)
+			b.Run(name, func(b *testing.B) {
+				b.ReportAllocs()
+				b.SetBytes(int64(len(body)))
+				b.ResetTimer()
+				for range b.N {
+					scanRouteJSON(body)
+				}
+			})
+		}
+	}
+}
+
+// TestScanRouteJSONDefersDecoding checks that a field is decoded only once the
+// payload is accepted and the value is kept. A refused or replaced field must
+// not be decoded at all, so a body holding 100 KiB of discarded escaped text
+// must cost about the same bytes as the same body with one short untaken value.
+// An eager decode would allocate the decoded text, tens of kilobytes, which the
+// comparison cannot miss under any build.
+func TestScanRouteJSONDefersDecoding(t *testing.T) {
+	long := strings.Repeat(`\u0061`, 1<<14)
+	short := `\u0061`
+	cases := []struct {
+		name      string
+		withLong  string
+		withShort string
+	}{
+		{
+			name:      "repeated-model",
+			withLong:  `{"model":"a","model":"` + long + `"}`,
+			withShort: `{"model":"a","model":"` + short + `"}`,
+		},
+		{
+			name:      "invalid-tail",
+			withLong:  `{"model":"` + long + `"}x`,
+			withShort: `{"model":"` + short + `"}x`,
+		},
+		{
+			name:      "duplicate-group",
+			withLong:  `{"model":"a","group":"g","group":"` + long + `"}`,
+			withShort: `{"model":"a","group":"g","group":"` + short + `"}`,
+		},
+		{
+			name:      "refused-group",
+			withLong:  `{"group":"` + long + `","model":123}`,
+			withShort: `{"group":"` + short + `","model":123}`,
+		},
+		{
+			name:      "unrelated-key",
+			withLong:  `{"` + long + `":"x","model":"a"}`,
+			withShort: `{"` + short + `":"x","model":"a"}`,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			measure := func(body string) uint64 {
+				return routeJSONAllocatedBytes([]byte(body))
+			}
+			require.LessOrEqual(t, measure(testCase.withLong), measure(testCase.withShort),
+				"100 KiB of discarded text allocated more than a short one, so it was decoded")
+		})
+	}
+}
+
+// routeJSONAllocatedBytes answers the bytes one scan and its modelRequest
+// allocate, as the smallest total over a few runs: the payload is built outside
+// the measurement, and the smallest run drops whatever the runtime allocated
+// concurrently.
+func routeJSONAllocatedBytes(payload []byte) uint64 {
+	const iterations = 50
+	smallest := ^uint64(0)
+	for attempt := 0; attempt < 5; attempt++ {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range iterations {
+			scanRouteJSON(payload).modelRequest()
+		}
+		runtime.ReadMemStats(&after)
+		allocated := (after.TotalAlloc - before.TotalAlloc) / iterations
+		if allocated < smallest {
+			smallest = allocated
+		}
+	}
+	return smallest
+}
 
 // BenchmarkRouteStageStorage measures the body read the entry cannot avoid:
 // the payload arrives as a stream and has to be retained for the relay.

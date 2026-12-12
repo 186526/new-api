@@ -10,18 +10,20 @@ import (
 )
 
 // Every JSON relay request is read for its routing fields before a channel is
-// chosen, and the body belongs to the client. The fields are therefore
-// collected by one validating pass over the payload: validating it, counting
-// the top-level "model" keys and extracting "model" and "group" used to be
-// three separate traversals, and the extraction copied the whole body into a
-// string once per field.
+// chosen, and the body belongs to the client. scanRouteJSON validates the
+// payload, counts its "model" keys and records the "model" and "group" values
+// in one pass; the entry used to validate the payload, count the keys and pull
+// the two fields with three separate traversals of the same bytes. No key or
+// value is copied while scanning, and a field is decoded only once the whole
+// payload is known to be valid and the value is known to be kept, so a message
+// body of a megabyte costs neither a copy nor a decode.
 //
 // The accepted grammar and the reported errors are the ones the entry always
-// had: the validity rules of gjson.ValidBytes, a top-level "model" key counted
-// once per occurrence (a key of the root object, or of an object directly
-// inside a root array), the first occurrence of each field winning, a null
-// field reading as absent, and any other type refused by name. Only the fields
-// themselves are decoded; the rest of the payload is scanned, not copied.
+// had: the validity rules of gjson.ValidBytes, a "model" key counted once per
+// occurrence at brace depth one (a key of the root object, or of an object
+// directly inside a root array), the first occurrence of a field winning, a null
+// field reading as absent, and any other type refused by name. A repeated
+// "model" key is refused; a repeated "group" key keeps its first value.
 
 var (
 	errRouteJSONInvalid   = errors.New("invalid JSON request body")
@@ -45,43 +47,19 @@ const (
 	routeJSONValueNonString
 )
 
-type routeJSONValue struct {
-	kind routeJSONValueKind
-	text string
+// routeJSONFieldValue locates the value of one routing field inside the
+// payload. A string value is described by its quoted span, which is decoded on
+// demand by modelRequest.
+type routeJSONFieldValue struct {
+	kind  routeJSONValueKind
+	start int
+	end   int
 }
 
-type routeJSONScan struct {
-	valid      bool
-	modelCount int
-	model      routeJSONValue
-	group      routeJSONValue
-}
-
-// modelRequest applies the errors of the scan in the order the entry reports
-// them: an unreadable payload first, then a repeated model, then a field of the
-// wrong type.
-func (scan routeJSONScan) modelRequest() (ModelRequest, error) {
-	if !scan.valid {
-		return ModelRequest{}, errRouteJSONInvalid
-	}
-	if scan.modelCount > 1 {
-		return ModelRequest{}, errRouteJSONModelOnce
-	}
-	model, err := scan.model.asString("model")
-	if err != nil {
-		return ModelRequest{}, err
-	}
-	group, err := scan.group.asString("group")
-	if err != nil {
-		return ModelRequest{}, err
-	}
-	return ModelRequest{Model: model, Group: group}, nil
-}
-
-func (value routeJSONValue) asString(field string) (string, error) {
+func (value routeJSONFieldValue) asString(data []byte, field string) (string, error) {
 	switch value.kind {
 	case routeJSONValueString:
-		return value.text, nil
+		return routeJSONStringText(data[value.start:value.end]), nil
 	case routeJSONValueNonString:
 		return "", fmt.Errorf("field %s must be a string", field)
 	default:
@@ -89,10 +67,40 @@ func (value routeJSONValue) asString(field string) (string, error) {
 	}
 }
 
-// capture records the first value seen for a field. A later duplicate must not
-// replace it: the entry reads the first occurrence, then refuses the payload as
-// a whole.
-func (scan *routeJSONScan) capture(field routeJSONField, value routeJSONValue) {
+type routeJSONScan struct {
+	data       []byte
+	valid      bool
+	modelCount int
+	model      routeJSONFieldValue
+	group      routeJSONFieldValue
+}
+
+// modelRequest applies the errors of the scan in the order the entry reports
+// them: an unreadable payload first, then a repeated model, then a field of the
+// wrong type. Only the two fields that survive are decoded here.
+func (scan routeJSONScan) modelRequest() (ModelRequest, error) {
+	if !scan.valid {
+		return ModelRequest{}, errRouteJSONInvalid
+	}
+	if scan.modelCount > 1 {
+		return ModelRequest{}, errRouteJSONModelOnce
+	}
+	model, err := scan.model.asString(scan.data, "model")
+	if err != nil {
+		return ModelRequest{}, err
+	}
+	group, err := scan.group.asString(scan.data, "group")
+	if err != nil {
+		return ModelRequest{}, err
+	}
+	return ModelRequest{Model: model, Group: group}, nil
+}
+
+// capture records the first value seen for a field. A repeated "model" key is
+// refused by modelRequest, and a repeated "group" key keeps this first value,
+// because the entry reads the first occurrence.
+func (scan *routeJSONScan) capture(field routeJSONField, kind routeJSONValueKind, start, end int) {
+	value := routeJSONFieldValue{kind: kind, start: start, end: end}
 	switch field {
 	case routeJSONFieldModel:
 		if scan.model.kind == routeJSONValueAbsent {
@@ -105,207 +113,279 @@ func (scan *routeJSONScan) capture(field routeJSONField, value routeJSONValue) {
 	}
 }
 
-// routeJSONFrame is one open container of the scan. The stack is explicit
-// because nesting depth follows the body, which the client chooses.
-type routeJSONFrame struct {
-	object bool
-	root   bool
-	state  uint8
-}
+type routeJSONState uint8
 
 const (
-	frameStart      uint8 = iota // just opened: the closing bracket is allowed
-	frameKey                     // a key is required
-	frameColon                   // a ':' is required
-	frameValue                   // a value is required
-	frameCommaOrEnd              // ',' or the closing bracket
+	// routeJSONStateValue expects the root value, an array entry, or the value
+	// of an object member.
+	routeJSONStateValue routeJSONState = iota
+	// routeJSONStateValueOrEnd begins an array, where the closing bracket is
+	// still allowed.
+	routeJSONStateValueOrEnd
+	// routeJSONStateKey expects a member key.
+	routeJSONStateKey
+	// routeJSONStateKeyOrEnd begins an object, where the closing brace is still
+	// allowed.
+	routeJSONStateKeyOrEnd
+	// routeJSONStateColon expects the ':' after a key.
+	routeJSONStateColon
+	// routeJSONStateCommaOrEnd expects ',' or the closing bracket.
+	routeJSONStateCommaOrEnd
+	// routeJSONStateEnd has read the root value and expects only trailing space.
+	routeJSONStateEnd
 )
 
+// routeJSONChunkWords is the size of one overflow chunk in 64-bit words: 2 KiB
+// covering the kind of 16384 open containers.
+const routeJSONChunkWords = 256
+
+// routeJSONChunkBits is the nesting depth one overflow chunk covers.
+const routeJSONChunkBits = routeJSONChunkWords * 64
+
+// routeJSONHeadWords is the inline part of the stack: the kind of 256 open
+// containers in 32 bytes of the caller's frame, more than any real payload
+// nests.
+const routeJSONHeadWords = 4
+
+// routeJSONHeadBits is the nesting depth the inline part covers.
+const routeJSONHeadBits = routeJSONHeadWords * 64
+
+// routeJSONContainers stores one bit per open container: 1 for an object, 0 for
+// an array. A body of N bytes opens at most N containers at one bit each, so the
+// stack is 32 inline bytes plus ceil((N-256)/16384) chunks of 2 KiB, about N/8
+// bytes, and growth appends a fresh chunk instead of copying what is already
+// there. The default 128 MiB body limit therefore caps the whole stack at about
+// 16 MiB, and the inline part covers every ordinary payload without an
+// allocation.
+type routeJSONContainers struct {
+	head  [routeJSONHeadWords]uint64
+	extra []*[routeJSONChunkWords]uint64
+	depth int
+}
+
+// bitWord appends the chunks up to the one that holds index and answers the word
+// and the mask naming its bit.
+func (stack *routeJSONContainers) bitWord(index int) (*uint64, uint64) {
+	mask := uint64(1) << (index % 64)
+	if index < routeJSONHeadBits {
+		return &stack.head[index/64], mask
+	}
+	chunk := (index - routeJSONHeadBits) / routeJSONChunkBits
+	word := (index - routeJSONHeadBits) / 64 % routeJSONChunkWords
+	for len(stack.extra) <= chunk {
+		stack.extra = append(stack.extra, new([routeJSONChunkWords]uint64))
+	}
+	return &stack.extra[chunk][word], mask
+}
+
+func (stack *routeJSONContainers) push(object bool) {
+	word, mask := stack.bitWord(stack.depth)
+	if object {
+		*word |= mask
+	} else {
+		*word &^= mask
+	}
+	stack.depth++
+}
+
+func (stack *routeJSONContainers) pop() bool {
+	stack.depth--
+	word, mask := stack.bitWord(stack.depth)
+	return *word&mask != 0
+}
+
+func (stack *routeJSONContainers) topObject() bool {
+	word, mask := stack.bitWord(stack.depth - 1)
+	return *word&mask != 0
+}
+
 // scanRouteJSON validates data as one JSON payload and collects its routing
-// fields in the same pass.
+// fields in the same pass. Only the current state is kept: when a value
+// completes, its parent container always resumes at a comma or its closing
+// bracket, so the stack remembers the kind of each open container and nothing
+// else.
 func scanRouteJSON(data []byte) routeJSONScan {
-	var scan routeJSONScan
-	// A local array keeps the usual payload free of allocations; append moves
-	// the stack to the heap only when a body nests deeper than it.
-	var frames [8]routeJSONFrame
-	stack := frames[:1]
-	stack[0] = routeJSONFrame{root: true, state: frameValue}
-	braceDepth := 0
-	pendingCapture := routeJSONFieldNone
-	valueDone := false
+	scan := routeJSONScan{data: data}
+	var containers routeJSONContainers
+	state := routeJSONStateValue
+	objectDepth := 0
+	pending := routeJSONFieldNone
 	i := 0
 
 	for {
-		if valueDone {
-			valueDone = false
-			stack[len(stack)-1].state = frameCommaOrEnd
-			continue
-		}
-
-		frame := stack[len(stack)-1]
-		switch frame.state {
-		case frameStart, frameKey:
+		switch state {
+		case routeJSONStateValue, routeJSONStateValueOrEnd:
 			i = skipJSONSpace(data, i)
 			if i == len(data) {
 				return routeJSONScan{}
 			}
-			if !frame.object {
-				if frame.state == frameStart && data[i] == ']' {
-					stack = stack[:len(stack)-1]
-					i++
-					valueDone = true
-					continue
+			if data[i] == ']' && state == routeJSONStateValueOrEnd {
+				containers.pop()
+				i++
+				state = routeJSONStateEnd
+				if containers.depth > 0 {
+					state = routeJSONStateCommaOrEnd
 				}
-				stack[len(stack)-1].state = frameValue
 				continue
 			}
-			if frame.state == frameStart && data[i] == '}' {
-				braceDepth--
-				stack = stack[:len(stack)-1]
+			if data[i] == '{' || data[i] == '[' {
+				// A container is never a string field, and the field is settled
+				// now: leaving it pending would let the first string inside the
+				// container be read as the value.
+				if pending != routeJSONFieldNone {
+					scan.capture(pending, routeJSONValueNonString, 0, 0)
+					pending = routeJSONFieldNone
+				}
+				object := data[i] == '{'
+				if object {
+					objectDepth++
+				}
+				containers.push(object)
 				i++
-				valueDone = true
+				if object {
+					state = routeJSONStateKeyOrEnd
+				} else {
+					state = routeJSONStateValueOrEnd
+				}
+				continue
+			}
+			end, kind, ok := scanRouteJSONScalar(data, i)
+			if !ok {
+				return routeJSONScan{}
+			}
+			if pending != routeJSONFieldNone {
+				scan.capture(pending, kind, i, end)
+				pending = routeJSONFieldNone
+			}
+			i = end
+			state = routeJSONStateCommaOrEnd
+			if containers.depth == 0 {
+				state = routeJSONStateEnd
+			}
+
+		case routeJSONStateKey, routeJSONStateKeyOrEnd:
+			i = skipJSONSpace(data, i)
+			if i == len(data) {
+				return routeJSONScan{}
+			}
+			if data[i] == '}' && state == routeJSONStateKeyOrEnd {
+				if containers.pop() {
+					objectDepth--
+				}
+				i++
+				state = routeJSONStateCommaOrEnd
+				if containers.depth == 0 {
+					state = routeJSONStateEnd
+				}
 				continue
 			}
 			if data[i] != '"' {
 				return routeJSONScan{}
 			}
-			keyStart := i
-			keyEnd, ok := scanJSONString(data, i)
+			end, ok := scanJSONString(data, i)
 			if !ok {
 				return routeJSONScan{}
 			}
-			// A key at brace depth one is what the entry has always counted:
-			// a key of the root object, or of an object directly inside a
-			// root array. Only the root object's own keys are read as values.
-			if braceDepth == 1 {
-				switch {
-				case jsonKeyIs(data[keyStart:keyEnd], "model"):
-					scan.modelCount++
-					if len(stack) == 2 {
-						pendingCapture = routeJSONFieldModel
-					}
-				case jsonKeyIs(data[keyStart:keyEnd], "group"):
-					if len(stack) == 2 {
-						pendingCapture = routeJSONFieldGroup
-					}
+			// A key at brace depth one is what the entry has always counted: a
+			// key of the root object, or of an object directly inside a root
+			// array. Only the root object's own members are read as values.
+			field := routeJSONRoutingKey(data[i:end], objectDepth == 1)
+			switch field {
+			case routeJSONFieldModel:
+				scan.modelCount++
+				if containers.depth == 1 {
+					pending = field
+				}
+			case routeJSONFieldGroup:
+				if containers.depth == 1 {
+					pending = field
 				}
 			}
-			i = keyEnd
-			stack[len(stack)-1].state = frameColon
-			continue
-		case frameColon:
+			i = end
+			state = routeJSONStateColon
+
+		case routeJSONStateColon:
 			i = skipJSONSpace(data, i)
 			if i == len(data) || data[i] != ':' {
 				return routeJSONScan{}
 			}
 			i++
-			stack[len(stack)-1].state = frameValue
-			continue
-		case frameCommaOrEnd:
+			state = routeJSONStateValue
+
+		case routeJSONStateCommaOrEnd:
 			i = skipJSONSpace(data, i)
-			if frame.root {
-				if i != len(data) {
-					return routeJSONScan{}
-				}
-				scan.valid = true
-				return scan
-			}
 			if i == len(data) {
 				return routeJSONScan{}
 			}
+			object := containers.topObject()
 			if data[i] == ',' {
 				i++
-				if frame.object {
-					stack[len(stack)-1].state = frameKey
+				if object {
+					state = routeJSONStateKey
 				} else {
-					stack[len(stack)-1].state = frameValue
+					state = routeJSONStateValue
 				}
 				continue
 			}
-			if frame.object {
+			if object {
 				if data[i] != '}' {
 					return routeJSONScan{}
 				}
-				braceDepth--
+				objectDepth--
 			} else if data[i] != ']' {
 				return routeJSONScan{}
 			}
+			containers.pop()
 			i++
-			stack = stack[:len(stack)-1]
-			valueDone = true
-			continue
-		}
+			state = routeJSONStateEnd
+			if containers.depth > 0 {
+				state = routeJSONStateCommaOrEnd
+			}
 
-		i = skipJSONSpace(data, i)
-		if i == len(data) {
-			return routeJSONScan{}
+		case routeJSONStateEnd:
+			if skipJSONSpace(data, i) != len(data) {
+				return routeJSONScan{}
+			}
+			scan.valid = true
+			return scan
 		}
-		switch current := data[i]; {
-		case current == '{':
-			// A container is never a string field, and the field is settled now:
-			// leaving it pending would let the first string inside the container
-			// be read as the value.
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNonString})
-			pendingCapture = routeJSONFieldNone
-			braceDepth++
-			stack = append(stack, routeJSONFrame{object: true, state: frameStart})
-			i++
-		case current == '[':
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNonString})
-			pendingCapture = routeJSONFieldNone
-			stack = append(stack, routeJSONFrame{object: false, state: frameStart})
-			i++
-		case current == '"':
-			end, ok := scanJSONString(data, i)
-			if !ok {
-				return routeJSONScan{}
-			}
-			if pendingCapture != routeJSONFieldNone {
-				// Only a routing field pays for decoding its string: any other
-				// string in the payload is skipped, which matters when a message
-				// body holds a megabyte of text.
-				scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueString, text: routeJSONStringText(data[i:end])})
-				pendingCapture = routeJSONFieldNone
-			}
-			i = end
-			valueDone = true
-		case current == 'n':
-			end, ok := scanJSONLiteral(data, i, "null")
-			if !ok {
-				return routeJSONScan{}
-			}
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNull})
-			pendingCapture = routeJSONFieldNone
-			i = end
-			valueDone = true
-		case current == 't':
-			end, ok := scanJSONLiteral(data, i, "true")
-			if !ok {
-				return routeJSONScan{}
-			}
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNonString})
-			pendingCapture = routeJSONFieldNone
-			i = end
-			valueDone = true
-		case current == 'f':
-			end, ok := scanJSONLiteral(data, i, "false")
-			if !ok {
-				return routeJSONScan{}
-			}
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNonString})
-			pendingCapture = routeJSONFieldNone
-			i = end
-			valueDone = true
-		default:
-			end, ok := scanJSONNumber(data, i)
-			if !ok {
-				return routeJSONScan{}
-			}
-			scan.capture(pendingCapture, routeJSONValue{kind: routeJSONValueNonString})
-			pendingCapture = routeJSONFieldNone
-			i = end
-			valueDone = true
+	}
+}
+
+// scanRouteJSONScalar scans the value that starts at data[i] and names the kind
+// to record for it. Containers and the closing bracket are handled by the caller.
+func scanRouteJSONScalar(data []byte, i int) (int, routeJSONValueKind, bool) {
+	switch data[i] {
+	case '"':
+		end, ok := scanJSONString(data, i)
+		if !ok {
+			return i, routeJSONValueAbsent, false
 		}
+		return end, routeJSONValueString, true
+	case 'n':
+		end, ok := scanJSONLiteral(data, i, routeJSONNullBytes)
+		if !ok {
+			return i, routeJSONValueAbsent, false
+		}
+		return end, routeJSONValueNull, true
+	case 't':
+		end, ok := scanJSONLiteral(data, i, routeJSONTrueBytes)
+		if !ok {
+			return i, routeJSONValueAbsent, false
+		}
+		return end, routeJSONValueNonString, true
+	case 'f':
+		end, ok := scanJSONLiteral(data, i, routeJSONFalseBytes)
+		if !ok {
+			return i, routeJSONValueAbsent, false
+		}
+		return end, routeJSONValueNonString, true
+	default:
+		end, ok := scanJSONNumber(data, i)
+		if !ok {
+			return i, routeJSONValueAbsent, false
+		}
+		return end, routeJSONValueNonString, true
 	}
 }
 
@@ -365,8 +445,14 @@ func isJSONHexDigit(current byte) bool {
 		(current >= 'A' && current <= 'F')
 }
 
-func scanJSONLiteral(data []byte, i int, literal string) (int, bool) {
-	if i+len(literal) > len(data) || !bytes.Equal(data[i:i+len(literal)], []byte(literal)) {
+var (
+	routeJSONNullBytes  = []byte("null")
+	routeJSONTrueBytes  = []byte("true")
+	routeJSONFalseBytes = []byte("false")
+)
+
+func scanJSONLiteral(data []byte, i int, literal []byte) (int, bool) {
+	if !bytes.HasPrefix(data[i:], literal) {
 		return i, false
 	}
 	return i + len(literal), true
@@ -413,26 +499,53 @@ func scanJSONNumber(data []byte, i int) (int, bool) {
 	return i, true
 }
 
-// jsonKeyIs compares a quoted JSON key with an unescaped target. An escaped key
-// is decoded the way the entry always decoded it.
-func jsonKeyIs(quoted []byte, target string) bool {
+// routeJSONRoutingKey names the routing field a quoted member key refers to,
+// and counts nothing outside brace depth one. The two targets are the five
+// ASCII characters of "model" and "group": an escape sequence is the only way a
+// longer raw key can name one of them, and the longest escape takes six bytes
+// per source letter, so a raw key shorter than five or longer than thirty bytes
+// cannot name either target however it is escaped. Other keys are compared byte
+// for byte, and a candidate that does contain an escape is decoded once.
+func routeJSONRoutingKey(quoted []byte, atBraceDepthOne bool) routeJSONField {
+	if !atBraceDepthOne {
+		return routeJSONFieldNone
+	}
 	raw := quoted[1 : len(quoted)-1]
+	if len(raw) < 5 || len(raw) > 30 {
+		return routeJSONFieldNone
+	}
 	if bytes.IndexByte(raw, '\\') < 0 {
-		if len(raw) != len(target) {
-			return false
+		switch {
+		case routeJSONKeyIs(raw, "model"):
+			return routeJSONFieldModel
+		case routeJSONKeyIs(raw, "group"):
+			return routeJSONFieldGroup
 		}
-		for offset := range raw {
-			if raw[offset] != target[offset] {
-				return false
-			}
-		}
-		return true
+		return routeJSONFieldNone
 	}
 	var decoded string
-	if common.Unmarshal(quoted, &decoded) == nil {
-		return decoded == target
+	if common.Unmarshal(quoted, &decoded) != nil {
+		return routeJSONFieldNone
 	}
-	return string(raw) == target
+	switch decoded {
+	case "model":
+		return routeJSONFieldModel
+	case "group":
+		return routeJSONFieldGroup
+	}
+	return routeJSONFieldNone
+}
+
+func routeJSONKeyIs(raw []byte, target string) bool {
+	if len(raw) != len(target) {
+		return false
+	}
+	for offset := range raw {
+		if raw[offset] != target[offset] {
+			return false
+		}
+	}
+	return true
 }
 
 // routeJSONStringText answers the value of a quoted JSON string. gjson decodes
