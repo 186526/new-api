@@ -38,6 +38,12 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Channel selected')
     case 'request_completed':
       return t('Request completed')
+    case 'server_search_executed':
+      return t('Server tool already ran')
+    case 'client_canceled':
+      return t('Client closed the request')
+    case 'response_committed':
+      return t('Response already sent')
     case 'stream_not_successful':
       return t('Stream did not complete successfully')
     case 'channel':
