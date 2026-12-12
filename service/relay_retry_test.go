@@ -216,33 +216,57 @@ func committedRelayContext(t *testing.T) *gin.Context {
 	return ctx
 }
 
-// A WebSocket request is answered by upgrading the connection. The upgrade
+// A WebSocket request is answered by upgrading the connection, and the upgrade
 // settles the HTTP status, so the gin writer reports itself as written while
-// the handshake carries no relay answer; a failed dial must still reach the
-// next channel.
-func TestDecideRelayRetryKeepsRetryingAfterTheWebSocketHandshake(t *testing.T) {
+// the handshake carries no relay answer. After a real upgrade a failed dial
+// must still reach the next channel. Only the handshake call site can record
+// the upgrade; the header alone is not proof of one.
+func TestDecideRelayRetryKeepsRetryingAfterARealUpgrade(t *testing.T) {
 	ctx := committedRelayContext(t)
-	ctx.Request.Header.Set("Upgrade", "websocket")
+	MarkDownstreamUpgraded(ctx)
 
-	assert.True(t, IsWebSocketHandshake(ctx))
+	assert.True(t, DownstreamUpgraded(ctx))
 	assert.False(t, DownstreamCommitted(ctx), "the handshake carries no relay answer")
 	err := types.NewOpenAIError(errors.New("upstream overloaded"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
 	assert.Equal(t, PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}, DecideRelayRetry(ctx, err, 2))
 	assert.True(t, ShouldRetryRelayError(ctx, err, 2))
 }
 
-// The handshake guard follows the request header, so an ordinary request keeps
-// reading the writer state.
-func TestDownstreamCommittedReadsOnlyTheWriterOfAnHTTPRequest(t *testing.T) {
-	written := committedRelayContext(t)
-	assert.True(t, DownstreamCommitted(written))
+// An ordinary request that merely offers an upgrade never upgraded anything. If
+// it wrote bytes — a keepalive heartbeat, say — the offer does not exempt those
+// bytes from committing the response: a retry would append the second answer
+// below what the client already reads.
+func TestDecideRelayRetryStopsAfterAnUnupgradedWebSocketOfferWroteBytes(t *testing.T) {
+	for _, upgrade := range []string{"websocket", "notwebsocket"} {
+		t.Run(upgrade, func(t *testing.T) {
+			ctx := committedRelayContext(t)
+			ctx.Request.Header.Set("Upgrade", upgrade)
 
+			assert.False(t, DownstreamUpgraded(ctx))
+			assert.True(t, DownstreamCommitted(ctx), "the header does not prove an upgrade")
+			err := types.NewOpenAIError(errors.New("upstream overloaded"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+			assert.Equal(t, PolicyDecision{Action: "stop", Reason: "response_committed", Source: "system"}, DecideRelayRetry(ctx, err, 2))
+			assert.False(t, ShouldRetryRelayError(ctx, err, 2))
+		})
+	}
+}
+
+// DownstreamCommitted reads the writer state and the upgrade recorded by the
+// handshake call site, never the request header.
+func TestDownstreamCommittedReadsTheWriterAndTheRecordedUpgrade(t *testing.T) {
 	idle, _ := gin.CreateTestContext(httptest.NewRecorder())
 	idle.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	assert.False(t, DownstreamCommitted(idle), "an attempt that wrote nothing is not committed")
 
-	offered, _ := gin.CreateTestContext(httptest.NewRecorder())
-	offered.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	written := committedRelayContext(t)
+	assert.True(t, DownstreamCommitted(written))
+
+	offered := committedRelayContext(t)
 	offered.Request.Header.Set("Upgrade", "websocket")
-	assert.False(t, DownstreamCommitted(offered), "an unupgraded WebSocket offer wrote nothing")
+	assert.True(t, DownstreamCommitted(offered), "an upgrade offer wrote nothing on its own, so the heartbeat commits")
+
+	upgraded := committedRelayContext(t)
+	upgraded.Request.Header.Set("Upgrade", "websocket")
+	MarkDownstreamUpgraded(upgraded)
+	assert.False(t, DownstreamCommitted(upgraded), "a recorded upgrade exempts the written state it settled")
 }

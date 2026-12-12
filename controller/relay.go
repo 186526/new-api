@@ -94,6 +94,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 		defer ws.Close()
+		service.MarkDownstreamUpgraded(c)
 	}
 
 	defer func() {

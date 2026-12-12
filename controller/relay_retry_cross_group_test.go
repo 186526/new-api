@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -60,9 +61,13 @@ func relayRetryAutoGroupGateway(t *testing.T, upstreamURL string) (*httptest.Ser
 	constant.CountToken = false
 	common.LogConsumeEnabled = false
 	common.AutomaticDisableChannelEnabled = true
-	// One retry, and a one-second header wait on both the first and the later
-	// attempt, so the crossing attempt cannot hide a reused first-attempt budget
-	// behind the default wait.
+	// The first attempt of a channel waits the channel's five seconds; a later
+	// attempt waits the global retry second. The upstream answers only its third
+	// attempt, after a delay longer than the retry wait, so a crossing attempt
+	// that wrongly takes the first-attempt budget would let it answer 200. The
+	// channel value keeps the fixture independent of whether the default HTTP
+	// client was initialized, because the fallback to http.DefaultClient would
+	// otherwise ignore the globals below.
 	common.RetryTimes = 1
 	common.RelayResponseHeaderTimeout = 1
 	common.RelayResponseHeaderTimeoutRetry = 1
@@ -80,6 +85,7 @@ func relayRetryAutoGroupGateway(t *testing.T, upstreamURL string) (*httptest.Ser
 			Status: common.ChannelStatusEnabled, Models: relayRetryModel, Group: group,
 			BaseURL: &baseURL,
 		}
+		channel.SetSetting(dto.ChannelSettings{ResponseHeaderTimeoutSeconds: 5})
 		require.NoError(t, db.Create(channel).Error)
 		require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Model: relayRetryModel, Group: group, Enabled: true}).Error)
 	}

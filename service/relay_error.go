@@ -3,7 +3,6 @@ package service
 import (
 	"math/rand/v2"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,32 +17,43 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const serverSearchExecutedKey = "server_search_executed"
+const (
+	serverSearchExecutedKey = "server_search_executed"
+	downstreamUpgradedKey   = "downstream_upgraded"
+)
 
 func MarkServerSearchExecuted(c *gin.Context) {
 	c.Set(serverSearchExecutedKey, true)
 }
 
-// IsWebSocketHandshake reports a request the relay answers by upgrading the
-// connection. The upgraded writer reports itself as written because the
-// handshake settled the HTTP status, while the handshake itself carries no
-// relay answer.
-func IsWebSocketHandshake(c *gin.Context) bool {
-	return c != nil && c.Request != nil &&
-		strings.Contains(strings.ToLower(c.Request.Header.Get("Upgrade")), "websocket")
+// MarkDownstreamUpgraded records that the relay actually upgraded this
+// connection. Only the handshake call site knows that: a request header merely
+// offering an upgrade proves nothing, and the hijacked writer reports itself as
+// written because the handshake settled the HTTP status.
+func MarkDownstreamUpgraded(c *gin.Context) {
+	c.Set(downstreamUpgradedKey, true)
+}
+
+// DownstreamUpgraded reports whether the relay upgraded this connection. The
+// handshake carries no relay answer, so the written state it settles does not
+// commit the response by itself.
+func DownstreamUpgraded(c *gin.Context) bool {
+	return c != nil && c.GetBool(downstreamUpgradedKey)
 }
 
 // DownstreamCommitted reports whether the attempt already reached the client.
 // A retry after that point would append a second answer to the body the client
-// already reads.
+// already reads. An upgraded connection is exempt: the relay upgrades before it
+// dials the upstream, so the only failure the decision sees there is a failed
+// dial, before any relay answer was forwarded.
 func DownstreamCommitted(c *gin.Context) bool {
-	if c == nil {
+	if c == nil || c.Writer == nil {
 		return false
 	}
-	if IsWebSocketHandshake(c) {
+	if !c.Writer.Written() {
 		return false
 	}
-	return c.Writer != nil && c.Writer.Written()
+	return !DownstreamUpgraded(c)
 }
 
 func inboundRequestCanceled(c *gin.Context) bool {

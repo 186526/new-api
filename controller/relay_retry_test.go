@@ -76,11 +76,11 @@ func disableRelayRetryPerfMetrics(t *testing.T) {
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"perf_metrics_setting.enabled": "false"}))
 }
 
-// relayRetryGateway serves the production relay path for the retry model: the
-// token is authenticated, the distributor picks a channel, and every channel
-// points at the same test upstream. A retry skips the channels this request
-// already tried, so the attempt count is bounded by the channel count.
-func relayRetryGateway(t *testing.T, upstreamURL string, channels int, beforeRelay func(*gin.Context)) (*httptest.Server, string) {
+// relayRetryFixture prepares the retry model behind a free, unlogged relay: a
+// fresh database with one OpenAI channel per attempt, each pointing at the same
+// test upstream. A retry skips the channels this request already tried, so the
+// attempt count is bounded by the channel count.
+func relayRetryFixture(t *testing.T, upstreamURL string, channels int) *model.Token {
 	t.Helper()
 	_, token := setupResponsesWSRequestTest(t)
 	disableRelayRetryPerfMetrics(t)
@@ -118,6 +118,15 @@ func relayRetryGateway(t *testing.T, upstreamURL string, channels int, beforeRel
 		require.NoError(t, db.Create(channel).Error)
 		require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Model: relayRetryModel, Group: "default", Enabled: true}).Error)
 	}
+	return token
+}
+
+// relayRetryGateway serves the production relay path for the retry model: the
+// token is authenticated, the distributor picks a channel, and every channel
+// points at the same test upstream.
+func relayRetryGateway(t *testing.T, upstreamURL string, channels int, beforeRelay func(*gin.Context)) (*httptest.Server, string) {
+	t.Helper()
+	token := relayRetryFixture(t, upstreamURL, channels)
 
 	engine := gin.New()
 	engine.Use(middleware.BodyStorageCleanup())
@@ -220,4 +229,27 @@ func TestRelayDoesNotRetryAfterTheResponseWasCommitted(t *testing.T) {
 
 	assert.Contains(t, string(payload), "upstream overloaded")
 	assert.Equal(t, int32(1), upstream.attempts.Load(), "a committed response is never retried")
+}
+
+// An ordinary request that only carries an Upgrade header never upgraded, so
+// the bytes it already wrote still commit the response. Matching the header
+// would treat it as a handshake and append the retry answer below the
+// heartbeat, which is what this test rules out.
+func TestRelayDoesNotRetryAnUnupgradedRequestAfterItWroteBytes(t *testing.T) {
+	upstream := newRelayRetryUpstream(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		relayRetryFailure(w, http.StatusTooManyRequests)
+	})
+	gateway, tokenKey := relayRetryGateway(t, upstream.server.URL, 3, func(c *gin.Context) {
+		c.Request.Header.Set("Upgrade", "websocket")
+		_, err := c.Writer.Write([]byte(": ping\n\n"))
+		require.NoError(t, err)
+		c.Writer.Flush()
+	})
+
+	status, payload := postRelayRetry(t, gateway.URL, tokenKey)
+
+	assert.Equal(t, http.StatusOK, status, "the heartbeat settled the status before the failure")
+	assert.True(t, strings.HasPrefix(string(payload), ": ping\n\n"), "the failure is one more frame of the stream already started: %s", payload)
+	assert.Contains(t, string(payload), "upstream overloaded")
+	assert.Equal(t, int32(1), upstream.attempts.Load(), "the Upgrade header does not exempt the written bytes")
 }
