@@ -186,6 +186,13 @@ relayAttempts:
 		relayInfo.PerformanceOutputTokens = 0
 		relay.ResetRequestAttemptObservations(relayInfo)
 		relayInfo.RetryIndex = retryParam.GetRetry()
+		// A canceled client reads no further attempt, and the canceled context
+		// fails every attempt that would follow, so the loop stops before a
+		// channel is selected and the body is read again.
+		if requestErr := c.Request.Context().Err(); requestErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(requestErr, types.ErrorCodeDoRequestFailed, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+			break
+		}
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
@@ -251,6 +258,13 @@ relayAttempts:
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
+		}
+
+		// The attempt already wrote to the client: a retry would append a second
+		// answer under the bytes the client received, so the decision below sees
+		// the committed response and stops.
+		if c.Writer.Written() {
+			service.MarkDownstreamCommitted(c)
 		}
 
 		// The upstream answered, so the attempt above is counted whatever comes

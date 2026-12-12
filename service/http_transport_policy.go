@@ -106,9 +106,17 @@ func (p HTTPTransportPolicy) WithHeaderAttempt(retryIndex int) HTTPTransportPoli
 	if retryIndex <= 0 {
 		return p
 	}
-	if p.ResponseHeaderTimeoutRetrySeconds > 0 {
-		p.ResponseHeaderTimeoutSeconds = p.ResponseHeaderTimeoutRetrySeconds
+	retry := p.ResponseHeaderTimeoutRetrySeconds
+	if retry <= 0 {
+		retry = common.RelayResponseHeaderTimeoutRetry
 	}
+	if retry <= 0 {
+		retry = p.ResponseHeaderTimeoutSeconds
+	}
+	if retry <= 0 {
+		return p
+	}
+	p.ResponseHeaderTimeoutSeconds = min(retry, dto.MaxResponseHeaderTimeoutSeconds)
 	return p
 }
 
