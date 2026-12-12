@@ -4,8 +4,10 @@ import { TOOL_ENDPOINTS } from '@/features/tools-api/lib/group-policies'
 import {
   buildToolPayload,
   formatToolResponse,
+  isHttpUrl,
   type ToolResponseBody,
 } from '@/features/tools-api/lib/tool-call'
+import { getFreshAuthHeaders } from '@/lib/api'
 
 export { buildToolPayload }
 
@@ -31,26 +33,6 @@ export const toolsFormSchema = z
 export type ToolsFormValues = z.infer<typeof toolsFormSchema>
 
 /**
- * Whether the input is an absolute http or https URL without credentials.
- *
- * Exporting it lets a form field validate itself before the schema runs, so a
- * fetch request never leaves the browser with a URL the server would only reject
- * after the charge.
- */
-export function isHttpUrl(input: string): boolean {
-  try {
-    const url = new URL(input)
-    return (
-      (url.protocol === 'http:' || url.protocol === 'https:') &&
-      !url.username &&
-      !url.password
-    )
-  } catch {
-    return false
-  }
-}
-
-/**
  * The console playground path of a contract.
  *
  * The server strips `/pg` and restores the default `/v1` namespace itself
@@ -73,19 +55,23 @@ export type ToolResponse = ToolResponseBody
 /**
  * Sends one Tools request through the console playground.
  *
- * The dashboard session authenticates it, so there is no key to fetch and no
- * Authorization header. The billing group travels in the `X-Playground-Group`
- * header because the server reads the body unmodified for these contracts.
+ * The dashboard session authenticates it: `getFreshAuthHeaders` yields the
+ * `Authorization` the `/pg` routes read, and only that member is copied so the
+ * request keeps its own `Content-Type`. The billing group travels in the
+ * `X-Playground-Group` header because the server reads the body unmodified for
+ * these contracts.
  */
 export async function runToolRequest(
   values: ToolsFormValues,
   group: string,
   signal: AbortSignal
 ): Promise<ToolResponse> {
+  const auth = await getFreshAuthHeaders()
   signal.throwIfAborted()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
+  if (auth.Authorization) headers.Authorization = auth.Authorization
   if (group) headers['X-Playground-Group'] = group
   const startedAt = performance.now()
   const response = await fetch(playgroundToolPath(values.endpoint), {

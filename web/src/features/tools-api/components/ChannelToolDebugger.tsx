@@ -31,9 +31,9 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { isHttpUrl } from '@/features/playground/lib/tools-request'
 
 import { TOOL_CONTRACTS, TOOL_ENDPOINTS } from '../lib/group-policies'
+import { isHttpUrl } from '../lib/tool-call'
 import {
   listDebugKeys,
   sendDebugToolRequest,

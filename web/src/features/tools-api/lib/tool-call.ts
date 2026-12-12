@@ -59,6 +59,26 @@ export function buildToolPayload(values: ToolCallValues): unknown {
   }
 }
 
+/**
+ * Whether a fetch input is a plain HTTP or HTTPS URL.
+ *
+ * Stricter than `isHttpUrl` in `@/lib/content-format`: a URL carrying a
+ * username or password is refused, because the fetched page would be retrieved
+ * with credentials this site cannot see and the URL would be logged with them.
+ */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password
+    )
+  } catch {
+    return false
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -28,7 +28,7 @@ import {
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { api } from '@/lib/api'
+import { api, getFreshAuthHeaders } from '@/lib/api'
 
 import { playgroundSearchSchema } from '../../lib/search-schema'
 import { playgroundToolPath } from '../../lib/tools-request'
@@ -45,6 +45,13 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
+// The dashboard session is the only credential these routes accept, so the
+// helper is mocked rather than left to read an empty auth store.
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  getFreshAuthHeaders: vi.fn(),
+}))
+
 const request = vi.fn<typeof fetch>()
 
 beforeEach(() => {
@@ -57,6 +64,11 @@ beforeEach(() => {
   })
   // Decision 1A: the playground holds no key, so nothing is listed or fetched.
   vi.spyOn(api, 'post')
+  // A vi.mock factory survives `restoreAllMocks`, so it is set per test.
+  vi.mocked(getFreshAuthHeaders).mockResolvedValue({
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer session-token',
+  })
   vi.stubGlobal('fetch', request)
 })
 
@@ -113,6 +125,19 @@ describe('playgroundToolPath', () => {
 
 describe('Tools workbench', () => {
   it.each([
+    ['trial', 'Billed to the trial group and may incur charges.'],
+    ['', 'Billed to your user group and may incur charges.'],
+  ])(
+    'bills the request to the console group %s, not to a saved channel',
+    (group, copy) => {
+      show(`?mode=tools&endpoint=tools/search${group ? `&group=${group}` : ''}`)
+
+      expect(screen.getByText(copy, { exact: false })).toBeTruthy()
+      expect(screen.queryByText(/saved channel/)).toBeNull()
+    }
+  )
+
+  it.each([
     {
       endpoint: 'tools/search',
       input: ' example query ',
@@ -168,6 +193,7 @@ describe('Tools workbench', () => {
           credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
+            Authorization: 'Bearer session-token',
             'X-Playground-Group': 'trial',
           },
           body: JSON.stringify(payload),
@@ -184,7 +210,10 @@ describe('Tools workbench', () => {
     await send('example query')
 
     const [, init] = request.mock.calls[0]
-    expect(init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(init?.headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer session-token',
+    })
   })
 
   it('never puts the group inside the JSON body', async () => {
@@ -194,7 +223,10 @@ describe('Tools workbench', () => {
 
     const [, init] = request.mock.calls[0]
     expect(JSON.parse(String(init?.body))).toEqual({ query: 'example query' })
-    expect(init?.headers).toMatchObject({ 'X-Playground-Group': 'trial' })
+    expect(init?.headers).toMatchObject({
+      Authorization: 'Bearer session-token',
+      'X-Playground-Group': 'trial',
+    })
   })
 
   it('renders search hits as linked source cards with their snippets', async () => {
@@ -324,27 +356,40 @@ describe('Tools workbench', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('exports a curl command that carries the group header and no key', async () => {
+  it('exports a curl command on the public path with a placeholder key', async () => {
     show('?mode=tools&endpoint=tools/search&group=trial')
     fireEvent.change(screen.getByLabelText('Search query'), {
       target: { value: 'example query' },
     })
     fireEvent.click(screen.getByRole('tab', { name: 'cURL' }))
 
+    // The command calls `/v1` with a key, not `/pg` with the console session:
+    // `X-Playground-Group` is read only under `/pg`, so naming a group here
+    // would produce a command whose header the server ignores.
     const command = await screen.findByText(/curl \/v1\/tools\/search/)
     expect(command.textContent).toContain(
       '-H "Authorization: Bearer $NEW_API_KEY"'
     )
     expect(command.textContent).toContain('"query": "example query"')
     expect(command.textContent).not.toContain('sk-')
+    expect(command.textContent).not.toContain('X-Playground-Group')
   })
 
-  it('records the round-trip time of the answered request', async () => {
+  it('shows how long the answered request took', async () => {
+    // Every `performance.now()` call advances the clock by 12ms, so the two the
+    // request brackets itself with measure exactly 12ms.
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      clock += 12
+      return clock
+    })
     show('?mode=tools&endpoint=moonshot/search&group=trial')
     answer('{"search_results":[]}')
     await send('example query')
 
     expect(screen.getByLabelText('HTTP 200')).toHaveTextContent('200')
+    // `ResponseViewer` renders the duration only when the answer carries one.
+    expect(screen.getByText('12ms')).toBeTruthy()
   })
 
   it('marks a failed request without retrying it', async () => {

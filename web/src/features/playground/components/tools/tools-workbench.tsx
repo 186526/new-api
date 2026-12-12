@@ -163,12 +163,11 @@ export function ToolsWorkbench(props: {
               {t('Test Tools API')}
             </h2>
             <FieldDescription>
-              {t(
-                'Requests use saved channel #{{channelId}} and may incur charges.',
-                {
-                  channelId: group || t('Default group'),
-                }
-              )}
+              {group
+                ? t('Billed to the {{group}} group and may incur charges.', {
+                    group,
+                  })
+                : t('Billed to your user group and may incur charges.')}
             </FieldDescription>
           </div>
           <FieldGroup>
