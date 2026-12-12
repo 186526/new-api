@@ -15,10 +15,10 @@ import (
 // in one pass; the entry used to validate the payload, count the keys and pull
 // the two fields with three separate traversals of the same bytes. The scan
 // copies no key or value text: an unescaped key is compared in place, and only
-// a key at brace depth one whose raw length is in the window and that contains
-// an escape is decoded once, into a string of at most thirty bytes. A value is
-// decoded only once the whole payload is known to be valid and the value is
-// known to be kept.
+// a key at brace depth one whose raw text is between five and thirty bytes and
+// that contains an escape is decoded once, to a string no longer than that raw
+// text. A value is decoded only once the whole payload is known to be valid and
+// the value is known to be kept.
 //
 // The accepted grammar and the reported errors are the ones the entry always
 // had: the validity rules of gjson.ValidBytes, a "model" key counted once per
