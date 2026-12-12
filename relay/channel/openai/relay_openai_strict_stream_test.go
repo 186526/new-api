@@ -45,87 +45,113 @@ func newOpenAIStrictStreamContext(t *testing.T, stream string) (*httptest.Respon
 	return recorder, info, apiErr
 }
 
-// TestOaiStreamHandlerDeclaresTheStrictTerminalBeforeTheFirstFrame is the
-// sharpest check of the declaration point: an upstream that sends no frame at
-// all still has the requirement recorded. Declaring it after the scanner
-// returned could not report this stream as missing its terminal, because the
-// scanner's end log and the status both read the declaration made after it.
-func TestOaiStreamHandlerDeclaresTheStrictTerminalBeforeTheFirstFrame(t *testing.T) {
+// TestOaiStreamHandlerDeclaresTheLooseTerminalOnAnEmptyStream pins the
+// declaration the chat lane makes. The scanner creates the status it fills in,
+// so the declaration is read back from that instance: a chat stream expects the
+// upstream to end it, and a bare EOF is what the classifier reads as the cut.
+// The stricter protocol requirement stays off, because reporting [DONE]-only
+// streams as cut short is the regression this lane must not have.
+func TestOaiStreamHandlerDeclaresTheLooseTerminalOnAnEmptyStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	_, info, _ := newOpenAIStrictStreamContext(t, "")
 
 	require.NotNil(t, info.StreamStatus)
-	assert.True(t, info.StreamStatus.MissingTerminal(), "an empty stream promised a terminal and delivered none")
-	assert.False(t, info.StreamStatus.Complete())
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.True(t, outcome.ExpectsTerminal, "an empty chat stream still expects the upstream to end it")
+	assert.False(t, outcome.TerminalRequired, "chat has no typed terminal, so no protocol terminal is required")
+	assert.False(t, info.StreamStatus.MissingTerminal(), "missing_terminal is the protocol-terminal field and does not apply here")
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 }
 
-// TestOaiStreamHandlerStrictTerminalOutcomes covers the three ends an OpenAI
-// Chat stream can have under the strict requirement. Chat has no typed
-// terminal, so a finish_reason frame is what marks the stream completed; the
-// [DONE] marker alone ends it without one, and an upstream error frame is
-// recorded as the terminal the upstream announced rather than as a missing one.
-func TestOaiStreamHandlerStrictTerminalOutcomes(t *testing.T) {
+// TestOaiStreamHandlerChatTerminalOutcomes covers the ends an OpenAI Chat
+// stream can have. Chat has no typed terminal: a finish_reason frame marks the
+// stream completed, and [DONE] is the upstream saying it is over even without
+// one, so the relay closes such a stream with the synthetic finish_reason
+// chunk. A bare EOF is the upstream saying nothing, which the expectation
+// declared above reads as the cut.
+func TestOaiStreamHandlerChatTerminalOutcomes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	for _, tc := range []struct {
-		name           string
-		stream         string
-		wantMissing    bool
-		wantComplete   bool
-		wantFailed     bool
-		wantOutcome    perfmetrics.Outcome
-		wantAPIErr     bool
-		wantTermInBody string
+		name                string
+		stream              string
+		wantEndReason       relaycommon.StreamEndReason
+		skipEndReason       bool
+		wantFailed          bool
+		wantOutcome         perfmetrics.Outcome
+		wantAPIErr          bool
+		wantTermInBody      string
+		wantSyntheticStopIn bool
 	}{
 		{
 			name: "finish reason and done",
 			stream: openAITextChunk("hello") +
 				openAIEvent(`{"id":"chunk-1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`) +
 				openAIEvent("[DONE]"),
-			wantComplete:   true,
+			wantEndReason:  relaycommon.StreamEndReasonDone,
 			wantOutcome:    perfmetrics.OutcomeSuccess,
 			wantTermInBody: `"finish_reason":"stop"`,
 		},
 		{
-			name:        "truncated after content with done",
-			stream:      openAITextChunk("hello") + openAIEvent("[DONE]"),
-			wantMissing: true,
-			wantOutcome: perfmetrics.OutcomeFailure,
-			wantAPIErr:  false,
+			name:                "done only",
+			stream:              openAITextChunk("hello") + openAIEvent("[DONE]"),
+			wantEndReason:       relaycommon.StreamEndReasonDone,
+			wantOutcome:         perfmetrics.OutcomeSuccess,
+			wantSyntheticStopIn: true,
 		},
 		{
+			name:                "bare eof after content",
+			stream:              openAITextChunk("hello"),
+			wantEndReason:       relaycommon.StreamEndReasonEOF,
+			wantOutcome:         perfmetrics.OutcomeFailure,
+			wantSyntheticStopIn: true,
+		},
+		{
+			// The scanner goroutine can record EOF before the handler's stop is
+			// recorded, so the end reason is not pinned here; the failure is.
 			name: "upstream error frame",
 			stream: openAITextChunk("hello") +
 				openAIErrorEvent("the upstream failed", "server_error"),
-			wantFailed:  true,
-			wantOutcome: perfmetrics.OutcomeFailure,
-			wantAPIErr:  true,
+			skipEndReason: true,
+			wantFailed:    true,
+			wantOutcome:   perfmetrics.OutcomeFailure,
+			wantAPIErr:    true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder, info, apiErr := newOpenAIStrictStreamContext(t, tc.stream)
 
 			require.NotNil(t, info.StreamStatus)
-			assert.Equal(t, tc.wantMissing, info.StreamStatus.MissingTerminal())
-			assert.Equal(t, tc.wantComplete, info.StreamStatus.Complete())
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.False(t, outcome.TerminalRequired, "the chat lane declares the loose expectation only")
+			assert.True(t, outcome.ExpectsTerminal)
+			assert.False(t, info.StreamStatus.MissingTerminal())
+			if !tc.skipEndReason {
+				assert.Equal(t, tc.wantEndReason, info.StreamStatus.EndReason())
+			}
 			assert.Equal(t, tc.wantFailed, info.StreamStatus.ResponseFailed())
-			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
+			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr))
 			if tc.wantTermInBody != "" {
 				assert.Contains(t, recorder.Body.String(), tc.wantTermInBody)
+			}
+			if tc.wantSyntheticStopIn {
+				assert.Contains(t, recorder.Body.String(), `"finish_reason":"stop"`,
+					"the relay closes the stream the upstream left open")
+				assert.Contains(t, recorder.Body.String(), "[DONE]")
 			}
 			assert.Equal(t, tc.wantAPIErr, apiErr != nil)
 		})
 	}
 }
 
-// TestOaiStreamHandlerRefusalIsNotMissingItsTerminal covers the image ceiling
+// TestOaiStreamHandlerRefusalIsRecordedAsItsTerminal covers the image ceiling
 // refusal the handler returns to the controller after the headers. The refused
-// event is the end of the stream the upstream announced, so the strict stream
-// is not reported as cut short; the 400 it carries is the business rejection
-// the performance metrics ignore.
-func TestOaiStreamHandlerRefusalIsNotMissingItsTerminal(t *testing.T) {
+// event is the end of the stream the upstream announced, so the stream is not
+// reported as cut short; the 400 it carries is the business rejection the
+// performance metrics ignore.
+func TestOaiStreamHandlerRefusalIsRecordedAsItsTerminal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	openAIImageCeilingRefusal(t)
 	stream := openAITextChunk("before-the-ceiling") + openAIErrorEvent(openAIImageCeilingMessage, "bad_request")
