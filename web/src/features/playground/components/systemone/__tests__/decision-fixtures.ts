@@ -25,12 +25,17 @@ import type {
 export type DecisionAnswerEntry = SystemOneAnswerEntry & {
   instructions?: string
   levelCount?: number
+  choiceOptions?: readonly string[]
 }
 
 export function entry(
   name: string,
   answer: SystemOneAnswer,
-  extra: { instructions?: string; levelCount?: number } = {}
+  extra: {
+    instructions?: string
+    levelCount?: number
+    choiceOptions?: readonly string[]
+  } = {}
 ): DecisionAnswerEntry {
   return { name, answer, ...extra }
 }

@@ -37,16 +37,21 @@ const LEVEL_PROBABILITIES = [
 
 function scoreEntry(
   confidence: number | null,
-  levelCount: number | undefined = 3
+  levelCount: number | undefined = 3,
+  options: {
+    score?: number
+    legend?: { level: string; label: string }[]
+    probabilities?: { name: string; value: number }[]
+  } = {}
 ): DecisionAnswerEntry {
   return entry(
     'quality',
     {
       type: 'score',
-      score: 0.6,
+      score: options.score ?? 0.6,
       confidence,
-      legend: LEGEND,
-      probabilities: LEVEL_PROBABILITIES,
+      legend: options.legend ?? LEGEND,
+      probabilities: options.probabilities ?? LEVEL_PROBABILITIES,
     },
     levelCount === undefined ? {} : { levelCount }
   )
@@ -64,10 +69,26 @@ function scoreEntryWithoutRange(
   })
 }
 
-function show(confidence: number | null, levelCount?: number) {
+function show(
+  confidence: number | null,
+  levelCount?: number,
+  options: {
+    score?: number
+    legend?: { level: string; label: string }[]
+    probabilities?: { name: string; value: number }[]
+  } = {}
+) {
   return render(
-    <DecisionResult answered={answered(scoreEntry(confidence, levelCount))} />
+    <DecisionResult
+      answered={answered(scoreEntry(confidence, levelCount, options))}
+    />
   )
+}
+
+function levels(container: HTMLElement) {
+  return [
+    ...container.querySelectorAll('[data-slot="systemone-score-level"]'),
+  ] as HTMLElement[]
 }
 
 describe('Score decision answer', () => {
@@ -75,17 +96,200 @@ describe('Score decision answer', () => {
     const { container } = show(0.9)
 
     expect(screen.getAllByText('0.6 / 2')).toHaveLength(1)
+    const markers = container.querySelectorAll(
+      '[data-slot="systemone-score-marker"]'
+    )
+    expect(markers).toHaveLength(1)
+    expect(markers[0]).toHaveStyle({ left: '30%' })
+    expect(levels(container).map((level) => level.textContent)).toEqual([
+      '0',
+      '1',
+      '2',
+    ])
+    for (const [index, level] of levels(container).entries()) {
+      expect(level).toHaveStyle({ left: `${index * 50}%` })
+    }
+  })
+
+  it('drops the marker onto its own track so it never covers a level number', () => {
+    const { container } = show(0.9, 3, { score: 1 })
+
     const marker = container.querySelector(
       '[data-slot="systemone-score-marker"]'
     ) as HTMLElement
-    expect(marker).toHaveStyle({ left: '30%' })
-    const ticks = [
-      ...container.querySelectorAll('[data-slot="systemone-score-tick"]'),
-    ]
-    expect(ticks.map((tick) => tick.textContent)).toEqual(['0', '1', '2'])
-    for (const [index, tick] of ticks.entries()) {
-      expect(tick).toHaveStyle({ left: `${index * 50}%` })
+    expect(marker).toHaveStyle({ left: '50%' })
+
+    const markerTrack = marker.parentElement as HTMLElement
+    const levelRow = levels(container)[0].parentElement as HTMLElement
+    expect(markerTrack).not.toBe(levelRow)
+    expect(markerTrack.contains(levels(container)[0])).toBe(false)
+    expect(
+      levelRow.querySelector('[data-slot="systemone-score-marker"]')
+    ).toBeNull()
+  })
+
+  it('anchors the edge level numbers inward so they cannot overflow', () => {
+    const { container } = show(0.9)
+
+    expect(levels(container)[0]).toHaveStyle({ left: '0%' })
+    expect(levels(container)[0].style.transform).toBe('')
+    expect(levels(container)[2]).toHaveStyle({ left: '100%' })
+    expect(levels(container)[2].style.transform).toBe('translateX(-100%)')
+  })
+
+  it('labels a probability row by its level number, not by the legend position', async () => {
+    const user = userEvent.setup()
+    const { container } = render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 3, {
+            legend: [
+              { level: '0', label: 'unsure' },
+              { level: '2', label: 'certain' },
+            ],
+            probabilities: [
+              { name: '0', value: 0.1 },
+              { name: '2', value: 0.9 },
+            ],
+          })
+        )}
+      />
+    )
+
+    expect(levels(container).map((level) => level.textContent)).toEqual([
+      '0',
+      '1',
+      '2',
+    ])
+    expect(
+      container.querySelectorAll('[data-slot="systemone-score-marker"]')
+    ).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
+
+    expect(screen.getByText('unsure').closest('li')).toHaveTextContent('0')
+    expect(screen.getByText('certain').closest('li')).toHaveTextContent('2')
+    expect(
+      within(
+        screen.getByText('certain').closest('li') as HTMLElement
+      ).getByText('90%')
+    ).toBeInTheDocument()
+  })
+
+  it('orders the probability rows by level number whatever order the response used', async () => {
+    const user = userEvent.setup()
+    render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 3, {
+            probabilities: [
+              { name: '2', value: 0.9 },
+              { name: '0', value: 0.05 },
+              { name: '1', value: 0.05 },
+            ],
+          })
+        )}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Level probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      '0unsure5%',
+      '1fairly sure5%',
+      '2certain90%',
+    ])
+  })
+
+  it('writes a level with no legend label once, as its level number', async () => {
+    const user = userEvent.setup()
+    render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 3, {
+            legend: [],
+            probabilities: [{ name: '1', value: 1 }],
+          })
+        )}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
+
+    const row = within(
+      screen.getByRole('list', { name: 'Level probabilities' })
+    ).getByRole('listitem')
+    expect(row.textContent).toBe('1' + '100%')
+  })
+
+  it('keeps the scale ticking every level when the legend is sparse and the probabilities are fewer', () => {
+    const { container } = show(0.9, 3, {
+      legend: [
+        { level: '0', label: 'unsure' },
+        { level: '2', label: 'certain' },
+      ],
+      probabilities: [
+        { name: '0', value: 0 },
+        { name: '2', value: 1 },
+      ],
+    })
+
+    expect(levels(container).map((level) => level.textContent)).toEqual([
+      '0',
+      '1',
+      '2',
+    ])
+    expect(
+      container.querySelectorAll('[data-slot="systemone-score-level"]')
+    ).toHaveLength(3)
+  })
+
+  it('keeps 11 level numbers equally spaced when the submitted question had 10 levels', () => {
+    const { container } = render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 11, {
+            score: 5,
+            legend: [],
+            probabilities: [{ name: '5', value: 1 }],
+          })
+        )}
+      />
+    )
+
+    const numbers = levels(container)
+    expect(numbers.map((level) => level.textContent)).toEqual(
+      Array.from({ length: 11 }, (_, position) => String(position))
+    )
+    for (const [index, level] of numbers.entries()) {
+      expect(level).toHaveStyle({ left: `${index * 10}%` })
     }
+    expect(
+      container.querySelector('[data-slot="systemone-score-marker"]')
+    ).toHaveStyle({ left: '50%' })
+  })
+
+  it('wraps a long level label instead of widening the probabilities list', async () => {
+    const user = userEvent.setup()
+    const label =
+      'the receipt total, the tax line and the printed timestamp all agree'
+    render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 3, {
+            legend: [{ level: '1', label }],
+            probabilities: [{ name: '1', value: 1 }],
+          })
+        )}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
+
+    expect(screen.getByText(label)).toHaveClass('break-words')
   })
 
   it('names each level with the probability the response reported for it', async () => {
@@ -174,7 +378,7 @@ describe('Score decision answer', () => {
       container.querySelector('[data-slot="systemone-score-marker"]')
     ).toBeNull()
     expect(
-      container.querySelector('[data-slot="systemone-score-tick"]')
+      container.querySelector('[data-slot="systemone-score-level"]')
     ).toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
@@ -213,7 +417,9 @@ describe('Score decision answer', () => {
 
   it('reapplies the default when a new response arrives', async () => {
     const user = userEvent.setup()
-    const { rerender } = rerenderWith(scoreEntry(0.29))
+    const { rerender } = render(
+      <DecisionResult answered={answered(scoreEntry(0.29))} />
+    )
 
     expect(screen.getByText('Level probabilities')).toBeInTheDocument()
 
@@ -230,7 +436,3 @@ describe('Score decision answer', () => {
     expect(screen.getByText('Level probabilities')).toBeInTheDocument()
   })
 })
-
-function rerenderWith(first: DecisionAnswerEntry) {
-  return render(<DecisionResult answered={answered(first)} />)
-}

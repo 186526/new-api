@@ -69,7 +69,7 @@ describe('Decision result framing', () => {
       />
     )
 
-    expect(screen.getByText('Choice')).toHaveClass('text-destructive')
+    expect(screen.getByText('Choice')).toHaveClass('text-muted-foreground')
     expect(screen.queryByText('Answers')).toBeNull()
     expect(screen.queryByText('Question')).toBeNull()
     expect(screen.queryByText('jev-stable')).toBeNull()

@@ -92,4 +92,178 @@ describe('Choice decision answer', () => {
     expect(screen.getByText('accept')).toBeInTheDocument()
     expect(screen.queryByText('Selected')).toBeNull()
   })
+
+  it('fills in a submitted option the response did not score, leaving its probability empty', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'returns',
+              confidence: 0.9,
+              probabilities: [
+                { name: 'returns', value: 1 },
+                { name: 'shipping', value: 0 },
+              ],
+            },
+            { choiceOptions: ['returns', 'shipping', 'billing'] }
+          )
+        )}
+      />
+    )
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Option probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'Selectedreturns100%',
+      'shipping0%',
+      'billing',
+    ])
+    expect(screen.getByText('returns')).toHaveClass('text-[22px]')
+    expect(screen.getByText('shipping')).toHaveClass('text-sm')
+    expect(screen.getByText('billing')).toHaveClass('text-sm')
+  })
+
+  it('marks the selected row once even when it is both submitted and scored', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'returns',
+              confidence: 0.9,
+              probabilities: [
+                { name: 'returns', value: 1 },
+                { name: 'shipping', value: 0 },
+              ],
+            },
+            { choiceOptions: ['returns', 'shipping', 'billing'] }
+          )
+        )}
+      />
+    )
+
+    expect(screen.getAllByText('Selected')).toHaveLength(1)
+    expect(screen.getAllByText('returns')).toHaveLength(1)
+  })
+
+  it('appends a scored option the submitted question did not name', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'hold',
+              confidence: null,
+              probabilities: [{ name: 'hold', value: 0.6 }],
+            },
+            { choiceOptions: ['ship', 'hold'] }
+          )
+        )}
+      />
+    )
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Option probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'ship',
+      'Selectedhold60%',
+    ])
+  })
+
+  it('keeps the submitted order when the response orders the options differently', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'billing',
+              confidence: 0.5,
+              probabilities: [
+                { name: 'billing', value: 0.7 },
+                { name: 'returns', value: 0.2 },
+                { name: 'shipping', value: 0.1 },
+              ],
+            },
+            { choiceOptions: ['returns', 'shipping', 'billing'] }
+          )
+        )}
+      />
+    )
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Option probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'returns20%',
+      'shipping10%',
+      'Selectedbilling70%',
+    ])
+  })
+
+  it('lists a submitted selected option once with no probability when the response scored none', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'returns',
+              confidence: null,
+              probabilities: [],
+            },
+            { choiceOptions: ['returns', 'shipping'] }
+          )
+        )}
+      />
+    )
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Option probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'Selectedreturns',
+      'shipping',
+    ])
+    expect(screen.getAllByText('returns')).toHaveLength(1)
+  })
+
+  it('keeps the selected option on its own row when the probabilities name a duplicate', () => {
+    render(
+      <DecisionResult
+        answered={answered(
+          entry(
+            'verdict',
+            {
+              type: 'choice',
+              choice: 'hold',
+              confidence: null,
+              probabilities: [
+                { name: 'hold', value: 0.6 },
+                { name: 'hold', value: 0.4 },
+              ],
+            },
+            { choiceOptions: ['hold'] }
+          )
+        )}
+      />
+    )
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Option probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('60%')
+  })
 })

@@ -31,11 +31,19 @@ import type { SystemOneAnswerEntry } from '../../lib/systemone-schema'
 export type DecisionAnswerEntry = SystemOneAnswerEntry & {
   instructions?: string
   levelCount?: number
+  /** The option names the submitted Choice question named, in that order. */
+  choiceOptions?: readonly string[]
 }
 
 export type DecisionFormatters = {
   /** A probability as a localized percentage: `0.82` renders as `82%`. */
   percent: (value: number) => string
+  /**
+   * A score or level as a localized number at its own precision: `0.6` stays
+   * `0.6`, a long fraction keeps every digit it reported, and the decimal
+   * separator follows the interface language.
+   */
+  score: (value: number) => string
   /** The box edges as the fractions the contract reports. */
   coordinates: (box: {
     top: number
@@ -46,32 +54,54 @@ export type DecisionFormatters = {
 }
 
 /**
- * Formatters for the fractions a decision response reports. The shared number
- * helpers cap at two decimals and the shared percent helper expects a value in
- * hundredths, so probabilities and the level scale are formatted here, with the
- * interface language still deciding the decimal separator.
+ * The fraction formatters of one locale. The shared number helpers cap at two
+ * decimals and the shared percent helper expects a value in hundredths, so
+ * probabilities, scores and box edges are formatted here. A middle dot
+ * separates the edges so a comma decimal cannot be read as a separator.
  */
+function createFormatters(locale: string | undefined): DecisionFormatters {
+  const percent = new Intl.NumberFormat(locale, {
+    style: 'percent',
+    maximumFractionDigits: 1,
+  })
+  const score = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: 20,
+    useGrouping: false,
+  })
+  const edge = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+    useGrouping: false,
+  })
+
+  return {
+    percent: (value) => percent.format(value),
+    score: (value) => score.format(value),
+    coordinates: (box) =>
+      `${edge.format(box.left)} · ${edge.format(box.top)} → ${edge.format(box.right)} · ${edge.format(box.bottom)}`,
+  }
+}
+
+/**
+ * The last locale's formatters. A decision result renders several answers at
+ * once and every row asks for the same locale, so they share one set; only a
+ * language change builds a new one.
+ */
+let cachedLocale: string | null = null
+let cachedFormatters: DecisionFormatters | null = null
+
+function formattersFor(locale: string | undefined): DecisionFormatters {
+  const key = locale ?? ''
+  if (cachedFormatters !== null && cachedLocale === key) return cachedFormatters
+
+  cachedFormatters = createFormatters(locale)
+  cachedLocale = key
+  return cachedFormatters
+}
+
 export function useDecisionFormat(): DecisionFormatters {
   const { i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
-  return useMemo(
-    () => ({
-      percent(value: number): string {
-        return new Intl.NumberFormat(locale, {
-          style: 'percent',
-          maximumFractionDigits: 1,
-        }).format(value)
-      },
-      coordinates(box: {
-        top: number
-        bottom: number
-        left: number
-        right: number
-      }): string {
-        return `${box.left.toFixed(3)}, ${box.top.toFixed(3)} → ${box.right.toFixed(3)}, ${box.bottom.toFixed(3)}`
-      },
-    }),
-    [locale]
-  )
+  return useMemo(() => formattersFor(locale), [locale])
 }

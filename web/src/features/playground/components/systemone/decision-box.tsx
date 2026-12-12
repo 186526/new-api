@@ -57,7 +57,9 @@ export function DecisionBox(props: {
   if (!src) {
     return (
       <div className={cn('flex flex-col gap-2', props.className)}>
-        <span className='font-mono text-xs tabular-nums'>{coordinates}</span>
+        <span className='font-mono text-xs break-words tabular-nums'>
+          {coordinates}
+        </span>
         <DecisionConfidence confidence={props.answer.confidence} />
       </div>
     )
@@ -82,7 +84,7 @@ export function DecisionBox(props: {
           {t('View coordinates')}
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <p className='text-muted-foreground font-mono text-xs tabular-nums'>
+          <p className='text-muted-foreground font-mono text-xs break-words tabular-nums'>
             {coordinates}
           </p>
         </CollapsibleContent>

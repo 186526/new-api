@@ -60,7 +60,7 @@ function AnswerCard(props: {
           >
             {props.entry.name}
           </h3>
-          <span className='text-destructive shrink-0 text-xs'>
+          <span className='text-muted-foreground shrink-0 text-xs'>
             {t(TYPE_LABELS[props.entry.answer.type])}
           </span>
         </div>
@@ -69,7 +69,10 @@ function AnswerCard(props: {
         <DecisionNoul answer={props.entry.answer} />
       )}
       {props.entry.answer.type === 'choice' && (
-        <DecisionChoice answer={props.entry.answer} />
+        <DecisionChoice
+          answer={props.entry.answer}
+          choiceOptions={props.entry.choiceOptions}
+        />
       )}
       {props.entry.answer.type === 'score' && (
         <DecisionScore

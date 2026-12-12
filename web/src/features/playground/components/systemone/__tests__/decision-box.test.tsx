@@ -24,7 +24,7 @@ import { DecisionResult } from '../decision-result'
 import { answered, entry } from './decision-fixtures'
 
 const BOX = { top: 0.25, bottom: 0.75, left: 0.1, right: 0.6 }
-const COORDINATES = '0.100, 0.250 → 0.600, 0.750'
+const COORDINATES = '0.100 · 0.250 → 0.600 · 0.750'
 
 function boxAnswer() {
   return answered(entry('item', { type: 'box', box: BOX, confidence: 0.9 }))
@@ -120,6 +120,8 @@ describe('Box decision answer', () => {
       />
     )
 
-    expect(screen.getByText('0.000, 0.500 → 0.333, 1.000')).toBeInTheDocument()
+    expect(
+      screen.getByText('0.000 · 0.500 → 0.333 · 1.000')
+    ).toBeInTheDocument()
   })
 })
