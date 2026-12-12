@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { toolsPlaygroundSearchSchema } from '../../lib/tools-request'
+import { playgroundSearchSchema } from '../../lib/search-schema'
 import { PlaygroundTools } from '../playground-tools'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -52,7 +52,7 @@ afterEach(() => {
 })
 
 function show(search = '?mode=tools', fixedChannelId?: number) {
-  const options = toolsPlaygroundSearchSchema.parse(
+  const options = playgroundSearchSchema.parse(
     Object.fromEntries(new URLSearchParams(search))
   )
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
@@ -182,15 +182,19 @@ describe('Tools Playground', () => {
     fireEvent.change(screen.getByLabelText('Search query'), {
       target: { value: 'example query' },
     })
-    request.mockResolvedValue(new Response('{"search_results":[]}', {
-      headers: { 'Content-Type': 'application/json' },
-    }))
+    request.mockResolvedValue(
+      new Response('{"search_results":[]}', {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
     await screen.findByText('HTTP 200')
     expect(request).toHaveBeenCalledExactlyOnceWith(
       '/moonshot.service/v1/search',
       expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: `Bearer sk-${testSecret}-42` }),
+        headers: expect.objectContaining({
+          Authorization: `Bearer sk-${testSecret}-42`,
+        }),
       })
     )
   })

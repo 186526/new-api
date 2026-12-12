@@ -8085,6 +8085,21 @@
     "Prefer IPv4": "IPv4 を優先",
     "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "まず IPv4 で上流に接続し、短いタイムアウト後に他のアドレスへフォールバックします。",
     "Searched {{count}} pages_other": "{{count}} 件のページを検索しました",
-    "Read {{count}} pages_other": "{{count}} 件のページを読みました"
+    "Read {{count}} pages_other": "{{count}} 件のページを読みました",
+    "Formatted": "整形",
+    "Raw": "生データ",
+    "cURL": "cURL",
+    "Request builder": "リクエスト作成",
+    "Response view": "レスポンス表示",
+    "Copy cURL": "cURL をコピー",
+    "Token usage: {{value}}": "トークン使用量: {{value}}",
+    "No response yet.": "まだレスポンスはありません。",
+    "Run a request to see its answer here.": "リクエストを実行すると、ここに応答が表示されます。",
+    "No structured view for this response.": "このレスポンスには構造化ビューがありません。",
+    "Nothing to export yet.": "エクスポートできるものはまだありません。",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "グループを読み込み中...",
+    "Failed to load groups": "グループの読み込みに失敗しました",
+    "No groups are available to this account.": "このアカウントで利用できるグループはありません。"
   }
 }

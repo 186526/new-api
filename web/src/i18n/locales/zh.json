@@ -8085,6 +8085,21 @@
     "Prefer IPv4": "优先使用 IPv4",
     "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "先通过 IPv4 连接上游，短暂超时后再回退到其他地址。",
     "Searched {{count}} pages_other": "搜索了 {{count}} 个网页",
-    "Read {{count}} pages_other": "阅读了 {{count}} 个网页"
+    "Read {{count}} pages_other": "阅读了 {{count}} 个网页",
+    "Formatted": "结构化",
+    "Raw": "原始",
+    "cURL": "cURL",
+    "Request builder": "请求构建",
+    "Response view": "响应视图",
+    "Copy cURL": "复制 cURL",
+    "Token usage: {{value}}": "Token 用量：{{value}}",
+    "No response yet.": "暂无响应。",
+    "Run a request to see its answer here.": "发起请求后，响应会显示在这里。",
+    "No structured view for this response.": "该响应没有结构化视图。",
+    "Nothing to export yet.": "暂无可导出的请求。",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "正在加载分组...",
+    "Failed to load groups": "加载分组失败",
+    "No groups are available to this account.": "当前账号没有可用分组。"
   }
 }

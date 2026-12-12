@@ -8095,6 +8095,21 @@
     "Searched {{count}} pages_other": "{{count}} pages recherchées",
     "Read {{count}} pages_one": "{{count}} page lue",
     "Read {{count}} pages_many": "{{count}} pages lues",
-    "Read {{count}} pages_other": "{{count}} pages lues"
+    "Read {{count}} pages_other": "{{count}} pages lues",
+    "Formatted": "Formaté",
+    "Raw": "Brut",
+    "cURL": "cURL",
+    "Request builder": "Constructeur de requête",
+    "Response view": "Vue de la réponse",
+    "Copy cURL": "Copier la commande cURL",
+    "Token usage: {{value}}": "Utilisation de jetons : {{value}}",
+    "No response yet.": "Aucune réponse pour l'instant.",
+    "Run a request to see its answer here.": "Lancez une requête pour voir sa réponse ici.",
+    "No structured view for this response.": "Aucune vue structurée pour cette réponse.",
+    "Nothing to export yet.": "Rien à exporter pour l'instant.",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "Chargement des groupes...",
+    "Failed to load groups": "Impossible de charger les groupes",
+    "No groups are available to this account.": "Aucun groupe n'est disponible pour ce compte."
   }
 }

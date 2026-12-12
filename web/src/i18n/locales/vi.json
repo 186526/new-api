@@ -8085,6 +8085,21 @@
     "Prefer IPv4": "Ưu tiên IPv4",
     "Dial the upstream over IPv4 first and fall back to its other addresses after a short timeout.": "Kết nối tới máy chủ thượng nguồn qua IPv4 trước, sau đó chuyển sang các địa chỉ khác nếu hết thời gian chờ ngắn.",
     "Searched {{count}} pages_other": "Đã tìm {{count}} trang",
-    "Read {{count}} pages_other": "Đã đọc {{count}} trang"
+    "Read {{count}} pages_other": "Đã đọc {{count}} trang",
+    "Formatted": "Đã định dạng",
+    "Raw": "Thô",
+    "cURL": "cURL",
+    "Request builder": "Trình tạo yêu cầu",
+    "Response view": "Xem phản hồi",
+    "Copy cURL": "Sao chép cURL",
+    "Token usage: {{value}}": "Lượng token: {{value}}",
+    "No response yet.": "Chưa có phản hồi.",
+    "Run a request to see its answer here.": "Hãy gửi yêu cầu để xem phản hồi tại đây.",
+    "No structured view for this response.": "Không có dạng có cấu trúc cho phản hồi này.",
+    "Nothing to export yet.": "Chưa có gì để xuất.",
+    "HTTP {{status}}": "HTTP {{status}}",
+    "Loading groups...": "Đang tải nhóm...",
+    "Failed to load groups": "Không tải được nhóm",
+    "No groups are available to this account.": "Tài khoản này không có nhóm nào khả dụng."
   }
 }
