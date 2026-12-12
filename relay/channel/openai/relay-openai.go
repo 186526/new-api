@@ -152,11 +152,24 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var refusal *types.NewAPIError
+	// streamWriteErr is the first downstream write failure. A client that can no
+	// longer read cannot receive the rest of the stream, so the handler stops
+	// reading the upstream instead of spending it on a connection that is gone.
+	var streamWriteErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+				if info.StreamStatus.DeliveredTerminal() {
+					// The chunk that ended the answer already reached the client.
+					// The failed write carried nothing it needed, so the stream
+					// stops here as a delivered success.
+					sr.Done()
+					return
+				}
+				streamWriteErr = helper.WriteError(err)
+				sr.Stop(streamWriteErr)
+				return
 			}
 		}
 		// Each chunk is forwarded one event late, so the chunk an event follows
@@ -204,6 +217,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 		return nil, refusal
 	}
+	if streamWriteErr != nil && !info.StreamStatus.DeliveredTerminal() {
+		// A write failed before the frame that ends the answer reached the
+		// client. The connection is gone, so the stream ends here with the write
+		// failure instead of a success whose answer never arrived.
+		return nil, streamWriteErr
+	}
+	// A write failure after the delivered terminal frame is not the end of the
+	// request: the client read the answer and left, so the frames still owed it
+	// are skipped and what the upstream sent is settled below.
+	downstreamGone := streamWriteErr != nil
 
 	// 处理最后的响应
 	shouldSendLastResp := true
@@ -235,12 +258,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
+	if info.RelayFormat == types.RelayFormatOpenAI && !downstreamGone {
 		if shouldSendLastResp {
 			if !info.ShouldIncludeUsage {
 				lastStreamData = StreamDataWithoutUsage(lastStreamData)
 			}
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			// The last chunk held back may be the one carrying finish_reason.
+			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error sending the last stream chunk: %s", err.Error()))
+				streamWriteErr = helper.WriteError(err)
+				downstreamGone = true
+			} else if formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
+				info.StreamStatus.MarkDownstreamTerminalFlushed()
+			}
 		}
 	}
 
@@ -255,10 +285,21 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
+	// The frames still owed to a client that is gone are skipped; the answer it
+	// already read is settled from the usage above.
+	if downstreamGone {
+		if info.StreamStatus.DeliveredTerminal() {
+			return usage, nil
+		}
+		return usage, streamWriteErr
+	}
+
 	if err := HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage); err != nil {
 		// The frames owed to the client could not be written: the connection is
 		// gone, so the stream ends here with the write failure instead of a
-		// success whose last frames never arrived.
+		// success whose last frames never arrived. A failure after the answer's
+		// terminal frame reached the client is not that case, which is why
+		// HandleFinalResponse reports it as nil.
 		return usage, helper.WriteError(err)
 	}
 

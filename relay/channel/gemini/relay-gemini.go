@@ -552,7 +552,15 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 	handleErr := handleFinalStream(c, info, response, usageEmitted)
 	if handleErr != nil {
-		common.SysLog(common.LogText("send final response failed: %s", handleErr.Error()))
+		// The frame that closes the stream could not be written. A client that
+		// already read the frame carrying finish_reason needs nothing it held,
+		// so the request stays a success; anywhere else the write failure ends
+		// the stream the way it always did.
+		if info.StreamStatus.DeliveredTerminal() {
+			common.SysLog(common.LogText("send final response failed after the delivered terminal frame: %s", handleErr.Error()))
+		} else {
+			return usage, helper.WriteError(handleErr)
+		}
 	}
 	return usage, nil
 }

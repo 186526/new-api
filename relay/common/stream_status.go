@@ -422,9 +422,45 @@ func (s *StreamStatus) Complete() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return isNormalEndReason(s.endReason) && s.ErrorCount == 0 && !s.handlingFailed &&
+	return isNormalEndReason(s.endReason) && s.ErrorCount == 0 && !s.handlingFailedResult() &&
 		s.response != ResponseOutcomeFailed && s.response != ResponseOutcomeCancelled &&
-		!(s.requiresProtocolTerminal && !s.terminalSeen)
+		!(s.requiresProtocolTerminal && !s.terminalSeen) &&
+		// A protocol that expects a terminal frame and recorded no outcome
+		// ended before the frame that decides its result; [DONE] is the one end
+		// that says the chat lane finished on its own. This is the same rule
+		// ClassifyRelayOutcome applies, so a request's policy event and its
+		// health sample never disagree.
+		!(s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone)
+}
+
+// DeliveredTerminal reports whether the client received the frame that ends
+// the answer it asked for: a protocol completion was recorded and at least one
+// terminal frame reached the client through a successful flush. It says
+// nothing about how the stream ended afterwards, which is why MarkCompleted
+// alone is not enough: the adaptors mark it before the frame is written, and a
+// write that then fails leaves the client without the answer.
+func (s *StreamStatus) DeliveredTerminal() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deliveredTerminal()
+}
+
+// deliveredTerminal is DeliveredTerminal for callers that hold mu.
+func (s *StreamStatus) deliveredTerminal() bool {
+	return s.terminalSeen && s.response == ResponseOutcomeCompleted &&
+		s.observation.DownstreamTerminalFlushed
+}
+
+// handlingFailedResult is the handling failure without the failures that came
+// after the client had already read the answer: a write into a connection the
+// client closed, or a stop that follows the delivered frame, cannot change
+// what the client received, so it is not part of the result either. Callers
+// hold mu.
+func (s *StreamStatus) handlingFailedResult() bool {
+	return s.handlingFailed && !s.deliveredTerminal()
 }
 
 func isNormalEndReason(reason StreamEndReason) bool {
@@ -672,14 +708,17 @@ func (s *StreamStatus) MarkHandlingFailed() {
 
 // HandlingFailed reports whether a stream goroutine failed after or while the
 // stream ran, independently of the end reason that happened to be recorded
-// first.
+// first. A failure recorded after the client had already read the frame that
+// ends the answer is not part of the result: a failed write into a connection
+// the client closed after reading the answer, or a stop that follows the
+// delivered frame, cannot change what it received.
 func (s *StreamStatus) HandlingFailed() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.handlingFailed
+	return s.handlingFailedResult()
 }
 
 func (s *StreamStatus) ResponseOutcome() string {
@@ -712,7 +751,7 @@ func (s *StreamStatus) OutcomeSnapshot() StreamOutcome {
 		IncompleteReason: s.incompleteReason,
 		TerminalRequired: s.requiresProtocolTerminal,
 		TerminalSeen:     s.terminalSeen,
-		HandlingFailed:   s.handlingFailed,
+		HandlingFailed:   s.handlingFailedResult(),
 	}
 }
 

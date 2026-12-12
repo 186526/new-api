@@ -86,7 +86,8 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 	// also covers the handlers that build their own terminal chunk and send it
 	// through this path (the Gemini lane), so their chunk is not followed by a
 	// second one.
-	if formatCarriesFinishReason(info.RelayFormat, data) {
+	carriesFinishReason := formatCarriesFinishReason(info.RelayFormat, data)
+	if carriesFinishReason {
 		if info.StreamStatus == nil {
 			info.StreamStatus = relaycommon.NewStreamStatus()
 		}
@@ -95,16 +96,44 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		info.SendResponseCount++
-		return sendStreamData(c, info, data, forceFormat, thinkToContent)
+		err := sendStreamData(c, info, data, forceFormat, thinkToContent)
+		if err != nil {
+			return err
+		}
+		if carriesFinishReason {
+			markDeliveredTerminal(info)
+		}
+		return nil
 	case types.RelayFormatClaude:
 		info.SendResponseCount++
-		return handleClaudeFormat(c, data, info)
+		err := handleClaudeFormat(c, data, info)
+		if err != nil {
+			return err
+		}
+		if carriesFinishReason {
+			markDeliveredTerminal(info)
+		}
+		return nil
 	case types.RelayFormatGemini:
 		// The stateful relaykit path owns its chunk counter so multi-hop and
 		// direct conversions observe the same stream state semantics.
-		return handleGeminiFormat(c, data, info)
+		err := handleGeminiFormat(c, data, info)
+		if err != nil {
+			return err
+		}
+		if carriesFinishReason {
+			markDeliveredTerminal(info)
+		}
+		return nil
 	}
 	return nil
+}
+
+// markDeliveredTerminal records that the frame carrying the answer's conclusion
+// reached the client. It is called only after the frame was written and
+// flushed, so a write failure on the frame itself is never counted.
+func markDeliveredTerminal(info *relaycommon.RelayInfo) {
+	info.StreamStatus.MarkDownstreamTerminalFlushed()
 }
 
 // formatCarriesFinishReason reads the finish_reason out of one chunk in the
@@ -392,17 +421,21 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		if streamLacksTerminalChunk(info) {
 			if err := helper.ObjectData(c, streamTerminalChunk(responseId, createAt, model, systemFingerprint)); err != nil {
 				common.SysLog(common.LogText("send terminal chunk failed: %s", err.Error()))
-				return err
+				return finalFrameFailure(info, err)
 			}
+			// The fallback chunk is the frame that ends the answer, and it
+			// reached the client.
+			info.StreamStatus.MarkCompleted()
+			info.StreamStatus.MarkDownstreamTerminalFlushed()
 		}
 		if info.ShouldIncludeUsage && !containStreamUsage {
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
 			response.SetSystemFingerprint(systemFingerprint)
 			if err := helper.ObjectData(c, response); err != nil {
-				return err
+				return finalFrameFailure(info, err)
 			}
 		}
-		return helper.Done(c)
+		return finalFrameFailure(info, helper.Done(c))
 
 	case types.RelayFormatClaude:
 		var streamResponse dto.ChatCompletionsStreamResponse
@@ -425,7 +458,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		for _, resp := range claudeResponses {
 			if err := helper.ClaudeData(c, *resp); err != nil {
-				return err
+				return finalFrameFailure(info, err)
 			}
 		}
 		info.ClaudeConvertInfo.Done = true
@@ -452,7 +485,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		if err := sendGeminiStreamResults(c, results); err != nil {
 			common.SysLog(common.LogText("error sending final Gemini stream response: %s", err.Error()))
-			return err
+			return finalFrameFailure(info, err)
 		}
 
 		results, err = service.FinalizeStreamResponse(c, info, state)
@@ -462,9 +495,24 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		if err := sendGeminiStreamResults(c, results); err != nil {
 			common.SysLog(common.LogText("error sending finalized Gemini stream response: %s", err.Error()))
-			return err
+			return finalFrameFailure(info, err)
 		}
 		return nil
 	}
 	return nil
+}
+
+// finalFrameFailure decides what a failed write of a closing frame means. When
+// the client already received the frame that ended the answer, the write that
+// failed carried nothing it needed, so the stream stays a success: reporting it
+// as a failure would refund a request the client read to the end. Anywhere
+// else the write failure is what it always was.
+func finalFrameFailure(info *relaycommon.RelayInfo, err error) error {
+	if err == nil {
+		return nil
+	}
+	if info.StreamStatus.DeliveredTerminal() {
+		return nil
+	}
+	return err
 }
