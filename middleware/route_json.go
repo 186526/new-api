@@ -133,6 +133,8 @@ const (
 	routeJSONStateCommaOrEnd
 	// routeJSONStateEnd has read the root value and expects only trailing space.
 	routeJSONStateEnd
+	// routeJSONStateDone has accepted the whole payload.
+	routeJSONStateDone
 )
 
 // routeJSONChunkWords is the size of one overflow chunk in 64-bit words: 2 KiB
@@ -199,157 +201,201 @@ func (stack *routeJSONContainers) topObject() bool {
 	return *word&mask != 0
 }
 
+// routeJSONParser is the mutable state of one scan. The four scan methods
+// advance it one token each, so no single function carries the whole grammar.
+type routeJSONParser struct {
+	scan        routeJSONScan
+	data        []byte
+	containers  routeJSONContainers
+	state       routeJSONState
+	objectDepth int
+	pending     routeJSONField
+	i           int
+}
+
 // scanRouteJSON validates data as one JSON payload and collects its routing
 // fields in the same pass. Only the current state is kept: when a value
 // completes, its parent container always resumes at a comma or its closing
 // bracket, so the stack remembers the kind of each open container and nothing
 // else.
 func scanRouteJSON(data []byte) routeJSONScan {
-	scan := routeJSONScan{data: data}
-	var containers routeJSONContainers
-	state := routeJSONStateValue
-	objectDepth := 0
-	pending := routeJSONFieldNone
-	i := 0
-
-	for {
-		switch state {
-		case routeJSONStateValue, routeJSONStateValueOrEnd:
-			i = skipJSONSpace(data, i)
-			if i == len(data) {
-				return routeJSONScan{}
-			}
-			if data[i] == ']' && state == routeJSONStateValueOrEnd {
-				containers.pop()
-				i++
-				state = routeJSONStateEnd
-				if containers.depth > 0 {
-					state = routeJSONStateCommaOrEnd
-				}
-				continue
-			}
-			if data[i] == '{' || data[i] == '[' {
-				// A container is never a string field, and the field is settled
-				// now: leaving it pending would let the first string inside the
-				// container be read as the value.
-				if pending != routeJSONFieldNone {
-					scan.capture(pending, routeJSONValueNonString, 0, 0)
-					pending = routeJSONFieldNone
-				}
-				object := data[i] == '{'
-				if object {
-					objectDepth++
-				}
-				containers.push(object)
-				i++
-				if object {
-					state = routeJSONStateKeyOrEnd
-				} else {
-					state = routeJSONStateValueOrEnd
-				}
-				continue
-			}
-			end, kind, ok := scanRouteJSONScalar(data, i)
-			if !ok {
-				return routeJSONScan{}
-			}
-			if pending != routeJSONFieldNone {
-				scan.capture(pending, kind, i, end)
-				pending = routeJSONFieldNone
-			}
-			i = end
-			state = routeJSONStateCommaOrEnd
-			if containers.depth == 0 {
-				state = routeJSONStateEnd
-			}
-
-		case routeJSONStateKey, routeJSONStateKeyOrEnd:
-			i = skipJSONSpace(data, i)
-			if i == len(data) {
-				return routeJSONScan{}
-			}
-			if data[i] == '}' && state == routeJSONStateKeyOrEnd {
-				if containers.pop() {
-					objectDepth--
-				}
-				i++
-				state = routeJSONStateCommaOrEnd
-				if containers.depth == 0 {
-					state = routeJSONStateEnd
-				}
-				continue
-			}
-			if data[i] != '"' {
-				return routeJSONScan{}
-			}
-			end, ok := scanJSONString(data, i)
-			if !ok {
-				return routeJSONScan{}
-			}
-			// A key at brace depth one is what the entry has always counted: a
-			// key of the root object, or of an object directly inside a root
-			// array. Only the root object's own members are read as values.
-			field := routeJSONRoutingKey(data[i:end], objectDepth == 1)
-			switch field {
-			case routeJSONFieldModel:
-				scan.modelCount++
-				if containers.depth == 1 {
-					pending = field
-				}
-			case routeJSONFieldGroup:
-				if containers.depth == 1 {
-					pending = field
-				}
-			}
-			i = end
-			state = routeJSONStateColon
-
-		case routeJSONStateColon:
-			i = skipJSONSpace(data, i)
-			if i == len(data) || data[i] != ':' {
-				return routeJSONScan{}
-			}
-			i++
-			state = routeJSONStateValue
-
-		case routeJSONStateCommaOrEnd:
-			i = skipJSONSpace(data, i)
-			if i == len(data) {
-				return routeJSONScan{}
-			}
-			object := containers.topObject()
-			if data[i] == ',' {
-				i++
-				if object {
-					state = routeJSONStateKey
-				} else {
-					state = routeJSONStateValue
-				}
-				continue
-			}
-			if object {
-				if data[i] != '}' {
-					return routeJSONScan{}
-				}
-				objectDepth--
-			} else if data[i] != ']' {
-				return routeJSONScan{}
-			}
-			containers.pop()
-			i++
-			state = routeJSONStateEnd
-			if containers.depth > 0 {
-				state = routeJSONStateCommaOrEnd
-			}
-
-		case routeJSONStateEnd:
-			if skipJSONSpace(data, i) != len(data) {
-				return routeJSONScan{}
-			}
-			scan.valid = true
-			return scan
+	parser := routeJSONParser{scan: routeJSONScan{data: data}, data: data}
+	for parser.state != routeJSONStateDone {
+		if !parser.step() {
+			return routeJSONScan{}
 		}
 	}
+	return parser.scan
+}
+
+// step advances the parser by one token. It reports whether the payload is
+// still readable.
+func (parser *routeJSONParser) step() bool {
+	switch parser.state {
+	case routeJSONStateValue, routeJSONStateValueOrEnd:
+		return parser.scanValue()
+	case routeJSONStateKey, routeJSONStateKeyOrEnd:
+		return parser.scanKey()
+	case routeJSONStateColon:
+		return parser.scanColon()
+	case routeJSONStateCommaOrEnd:
+		return parser.scanCommaOrEnd()
+	default:
+		return parser.scanEnd()
+	}
+}
+
+// scanValue reads one value, or closes an array that was just opened.
+func (parser *routeJSONParser) scanValue() bool {
+	data := parser.data
+	parser.i = skipJSONSpace(data, parser.i)
+	if parser.i == len(data) {
+		return false
+	}
+	if data[parser.i] == ']' && parser.state == routeJSONStateValueOrEnd {
+		parser.containers.pop()
+		parser.i++
+		parser.finishContainer()
+		return true
+	}
+	if data[parser.i] != '{' && data[parser.i] != '[' {
+		return parser.scanScalar()
+	}
+	// A container is never a string field, and the field is settled now: leaving
+	// it pending would let the first string inside the container be read as the
+	// value.
+	parser.settle(routeJSONValueNonString, 0, 0)
+	object := data[parser.i] == '{'
+	if object {
+		parser.objectDepth++
+	}
+	parser.containers.push(object)
+	parser.i++
+	if object {
+		parser.state = routeJSONStateKeyOrEnd
+	} else {
+		parser.state = routeJSONStateValueOrEnd
+	}
+	return true
+}
+
+// scanScalar reads a string, a literal or a number and hands it to the field
+// waiting for it.
+func (parser *routeJSONParser) scanScalar() bool {
+	end, kind, ok := scanRouteJSONScalar(parser.data, parser.i)
+	if !ok {
+		return false
+	}
+	parser.settle(kind, parser.i, end)
+	parser.i = end
+	parser.state = routeJSONStateCommaOrEnd
+	parser.finishContainer()
+	return true
+}
+
+// scanKey reads a member key, or closes an object that was just opened.
+func (parser *routeJSONParser) scanKey() bool {
+	data := parser.data
+	parser.i = skipJSONSpace(data, parser.i)
+	if parser.i == len(data) {
+		return false
+	}
+	if data[parser.i] == '}' && parser.state == routeJSONStateKeyOrEnd {
+		if parser.containers.pop() {
+			parser.objectDepth--
+		}
+		parser.i++
+		parser.finishContainer()
+		return true
+	}
+	if data[parser.i] != '"' {
+		return false
+	}
+	end, ok := scanJSONString(data, parser.i)
+	if !ok {
+		return false
+	}
+	// A key at brace depth one is what the entry has always counted: a key of
+	// the root object, or of an object directly inside a root array. Only the
+	// root object's own members are read as values.
+	field := routeJSONRoutingKey(data[parser.i:end], parser.objectDepth == 1)
+	if field == routeJSONFieldModel {
+		parser.scan.modelCount++
+	}
+	if field != routeJSONFieldNone && parser.containers.depth == 1 {
+		parser.pending = field
+	}
+	parser.i = end
+	parser.state = routeJSONStateColon
+	return true
+}
+
+func (parser *routeJSONParser) scanColon() bool {
+	parser.i = skipJSONSpace(parser.data, parser.i)
+	if parser.i == len(parser.data) || parser.data[parser.i] != ':' {
+		return false
+	}
+	parser.i++
+	parser.state = routeJSONStateValue
+	return true
+}
+
+func (parser *routeJSONParser) scanCommaOrEnd() bool {
+	data := parser.data
+	parser.i = skipJSONSpace(data, parser.i)
+	if parser.i == len(data) {
+		return false
+	}
+	object := parser.containers.topObject()
+	if data[parser.i] == ',' {
+		parser.i++
+		if object {
+			parser.state = routeJSONStateKey
+		} else {
+			parser.state = routeJSONStateValue
+		}
+		return true
+	}
+	if object {
+		if data[parser.i] != '}' {
+			return false
+		}
+		parser.objectDepth--
+	} else if data[parser.i] != ']' {
+		return false
+	}
+	parser.containers.pop()
+	parser.i++
+	parser.finishContainer()
+	return true
+}
+
+func (parser *routeJSONParser) scanEnd() bool {
+	if skipJSONSpace(parser.data, parser.i) != len(parser.data) {
+		return false
+	}
+	parser.scan.valid = true
+	parser.state = routeJSONStateDone
+	return true
+}
+
+// finishContainer moves to the state that follows a completed value. A value
+// that closed the outermost container ends the payload.
+func (parser *routeJSONParser) finishContainer() {
+	parser.state = routeJSONStateEnd
+	if parser.containers.depth > 0 {
+		parser.state = routeJSONStateCommaOrEnd
+	}
+}
+
+// settle assigns the value just read to the field waiting for it. Only the span
+// of a string is recorded, never its text.
+func (parser *routeJSONParser) settle(kind routeJSONValueKind, start, end int) {
+	if parser.pending == routeJSONFieldNone {
+		return
+	}
+	parser.scan.capture(parser.pending, kind, start, end)
+	parser.pending = routeJSONFieldNone
 }
 
 // scanRouteJSONScalar scans the value that starts at data[i] and names the kind
