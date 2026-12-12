@@ -5,7 +5,7 @@ The console playground relays a signed-in dashboard session under `/pg`. Files: 
 ## A dashboard session, not an API key
 
 - Every playground route is registered in `SetPlaygroundRouter`. The group carries `RouteTag("relay")`, `SystemPerformanceCheck()`, `SystemOneErrorShape()` and `UserAuth()`; the relaying sub-group adds `Distribute()`. The playground never fetches or holds an `sk-` key; the key-based debugger under `web/src/features/tools-api/` is a separate admin surface.
-- `UserAuth()` also admits a personal access token. Every `/pg` route is therefore listed as `accessTokenSessionRule` in `middleware/access_token_routes.go`: a scoped token call is refused with `AUTH_SESSION_REQUIRED`, and a `/pg` route missing from that table is refused as undeclared. A legacy opaque token passes both checks and is refused later by `setupPlaygroundContext`. Register the route and its table entry in the same change.
+- `UserAuth()` also admits a personal access token. Every `/pg` route is therefore listed as `accessTokenSessionRule` in `middleware/access_token_routes.go`: the session rule is tested ahead of the legacy branch in `enforceAccessTokenRoute`, so a token call — scoped or legacy — is refused with `AUTH_SESSION_REQUIRED`, and a `/pg` route missing from that table is refused as undeclared. `setupPlaygroundContext` refuses any token-authenticated caller that still reaches it. Register the route and its table entry in the same change.
 - `controller/playground.go` refuses a token-authenticated caller and otherwise builds a temporary `model.Token` of the resolved group. The token is never persisted and grants nothing beyond the request; upstream cost settles on the signed-in user's wallet. Do not persist it or give it scopes.
 - The System One sub-group adds `SystemOneBodyLimit` and `SystemOneModelGuard`. Its model list carries no body and selects no channel, so it answers through `PlaygroundGroupMiddleware` without the distributor.
 
@@ -32,7 +32,7 @@ The console playground relays a signed-in dashboard session under `/pg`. Files: 
 
 ## The browser sends the session header
 
-- Every fetch-based playground request starts from `getFreshAuthHeaders()` in `@/lib/api` and copies only its `Authorization` member, so the request keeps the `Content-Type` it needs — multipart for a System One asset upload. `middleware/auth.go` `classifyDashboardCredential` reads that header and nothing else; the refresh cookie is HttpOnly, scoped to `/api/user/auth`, and only `controller/auth_session.go` reads it. A playground fetch without the header is anonymous whatever the browser holds. Do not write a playground request that relies on `credentials: 'include'` for authentication.
+- Every fetch-based playground request starts from `getFreshAuthHeaders()` in `@/lib/api` and copies only its `Authorization` member, so the request keeps the `Content-Type` it needs — multipart for a System One asset upload. The `Authorization` header is the credential; `credentials` is not, so `credentials: 'include'` or `'same-origin'` may ride along but never authenticates the call. `middleware/auth.go` `classifyDashboardCredential` reads that header and nothing else; the refresh cookie is HttpOnly, scoped to `/api/user/auth`, and only `controller/auth_session.go` reads it. A playground fetch without the header is anonymous whatever the browser holds.
 - Tools and System One send `X-Playground-Group`; chat still puts the group in the body (`lib/streaming/payload-builder.ts`).
 
 ## Tests
