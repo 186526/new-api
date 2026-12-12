@@ -1,13 +1,16 @@
 package request
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -20,7 +23,6 @@ import (
 
 	"github.com/QuantumNous/new-api/service/redaction"
 	"github.com/samber/hot"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -31,9 +33,15 @@ const (
 	forwardCacheCapacity  = 5000
 	// forwardResponseLimit caps one upstream body. Every provider this package
 	// speaks to answers with a search result list or one extracted page, so 8
-	// MiB is far beyond a legitimate body and bounds a misbehaving upstream.
+	// MiB is far beyond a legitimate body and bounds a misbehaving upstream. A
+	// body past the limit is an error rather than a truncated answer.
 	forwardResponseLimit = 8 << 20
 )
+
+// errForwardResponseTooLarge marks an upstream body past forwardResponseLimit.
+// The upstream already received the request, so it is reported as sent: another
+// candidate must not be billed for the same client request.
+var errForwardResponseTooLarge = errors.New("websearch: upstream response exceeds the size limit")
 
 // forwardEntry is what the cache stores: the parts of an answer a renderer
 // reads. Header is kept because a native pass-through returns the upstream's own
@@ -49,7 +57,7 @@ type forwardEntry struct {
 var (
 	forwardCacheOnce sync.Once
 	forwardCache     *cachex.HybridCache[forwardEntry]
-	forwardFlights   singleflight.Group
+	forwardFlights   = &forwardFlightGroup{flights: make(map[string]*forwardFlight)}
 )
 
 func getForwardCache() *cachex.HybridCache[forwardEntry] {
@@ -92,6 +100,10 @@ type ForwardOptions struct {
 
 // Forward returns the first upstream response, including refusals. Only a
 // failure known to precede transmission permits another candidate.
+//
+// The request is built once here, on the caller's goroutine, and the shared
+// attempt that follows only sends the bytes it captured: a builder that reads a
+// gin context therefore never runs after the caller's request ended.
 func Forward(ctx context.Context, channel abstract.ChannelContext, build func(context.Context) (*http.Request, error), options ForwardOptions) (Upstream, error) {
 	settings := websearch_setting.Get()
 
@@ -103,10 +115,19 @@ func Forward(ctx context.Context, channel abstract.ChannelContext, build func(co
 		timeout = 25
 	}
 	headerWait := time.Duration(timeout) * time.Second
-	fetch := func() (forwardEntry, error) {
+
+	plan, err := buildForwardPlan(ctx, build)
+	if err != nil {
+		return Upstream{}, notSent(err)
+	}
+	client, err := channelHTTPClient(channel)
+	if err != nil {
+		return Upstream{}, notSent(err)
+	}
+	fetch := func(ctx context.Context) (forwardEntry, error) {
 		attemptCtx, cancel := context.WithTimeout(ctx, headerWait)
 		defer cancel()
-		entry, err := forwardOnce(attemptCtx, channelHTTPClient(channel), build)
+		entry, err := forwardOnce(attemptCtx, client, plan)
 		if err != nil || options.normalize == nil {
 			return entry, err
 		}
@@ -114,11 +135,11 @@ func Forward(ctx context.Context, channel abstract.ChannelContext, build func(co
 	}
 	ttl := forwardCacheTTL(options, settings)
 	if redaction.IsProtectedRequest(ctx) || ttl <= 0 {
-		entry, err := fetch()
+		entry, err := fetch(ctx)
 		return entryUpstream(entry, false), err
 	}
 
-	key, err := forwardKey(ctx, channel, build, options)
+	key, err := forwardKey(ctx, channel, plan, options)
 	if err != nil {
 		return Upstream{}, notSent(err)
 	}
@@ -135,34 +156,13 @@ func Forward(ctx context.Context, channel abstract.ChannelContext, build func(co
 // It is the path every provider takes, including the one that fetches in
 // process and therefore builds no *http.Request: a page read locally is cached
 // and merged exactly like a page an upstream was asked for.
-func forwardThrough(key string, ttl time.Duration, fetch func() (forwardEntry, error)) (forwardEntry, bool, error) {
+func forwardThrough(ctx context.Context, key string, ttl time.Duration, fetch func(context.Context) (forwardEntry, error)) (forwardEntry, bool, error) {
 	if ttl > 0 {
 		if entry, found := lookupForward(key); found {
 			return entry, true, nil
 		}
 	}
-
-	value, err, _ := forwardFlights.Do(key, func() (any, error) {
-		if ttl > 0 {
-			if entry, found := lookupForward(key); found {
-				return entry, nil
-			}
-		}
-		entry, fetchErr := fetch()
-		if fetchErr != nil {
-			return nil, fetchErr
-		}
-		// A refusal applies only to this call; a later caller may succeed.
-		if ttl > 0 && entry.StatusCode >= 200 && entry.StatusCode < 300 && len(entry.Body) > 0 {
-			storeForward(key, entry, ttl)
-		}
-		return entry, nil
-	})
-	if err != nil {
-		return forwardEntry{}, false, err
-	}
-	entry, _ := value.(forwardEntry)
-	return entry, false, nil
+	return forwardFlights.join(ctx, key, ttl, fetch)
 }
 
 // CacheKeyFor builds the key a provider that has no request of its own uses,
@@ -189,32 +189,91 @@ func entryUpstream(entry forwardEntry, cached bool) Upstream {
 	}
 }
 
-func forwardOnce(ctx context.Context, client *http.Client, build func(context.Context) (*http.Request, error)) (forwardEntry, error) {
+// forwardPlan is one request captured on the caller's goroutine: method, URL,
+// headers and body are copied out of the *http.Request the builder produced, so
+// the shared attempt that sends it reads nothing the caller still owns. A
+// builder that signs headers through a gin context therefore runs exactly once,
+// before the caller returns, and never from the merge goroutine.
+type forwardPlan struct {
+	method string
+	target *url.URL
+	host   string
+	header http.Header
+	body   []byte
+}
+
+func buildForwardPlan(ctx context.Context, build func(context.Context) (*http.Request, error)) (forwardPlan, error) {
 	req, err := build(ctx)
 	if err != nil {
-		return forwardEntry{}, notSent(err)
+		return forwardPlan{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		if req.Body != nil {
-			_ = req.Body.Close()
+	if req == nil {
+		return forwardPlan{}, errors.New("websearch: request builder returned no request")
+	}
+	plan := forwardPlan{
+		method: req.Method,
+		target: cloneURL(req.URL),
+		host:   req.Host,
+		header: req.Header.Clone(),
+	}
+	if req.Body != nil {
+		body, readErr := io.ReadAll(req.Body)
+		closeErr := req.Body.Close()
+		if readErr != nil {
+			return forwardPlan{}, readErr
 		}
+		if closeErr != nil {
+			return forwardPlan{}, closeErr
+		}
+		plan.body = body
+	}
+	return plan, nil
+}
+
+// request rebuilds the request for one attempt. GetBody stays unset for the
+// same reason forwardOnce used to clear it: the transport must not replay a
+// body this package was paid once to send.
+func (plan forwardPlan) request(ctx context.Context) *http.Request {
+	req := &http.Request{
+		Method:     plan.method,
+		URL:        cloneURL(plan.target),
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     plan.header.Clone(),
+		Host:       plan.host,
+	}
+	if len(plan.body) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(plan.body))
+		req.ContentLength = int64(len(plan.body))
+	} else {
+		req.Body = http.NoBody
+	}
+	return req.WithContext(ctx)
+}
+
+func forwardOnce(ctx context.Context, client *http.Client, plan forwardPlan) (forwardEntry, error) {
+	if err := ctx.Err(); err != nil {
 		return forwardEntry{}, notSent(err)
 	}
 
 	// The client is shared with other relays. Do not change their redirect policy.
 	oneShot := *client
 	oneShot.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	// The paid providers send POST bodies. Do not give the transport a copy to replay.
-	req.GetBody = nil
-	resp, err := oneShot.Do(req)
+	resp, err := oneShot.Do(plan.request(ctx))
 	if err != nil {
-		return forwardEntry{}, sentError{err}
+		return forwardEntry{}, classifyForwardError(err)
 	}
 	defer resp.Body.Close()
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, forwardResponseLimit))
+	// Read one byte past the limit: a body at the limit is answered, a body
+	// past it is refused rather than silently truncated and cached.
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, forwardResponseLimit+1))
 	if readErr != nil {
 		return forwardEntry{}, sentError{readErr}
+	}
+	if len(body) > forwardResponseLimit {
+		return forwardEntry{}, sentError{errForwardResponseTooLarge}
 	}
 	return forwardEntry{
 		StatusCode:  resp.StatusCode,
@@ -222,6 +281,30 @@ func forwardOnce(ctx context.Context, client *http.Client, build func(context.Co
 		Body:        body,
 		Header:      resp.Header.Clone(),
 	}, nil
+}
+
+// classifyForwardError separates the one send failure that provably precedes
+// transmission from the rest. A dial, including the CONNECT a proxy needs, fails
+// before any request byte reaches the upstream, so another candidate may still
+// be tried. Every other error — a TLS handshake, a write after the request went
+// out, an error from a RoundTripper this package does not know, or a plain
+// error — may already have been billed and is reported as sent.
+func classifyForwardError(err error) error {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return notSent(err)
+	}
+	return sentError{err}
+}
+
+// cloneURL copies a request URL so the captured plan never aliases a value the
+// caller built and may still change.
+func cloneURL(target *url.URL) *url.URL {
+	if target == nil {
+		return nil
+	}
+	cloned := *target
+	return &cloned
 }
 
 // sentError marks a failure that may already have been billed, so the caller
@@ -260,12 +343,19 @@ func WasSent(err error) bool {
 // channelHTTPClient builds the client a channel's proxy and transport settings
 // ask for, which is the same client the relay paths use so a channel's timeout
 // and proxy settings apply here too.
-func channelHTTPClient(channel abstract.ChannelContext) *http.Client {
+//
+// An explicit configuration that cannot be honored is an error, never a reason
+// to use http.DefaultClient: that would send around a proxy the operator
+// configured.
+func channelHTTPClient(channel abstract.ChannelContext) (*http.Client, error) {
 	client, err := service.GetHttpClientWithProxySettings(channel.Settings.Proxy, channel.Settings)
-	if err != nil || client == nil {
-		return http.DefaultClient
+	if err != nil {
+		return nil, fmt.Errorf("websearch: channel %d proxy configuration: %w", channel.ChannelID, err)
 	}
-	return client
+	if client == nil {
+		return nil, fmt.Errorf("websearch: channel %d proxy configuration produced no client", channel.ChannelID)
+	}
+	return client, nil
 }
 
 // forwardCacheTTL resolves the cache lifetime for one request. A channel
@@ -308,22 +398,15 @@ func effectiveSearchTTL(ttlSeconds int) int {
 
 // forwardKey separates the provider from its input, so two providers that
 // answer the same query never read each other's entry.
-func forwardKey(ctx context.Context, channel abstract.ChannelContext, build func(context.Context) (*http.Request, error), options ForwardOptions) (string, error) {
-	req, err := build(ctx)
-	if err != nil {
-		return "", err
-	}
-	if req.Body != nil {
-		defer req.Body.Close()
-	}
+func forwardKey(ctx context.Context, channel abstract.ChannelContext, plan forwardPlan, options ForwardOptions) (string, error) {
 	policy, _ := abstract.RequestRoutingPolicy(ctx)
 	hash := sha256.New()
-	fmt.Fprintf(hash, "http:%d:%d:%s\x00%s\x00%s\x00%s\x00", channel.ChannelType, channel.ChannelID, policy.Group, req.Method, req.URL.String(), options.CacheKey)
-	if err := req.Header.Write(hash); err != nil {
+	fmt.Fprintf(hash, "http:%d:%d:%s\x00%s\x00%s\x00%s\x00", channel.ChannelType, channel.ChannelID, policy.Group, plan.method, plan.target.String(), options.CacheKey)
+	if err := plan.header.Write(hash); err != nil {
 		return "", err
 	}
-	if req.Body != nil && !options.stableBodyKey {
-		if _, err := io.Copy(hash, req.Body); err != nil {
+	if !options.stableBodyKey {
+		if _, err := hash.Write(plan.body); err != nil {
 			return "", err
 		}
 	}
