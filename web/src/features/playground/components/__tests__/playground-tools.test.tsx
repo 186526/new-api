@@ -411,6 +411,24 @@ describe('Tools workbench', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
+  it('shows why a request could not be sent instead of naming a key', async () => {
+    // A lapsed dashboard session is the likeliest reason a send never leaves
+    // the browser, and `getFreshAuthHeaders` already words it.
+    vi.mocked(getFreshAuthHeaders).mockRejectedValue(
+      new Error('Session expired!')
+    )
+    show('?mode=tools&endpoint=moonshot/search&group=trial')
+    fireEvent.change(screen.getByLabelText('Search query'), {
+      target: { value: 'example query' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+
+    expect(await screen.findByText('Session expired!')).toBeTruthy()
+    // This panel has no API key field, so it must not ask for one.
+    expect(screen.queryByText(/API key/i)).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('shows the empty state and endpoint examples before a request runs', () => {
     show('?mode=tools&group=trial')
 

@@ -89,7 +89,7 @@ export function ToolsWorkbench(props: {
     endpoint: ToolsFormValues['endpoint']
     response: ToolResponse
   }>()
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState('')
   const [pendingRequest, setPendingRequest] = useState(false)
   const form = useForm<ToolsFormValues>({
     resolver: zodResolver(toolsFormSchema),
@@ -112,7 +112,7 @@ export function ToolsWorkbench(props: {
   async function submit(submitted: ToolsFormValues): Promise<void> {
     if (pending.current) return
     setAnswered(undefined)
-    setFailed(false)
+    setFailure('')
     setPendingRequest(true)
     const controller = new AbortController()
     pending.current = controller
@@ -121,8 +121,10 @@ export function ToolsWorkbench(props: {
       if (!controller.signal.aborted) {
         setAnswered({ endpoint: submitted.endpoint, response })
       }
-    } catch {
-      if (!controller.signal.aborted) setFailed(true)
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setFailure(error instanceof Error ? error.message : t('Request failed'))
+      }
     } finally {
       pending.current = null
       if (!controller.signal.aborted) setPendingRequest(false)
@@ -235,13 +237,9 @@ export function ToolsWorkbench(props: {
               {pendingRequest ? t('Sending...') : t('Send request')}
             </Button>
           </FieldGroup>
-          {failed && (
+          {failure && (
             <Alert variant='destructive'>
-              <AlertDescription>
-                {t(
-                  'Could not send the tool request. Check the API key and connection.'
-                )}
-              </AlertDescription>
+              <AlertDescription>{failure}</AlertDescription>
             </Alert>
           )}
         </form>
