@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
@@ -363,5 +364,25 @@ func TestAntigravitySearchEnvelopeCarriesTheInstruction(t *testing.T) {
 	}
 	if got := envelope.Request.Contents[0].Parts[0].Text; got != antigravitySearchInstruction("linux") {
 		t.Fatalf("prompt = %q, want the instruction", got)
+	}
+}
+
+// TestAntigravityDropsShortLinksWhenTheChannelClientCannotBeBuilt pins that a
+// broken proxy configuration neither fetches the short link directly nor hands
+// it back: the client cannot open a vertexaisearch link, so the result is
+// dropped exactly as any other unresolved redirect is.
+func TestAntigravityDropsShortLinksWhenTheChannelClientCannotBeBuilt(t *testing.T) {
+	setRedirectCacheTTL(t, 600)
+	shortLink := newRedirectStub(t, http.StatusFound, "https://a.example/proxied")
+	search := groundingSearch(t, shortLinkCitation(shortLink, "proxied"))
+
+	channel := abstract.ChannelContext{Settings: dto.ChannelSettings{Proxy: "ftp://127.0.0.1:1"}}
+	ResolveSearchRedirects(context.Background(), channel, search)
+
+	if len(search.Results) != 0 {
+		t.Fatalf("results = %d, want 0: a short link that cannot be followed must be dropped", len(search.Results))
+	}
+	if shortLink.calls.Load() != 0 {
+		t.Fatalf("short-link attempts = %d, want 0: the redirect was fetched around the broken proxy", shortLink.calls.Load())
 	}
 }

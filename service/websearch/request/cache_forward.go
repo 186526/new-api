@@ -15,17 +15,17 @@ func forwardManaged(ctx context.Context, channel abstract.ChannelContext, query 
 	return Forward(ctx, channel, build, options)
 }
 
-func forwardCached(ctx context.Context, subject, key string, ttl time.Duration, fetch func() (forwardEntry, error)) (forwardEntry, bool, error) {
+func forwardCached(ctx context.Context, subject, key string, ttl time.Duration, fetch func(context.Context) (forwardEntry, error)) (forwardEntry, bool, error) {
 	if redaction.IsProtectedRequest(ctx) || ttl <= 0 {
-		entry, err := fetch()
+		entry, err := fetch(ctx)
 		return entry, false, err
 	}
 	key, err := forwardGenerations.key(ctx, cacheRedis(), subject, tenantCacheKey(ctx, key))
 	if err != nil {
-		entry, err := fetch()
+		entry, err := fetch(ctx)
 		return entry, false, err
 	}
-	return forwardThrough(key, ttl, fetch)
+	return forwardThrough(ctx, key, ttl, fetch)
 }
 
 func tenantCacheKey(ctx context.Context, key string) string {

@@ -192,7 +192,15 @@ func ResolveSearchRedirects(ctx context.Context, channel abstract.ChannelContext
 	if search == nil || len(search.Results) == 0 {
 		return
 	}
-	client := channelHTTPClient(channel)
+	client, err := channelHTTPClient(channel)
+	if err != nil {
+		// The redirect cannot be followed without the channel's client. A short
+		// link handed back would answer 404 for the client, so every one of them
+		// is dropped below, as any other unresolved link is.
+		logger.LogWarn(ctx, "websearch: antigravity redirects cannot be resolved: %v", err)
+		search.Results = dropGroundingRedirects(search.Results)
+		return
+	}
 
 	var targets []int
 	for index := range search.Results {
@@ -258,6 +266,19 @@ func ResolveSearchRedirects(ctx context.Context, channel abstract.ChannelContext
 		kept = append(kept, result)
 	}
 	search.Results = kept
+}
+
+// dropGroundingRedirects removes every result whose URL is a short link. It is
+// the same rule the unresolved-link branch above applies, for the case where no
+// link can be followed at all.
+func dropGroundingRedirects(results []abstract.Result) []abstract.Result {
+	kept := results[:0]
+	for _, result := range results {
+		if !isGroundingRedirect(result.URL) {
+			kept = append(kept, result)
+		}
+	}
+	return kept
 }
 
 // resolveRedirect answers a short link through the cache first. Only a resolved

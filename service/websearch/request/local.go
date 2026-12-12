@@ -659,7 +659,7 @@ func (localRequester) Search(context.Context, abstract.ChannelContext, Query) (U
 func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelContext, query Query) (Upstream, error) {
 	limit := websearch_setting.Get().LocalFetchMaxBytes
 	key := CacheKeyFor(websearch_setting.ProviderLocal, fmt.Sprintf("%d\x00%s", limit, strings.TrimSpace(query.URL)))
-	entry, cached, err := forwardCached(ctx, forwardSubject("", query.URL), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func() (forwardEntry, error) {
+	entry, cached, err := forwardCached(ctx, forwardSubject("", query.URL), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func(ctx context.Context) (forwardEntry, error) {
 		page, err := r.extract(ctx, query.URL, int64(limit))
 		if err != nil {
 			return forwardEntry{}, err
