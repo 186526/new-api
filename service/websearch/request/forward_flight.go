@@ -12,17 +12,8 @@ import (
 // alive past its own context, and the shared attempt is canceled only once the
 // last waiter has left, because nobody is left to read its answer.
 type forwardFlightGroup struct {
-	mu       sync.Mutex
-	flights  map[string]*forwardFlight
-	keyLocks map[string]*forwardKeyLock
-}
-
-// forwardKeyLock orders the publication of one key against the abandonment of
-// an older attempt for that same key. A cache write holds its own key's lock,
-// never the group, so another key's write is not kept waiting behind it.
-type forwardKeyLock struct {
-	mu   sync.Mutex
-	refs int
+	mu      sync.Mutex
+	flights map[string]*forwardFlight
 }
 
 type forwardFlight struct {
@@ -32,7 +23,11 @@ type forwardFlight struct {
 	err     error
 	waiters int
 	cancel  context.CancelFunc
-	publish *forwardKeyLock
+	// claimed records that this attempt has claimed the right to store its
+	// answer. It is set once, under the group lock, by the attempt that still
+	// owns the key; abandoning an attempt that has not claimed it removes the
+	// attempt, so a late cache write can never land after its replacement's.
+	claimed bool
 }
 
 // join answers one request from the attempt already running for key, or starts
@@ -51,10 +46,7 @@ func (group *forwardFlightGroup) join(ctx context.Context, key string, ttl time.
 		group.mu.Unlock()
 	} else {
 		base, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		flight = &forwardFlight{
-			key: key, done: make(chan struct{}), waiters: 1, cancel: cancel,
-			publish: group.acquireKeyLockLocked(key),
-		}
+		flight = &forwardFlight{key: key, done: make(chan struct{}), waiters: 1, cancel: cancel}
 		group.flights[key] = flight
 		group.mu.Unlock()
 		go flight.run(group, base, ttl, fetch)
@@ -81,19 +73,23 @@ func (flight *forwardFlight) await(ctx context.Context, group *forwardFlightGrou
 // and drops it from the group so the next caller starts a fresh one; while any
 // waiter remains, the attempt keeps running.
 //
-// Taking the key's publication lock makes the drop wait for a cache write that
-// is already running. Once the flight is gone, no later write of it can still
-// land: a fresh attempt for the key writes after the removed attempt finished.
+// Leaving never waits for a cache write. The decision is taken under the group
+// lock alone: an attempt that has not claimed its answer is removed here, so it
+// will not store one, and an attempt that has already claimed it keeps its
+// registration until the write finishes, so a replacement cannot start before
+// the older answer is stored. Either way this caller's own deadline is what ends
+// its wait.
 func (flight *forwardFlight) abandon(ctx context.Context, group *forwardFlightGroup) error {
-	flight.publish.mu.Lock()
 	group.mu.Lock()
 	flight.waiters--
 	last := flight.waiters <= 0
-	if last && group.flights[flight.key] == flight {
+	// A claimed attempt stays registered until its write is done, so the next
+	// caller joins it and reads the answer it is about to publish instead of
+	// starting a second upstream request for the same key.
+	if last && !flight.claimed && group.flights[flight.key] == flight {
 		delete(group.flights, flight.key)
 	}
 	group.mu.Unlock()
-	flight.publish.mu.Unlock()
 
 	if last {
 		flight.cancel()
@@ -107,31 +103,41 @@ func (flight *forwardFlight) abandon(ctx context.Context, group *forwardFlightGr
 func (flight *forwardFlight) run(group *forwardFlightGroup, ctx context.Context, ttl time.Duration, fetch func(context.Context) (forwardEntry, error)) {
 	if ttl > 0 {
 		if entry, found := lookupForward(flight.key); found {
-			flight.publishResult(group, entry, nil, 0)
+			flight.publish(group, entry, nil, 0)
 			return
 		}
 	}
 	entry, err := safeForwardFetch(ctx, fetch)
-	flight.publishResult(group, entry, err, ttl)
+	flight.publish(group, entry, err, ttl)
 }
 
-// publishResult stores the answer when the attempt still owns its key, then
-// answers every waiter with it.
+// publish stores the answer when this attempt still owns its key, then answers
+// every waiter with it.
 //
-// A flight that was abandoned before it answered stores nothing: the key no
-// longer resolves to it, so writing its answer would let a canceled request
-// overwrite the replacement's entry. The ownership check and the cache write
-// happen under the key's publication lock, which abandonment also takes, so the
-// two orderings are the only ones possible — either the store precedes the drop,
-// in which case the replacement's own store follows it, or the drop precedes the
-// store, in which case the store is refused.
-func (flight *forwardFlight) publishResult(group *forwardFlightGroup, entry forwardEntry, err error, ttl time.Duration) {
-	flight.publish.mu.Lock()
-	owned := group.owns(flight)
-	if owned && err == nil && ttl > 0 && entry.StatusCode >= 200 && entry.StatusCode < 300 && len(entry.Body) > 0 {
-		storeForward(flight.key, entry, ttl)
+// Ownership is decided once, under the group lock, before any cache write: an
+// attempt that was abandoned while it was still running no longer owns the key,
+// so it claims nothing and writes nothing. A later caller that joined before the
+// claim would otherwise be reading an answer that never reaches the cache.
+//
+// The write itself happens outside the lock, so one slow store never blocks a
+// waiter that is leaving, another key's attempt, or a replacement for this key.
+// A claimed attempt keeps its registration until the write finishes, which is
+// what orders it before any replacement. A result that is not stored keeps its
+// registration until done closes as well, so a caller arriving meanwhile joins
+// this attempt instead of paying for the same upstream request twice.
+func (flight *forwardFlight) publish(group *forwardFlightGroup, entry forwardEntry, err error, ttl time.Duration) {
+	store := err == nil && ttl > 0 && entry.StatusCode >= 200 && entry.StatusCode < 300 && len(entry.Body) > 0
+
+	group.mu.Lock()
+	claim := group.flights[flight.key] == flight && store
+	if claim {
+		flight.claimed = true
 	}
-	flight.publish.mu.Unlock()
+	group.mu.Unlock()
+
+	if claim {
+		storeForwardFunc(flight.key, entry, ttl)
+	}
 
 	group.mu.Lock()
 	flight.entry, flight.err = entry, err
@@ -142,42 +148,6 @@ func (flight *forwardFlight) publishResult(group *forwardFlightGroup, entry forw
 	group.mu.Unlock()
 
 	flight.cancel()
-	group.releaseKeyLock(flight.key)
-}
-
-// owns reports whether this flight is still the attempt its key resolves to.
-func (group *forwardFlightGroup) owns(flight *forwardFlight) bool {
-	group.mu.Lock()
-	defer group.mu.Unlock()
-	return group.flights[flight.key] == flight
-}
-
-// acquireKeyLockLocked hands out the publication lock of one key, counting the
-// attempts that share it. The caller holds group.mu.
-func (group *forwardFlightGroup) acquireKeyLockLocked(key string) *forwardKeyLock {
-	if group.keyLocks == nil {
-		group.keyLocks = make(map[string]*forwardKeyLock)
-	}
-	lock, found := group.keyLocks[key]
-	if !found {
-		lock = &forwardKeyLock{}
-		group.keyLocks[key] = lock
-	}
-	lock.refs++
-	return lock
-}
-
-func (group *forwardFlightGroup) releaseKeyLock(key string) {
-	group.mu.Lock()
-	defer group.mu.Unlock()
-	lock, found := group.keyLocks[key]
-	if !found {
-		return
-	}
-	lock.refs--
-	if lock.refs <= 0 {
-		delete(group.keyLocks, key)
-	}
 }
 
 // safeForwardFetch turns a panic in a provider's fetch into an error for every

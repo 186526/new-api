@@ -127,11 +127,15 @@ func Forward(ctx context.Context, channel abstract.ChannelContext, build func(co
 	if err != nil {
 		return Upstream{}, notSent(err)
 	}
-	trusted := trustedTransport(client)
+	// Resolve the transport once: a client without one is sent through
+	// http.DefaultTransport, which is a variable, so the instance that decides
+	// trust has to be the instance that sends.
+	transport := forwardTransport(client)
+	trusted := trustedTransport(transport)
 	fetch := func(ctx context.Context) (forwardEntry, error) {
 		attemptCtx, cancel := context.WithTimeout(ctx, headerWait)
 		defer cancel()
-		entry, err := forwardOnce(attemptCtx, client, plan, trusted)
+		entry, err := forwardOnce(attemptCtx, client, transport, plan, trusted)
 		if err != nil || options.normalize == nil {
 			return entry, err
 		}
@@ -256,13 +260,17 @@ func (plan forwardPlan) request(ctx context.Context) *http.Request {
 	return req.WithContext(ctx)
 }
 
-func forwardOnce(ctx context.Context, client *http.Client, plan forwardPlan, trusted bool) (forwardEntry, error) {
+func forwardOnce(ctx context.Context, client *http.Client, transport http.RoundTripper, plan forwardPlan, trusted bool) (forwardEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return forwardEntry{}, notSent(err)
 	}
 
-	// The client is shared with other relays. Do not change their redirect policy.
+	// The client is shared with other relays. Do not change their redirect policy,
+	// and send through the transport instance trust was decided on: a client with
+	// no transport would otherwise read http.DefaultTransport again at send time,
+	// after another init could have replaced it.
 	oneShot := *client
+	oneShot.Transport = transport
 	oneShot.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	delivery := &forwardDelivery{}
 	req := plan.request(ctx)
@@ -379,34 +387,40 @@ func WasSent(err error) bool {
 // by trustedTransport, so an injected transport never licenses a second candidate.
 var forwardClient = channelHTTPClient
 
-// trustedTransport reports whether a dial failure from this client proves that
+// trustedTransport reports whether a dial failure from this transport proves that
 // nothing was written. Only a transport that dials, then writes, and reports both
 // through httptrace keeps that property. A transport this package cannot name — a
 // wrapper, a replacement, one that answers a request and then reports a dial — is
 // treated as possibly sent, so it never licenses a second billed candidate.
-func trustedTransport(client *http.Client) bool {
-	if client == nil {
-		return false
-	}
-	if client.Transport == nil {
-		return true
-	}
-	return trustedRoundTripper(client.Transport)
-}
-
-// trustedRoundTripper accepts net/http's own transport and the client pool's
-// sharded transport, which lives in the service package: the fan-out delegates
-// every request to a net/http transport with the same request context, so the
-// recorded trace still describes the wire. Anything else is unknown.
-func trustedRoundTripper(transport http.RoundTripper) bool {
+//
+// It judges the instance forwardTransport resolved, which is the same one
+// forwardOnce sends: a client with no transport of its own would otherwise be
+// read as http.DefaultTransport at send time, after it may have been replaced.
+func trustedTransport(transport http.RoundTripper) bool {
+	// net/http's own transport reports the dial, the connection and the write
+	// through the request's trace.
 	if _, standard := transport.(*http.Transport); standard {
 		return true
 	}
+	// The client pool's sharded transport lives in the service package and
+	// delegates every request to a net/http transport with the same request
+	// context, so the recorded trace still describes the wire. Anything else is
+	// unknown.
 	concrete := reflect.TypeOf(transport)
 	if concrete.Kind() == reflect.Pointer {
 		concrete = concrete.Elem()
 	}
 	return concrete.PkgPath() == "github.com/QuantumNous/new-api/service" && concrete.Name() == "shardedRoundTripper"
+}
+
+// forwardTransport resolves the transport one forwarded request is sent through.
+// A client without one uses http.DefaultTransport, and that value is read once
+// here so the instance trust is judged on is the instance that sends.
+func forwardTransport(client *http.Client) http.RoundTripper {
+	if client.Transport != nil {
+		return client.Transport
+	}
+	return http.DefaultTransport
 }
 
 // channelHTTPClient builds the client a channel's proxy and transport settings
@@ -496,3 +510,7 @@ func storeForward(key string, entry forwardEntry, ttl time.Duration) {
 		logger.LogWarn(context.Background(), "websearch: forward cache write failed: %v", err)
 	}
 }
+
+// storeForwardFunc is the write publication uses, so a test can hold one store
+// open and prove that a leaving waiter does not wait for it.
+var storeForwardFunc = storeForward

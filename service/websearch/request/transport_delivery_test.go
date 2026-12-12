@@ -473,10 +473,12 @@ func TestClassifyForwardErrorSeparatesDialFailures(t *testing.T) {
 	}
 }
 
-// TestTrustedTransportAcceptsOnlyTheStandardTransport pins which clients may
-// report a dial as proof that nothing was sent. A wrapped client is the case the
-// rule exists for: the wrapper can answer a request and then return a dial error,
-// so neither it nor any other foreign transport may license another candidate.
+// TestTrustedTransportAcceptsOnlyTheStandardTransport pins which transports may
+// report a dial as proof that nothing was sent. A wrapped transport is the case
+// the rule exists for: the wrapper can answer a request and then return a dial
+// error, so neither it nor any other foreign transport may license another
+// candidate. A client with no transport of its own is judged as the
+// http.DefaultTransport instance it resolves to, which is a variable.
 func TestTrustedTransportAcceptsOnlyTheStandardTransport(t *testing.T) {
 	sharded, err := service.GetHttpClientWithProxySettings("", dto.ChannelSettings{HTTP2ConnectionShards: 3})
 	if err != nil {
@@ -485,23 +487,36 @@ func TestTrustedTransportAcceptsOnlyTheStandardTransport(t *testing.T) {
 	if _, ok := sharded.Transport.(*http.Transport); ok {
 		t.Fatal("the sharded client unexpectedly used a bare transport")
 	}
+	previous := http.DefaultTransport
+	defer func() { http.DefaultTransport = previous }()
+
 	for _, tc := range []struct {
-		name   string
-		client *http.Client
-		want   bool
+		name      string
+		transport http.RoundTripper
+		want      bool
 	}{
-		{"a standard transport", &http.Client{Transport: &http.Transport{}}, true},
-		{"a client with no transport", &http.Client{}, true},
-		{"the client pool's sharded transport", sharded, true},
-		{"a wrapped standard transport", &http.Client{Transport: answeringRoundTripper{&http.Transport{}}}, false},
-		{"a foreign transport", &http.Client{Transport: &countingRoundTripper{}}, false},
-		{"no client", nil, false},
+		{"a standard transport", &http.Transport{}, true},
+		{"the client pool's sharded transport", sharded.Transport, true},
+		{"a wrapped standard transport", answeringRoundTripper{&http.Transport{}}, false},
+		{"a foreign transport", &countingRoundTripper{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := trustedTransport(tc.client); got != tc.want {
+			if got := trustedTransport(tc.transport); got != tc.want {
 				t.Fatalf("trustedTransport = %v, want %v", got, tc.want)
 			}
 		})
+	}
+
+	http.DefaultTransport = &countingRoundTripper{}
+	if got := forwardTransport(&http.Client{}); got != http.DefaultTransport {
+		t.Fatalf("a client with no transport resolved to %T, want http.DefaultTransport", got)
+	}
+	if trustedTransport(forwardTransport(&http.Client{})) {
+		t.Fatal("a replaced http.DefaultTransport was trusted")
+	}
+	http.DefaultTransport = &http.Transport{}
+	if !trustedTransport(forwardTransport(&http.Client{})) {
+		t.Fatal("a standard http.DefaultTransport was not trusted")
 	}
 }
 
