@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -100,6 +101,9 @@ func TestChatStreamReportsARefusedDone(t *testing.T) {
 	if !types.IsSkipRetryError(apiErr) {
 		t.Error("the write failure must not be retried")
 	}
+	if !errors.Is(apiErr, io.ErrClosedPipe) {
+		t.Errorf("the error must carry the write failure itself, got %v", apiErr)
+	}
 	if usage == nil {
 		t.Error("usage = nil, want the streamed answer counted")
 	}
@@ -145,6 +149,11 @@ func TestCompletionsStreamKeepsADeliveredAnswer(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
 
+	var logs bytes.Buffer
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logs
+	t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
+
 	c := newCloudflareRefusingContext(t)
 	info := newCompletionsRelayInfo(true)
 	resp := &http.Response{
@@ -167,5 +176,15 @@ func TestCompletionsStreamKeepsADeliveredAnswer(t *testing.T) {
 	}
 	if got := info.StreamStatus.Observation().CancelSource; got != relaycommon.StreamCancelSourceWriteError {
 		t.Errorf("cancel source = %q, want %q", got, relaycommon.StreamCancelSourceWriteError)
+	}
+
+	// The refusal is observable on its own: this lane logs the failed write
+	// instead of returning it, so the log line is what pins the branch. Without
+	// it the status assertions above stay green off the helper alone.
+	if !strings.Contains(logs.String(), "error_writing_stream_done") {
+		t.Error("a refused [DONE] must be logged by the handler")
+	}
+	if !strings.Contains(logs.String(), io.ErrClosedPipe.Error()) {
+		t.Errorf("the log line must name the write failure, got %q", logs.String())
 	}
 }

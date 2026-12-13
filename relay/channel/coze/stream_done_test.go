@@ -2,6 +2,7 @@ package coze
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -58,6 +59,11 @@ func TestStreamKeepsADeliveredAnswerOnARefusedDone(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
 
+	var logs bytes.Buffer
+	previousWriter := gin.DefaultWriter
+	gin.DefaultWriter = &logs
+	t.Cleanup(func() { gin.DefaultWriter = previousWriter })
+
 	c := refusingCozeContext(t)
 	stream := cozeStreamFrameText("conversation.message.delta", `{"content":"Hello","type":"answer"}`) +
 		cozeStreamFrameText("conversation.chat.completed", `{"usage":{"input_count":3,"output_count":2,"token_count":5}}`)
@@ -85,7 +91,15 @@ func TestStreamKeepsADeliveredAnswerOnARefusedDone(t *testing.T) {
 
 	logged := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
 	require.NotNil(t, logged, "the consume log must carry the stream status")
-	assert.Equal(t, "error", logged.(map[string]any)["status"])
+	streamInfo := logged.(map[string]any)
+	assert.Equal(t, "error", streamInfo["status"])
+	assert.Equal(t, string(relaycommon.StreamCancelSourceWriteError), streamInfo["cancel_source"])
+
+	// The refusal is observable on its own: the handler logs the failed write
+	// instead of returning it, so the log line is what pins the branch. Without
+	// it the same status assertions stay green off the helper alone.
+	assert.Contains(t, logs.String(), "error_writing_stream_done", "a refused [DONE] must be logged by the handler")
+	assert.Contains(t, logs.String(), io.ErrClosedPipe.Error(), "the log line must name the write failure")
 }
 
 // TestStreamHealthyBodyIsUnchanged pins the bytes a healthy client reads: the

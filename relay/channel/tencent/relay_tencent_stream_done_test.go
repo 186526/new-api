@@ -65,6 +65,7 @@ func TestTencentStreamReportsARefusedDone(t *testing.T) {
 	require.NotNil(t, apiErr, "a refused terminal frame must be returned")
 	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
 	assert.True(t, types.IsSkipRetryError(apiErr), "the write failure must not be retried")
+	assert.ErrorIs(t, apiErr, io.ErrClosedPipe, "the error must carry the write failure itself")
 	require.NotNil(t, usage, "the answer still counts")
 }
 
