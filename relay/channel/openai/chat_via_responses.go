@@ -477,8 +477,14 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 			return false
 		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(geminiResponseStr)})
-		_ = helper.FlushWriter(c)
+		// StringData renders the same "data: <json>\n\n" event and flushes it,
+		// and reports both failures, which is what the sibling sendStreamResult
+		// gets from ObjectData. A frame the writer refused never reached the
+		// client, so the fold must stop and report it instead of carrying on.
+		if err := helper.StringData(c, string(geminiResponseStr)); err != nil {
+			logger.LogError(c, common.LogText("failed to write gemini stream response: %s", err.Error()))
+			return writeFailed(err)
+		}
 		return true
 	}
 
