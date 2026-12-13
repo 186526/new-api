@@ -190,6 +190,18 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return claudeInfo.Usage, nil
 	}
 
+	// A stream that stopped before message_stop was cut short: the terminal the
+	// protocol promised never arrived, and finalizing would write a
+	// response.completed the upstream never sent. The bridge closes it the way
+	// it closes an upstream error event, with response.failed written into the
+	// still-open stream, and settles what the upstream produced. A result the
+	// upstream announced is already closed above, a client that left reads no
+	// frame, and a stream whose writes are failing cannot carry one.
+	if claudeResponsesStreamTruncated(c, info.StreamStatus) {
+		failResponsesStream(errors.New(claudeTruncatedStreamMessage))
+		return claudeInfo.Usage, nil
+	}
+
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 	state.SetUsage(&openAIUsage)
@@ -206,4 +218,31 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 	}
 	return claudeInfo.Usage, nil
+}
+
+// claudeTruncatedStreamMessage names a Claude stream that closed before the
+// message_stop ending it.
+const claudeTruncatedStreamMessage = "claude stream ended without its terminal event"
+
+// claudeResponsesStreamTruncated reports whether the bridge must close the
+// stream itself. A stream that delivered its protocol terminal, announced a
+// result of its own, or was ended by the client needs no frame; neither does
+// one whose writes already failed, because another write would fail the same
+// way.
+func claudeResponsesStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
+	if status == nil || !status.MissingTerminal() {
+		return false
+	}
+	if c.Request.Context().Err() != nil || status.EndReason() == relaycommon.StreamEndReasonClientGone {
+		return false
+	}
+	if status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {
+		return false
+	}
+	switch relaycommon.ResponseOutcome(status.ResponseOutcome()) {
+	case relaycommon.ResponseOutcomeFailed, relaycommon.ResponseOutcomeIncomplete, relaycommon.ResponseOutcomeCancelled:
+		// The upstream announced how the answer ended, so the client was told.
+		return false
+	}
+	return true
 }

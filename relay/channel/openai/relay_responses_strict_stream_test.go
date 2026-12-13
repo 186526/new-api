@@ -56,17 +56,20 @@ func responsesTerminalEvent(eventType string, status string, extra string) strin
 // terminals of the Responses protocol under the strict requirement: completed
 // ends the stream as a success, failed is the failure the upstream announced,
 // cancelled is a cancellation rather than a failure, and a stream that only
-// sent a delta before [DONE] was cut short even though the marker arrived.
+// sent a delta before [DONE] was cut short even though the marker arrived. The
+// lane closes that last stream itself with response.failed, so the terminal is
+// the one it wrote: the status reads failed and the stream stays incomplete,
+// which is what the consume log and the health sample count.
 func TestOaiResponsesStreamHandlerStrictTerminalOutcomes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	for _, tc := range []struct {
-		name         string
-		stream       string
-		wantMissing  bool
-		wantComplete bool
-		wantFailed   bool
-		wantOutcome  perfmetrics.Outcome
+		name           string
+		stream         string
+		wantComplete   bool
+		wantFailed     bool
+		wantIncomplete bool
+		wantOutcome    perfmetrics.Outcome
 	}{
 		{
 			name: "completed",
@@ -81,30 +84,38 @@ func TestOaiResponsesStreamHandlerStrictTerminalOutcomes(t *testing.T) {
 			stream: openAIEvent(`{"type":"response.output_text.delta","delta":"hello"}`) +
 				responsesTerminalEvent("response.failed", `"failed"`, `"error":{"code":"server_error","message":"boom"}`) +
 				openAIEvent("[DONE]"),
-			wantFailed:  true,
-			wantOutcome: perfmetrics.OutcomeFailure,
+			wantFailed:     true,
+			wantIncomplete: true,
+			wantOutcome:    perfmetrics.OutcomeFailure,
 		},
 		{
 			name: "cancelled",
 			stream: openAIEvent(`{"type":"response.output_text.delta","delta":"hello"}`) +
 				responsesTerminalEvent("response.cancelled", `"cancelled"`, "") +
 				openAIEvent("[DONE]"),
-			wantOutcome: perfmetrics.OutcomeIgnored,
+			wantIncomplete: true,
+			wantOutcome:    perfmetrics.OutcomeIgnored,
 		},
 		{
-			name:        "truncated after a delta with done",
-			stream:      openAIEvent(`{"type":"response.output_text.delta","delta":"hello"}`) + openAIEvent("[DONE]"),
-			wantMissing: true,
-			wantOutcome: perfmetrics.OutcomeFailure,
+			name:           "truncated after a delta with done",
+			stream:         openAIEvent(`{"type":"response.output_text.delta","delta":"hello"}`) + openAIEvent("[DONE]"),
+			wantFailed:     true,
+			wantIncomplete: true,
+			wantOutcome:    perfmetrics.OutcomeFailure,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder, info := newOpenAIResponsesStrictStreamContext(t, tc.stream)
 
 			require.NotNil(t, info.StreamStatus)
-			assert.Equal(t, tc.wantMissing, info.StreamStatus.MissingTerminal())
+			// The strict requirement is declared before the first frame and
+			// survives the terminal the lane writes itself.
+			assert.True(t, info.StreamStatus.OutcomeSnapshot().TerminalRequired)
+			assert.False(t, info.StreamStatus.MissingTerminal(),
+				"every stream here ends on a terminal the client read")
 			assert.Equal(t, tc.wantComplete, info.StreamStatus.Complete())
 			assert.Equal(t, tc.wantFailed, info.StreamStatus.ResponseFailed())
+			assert.Equal(t, tc.wantIncomplete, info.StreamStatus.IncompleteEnd())
 			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 			assert.Contains(t, recorder.Body.String(), "event: ", "the events reach the client as they arrive")
 		})
@@ -113,14 +124,19 @@ func TestOaiResponsesStreamHandlerStrictTerminalOutcomes(t *testing.T) {
 
 // TestOaiResponsesStreamHandlerDeclaresTheStrictTerminalBeforeTheFirstFrame
 // repeats the declaration check on the Responses adaptor: an upstream that
-// sends no frame still leaves the requirement recorded.
+// sends no frame still leaves the requirement recorded. A stream that sent
+// nothing at all has nothing for the client to read, so the lane closes it with
+// the same failure frame a stream cut short mid-answer gets.
 func TestOaiResponsesStreamHandlerDeclaresTheStrictTerminalBeforeTheFirstFrame(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	_, info := newOpenAIResponsesStrictStreamContext(t, "")
+	recorder, info := newOpenAIResponsesStrictStreamContext(t, "")
 
 	require.NotNil(t, info.StreamStatus)
-	assert.True(t, info.StreamStatus.MissingTerminal())
+	assert.True(t, info.StreamStatus.OutcomeSnapshot().TerminalRequired)
+	assert.True(t, info.StreamStatus.ResponseFailed())
+	assert.True(t, info.StreamStatus.IncompleteEnd())
 	assert.False(t, info.StreamStatus.Complete())
+	assert.Contains(t, recorder.Body.String(), responsesTruncatedStreamMessage)
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 }

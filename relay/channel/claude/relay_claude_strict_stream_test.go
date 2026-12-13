@@ -98,9 +98,9 @@ func TestClaudeStreamHandlerStrictTerminalOutcomes(t *testing.T) {
 
 // TestClaudeResponsesBridgeStrictTerminalOutcomes covers the Claude→Responses
 // bridge. Its typed terminal is response.completed, which the bridge emits when
-// the upstream sends message_stop; a stream cut before that point has no
-// terminal of its own, and the bridge answers an upstream error event with
-// response.failed, which is a terminal the bridge itself delivered.
+// the upstream sends message_stop; a stream cut before that point is closed by
+// the bridge itself with response.failed, and an upstream error event is closed
+// the same way. Both are terminals the client read, and both stay failures.
 func TestClaudeResponsesBridgeStrictTerminalOutcomes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -109,37 +109,43 @@ func TestClaudeResponsesBridgeStrictTerminalOutcomes(t *testing.T) {
 	errored := claudeTextChunk("hello") + claudeErrorEvent("api_error", "boom")
 
 	for _, tc := range []struct {
-		name         string
-		stream       string
-		wantMissing  bool
-		wantComplete bool
-		wantFailed   bool
-		wantOutcome  perfmetrics.Outcome
-		wantBody     string
+		name           string
+		stream         string
+		wantComplete   bool
+		wantFailed     bool
+		wantIncomplete bool
+		wantOutcome    perfmetrics.Outcome
+		wantBody       string
 	}{
 		{
 			name: "message stop becomes response completed", stream: complete,
 			wantComplete: true, wantOutcome: perfmetrics.OutcomeSuccess, wantBody: "event: response.completed",
 		},
 		{
+			// The bridge closes the stream the upstream left open, so the
+			// client reads response.failed instead of a bare end of body.
 			name: "truncated after content with done", stream: truncated,
-			wantMissing: true, wantOutcome: perfmetrics.OutcomeFailure,
+			wantFailed: true, wantIncomplete: true,
+			wantOutcome: perfmetrics.OutcomeFailure, wantBody: "event: response.failed",
 		},
 		{
 			// The bridge answers the upstream's own error event with
 			// response.failed, so the strict stream ended on a terminal the
 			// client read and is not also reported as missing one.
 			name: "error event becomes response failed", stream: errored,
-			wantFailed: true, wantOutcome: perfmetrics.OutcomeFailure, wantBody: "event: response.failed",
+			wantFailed: true, wantIncomplete: true,
+			wantOutcome: perfmetrics.OutcomeFailure, wantBody: "event: response.failed",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder, info := newClaudeStrictStreamContext(t, types.RelayFormatOpenAIResponses, tc.stream)
 
 			require.NotNil(t, info.StreamStatus)
-			assert.Equal(t, tc.wantMissing, info.StreamStatus.MissingTerminal())
+			assert.False(t, info.StreamStatus.MissingTerminal(),
+				"every stream here ends on a terminal the client read")
 			assert.Equal(t, tc.wantComplete, info.StreamStatus.Complete())
 			assert.Equal(t, tc.wantFailed, info.StreamStatus.ResponseFailed())
+			assert.Equal(t, tc.wantIncomplete, info.StreamStatus.IncompleteEnd())
 			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 			if tc.wantBody != "" {
 				assert.Contains(t, recorder.Body.String(), tc.wantBody)

@@ -102,7 +102,72 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	}, helper.WithProtocolTerminalRequired())
 
-	return accumulator.Finish(), nil
+	// A stream that stops before its terminal frame reached the client was cut
+	// short: the client holds a body that ends mid-answer and would otherwise be
+	// settled as a delivered answer with no word of what happened. The lane
+	// closes it the way the Gemini Responses lane does, with response.failed
+	// written into the still-open stream, and settles what the upstream produced.
+	// A result the upstream did announce — completed, failed, incomplete or
+	// cancelled — is what the stream has, and a client that left reads no frame.
+	usage := accumulator.Finish()
+	status := info.StreamStatus
+	if status != nil && responsesStreamTruncated(c, status) {
+		writeResponsesTruncationFrame(c, status)
+	}
+	return usage, nil
+}
+
+// responsesTruncatedStreamMessage names a Responses stream that stopped before
+// its terminal event reached the client.
+const responsesTruncatedStreamMessage = "responses stream ended without its terminal event"
+
+// writeResponsesTruncationFrame tells the client the answer stopped early. The
+// frame is the protocol's own failure terminal; the status keeps the failure
+// the lane closed the stream with, whether or not the frame can still be
+// delivered, the way the controller records a failure it writes into an open
+// stream.
+func writeResponsesTruncationFrame(c *gin.Context, status *relaycommon.StreamStatus) {
+	status.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
+	payload, err := common.Marshal(gin.H{
+		"type": "response.failed",
+		"response": gin.H{
+			"status": "failed",
+			"error": gin.H{
+				"type":    "server_error",
+				"code":    string(types.ErrorCodeBadResponseBody),
+				"message": responsesTruncatedStreamMessage,
+			},
+		},
+	})
+	if err != nil {
+		logger.LogError(c, common.LogText("failed to marshal the truncation frame: %s", err.Error()))
+		return
+	}
+	if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(payload)); err != nil {
+		logger.LogError(c, common.LogText("error writing the truncation frame: %s", err.Error()))
+	}
+}
+
+// responsesStreamTruncated reports whether the stream stopped with neither a
+// result the upstream announced nor the frame ending the answer at the client.
+// The outcome covers the frames the upstream itself ends on, an error frame
+// included; the flush covers the frame that carried the answer, which a failed
+// write leaves unrecorded. A client that left reads nothing, and a stream whose
+// writes are already failing has no way to carry another frame, so neither is
+// closed with one.
+func responsesStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
+	if c.Request.Context().Err() != nil || status.EndReason() == relaycommon.StreamEndReasonClientGone {
+		return false
+	}
+	if status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {
+		return false
+	}
+	switch relaycommon.ResponseOutcome(status.ResponseOutcome()) {
+	case relaycommon.ResponseOutcomeFailed, relaycommon.ResponseOutcomeIncomplete, relaycommon.ResponseOutcomeCancelled:
+		// The upstream announced how the answer ended, so the client was told.
+		return false
+	}
+	return !status.Observation().DownstreamTerminalFlushed
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {
