@@ -252,6 +252,11 @@ func nativeRelayMode(native types.RelayFormat, upstreamModel string) (int, strin
 // It returns nil when the bridge does not apply, and otherwise a function the
 // handler must defer: it flushes the buffered answer, restores the relay info
 // and the original writer, and reports an answer the client never received.
+//
+// A handler that settles quota itself calls the function before it does, so the
+// delivery error exists by the time the reservation is settled; its defer still
+// covers every early return. Calling it twice is safe and answers the same
+// error, because the work runs once.
 func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound types.RelayFormat) func() *types.NewAPIError {
 	native, ok := bridgeTarget(info, inbound)
 	if !ok {
@@ -270,16 +275,21 @@ func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound ty
 
 	writer := newBridgeResponseWriter(c, info, native, inbound, savedWriter)
 	c.Writer = writer
+	var once sync.Once
+	var delivery *types.NewAPIError
 	return func() *types.NewAPIError {
-		writer.stopKeepalive()
-		err := writer.finish()
-		c.Writer = savedWriter
-		info.RelayFormat = savedFormat
-		info.RelayMode = savedMode
-		info.RequestURLPath = savedPath
-		info.FinalRequestRelayFormat = savedFinal
-		info.ProtocolBridgeApplied = savedApplied
-		return writer.deliveryError(err)
+		once.Do(func() {
+			writer.stopKeepalive()
+			err := writer.finish()
+			c.Writer = savedWriter
+			info.RelayFormat = savedFormat
+			info.RelayMode = savedMode
+			info.RequestURLPath = savedPath
+			info.FinalRequestRelayFormat = savedFinal
+			info.ProtocolBridgeApplied = savedApplied
+			delivery = writer.deliveryError(err)
+		})
+		return delivery
 	}
 }
 
@@ -292,7 +302,7 @@ func (w *bridgeResponseWriter) deliveryError(err error) *types.NewAPIError {
 	if err == nil {
 		return nil
 	}
-	logger.LogError(w.c, common.LogText("protocol bridge: deliver the %s answer as %s: %s", w.native, w.inbound, err.Error()))
+	logger.LogError(w.c, common.LogText("protocol bridge: deliver the %s answer as %s on channel %q: %s", w.native, w.inbound, w.channelName(), err.Error()))
 	if w.c.Request != nil && w.c.Request.Context().Err() != nil {
 		return nil
 	}
@@ -300,6 +310,16 @@ func (w *bridgeResponseWriter) deliveryError(err error) *types.NewAPIError {
 		return nil
 	}
 	return helper.WriteError(err)
+}
+
+// channelName names the channel this attempt relays through, for the log line a
+// refused write is reported with. It is empty when the context carries no name,
+// which is the case in tests that drive the writer directly.
+func (w *bridgeResponseWriter) channelName() string {
+	if w.c == nil {
+		return ""
+	}
+	return common.GetContextKeyString(w.c, constant.ContextKeyChannelName)
 }
 
 // bridgeResponseWriter buffers what the adaptor writes and converts it to the
@@ -326,6 +346,10 @@ type bridgeResponseWriter struct {
 	// mutex guards the buffer, status and pending fields above it, which the
 	// keepalive goroutine and the handler's deferred restore both touch.
 	mutex sync.Mutex
+	// deliveryErr holds the first write or flush failure the writer met while the
+	// client was already committed: Flush and AcceptUpstream answer no error to
+	// their gin callers, so the failure is kept here and reported by finish.
+	deliveryErr error
 
 	streamState *relayconvert.ResponseStreamState
 	streamEnded bool
@@ -429,11 +453,15 @@ func (w *bridgeResponseWriter) Flush() {
 		return
 	}
 	w.streaming = true
-	_ = w.convertBufferedFrames(false)
+	if err := w.convertBufferedFrames(false); err != nil {
+		w.recordDeliveryError(err)
+	}
 	if !w.committed && !w.statusSet {
 		return
 	}
-	w.ResponseWriter.Flush()
+	if err := w.flushDelivery(); err != nil {
+		w.recordDeliveryError(err)
+	}
 }
 
 // AcceptUpstream commits the status once the upstream answered 2xx, before the
@@ -449,8 +477,21 @@ func (w *bridgeResponseWriter) AcceptUpstream() {
 	}
 	w.statusSet = true
 	w.commit(w.status)
-	_ = w.flushPending()
-	w.ResponseWriter.Flush()
+	if err := w.flushPending(); err != nil {
+		w.recordDeliveryError(err)
+	}
+	if err := w.flushDelivery(); err != nil {
+		w.recordDeliveryError(err)
+	}
+}
+
+// recordDeliveryError keeps the first failure the connection reported after the
+// answer was committed, so a caller that cannot return it still has it reported
+// by finish. The caller must hold the mutex.
+func (w *bridgeResponseWriter) recordDeliveryError(err error) {
+	if err != nil && w.deliveryErr == nil {
+		w.deliveryErr = err
+	}
 }
 
 // stopKeepalive ends the keepalive wrapped around this bridge, if any, so its
@@ -489,26 +530,50 @@ func (w *bridgeResponseWriter) isEventStream() bool {
 // buffer and no status the adaptor chose. Committing the seeded 200 there would
 // send the client a success and discard the handler's own error status, and the
 // committed header would survive into the next retry attempt.
+// It returns the first failure any step reported, including one an earlier
+// Flush or AcceptUpstream kept because gin's Flush has no error to return: an
+// SSE answer whose frames were accepted and whose flush the connection refused
+// must not settle as delivered.
 func (w *bridgeResponseWriter) finish() error {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
-	if w.committed && w.buffer.Len() == 0 {
-		return nil
+	if w.committed && w.buffer.Len() == 0 && !w.streaming && !w.isEventStream() {
+		return w.deliveryErr
 	}
-	if w.buffer.Len() == 0 && !w.statusSet {
+	if w.buffer.Len() == 0 && !w.statusSet && !w.committed {
 		// Nothing of the answer arrived. A heartbeat may still be held; drop it,
 		// because the handler's error path writes its own status and body.
 		w.pending = nil
-		return nil
+		return w.deliveryErr
 	}
 	if w.status >= 400 || !w.convertible() {
-		return w.writeRaw()
+		return w.firstFailure(w.writeRaw())
 	}
 	if w.streaming || w.isEventStream() {
 		w.streaming = true
-		return w.convertBufferedFrames(true)
+		if err := w.convertBufferedFrames(true); err != nil {
+			return w.firstFailure(err)
+		}
+		// The frames were accepted; the connection can still refuse the flush
+		// that pushes them out, and an SSE answer the client never received must
+		// not settle as delivered. An uncommitted stream stays untouched, so a
+		// stream that wrote nothing keeps the caller's own error path.
+		if w.committed {
+			return w.firstFailure(w.flushDelivery())
+		}
+		return w.deliveryErr
 	}
-	return w.writeConvertedBody()
+	return w.firstFailure(w.writeConvertedBody())
+}
+
+// firstFailure reports a failure an earlier write or flush of this answer left
+// behind ahead of the one the final path found, so the first refusal the
+// connection gave is the one the handler returns.
+func (w *bridgeResponseWriter) firstFailure(err error) error {
+	if w.deliveryErr != nil {
+		return w.deliveryErr
+	}
+	return err
 }
 
 // convertible reports whether the buffered answer is a text document the bridge
@@ -537,14 +602,14 @@ func (w *bridgeResponseWriter) writeRaw() error {
 	}
 	w.commit(w.status)
 	if err := w.flushPending(); err != nil {
-		return err
+		return w.recordFinalFailure(err)
 	}
 	if w.buffer.Len() > 0 {
 		if _, err := w.buffer.WriteTo(w.ResponseWriter); err != nil {
-			return err
+			return w.recordFinalFailure(err)
 		}
 	}
-	return w.flushDelivery()
+	return w.recordFinalFailure(w.flushDelivery())
 }
 
 func (w *bridgeResponseWriter) writeConvertedBody() error {
@@ -556,23 +621,31 @@ func (w *bridgeResponseWriter) writeConvertedBody() error {
 		w.Header().Del("Content-Length")
 		w.commit(w.status)
 		if err := w.flushPending(); err != nil {
-			return err
+			return w.recordFinalFailure(err)
 		}
 		if _, err := w.ResponseWriter.Write(raw); err != nil {
-			return err
+			return w.recordFinalFailure(err)
 		}
-		return w.flushDelivery()
+		return w.recordFinalFailure(w.flushDelivery())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(converted)))
 	w.commit(w.status)
 	if err := w.flushPending(); err != nil {
-		return err
+		return w.recordFinalFailure(err)
 	}
 	if _, err := w.ResponseWriter.Write(converted); err != nil {
-		return err
+		return w.recordFinalFailure(err)
 	}
-	return w.flushDelivery()
+	return w.recordFinalFailure(w.flushDelivery())
+}
+
+// recordFinalFailure keeps a failure the terminal path found, so the first
+// failure of the answer survives into finish, and returns what the caller
+// should report. The caller must hold the mutex.
+func (w *bridgeResponseWriter) recordFinalFailure(err error) error {
+	w.recordDeliveryError(err)
+	return err
 }
 
 // flushDelivery pushes the committed answer out and reports a write failure the

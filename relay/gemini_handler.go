@@ -151,11 +151,13 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	// The bridge has to be installed before DoRequest: it is what rewrites
 	// RelayMode and RequestURLPath into the channel's native shape, and the
 	// adaptor builds the upstream URL from them.
+	var restoreBridge func() *types.NewAPIError
 	if bridged {
 		restore := enterProtocolBridge(c, info, types.RelayFormatGemini)
 		if restore == nil {
 			return bridgeUnavailableError()
 		}
+		restoreBridge = restore
 		defer func() {
 			if err := restore(); err != nil && newAPIError == nil {
 				newAPIError = err
@@ -192,6 +194,15 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if openaiErr != nil {
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
 		return openaiErr
+	}
+
+	// The restore flushes the buffered answer before the quota is settled, so a
+	// refused write is the error this handler returns and the reservation it
+	// never delivered is refunded, exactly as a native lane refunds it.
+	if restoreBridge != nil {
+		if delivery := restoreBridge(); delivery != nil {
+			return delivery
+		}
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)

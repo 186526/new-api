@@ -63,11 +63,13 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	// adaptor builds the upstream URL from them. PrepareResponsesRequest set
 	// ProtocolBridgeApplied while it converted the body, so the two halves read
 	// one decision.
+	var restoreBridge func() *types.NewAPIError
 	if info.ProtocolBridgeApplied != "" {
 		restore := enterProtocolBridge(c, info, info.ProtocolBridgeApplied)
 		if restore == nil {
 			return bridgeUnavailableError()
 		}
+		restoreBridge = restore
 		defer func() {
 			if err := restore(); err != nil && newAPIError == nil {
 				newAPIError = err
@@ -102,11 +104,20 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
-	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
-	if newAPIError != nil {
+	usage, responseErr := adaptor.DoResponse(c, httpResp, info)
+	if responseErr != nil {
 		// reset status code 重置状态码
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
+		service.ResetStatusCode(responseErr, statusCodeMappingStr)
+		return responseErr
+	}
+
+	// The restore flushes the buffered answer before the quota is settled, so a
+	// refused write is the error this handler returns and the reservation it
+	// never delivered is refunded, exactly as a native lane refunds it.
+	if restoreBridge != nil {
+		if delivery := restoreBridge(); delivery != nil {
+			return delivery
+		}
 	}
 
 	usageDto := usage.(*dto.Usage)

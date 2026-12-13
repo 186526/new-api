@@ -162,6 +162,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var buildBody func() (io.Reader, io.Closer, *types.NewAPIError)
+	var restoreBridge func() *types.NewAPIError
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		// A pass-through body is the client's own, so the retry replays the
 		// stored bytes; the ledger switch then does nothing, because the global
@@ -189,6 +190,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			if restore == nil {
 				return bridgeUnavailableError()
 			}
+			restoreBridge = restore
 			defer func() {
 				if err := restore(); err != nil && newAPIError == nil {
 					newAPIError = err
@@ -218,11 +220,21 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return newAPIError
 	}
 
-	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
-	if newAPIError != nil {
+	usage, responseErr := adaptor.DoResponse(c, httpResp, info)
+	if responseErr != nil {
 		// reset status code 重置状态码
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
+		service.ResetStatusCode(responseErr, statusCodeMappingStr)
+		return responseErr
+	}
+
+	// The restore flushes the buffered answer before the quota is settled, so a
+	// refused write is the error this handler returns and the reservation it
+	// never delivered is refunded, exactly as a native lane refunds it.
+	if restoreBridge != nil {
+		delivery := restoreBridge()
+		if delivery != nil {
+			return delivery
+		}
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
