@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -732,4 +733,126 @@ func serverSearchToolReply(t *testing.T, round, count int, usage bool) string {
 		usageJSON = `,"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}`
 	}
 	return fmt.Sprintf(`{"id":"hidden-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":%s},"finish_reason":"tool_calls"}]%s}`, encoded, usageJSON)
+}
+
+// refusingSSEWriter accepts the headers and refuses the body, the way a
+// connection the client already closed looks to the writer that sends the
+// streamed search answer.
+type refusingSSEWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *refusingSSEWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// firstWriteRefusingSSEWriter refuses the trace frame and then accepts the
+// answer, so the answer can still be delivered after the diagnostic is lost.
+type firstWriteRefusingSSEWriter struct {
+	gin.ResponseWriter
+	refused bool
+}
+
+func (w *firstWriteRefusingSSEWriter) Write(body []byte) (int, error) {
+	if !w.refused {
+		w.refused = true
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+// flushRefusingSSEWriter accepts every write and records the failure on the
+// flush, the way a connection that broke after the bytes were buffered by the
+// transport does. Gin's bare Flush discards that error.
+type flushRefusingSSEWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *flushRefusingSSEWriter) Flush() {}
+
+func (w *flushRefusingSSEWriter) FlushError() error { return io.ErrClosedPipe }
+
+// newSearchReplyUnderWriter builds the streamed reply the round hands to
+// writeSearchReply, so each test only chooses the writer and the request state.
+func newSearchReplyUnderWriter(t *testing.T, c *gin.Context) *searchReply {
+	t.Helper()
+	reply := newSearchReply(c.Writer)
+	_, err := reply.Write([]byte(`{"id":"final-id","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}]}`))
+	require.NoError(t, err, "the round writes into its buffer, not the client")
+	return reply
+}
+
+func streamedSearchInfo() *relaycommon.RelayInfo {
+	info := &relaycommon.RelayInfo{}
+	info.IsStream = true
+	return info
+}
+
+// TestServerSearchStreamReportsTheWriteThatFailed pins the streamed answer. The
+// round buffers the upstream reply and hands it to the client through the one
+// write in writeSearchReply, so a refused write leaves the client with nothing;
+// the round must report it instead of settling as delivered and charging for
+// it. The buffered writer the round installs is already restored to the client
+// writer by the time this write runs, so the error is the client writer's.
+func TestServerSearchStreamReportsTheWriteThatFailed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Writer = &refusingSSEWriter{ResponseWriter: c.Writer}
+	reply := newSearchReplyUnderWriter(t, c)
+
+	apiErr := writeSearchReply(c, streamedSearchInfo(), reply, nil)
+
+	require.NotNil(t, apiErr, "a refused write must be reported, not settled as delivered")
+	require.Zero(t, recorder.Body.Len(), "nothing reached the client")
+}
+
+// TestServerSearchStreamKeepsTheAnswerWhenTheTraceFails pins the trace frame as
+// a diagnostic. The rounds of this search are already charged by the time the
+// reply is written, and the answer has not been attempted yet, so a refused
+// trace must not be reported as a failure of the search.
+func TestServerSearchStreamKeepsTheAnswerWhenTheTraceFails(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Writer = &firstWriteRefusingSSEWriter{ResponseWriter: c.Writer}
+	reply := newSearchReplyUnderWriter(t, c)
+	trace := []serverToolTraceEntry{{Tool: "web_search", Query: "weather", Status: "ok", ResultsCount: 1}}
+
+	apiErr := writeSearchReply(c, streamedSearchInfo(), reply, trace)
+
+	require.Nil(t, apiErr, "a lost trace is not a failed search")
+	require.Contains(t, recorder.Body.String(), "Final forecast", "the answer still went out")
+}
+
+// TestServerSearchStreamReportsTheFlushThatFailed pins the flush error a bare
+// gin Flush discards: the answer is only delivered once the bytes are flushed.
+func TestServerSearchStreamReportsTheFlushThatFailed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Writer = &flushRefusingSSEWriter{ResponseWriter: c.Writer}
+	reply := newSearchReplyUnderWriter(t, c)
+
+	apiErr := writeSearchReply(c, streamedSearchInfo(), reply, nil)
+
+	require.NotNil(t, apiErr, "a refused flush must be reported, not settled as delivered")
+}
+
+// TestServerSearchStreamSettlesWhenTheClientAlreadyLeft pins the difference
+// between a failed write and an answer nobody is waiting for: a client that
+// cancelled the request is settled as delivered, so the search is not refunded
+// after its rounds were charged.
+func TestServerSearchStreamSettlesWhenTheClientAlreadyLeft(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	requestContext, cancel := context.WithCancel(request.Context())
+	cancel()
+	c.Request = request.WithContext(requestContext)
+	c.Writer = &refusingSSEWriter{ResponseWriter: c.Writer}
+	reply := newSearchReplyUnderWriter(t, c)
+
+	apiErr := writeSearchReply(c, streamedSearchInfo(), reply, nil)
+
+	require.Nil(t, apiErr, "a client that left is not a failed search")
+	require.Zero(t, recorder.Body.Len(), "nothing reached the client")
 }

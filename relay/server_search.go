@@ -585,11 +585,35 @@ func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *search
 	if len(trace) > 0 {
 		// The trace frame goes out after the headers are committed and before the
 		// answer, so a client that only reads choices still sees the same stream.
-		_ = helper.ObjectData(c, gin.H{"newapi_server_tools": trace})
+		// A trace the client refused is only a lost diagnostic: the answer is
+		// still attempted, as traceBody does for a reply it cannot read, because
+		// the rounds of this search were already charged.
+		if err := helper.ObjectData(c, gin.H{"newapi_server_tools": trace}); err != nil {
+			logger.LogError(c, common.LogText("server search trace write failed: %s", err.Error()))
+		}
 	}
-	_, _ = c.Writer.Write(stream)
-	c.Writer.Flush()
+	// A write or flush the connection refused means the client read no answer at
+	// all, so the round reports it instead of settling as delivered, unless the
+	// client itself has left.
+	if _, err := c.Writer.Write(stream); err != nil {
+		return searchReplyDeliveryError(c, err)
+	}
+	if err := helper.FlushWriter(c); err != nil {
+		return searchReplyDeliveryError(c, err)
+	}
 	return nil
+}
+
+// searchReplyDeliveryError is the error an answer this writer could not deliver
+// is raised as. A client that already left is not a failed request: the answer
+// was attempted on a request that will be settled anyway, so nothing is
+// refunded for it.
+func searchReplyDeliveryError(c *gin.Context, err error) *types.NewAPIError {
+	logger.LogError(c, common.LogText("server search reply delivery failed: %s", err.Error()))
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return nil
+	}
+	return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 }
 
 // traceBody adds the tool trace as a top-level member of a non-streaming reply.
