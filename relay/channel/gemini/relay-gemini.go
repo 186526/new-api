@@ -596,6 +596,16 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
+	// A stream the reader already refused is closed by that failure alone. The
+	// reader marks the status the moment it refuses a frame, so no closing frame
+	// of the client's format may follow; the error frame this lane writes after
+	// the handler returns is the last frame of the answer. Placed after M39's
+	// delivered check and before its truncation classification, so the shape
+	// that both delivered a terminal and broke is still decided by M39's block.
+	if streamFailureRecorded(info) {
+		return usage, nil
+	}
+
 	// A stream that ended without an upstream finish reason, failed, or stopped
 	// reading was cut short. The client must read that as a broken answer, not as
 	// a completed turn: no terminal chunk, [DONE] or final usage frame is
@@ -684,6 +694,18 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		status.MarkCompleted()
 	}
 	return usage, nil
+}
+
+// streamFailureRecorded reports whether the stream this request is relaying was
+// already marked failed. It is the predicate every closing step of the shared
+// handlers reads: the reader marks the failure as soon as it refuses an
+// upstream frame, so a stream that reaches its closing code with the failure
+// recorded was cut short and must end on the error frame alone.
+func streamFailureRecorded(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.StreamStatus == nil {
+		return false
+	}
+	return info.StreamStatus.ResponseFailed() || info.StreamStatus.HasErrors()
 }
 
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

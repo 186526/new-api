@@ -234,7 +234,7 @@ data: {"response":{"candidates":[
 data: [DONE]
 
 `
-	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)), nil)
 	output, readErr := io.ReadAll(reader)
 	require.Error(t, readErr, "the read ends on the refused frame")
 	assert.Contains(t, readerErrText(readErr), "invalid")
@@ -257,7 +257,7 @@ data: {"response":{"candidates":[{"content":{"parts":[{"text":"tail"}]},"finishR
 data: [DONE]
 
 `
-	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)), nil)
 	output, readErr := io.ReadAll(reader)
 	require.Error(t, readErr, "the read ends on the frame it refused")
 	assert.Contains(t, readerErrText(readErr), "invalid")
@@ -331,6 +331,10 @@ func TestStreamLaneRefusesAFirstFrameThatStatesAFailure(t *testing.T) {
 // so the answer is billed for it and not refunded. The failure is still a
 // failure: the client reads exactly one error frame carrying the reason, the
 // stream is marked failed, and the consume log records the request as an error.
+// The terminal the shared handler fabricates for a stream that never concluded —
+// a stop chunk of its own plus a [DONE] before the error — is suppressed. The
+// tail chunk's own finish_reason is the upstream's conclusion, so it stays, and
+// the [DONE] the chat format needs is written after the error instead.
 func TestStreamLaneBillsAnAnswerThatLostAFrame(t *testing.T) {
 	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}}
 
@@ -351,9 +355,13 @@ data: [DONE]
 	require.NotNil(t, usage, "the usage of a delivered answer must reach the settlement path")
 	body := recorder.Body.String()
 	assert.Contains(t, body, "partial", "the frame before the corruption reaches the client")
-	assert.Contains(t, body, `"finish_reason":"stop"`, "the upstream's own conclusion reaches the client")
+	assert.Contains(t, body, "tail", "the text after the corruption reaches the client")
+	assert.Equal(t, 1, strings.Count(body, `"finish_reason":"stop"`),
+		"the upstream's own conclusion is delivered once; the handler adds no second one")
 	assert.Equal(t, 1, countErrorFrames(body), "the client reads exactly one error frame")
 	assert.Contains(t, body, "invalid frame", "the error frame names the corruption")
+	assert.Equal(t, 1, strings.Count(body, "data: [DONE]"), "one terminal closes the failed stream")
+	assertErrorFrameIsLast(t, body, "data: [DONE]")
 	assert.False(t, billing.refunded, "a delivered answer is not refunded")
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.ResponseFailed(), "the stream is marked failed so the consume log reads error")
@@ -443,7 +451,7 @@ data: [DONE]
 // forwards that single marker and the shared handler closes the answer; the
 // look-ahead must not turn it into the 502 an upstream that wrote no frame gets.
 func TestUnwrapReaderForwardsTheOnlyDoneOfAnEmptyCompletion(t *testing.T) {
-	reader := newUnwrapReader(io.NopCloser(strings.NewReader("data: [DONE]\n\n")))
+	reader := newUnwrapReader(io.NopCloser(strings.NewReader("data: [DONE]\n\n")), nil)
 	output, err := io.ReadAll(reader)
 	require.NoError(t, err, "an upstream that stated an empty completion did not fail")
 	assert.Equal(t, "data: [DONE]\n\n", string(output), "the upstream's own terminal marker is forwarded once")
@@ -503,6 +511,23 @@ func TestStreamLaneRefusesAStreamThatWroteNoFrame(t *testing.T) {
 // frame of every format this lane serves starts with `data: {"error"`.
 func countErrorFrames(body string) int {
 	return strings.Count(body, `data: {"error"`)
+}
+
+// assertErrorFrameIsLast requires that the error frame is the last frame the
+// client reads. A protocol terminal that closes a failed stream may follow it —
+// the [DONE] of the chat format — and nothing else may: every argument names a
+// terminal the format writes as the last frame, and the frame before it is the
+// error.
+func assertErrorFrameIsLast(t *testing.T, body string, trailingTerminals ...string) {
+	t.Helper()
+	errorAt := strings.LastIndex(body, `data: {"error"`)
+	require.GreaterOrEqual(t, errorAt, 0, "the failed stream writes an error frame: %s", body)
+	rest := strings.TrimSpace(body[errorAt:])
+	for _, terminal := range trailingTerminals {
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, terminal))
+	}
+	assert.NotContains(t, rest, "\n\n",
+		"no frame follows the error frame except the protocol terminal, got %q", rest)
 }
 
 // A prompt block reaches the chat lane as the 400 the controller already maps

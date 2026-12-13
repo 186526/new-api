@@ -362,6 +362,12 @@ func TestAntigravityStreamKeepsTheErrorOfAPartlyDeliveredAnswer(t *testing.T) {
 	assert.Contains(t, body, "hello", "the frame before the corruption reaches the client")
 	assert.Equal(t, 1, strings.Count(body, `data: {"error"`), "the client reads exactly one error frame")
 	assert.Contains(t, body, "invalid frame", "the error frame names the corruption")
+	assert.NotContains(t, body, `"finish_reason":"stop"`, "a failed stream does not end on a success conclusion")
+	assert.Equal(t, 1, strings.Count(body, "data: [DONE]"), "one terminal closes the failed stream")
+	errorAt := strings.LastIndex(body, `data: {"error"`)
+	require.GreaterOrEqual(t, errorAt, 0)
+	assert.NotContains(t, strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body[errorAt:]), "data: [DONE]")), "\n\n",
+		"the client reads the error as the last frame of the answer, followed only by its terminal")
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.ResponseFailed(), "the stream is marked failed")

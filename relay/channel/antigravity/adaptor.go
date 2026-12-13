@@ -205,7 +205,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		// scanner may keep the connection alive before its first token from here
 		// on. Init held the heartbeat back for the look-ahead above.
 		info.DisablePing = false
-		unwrapped := newUnwrapReader(resp.Body)
+		// The reader records a refused frame on info.StreamStatus the moment it
+		// refuses it, so the shared Gemini handler sees the failure before it
+		// writes the closing frames of the client's format and skips them.
+		unwrapped := newUnwrapReader(resp.Body, info)
 		resp.Body = unwrapped
 		usage, apiErr := a.streamResponse(c, resp, info)
 		if apiErr != nil {
@@ -215,15 +218,22 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		// after the answer had already been delivered. What the client read is
 		// billed and not refunded, so the answer settles for what it delivered;
 		// the failure itself is one frame of the stream the client already
-		// reads, written here because this lane owns the failure and the shared
-		// Gemini handler has already closed the body with its own terminal
-		// chunk. One error frame, then the same outcome the controller writes
-		// for a failed request.
-		if unwrapped.err != nil {
+		// reads. The shared Gemini handler has already skipped its own closing
+		// frames because the reader marked the stream failed, so the error frame
+		// written here is the last frame of the answer.
+		if failure := unwrapped.failure(); failure != nil {
 			if unwrapped.parsedFrames() == 0 {
-				return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+				return nil, types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 			}
-			writeStreamErrorFrame(c, info, unwrapped.err)
+			if info.RelayFormat == types.RelayFormatOpenAIResponses {
+				// The Responses handler reports an abnormal end itself, as the
+				// protocol's failure event, once the scanner ends on the refused
+				// frame. That event is already the last frame the client reads;
+				// writing a second one here would leave two response.failed
+				// frames and no single failure a client can bind to.
+				return usage, nil
+			}
+			writeStreamErrorFrame(c, info, failure)
 			return usage, nil
 		}
 		return usage, nil
@@ -250,15 +260,14 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 // stream the client is already reading. The frame follows the client's own
 // format, so it is the same shape the controller writes for a failed stream: the
 // format decides, the header is never consulted, and the status of the response
-// is already settled. Marking the stream failed keeps the consume log and the
-// request policy from counting the delivered prefix as a successful request.
+// is already settled. The reader marked the stream failed the moment it refused
+// the frame, which is what kept the shared Gemini handler from closing the
+// answer, so the frame written here is the last frame of the stream.
 func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure error) {
-	apiError := types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	if info.StreamStatus != nil {
-		info.StreamStatus.RecordError(failure.Error())
-		info.StreamStatus.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	}
+	apiError := types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	upstreamURLs := common.UpstreamAddresses(c)
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:

@@ -15,7 +15,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 type upstreamErrorEnvelope struct {
@@ -177,15 +179,43 @@ type candidateState struct {
 	contentMembers map[string]json.RawMessage
 	members        map[string]json.RawMessage
 	// positions maps a part position inside the current frame to the part this
-	// candidate already delivered for it. Positions are per frame, so a frame
-	// that starts a new part at position 0 does not continue the part frame 1
-	// put there; a citation naming position 0 is rewritten through this map to
-	// the part it actually quotes.
+	// candidate already delivered for it. The table is rebuilt for every frame
+	// that carries parts, so a citation always resolves against the parts of
+	// the frame it arrived with; a frame that starts a new part at position 0
+	// does not continue the part the previous frame put there.
 	positions []int
+	// kinds is the kind of every part the previous parts frame carried. A
+	// position may continue the part the previous frame delivered there only
+	// while the two frames agree on the kind at every position up to it: a
+	// frame that opens with a thought where the last one opened with text
+	// starts its own parts, so its text at position 1 no longer joins the text
+	// the previous frame left at position 1.
+	kinds []partKind
 	// frameSpan is the number of parts the frame being absorbed carried. A
 	// frame without parts states no positions, so its citations are left as
 	// written.
 	frameSpan int
+}
+
+// partKind is the kind of text a part carries. Only parts of the same kind
+// continue each other, so the kinds of the previous frame are what tells the
+// frame being absorbed which of its positions still name a part it may join.
+type partKind int
+
+const (
+	partKindOther partKind = iota
+	partKindThought
+	partKindPlain
+)
+
+func kindOfPart(part map[string]any) partKind {
+	if isThoughtPart(part) {
+		return partKindThought
+	}
+	if isPlainText(part) {
+		return partKindPlain
+	}
+	return partKindOther
 }
 
 type groundingState struct {
@@ -354,13 +384,21 @@ func (c *candidateState) absorbContent(content map[string]json.RawMessage) error
 				return invalidFrame(key, err)
 			}
 			c.frameSpan = len(parts)
+			kinds := make([]partKind, len(parts))
 			for position, part := range parts {
 				if part == nil {
 					return invalidFrame(key, errors.New("part is not an object"))
 				}
-				out := c.placePart(part, position)
+				kinds[position] = kindOfPart(part)
+			}
+			previous := c.positions
+			aligned := alignedPartKinds(kinds, c.kinds)
+			c.positions = nil
+			for position, part := range parts {
+				out := c.placePart(part, position, previous, aligned)
 				c.setPosition(position, out)
 			}
+			c.kinds = kinds
 		case "role":
 			var role string
 			if err := common.Unmarshal(value, &role); err != nil {
@@ -378,14 +416,32 @@ func (c *candidateState) absorbContent(content map[string]json.RawMessage) error
 	return nil
 }
 
+// alignedPartKinds counts the positions at the start of the two frames that
+// carry the same kind of part. Up to that point a frame continues what the
+// previous one delivered at the same position; past it the frame starts its own
+// parts, because the parts no longer line up with the ones the previous frame
+// left there.
+func alignedPartKinds(current, previous []partKind) int {
+	limit := len(current)
+	if len(previous) < limit {
+		limit = len(previous)
+	}
+	aligned := 0
+	for aligned < limit && current[aligned] == previous[aligned] {
+		aligned++
+	}
+	return aligned
+}
+
 // placePart merges one part of the frame into the parts already delivered and
 // returns the index it landed on. Only the part this frame's own position
-// delivered is a candidate for continuation: a later position never joins the
-// part an earlier position just appended, which is what turned
-// [thought, alpha, beta] into [thought, alphabeta].
-func (c *candidateState) placePart(part map[string]any, position int) int {
-	if position < len(c.positions) {
-		out := c.positions[position]
+// delivered, and only while the frame still lines up with the previous one, is a
+// candidate for continuation: a later position never joins the part an earlier
+// position just appended, which is what turned [thought, alpha, beta] into
+// [thought, alphabeta].
+func (c *candidateState) placePart(part map[string]any, position int, previous []int, aligned int) int {
+	if position < aligned {
+		out := previous[position]
 		if out >= 0 && out < len(c.parts) && partsMerge(c.parts[out], part) {
 			c.parts[out] = mergePart(c.parts[out], part)
 			return out
@@ -986,6 +1042,19 @@ type unwrapReader struct {
 	// reads it to tell a stream that broke after part of the answer was readable
 	// from one that broke before anything arrived.
 	frames int
+	// info is the request the stream belongs to. The reader records the
+	// failure on it at the moment a frame is refused, so the shared Gemini
+	// handler reads the verdict before it closes the stream. It holds the
+	// request rather than the status because the stream scanner installs a
+	// fresh StreamStatus once it starts, after this reader was built.
+	info *relaycommon.RelayInfo
+	// errMu guards err and the failure record on info. The reader is read on
+	// the scanner goroutine while the handler that owns info runs on another,
+	// so the field cannot be read without the lock.
+	errMu sync.Mutex
+	// marked records that the failure was already written to info, so a second
+	// refused frame does not add a second entry to the same stream.
+	marked bool
 	// err is the upstream error an {"error":…} envelope carried, or the
 	// corruption the merge refuses. It is recorded rather than returned at the
 	// spot: a Read error there would cut the frames the provider wrote after it,
@@ -998,15 +1067,46 @@ type unwrapReader struct {
 	err error
 }
 
-func newUnwrapReader(source io.ReadCloser) *unwrapReader {
+func newUnwrapReader(source io.ReadCloser, info *relaycommon.RelayInfo) *unwrapReader {
 	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 0, 64*1024), sseMaxBytes)
-	return &unwrapReader{scanner: scanner, closer: source}
+	return &unwrapReader{scanner: scanner, closer: source, info: info}
 }
 
 // parsedFrames counts the frames this reader made readable.
 func (r *unwrapReader) parsedFrames() int {
 	return r.frames
+}
+
+// failure reports the failure recorded so far, or nil while the stream is still
+// good.
+func (r *unwrapReader) failure() error {
+	r.errMu.Lock()
+	defer r.errMu.Unlock()
+	return r.err
+}
+
+// recordFailure keeps the first failure this reader saw and marks the request
+// stream failed in the same breath. The shared Gemini handler reads the marked
+// status before it writes the closing frames of the client's format, so the
+// mark must happen here: one written after the handler returned would be too
+// late for the frames it already wrote. A later corruption does not replace the
+// reason the stream broke, and a stream that refused two frames records one
+// failure.
+func (r *unwrapReader) recordFailure(err error) {
+	r.errMu.Lock()
+	defer r.errMu.Unlock()
+	if r.err != nil {
+		return
+	}
+	r.err = err
+	if r.marked || r.info == nil || r.info.StreamStatus == nil {
+		return
+	}
+	r.marked = true
+	apiError := types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	r.info.StreamStatus.RecordError(err.Error())
+	r.info.StreamStatus.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
 }
 
 func (r *unwrapReader) Read(p []byte) (int, error) {
@@ -1023,8 +1123,8 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 			// the way one that wrote [DONE] does. Dropping it here let a stream
 			// that broke and then hung up end as a clean EOF, which read as the
 			// end of a complete answer.
-			if r.err != nil {
-				return 0, r.err
+			if err := r.failure(); err != nil {
+				return 0, err
 			}
 			continue
 		}
@@ -1042,9 +1142,9 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 			// answer it read is the whole one, so the scan ends on the recorded
 			// error instead. DoResponse reports the failure once, and the frames
 			// already delivered are billed rather than refunded.
-			if r.err != nil {
+			if err := r.failure(); err != nil {
 				r.done = true
-				return 0, r.err
+				return 0, err
 			}
 			r.out.WriteString("data: [DONE]\n\n")
 			continue
@@ -1056,9 +1156,7 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 			// The scan goes on so the frames after it still reach the client, and
 			// DoResponse reports the recorded error once the readable frames are
 			// delivered.
-			if r.err == nil {
-				r.err = err
-			}
+			r.recordFailure(err)
 			continue
 		}
 		r.out.WriteString("data: ")
