@@ -12,6 +12,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,14 @@ import (
 // retry loop hands the handler a response: a 200 event stream, the format the
 // client asked for and the relay state of one attempt.
 func newOpenAIStrictStreamContext(t *testing.T, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	recorder, info, apiErr, _ := runOpenAIStrictStream(t, stream)
+	return recorder, info, apiErr
+}
+
+// runOpenAIStrictStream is newOpenAIStrictStreamContext with the gin context
+// the consume log is built from.
+func runOpenAIStrictStream(t *testing.T, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError, *gin.Context) {
 	t.Helper()
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -42,7 +51,7 @@ func newOpenAIStrictStreamContext(t *testing.T, stream string) (*httptest.Respon
 	}
 	info.SetEstimatePromptTokens(10)
 	_, apiErr := OaiStreamHandler(c, info, resp)
-	return recorder, info, apiErr
+	return recorder, info, apiErr, c
 }
 
 // TestOaiStreamHandlerDeclaresTheLooseTerminalOnAnEmptyStream pins the
@@ -162,4 +171,57 @@ func TestOaiStreamHandlerRefusalIsRecordedAsItsTerminal(t *testing.T) {
 	require.NotNil(t, info.StreamStatus)
 	assert.False(t, info.StreamStatus.MissingTerminal(), "the refused event is the end of the stream")
 	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr))
+}
+
+// TestOaiStreamHandlerChatLogAgreesWithTheClassifier drives the chat ends
+// through the real handler and through GenerateTextOtherInfo, the function the
+// consume log is built with. The log's stream_status.status, the recorded
+// request policy decision and the performance sample must all read one stream
+// the same way: a bare EOF is an error, a [DONE]-only end is not, and the
+// policy's "stream_not_successful" stop appears exactly where the sample
+// failed.
+func TestOaiStreamHandlerChatLogAgreesWithTheClassifier(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name        string
+		stream      string
+		wantStatus  string
+		wantAction  string
+		wantOutcome perfmetrics.Outcome
+	}{
+		{
+			name:        "done only",
+			stream:      openAITextChunk("hello") + openAIEvent("[DONE]"),
+			wantStatus:  "ok",
+			wantAction:  "success",
+			wantOutcome: perfmetrics.OutcomeSuccess,
+		},
+		{
+			name:        "bare eof after content",
+			stream:      openAITextChunk("hello"),
+			wantStatus:  "error",
+			wantAction:  "stop",
+			wantOutcome: perfmetrics.OutcomeFailure,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, info, apiErr, c := runOpenAIStrictStream(t, tc.stream)
+
+			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 1, 1)
+			snapshot := other.Snapshot()
+			streamInfo, ok := snapshot["stream_status"].(map[string]any)
+			require.True(t, ok, "the consume log carries the stream status")
+			assert.Equal(t, tc.wantStatus, streamInfo["status"])
+
+			adminInfo, ok := snapshot["admin_info"].(map[string]any)
+			require.True(t, ok, "the consume log carries the administrator fields")
+			events, ok := adminInfo["request_policy"].([]service.PolicyEvent)
+			require.True(t, ok, "the request policy recorded the stream verdict")
+			require.NotEmpty(t, events)
+			assert.Equal(t, tc.wantAction, events[len(events)-1].Decision.Action)
+
+			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr))
+		})
+	}
 }
