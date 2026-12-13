@@ -502,11 +502,11 @@ func (s *StreamStatus) Complete() bool {
 // that says the chat lane finished on its own, which is the same rule
 // ClassifyRelayOutcome applies.
 //
-// An incomplete outcome with no reason is a failure too: the upstream said the
-// answer stopped short and named nothing that a reader accepts as a truncation
-// it can bill (ClassifyRelayOutcome ignores `content_filter` and the like and
-// counts a reasonless incomplete as a failure), so the log must not call it ok
-// while the health sample calls it a failure.
+// An incomplete outcome the upstream left unexplained is a failure too: it said
+// the answer stopped short and named nothing a reader accepts as a truncation it
+// can bill — an empty reason, or one this tree does not recognise such as
+// `server_error` — so the log must not call it ok while the health sample calls
+// it a failure.
 func (s *StreamStatus) IncompleteEnd() bool {
 	if s == nil {
 		return false
