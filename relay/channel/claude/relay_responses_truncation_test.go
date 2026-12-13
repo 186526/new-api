@@ -88,14 +88,19 @@ func TestClaudeResponsesBridgeSettlesATruncatedStreamForWhatItProduced(t *testin
 }
 
 // TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced covers the other
-// closure of this lane: an upstream error event after content, which already
-// writes response.failed inside the scan and returns before the final response
-// runs. Its usage is the same partial number a truncated stream carries, so it
-// has to be completed the same way.
+// closure of this lane: an upstream error event, which already writes
+// response.failed inside the scan and returns before the final response runs.
+// The usage is completed only when the stream produced an answer, because a
+// stream the upstream refused before any output must settle at zero rather than
+// at the prompt estimate.
 func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	answer := strings.Repeat("the mirrored answer continues ", 100)
+	errorOnly := claudeErrorEvent("api_error", "boom")
+	startUsageThenError := claudeEvent("message_start",
+		`{"type":"message_start","message":{"id":"msg-test","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}`) +
+		claudeErrorEvent("api_error", "boom")
 	withStartUsage := claudeEvent("message_start",
 		`{"type":"message_start","message":{"id":"msg-test","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}`) +
 		claudeTextChunk(answer) + claudeErrorEvent("api_error", "boom")
@@ -105,7 +110,16 @@ func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T)
 		name                string
 		stream              string
 		wantCompletionAbove int
+		wantNothingCharged  bool
 	}{
+		{
+			name: "error event only", stream: errorOnly,
+			wantNothingCharged: true,
+		},
+		{
+			name: "start usage then error", stream: startUsageThenError,
+			wantNothingCharged: true,
+		},
 		{
 			name: "start event reports one output token", stream: withStartUsage,
 			wantCompletionAbove: 1,
@@ -123,6 +137,11 @@ func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T)
 			require.NotNil(t, info.StreamStatus)
 			assert.Contains(t, recorder.Body.String(), responsesFailedFrame, "the client is told the answer stopped early")
 			assert.True(t, info.StreamStatus.ResponseFailed())
+			if tc.wantNothingCharged {
+				assert.Zero(t, usage.TotalTokens,
+					"a request the upstream refused before any answer is not charged the prompt estimate")
+				return
+			}
 			assert.Greater(t, usage.CompletionTokens, tc.wantCompletionAbove,
 				"the answer the client read is priced, not the start event's counter")
 			assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)

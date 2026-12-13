@@ -187,11 +187,19 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, streamErr
 	}
 	if streamFailed {
-		// The upstream's error event ends the answer just as a truncation does,
-		// and the usage it carries is the same partial number. Completing it
-		// here is what keeps an error after content from settling at its start
-		// event's tokens or at zero, which would refund the reservation.
-		completeClaudeStreamUsage(c, info, claudeInfo)
+		// The upstream's error event ends the answer just as a truncation does.
+		// Its usage is the same partial number, so an error after content is
+		// completed the same way, and settling it at the start event's tokens
+		// would under-bill the answer the client read.
+		//
+		// A stream the upstream refused before it produced anything is the
+		// other shape: completing its usage would fill in the prompt estimate
+		// and charge a request that was never served. The absence of an answer
+		// is what separates the two, and it leaves the usage as the upstream
+		// reported it, which settles at zero like master.
+		if claudeInfo.ResponseText.Len() > 0 {
+			completeClaudeStreamUsage(c, info, claudeInfo)
+		}
 		return claudeInfo.Usage, nil
 	}
 
