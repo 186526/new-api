@@ -119,12 +119,29 @@ func streamWriteError(err error) *types.NewAPIError {
 	return helper.WriteError(err)
 }
 
+// deliveredFrameFailure decides what a failed write inside HandleStreamResponseData
+// means. The scanner lanes decide the same question in their callback, where the
+// StreamResult lets them stop the scanner, but the lanes that call the helper
+// once per event with no callback of their own - the Bedrock invocation stream
+// and the Claude-to-Responses bridge - have nowhere else to ask it. A client
+// that already read the frame ending the answer needs nothing the failed frame
+// carried, so that write failure is not reported; anywhere else it is.
+func deliveredFrameFailure(info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+	if info != nil && info.StreamStatus.DeliveredTerminal() {
+		return nil
+	}
+	return streamWriteError(err)
+}
+
 // HandleStreamResponseData reads one Claude event and writes it in the format
 // the client asked for. An error it returns is the end of the stream: the
 // handler stops the scanner and returns it, so a failed write is not retried
 // against another channel. An error event the upstream sends is recorded as a
 // protocol terminal first, so a stream that ended on one is not reported as
-// missing its terminal.
+// missing its terminal. A write that fails after the frame ending the answer
+// reached the client is not reported at all (see deliveredFrameFailure), so the
+// callers without a scanner settle a delivered answer the same way the scanner
+// lanes do.
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, httpResp *http.Response) *types.NewAPIError {
 	// A refusal the handler translates is returned alone: the controller writes
 	// it as the one error event of the relay, after the events before it. The
@@ -188,7 +205,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
-			return streamWriteError(err)
+			return deliveredFrameFailure(info, err)
 		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
@@ -210,7 +227,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return nil
 		}
 		if err := helper.ObjectData(c, response); err != nil {
-			return streamWriteError(err)
+			return deliveredFrameFailure(info, err)
 		}
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
@@ -435,7 +452,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	// so a refusal it carries cannot have a status code. HandleStreamResponseData
 	// returns a refusal it translates, which is returned alone: the controller
 	// writes it as the one error event of the relay after the events before it.
-	// Any other error stops the scanner and is returned the way it always was.
+	// Every other error ends the stream here: one raised before the frame that
+	// ends the answer stops the scanner and is returned, and one raised after it
+	// stops the scanner without being returned, because the answer was
+	// delivered.
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		frameErr := HandleStreamResponseData(c, info, claudeInfo, data, resp)
 		if frameErr == nil {

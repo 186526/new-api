@@ -424,8 +424,11 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 				return finalFrameFailure(info, err)
 			}
 			// The fallback chunk is the frame that ends the answer, and it
-			// reached the client.
-			info.StreamStatus.MarkCompleted()
+			// reached the client. It is repair, not a protocol completion: the
+			// upstream never said it was finished, so the outcome stays unknown
+			// and a bare EOF still reads as the cut. Only the delivery is
+			// recorded, which is what keeps a write failure after this frame
+			// from refunding the request.
 			info.StreamStatus.MarkDownstreamTerminalFlushed()
 		}
 		if info.ShouldIncludeUsage && !containStreamUsage {

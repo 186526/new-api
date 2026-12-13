@@ -369,6 +369,38 @@ func TestStreamStatus_LocalFailureIsNotAProtocolTerminal(t *testing.T) {
 	assert.Equal(t, 500, protocol.OutcomeSnapshot().ErrorStatus)
 }
 
+// TestStreamStatus_LocalFailureKeepsADeliveredTerminal covers a failure the
+// relay detects after the client read the frame ending the answer. The handling
+// failure and its details are still recorded, but the outcome stays the
+// completed one that delivered frame decided, so a later write failure cannot
+// turn a delivered answer into a failed request.
+func TestStreamStatus_LocalFailureKeepsADeliveredTerminal(t *testing.T) {
+	t.Parallel()
+
+	delivered := NewStreamStatus()
+	delivered.MarkCompleted()
+	delivered.MarkDownstreamTerminalFlushed()
+	delivered.SetEndReason(StreamEndReasonDone, nil)
+	delivered.MarkLocalFailure("bad_response", "new_api_error", 502)
+
+	assert.True(t, delivered.DeliveredTerminal())
+	assert.False(t, delivered.HandlingFailed(), "a write after the delivered answer is not part of its result")
+	assert.True(t, delivered.Complete())
+	assert.Equal(t, string(ResponseOutcomeCompleted), delivered.ResponseOutcome())
+	assert.Equal(t, "bad_response", delivered.OutcomeSnapshot().ErrorCode, "the failure and its details stay recorded")
+
+	// The counter-case: nothing was delivered, so the local failure decides.
+	undelivered := NewStreamStatus()
+	undelivered.MarkCompleted()
+	undelivered.SetEndReason(StreamEndReasonHandlerStop, nil)
+	undelivered.MarkLocalFailure("bad_response", "new_api_error", 502)
+
+	assert.False(t, undelivered.DeliveredTerminal())
+	assert.True(t, undelivered.HandlingFailed())
+	assert.True(t, undelivered.ResponseFailed())
+	assert.False(t, undelivered.Complete())
+}
+
 func TestStreamStatus_HandlingFailureIsSticky(t *testing.T) {
 	t.Parallel()
 

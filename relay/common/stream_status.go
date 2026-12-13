@@ -632,7 +632,10 @@ func (s *StreamStatus) markProtocolTerminal(outcome ResponseOutcome, incompleteR
 // MarkLocalFailure records a failure the relay itself detected, such as a
 // conversion error or a failed write, without pretending the upstream sent a
 // protocol failure terminal. A stream that only saw local failures still has
-// no terminal event.
+// no terminal event. Once the client read the frame that ended the answer, that
+// frame decides the stream's result: only the handling failure and its details
+// are recorded, so a failure of a later write cannot turn a delivered answer
+// into a failed request.
 func (s *StreamStatus) MarkLocalFailure(code, errorType string, status int) {
 	if s == nil {
 		return
@@ -640,7 +643,9 @@ func (s *StreamStatus) MarkLocalFailure(code, errorType string, status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.handlingFailed = true
-	s.response = ResponseOutcomeFailed
+	if !s.deliveredTerminal() {
+		s.response = ResponseOutcomeFailed
+	}
 	s.setErrorDetails(code, errorType, status)
 }
 

@@ -273,6 +273,13 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 	info.AutoReasoning.ObserveOutboundJSON(input.Body)
 	info.ImageCompression.ObserveOutboundJSON(input.Body, types.RelayFormatClaude)
+	// This lane reads the invocation stream itself instead of handing it to
+	// helper.StreamScannerHandler, so no caller creates the status the events
+	// are recorded in. HandleStreamResponseData needs it to tell a failure the
+	// client already read the answer past from one that cut the answer short.
+	if info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+	}
 	stream := awsResp.GetStream()
 	defer stream.Close()
 

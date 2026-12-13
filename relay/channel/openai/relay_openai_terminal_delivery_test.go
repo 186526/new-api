@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -182,6 +183,29 @@ func TestOaiStreamHandlerDoesNotFailATerminalFrameItDelivered(t *testing.T) {
 	assert.Positive(t, usage.TotalTokens)
 	assert.Contains(t, recorder.Body.String(), `"finish_reason":"stop"`, "the client reads the terminal frame")
 	_ = info
+}
+
+// TestOaiStreamHandlerRepairsABareEOFIntoAFailure pins the line between the
+// repair frame and a protocol completion. An upstream that closed after content
+// without [DONE] and without finish_reason still gets one fabricated terminal
+// chunk, so the client reads a conclusion, but the stream's outcome stays
+// unknown: the upstream never said it was finished, so the cut is still a
+// failure and Complete() stays false. The delivered finish_reason case above is
+// the other side of that line, and it stays charged.
+func TestOaiStreamHandlerRepairsABareEOFIntoAFailure(t *testing.T) {
+	// The stream carries content and then the upstream closes.
+	recorder, info, apiErr, _ := newTerminalDeliveryCase(t, openAITextChunk("the answer that was cut"),
+		func(w gin.ResponseWriter, _ context.CancelFunc) gin.ResponseWriter { return w })
+
+	require.Nil(t, apiErr, "the repair frame is written to a live client: %s", recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), `"finish_reason":"stop"`,
+		"the client still reads a terminal chunk:\n%s", recorder.Body.String())
+	assert.False(t, info.StreamStatus.DeliveredTerminal(),
+		"a fabricated frame is not a protocol completion")
+	assert.False(t, info.StreamStatus.Complete(),
+		"the upstream never said it finished")
+	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr),
+		"a bare EOF is still the cut")
 }
 
 // TestOaiStreamHandlerFailsWhenTheClientLeavesBeforeTheTerminalFrame is the

@@ -123,6 +123,52 @@ func TestClaudeStreamHandlerDoesNotFailATerminalFrameItDelivered(t *testing.T) {
 	}
 }
 
+// bedrockEventStream is the Claude event sequence the Bedrock invocation stream
+// delivers, one HandleStreamResponseData call per event.
+func bedrockEventStream() []string {
+	return []string{
+		`{"type":"message_start","message":{"id":"msg-1","model":"claude-opus-4-8","usage":{"input_tokens":9,"output_tokens":0}}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the whole answer"}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`,
+		`{"type":"message_stop"}`,
+	}
+}
+
+// TestClaudeEventHelperDoesNotFailATerminalFrameItDelivered drives the Bedrock
+// invocation stream pattern: the caller runs HandleStreamResponseData once per
+// event and has no scanner callback, so the helper itself has to tell a write
+// failure past the delivered answer from one that cut it short. The client hangs
+// up as the event naming the stop reason is flushed; the message_stop write that
+// follows fails, and the helper must report no error.
+func TestClaudeEventHelperDoesNotFailATerminalFrameItDelivered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+	c.Writer = &hangupWriter{ResponseWriter: c.Writer, cancel: cancel, terminalPayload: `"stop_reason":"end_turn"`}
+
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		IsStream:    true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+		// awsStreamHandler creates the status this lane records its events in;
+		// the test hands it over the way that function does.
+		StreamStatus: relaycommon.NewStreamStatus(),
+	}
+	info.SetEstimatePromptTokens(10)
+	claudeInfo := &ClaudeResponseInfo{ResponseId: "msg-1", Created: 1, Model: "claude-opus-4-8", Usage: &dto.Usage{}}
+
+	for i, event := range bedrockEventStream() {
+		require.Nil(t, HandleStreamResponseData(c, info, claudeInfo, event, nil),
+			"event %d must not fail after the client read the answer", i)
+	}
+
+	assert.True(t, c.Writer.(*hangupWriter).canceled, "the client hung up after reading the stop reason")
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+}
+
 // TestClaudeStreamHandlerStopsWhenEveryWriteIsRefused keeps the ordinary broken
 // stream: the client is gone from the first write on, so the stream fails.
 func TestClaudeStreamHandlerStopsWhenEveryWriteIsRefused(t *testing.T) {
