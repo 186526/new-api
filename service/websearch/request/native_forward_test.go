@@ -27,7 +27,7 @@ type recordedRequest struct {
 func newStubUpstream(t *testing.T, status int, answer string) (*httptest.Server, *recordedRequest) {
 	t.Helper()
 	seen := &recordedRequest{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read stub request body: %v", err)
@@ -198,7 +198,7 @@ func TestCodexNativeSearchRejectsInvalidID(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.WriteHeader(http.StatusBadRequest)
 			}))
@@ -258,7 +258,7 @@ func TestCodexFetchIsNotSent(t *testing.T) {
 
 func TestDeepSeekSearchReturnsTransientRefusalWithoutRetry(t *testing.T) {
 	var attempts int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		if atomic.AddInt32(&attempts, 1) == 1 {
 			w.WriteHeader(http.StatusRequestTimeout)
@@ -292,7 +292,7 @@ func TestDeepSeekSearchReturnsTransientRefusalWithoutRetry(t *testing.T) {
 // cache: the stub counts one upstream attempt.
 func TestDeepSeekSearchCachesAnswer(t *testing.T) {
 	var attempts int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		atomic.AddInt32(&attempts, 1)
 		w.Header().Set("Content-Type", "application/json")
@@ -336,7 +336,7 @@ func TestDeepSeekSearchCachesAnswer(t *testing.T) {
 // the same URL do not share a cache entry: they are different searches.
 func TestDeepSeekNativeCacheKeyCoversTheBody(t *testing.T) {
 	var attempts int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		atomic.AddInt32(&attempts, 1)
 		w.Header().Set("Content-Type", "application/json")

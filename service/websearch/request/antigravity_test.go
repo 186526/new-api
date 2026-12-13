@@ -36,7 +36,7 @@ type redirectStub struct {
 func newRedirectStub(t *testing.T, status int, location string) *redirectStub {
 	t.Helper()
 	stub := &redirectStub{}
-	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stub.server = newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stub.calls.Add(1)
 		if location != "" {
 			w.Header().Set("Location", location)
@@ -55,7 +55,7 @@ func groundingSearch(t *testing.T, citationURL string) *abstract.Search {
 	answer := `{"response":{"candidates":[{"groundingMetadata":{"groundingChunks":[{"web":{"uri":"` +
 		citationURL + `","title":"Example"}}],"groundingSupports":[{"segment":{"text":"a cited sentence."},"groundingChunkIndices":[0]}]}}]}}`
 
-	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stub := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != antigravityGenerateContentPath {
 			t.Errorf("generateContent stub saw path %q, want %q", r.URL.Path, antigravityGenerateContentPath)
 			w.WriteHeader(http.StatusNotFound)
