@@ -23,6 +23,16 @@ const (
 	StreamEndReasonEOF         StreamEndReason = "eof"
 	StreamEndReasonPanic       StreamEndReason = "panic"
 	StreamEndReasonPingFail    StreamEndReason = "ping_fail"
+	// StreamEndReasonResponseFailed is the upstream's own failure terminal, such
+	// as a Responses response.failed frame. The stream ended exactly as the
+	// protocol said it would, on an answer that failed, so it is neither a
+	// normal end nor the short read eof and scanner_error describe.
+	StreamEndReasonResponseFailed StreamEndReason = "response_failed"
+	// StreamEndReasonResponseCancelled is the upstream's own cancellation
+	// terminal, such as a Responses response.cancelled frame. The answer was
+	// abandoned instead of completed, so it is not a normal end either; it is a
+	// different fact from the client leaving, which records client_gone.
+	StreamEndReasonResponseCancelled StreamEndReason = "response_cancelled"
 )
 
 // ResponseOutcome is the protocol-level result of one response, independent of
@@ -36,6 +46,36 @@ const (
 	ResponseOutcomeIncomplete ResponseOutcome = "incomplete"
 	ResponseOutcomeCancelled  ResponseOutcome = "cancelled"
 )
+
+// IncompleteReasonClass groups the reason an upstream gave for stopping an
+// answer short. One list serves both readers: the consume log and the health
+// sample must not disagree about the same frame.
+type IncompleteReasonClass string
+
+const (
+	// IncompleteReasonOutputLimit is a truncation the caller asked for by
+	// capping the answer, so the request is billed and the sample is healthy.
+	IncompleteReasonOutputLimit IncompleteReasonClass = "output_limit"
+	// IncompleteReasonPolicyFiltered is the upstream refusing content, which is
+	// neither a healthy answer nor this relay's failure.
+	IncompleteReasonPolicyFiltered IncompleteReasonClass = "policy_filtered"
+	// IncompleteReasonUnrecognized covers a reason this tree does not know and
+	// the empty reason: saying nothing is not an explanation.
+	IncompleteReasonUnrecognized IncompleteReasonClass = "unrecognized"
+)
+
+// ClassifyIncompleteReason maps an upstream's incomplete reason onto the class
+// both readers act on. An empty reason is unrecognized, not absent.
+func ClassifyIncompleteReason(reason string) IncompleteReasonClass {
+	switch reason {
+	case "max_output_tokens", "max_tokens":
+		return IncompleteReasonOutputLimit
+	case "content_filter", "safety", "content_policy_violation":
+		return IncompleteReasonPolicyFiltered
+	default:
+		return IncompleteReasonUnrecognized
+	}
+}
 
 const maxStreamErrorEntries = 20
 
@@ -461,6 +501,12 @@ func (s *StreamStatus) Complete() bool {
 // outcome ended before the frame that decides its result; [DONE] is the one end
 // that says the chat lane finished on its own, which is the same rule
 // ClassifyRelayOutcome applies.
+//
+// An incomplete outcome the upstream left unexplained is a failure too: it said
+// the answer stopped short and named nothing a reader accepts as a truncation it
+// can bill — an empty reason, or one this tree does not recognise such as
+// `server_error` — so the log must not call it ok while the health sample calls
+// it a failure.
 func (s *StreamStatus) IncompleteEnd() bool {
 	if s == nil {
 		return false
@@ -474,10 +520,20 @@ func (s *StreamStatus) IncompleteEnd() bool {
 func (s *StreamStatus) incompleteEnd() bool {
 	if !isNormalEndReason(s.endReason) || s.ErrorCount > 0 || s.handlingFailedResult() ||
 		s.response == ResponseOutcomeFailed || s.response == ResponseOutcomeCancelled ||
+		s.unexplainableIncomplete() ||
 		(s.requiresProtocolTerminal && !s.terminalSeen) {
 		return true
 	}
 	return s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone
+}
+
+// unexplainableIncomplete reports an incomplete outcome the upstream never
+// explained: it stopped the answer short and named no reason this tree accepts
+// as one. It is read by IncompleteEnd so the log agrees with the health sample,
+// which counts that shape as a failure. Callers hold mu.
+func (s *StreamStatus) unexplainableIncomplete() bool {
+	return s.response == ResponseOutcomeIncomplete &&
+		ClassifyIncompleteReason(s.incompleteReason) == IncompleteReasonUnrecognized
 }
 
 // DeliveredTerminal reports whether the client received the frame that ends
