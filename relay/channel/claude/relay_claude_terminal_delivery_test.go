@@ -103,6 +103,21 @@ func newHangupStreamContext(t *testing.T, format types.RelayFormat, stream strin
 	return recorder, info, info.StreamStatus, apiErr, usage
 }
 
+// claudeTerminalPayload is the text the writer of each format writes for the
+// frame that ends the answer. The hangup fires on the flush of that frame, so a
+// format whose marker never matches would never hang up and the test would
+// pass without exercising the delivery at all.
+func claudeTerminalPayload(format types.RelayFormat) string {
+	switch format {
+	case types.RelayFormatGemini:
+		return `"finishReason":"STOP"`
+	case types.RelayFormatOpenAI:
+		return `"finish_reason":"stop"`
+	default:
+		return `"stop_reason":"end_turn"`
+	}
+}
+
 // TestClaudeStreamHandlerDoesNotFailATerminalFrameItDelivered covers the client
 // that reads the event naming the stop reason and then closes the connection.
 // The writes the handler still owes it fail, but the answer was delivered, so
@@ -110,15 +125,55 @@ func newHangupStreamContext(t *testing.T, format types.RelayFormat, stream strin
 func TestClaudeStreamHandlerDoesNotFailATerminalFrameItDelivered(t *testing.T) {
 	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatGemini} {
 		t.Run(string(format), func(t *testing.T) {
-			terminal := `"stop_reason":"end_turn"`
-			if format != types.RelayFormatClaude {
-				terminal = `"finish_reason":"stop"`
-			}
-			_, _, _, apiErr, usage := newHangupStreamContext(t, format, claudeTerminalStream(), terminal)
+			_, _, status, apiErr, usage := newHangupStreamContext(t, format, claudeTerminalStream(), claudeTerminalPayload(format))
 
 			assert.Nil(t, apiErr, "the terminal frame reached the client, so the stream is a success")
 			require.NotNil(t, usage, "a delivered answer reports its usage")
 			assert.Positive(t, usage.TotalTokens)
+			assert.True(t, status.DeliveredTerminal(),
+				"the client read the frame ending the answer, so the delivery is recorded")
+		})
+	}
+}
+
+// TestClaudeStreamHandlerDoesNotCallARefusedTerminalDelivered is the counter-case
+// of the same events: the writer refuses every frame, so nothing reached the
+// client and no format may claim a delivery. Each of the three formats writes the
+// terminal through its own path, and all three must report the failed write so
+// the controller refunds the request it could not answer.
+func TestClaudeStreamHandlerDoesNotCallARefusedTerminalDelivered(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatGemini} {
+		t.Run(string(format), func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			previousTimeout := constant.StreamingTimeout
+			constant.StreamingTimeout = 30
+			t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Writer = &rejectedWriter{ResponseWriter: c.Writer}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(claudeTerminalStream())),
+			}
+			info := &relaycommon.RelayInfo{
+				RelayFormat: format,
+				IsStream:    true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+			}
+			info.SetEstimatePromptTokens(10)
+
+			_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+			require.NotNil(t, apiErr, "a refused terminal write reaches the controller")
+			assert.True(t, types.IsSkipRetryError(apiErr))
+			assert.Zero(t, recorder.Body.Len(), "the client received nothing")
+			assert.False(t, info.StreamStatus.DeliveredTerminal(),
+				"a refused write is not a delivery, whatever format asked for it")
+			assert.False(t, info.StreamStatus.Complete())
+			assert.True(t, info.StreamStatus.HandlingFailed())
 		})
 	}
 }

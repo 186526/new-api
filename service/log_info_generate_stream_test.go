@@ -164,3 +164,21 @@ func TestStreamStatus_BareEOFAgreesWithThePolicy(t *testing.T) {
 	MarkRequestPolicySuccess(c, status)
 	assert.False(t, RequestPolicy(c).Successful, "the policy must agree with the consume log")
 }
+
+// TestAppendStreamStatus_NamesAFailureAfterDelivery covers the one shape both
+// lanes record without failing: the client already read the frame ending the
+// answer and the handler failed afterwards. The stream is not an error, because
+// nothing it lost could still reach the client, but the log names the failure so
+// it does not disappear.
+func TestAppendStreamStatus_NamesAFailureAfterDelivery(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.MarkCompleted()
+	status.MarkDownstreamTerminalFlushed()
+	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	status.MarkHandlingFailed()
+
+	logged := streamStatusFromLog(t, status)
+	assert.Equal(t, "ok", logged["status"], "the delivered answer is not an error")
+	assert.NotContains(t, logged, "handling_failed", "the failure is not part of the result")
+	assert.Equal(t, true, logged["handling_failed_after_delivery"])
+}

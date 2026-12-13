@@ -310,6 +310,12 @@ type StreamOutcome struct {
 	TerminalRequired bool
 	TerminalSeen     bool
 	HandlingFailed   bool
+	// HandlingFailedAfterDelivery records a failure that happened after the
+	// client already read the frame ending the answer. It is kept out of the
+	// result (HandlingFailed stays false) precisely because the answer was
+	// delivered, but the observation still names it, so a late failure of
+	// either lane leaves a trace instead of disappearing.
+	HandlingFailedAfterDelivery bool
 }
 
 // TerminalIncomplete reports whether a protocol that promises a typed
@@ -767,6 +773,20 @@ func (s *StreamStatus) HandlingFailed() bool {
 	return s.handlingFailedResult()
 }
 
+// HandlingFailedAfterDelivery reports whether the stream's own handler failed
+// only after the client already read the frame ending the answer. One rule
+// covers both lanes that meet this shape: the failure is recorded and logged,
+// and it is not part of the result, because it cannot change what the client
+// received.
+func (s *StreamStatus) HandlingFailedAfterDelivery() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handlingFailed && s.deliveredTerminal()
+}
+
 func (s *StreamStatus) ResponseOutcome() string {
 	if s == nil {
 		return ""
@@ -798,6 +818,8 @@ func (s *StreamStatus) OutcomeSnapshot() StreamOutcome {
 		TerminalRequired: s.requiresProtocolTerminal,
 		TerminalSeen:     s.terminalSeen,
 		HandlingFailed:   s.handlingFailedResult(),
+
+		HandlingFailedAfterDelivery: s.handlingFailed && s.deliveredTerminal(),
 	}
 }
 

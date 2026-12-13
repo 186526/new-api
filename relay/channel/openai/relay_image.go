@@ -170,9 +170,16 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	})
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
-	// client still receives a terminal data: [DONE].
+	// client still receives a terminal data: [DONE]. This is the one site where
+	// the terminal frame was expected: the stream ended on the upstream's own
+	// [DONE]. A refused write is recorded by the helper on the status the
+	// scanner published, and it is not returned: a client that hung up after
+	// the images were generated changed nothing the request is billed for, and
+	// a returned write failure would refund the images already produced.
 	if info.StreamStatus != nil && info.StreamStatus.EndReason() == relaycommon.StreamEndReasonDone {
-		_ = helper.Done(c)
+		if err := helper.Done(c); err != nil {
+			logger.LogError(c, common.LogText("image stream [DONE] write failed: %s", err.Error()))
+		}
 	}
 
 	applyUsagePostProcessing(info, usage, lastStreamData)

@@ -340,20 +340,25 @@ streamLoop:
 				// error event it carries is raised the way it always was.
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes), nil)
 				if respErr != nil {
+					// An error after the client already read the frame that
+					// ends the answer changes nothing it received. Both the
+					// upstream's error event and a refusal the relay
+					// translates are answered that way: the failure is
+					// recorded, and the stream ends as the delivery it already
+					// was, so the controller does not refund a delivered
+					// answer. ClaudeStreamHandler decides the same shape in its
+					// callback, where the DeliveredTerminal() check runs before
+					// its refusal branch.
+					if info.StreamStatus.DeliveredTerminal() {
+						info.StreamStatus.MarkHandlingFailed()
+						break streamLoop
+					}
 					// A translated refusal is the relay's own answer, not a
 					// fault of this handler: the controller writes it as the
 					// one error event after the events before it. Every other
 					// error ends a stream this handler could not carry on.
 					if !types.IsSkipRetryError(respErr) {
 						info.StreamStatus.MarkHandlingFailed()
-						// An error event after the client already read the
-						// answer changes nothing it received, the same way the
-						// Claude scanner lane decides it: record the failure but
-						// end the stream as the delivery it already was, so the
-						// controller does not refund a delivered answer.
-						if info.StreamStatus.DeliveredTerminal() {
-							break streamLoop
-						}
 					}
 					return respErr, nil
 				}

@@ -321,3 +321,49 @@ func TestStreamKeepAliveKeepsStatusBeforeFirstPing(t *testing.T) {
 	c.Status(http.StatusTooManyRequests)
 	require.Equal(t, http.StatusOK, recorder.Code)
 }
+
+// refusingStreamWriter refuses every write the way a client that hung up does.
+type refusingStreamWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *refusingStreamWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+func (w *refusingStreamWriter) WriteString(string) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+// TestWriteRelayStreamErrorKeepsTheOutcomeWhenTheFrameIsLost covers the client
+// that hangs up before the final error frame is written. The frame cannot reach
+// it, but the request already failed and that failure is the result it settles
+// with: the write failure is logged, not returned, and it is recorded on the
+// status the stream published so the consume log still sees one object.
+func TestWriteRelayStreamErrorKeepsTheOutcomeWhenTheFrameIsLost(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(format), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Writer = &refusingStreamWriter{ResponseWriter: c.Writer}
+			helper.SetEventStreamHeaders(c)
+			published := relaycommon.NewStreamStatus()
+			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, published)
+			apiError := types.NewErrorWithStatusCode(errors.New("upstream rejected input"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
+
+			previousWriter := gin.DefaultErrorWriter
+			var logged strings.Builder
+			gin.DefaultErrorWriter = &logged
+			t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
+
+			writeRelayStreamError(c, format, apiError)
+
+			current, ok := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+			require.True(t, ok)
+			assert.Same(t, published, current, "the frame is recorded on the status the stream published")
+			assert.True(t, published.ResponseFailed(),
+				"the failure that produced the frame is the request's result")
+			assert.Zero(t, recorder.Body.Len(), "the client received nothing")
+			assert.Contains(t, logged.String(), "error writing the final error frame",
+				"the lost frame is logged instead of changing the outcome")
+		})
+	}
+}

@@ -245,6 +245,11 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 	if outcome.HandlingFailed {
 		streamInfo["handling_failed"] = true
 	}
+	if outcome.HandlingFailedAfterDelivery {
+		// The answer reached the client, so the stream is not an error; the
+		// log still names the failure that followed it.
+		streamInfo["handling_failed_after_delivery"] = true
+	}
 	if value := ss.ResponseOutcome(); value != "" {
 		streamInfo["response_status"] = value
 	}
