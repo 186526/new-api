@@ -281,12 +281,12 @@ func TestCreateBodyStorageFromReaderSpillsAnUndeclaredBodyWithoutBufferingItWhol
 	require.NoError(t, err)
 	assert.Equal(t, payload, stored, "the spilled body must round-trip")
 
-	// The read buffer is one threshold and the copy chunk is 32 KiB, both
-	// independent of the payload, so the heap grows with the threshold and not
-	// with the body. The payload is sixty-four thresholds; a quarter of it is a
-	// bound no allocation proportional to the body can meet.
+	// The read buffer is one chunk plus the probe, both independent of the
+	// payload, so the heap grows with the threshold and not with the body. Eight
+	// thresholds is the bound a threshold-sized probe meets even under -race
+	// (4.5 MB measured); a probe that grew with the payload would not.
 	t.Logf("allocated %d bytes for a %d-byte undeclared body, threshold %d", allocated, len(payload), threshold)
-	assert.Less(t, allocated, uint64(len(payload)/4),
+	assert.Less(t, allocated, uint64(8*threshold),
 		"the heap must stay bounded by the threshold, not grow with the payload")
 }
 
@@ -308,6 +308,33 @@ func TestCreateBodyStorageFromReaderKeepsAShortUndeclaredBodyInMemory(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, payload, stored)
 	assert.Zero(t, bodyCacheFileCount(t, cacheRoot), "no cache file is created for a short body")
+}
+
+// The exact-threshold body lands on the same side of the boundary as a declared
+// body of the same size: on disk. CreateBodyStorage and the declared-length
+// branch both spill at >= threshold, so an undeclared body must not diverge.
+func TestCreateBodyStorageFromReaderSpillsABodyOfExactlyTheThreshold(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 64)
+	threshold := int64(thresholdMB) << 20
+
+	payload := bytes.Repeat([]byte("e"), int(threshold))
+
+	undeclared, err := CreateBodyStorageFromReader(bytes.NewReader(payload), -1, threshold*4)
+	require.NoError(t, err)
+	t.Cleanup(func() { undeclared.Close() })
+	require.True(t, undeclared.IsDisk(), "an undeclared body of exactly the threshold belongs on disk")
+
+	declared, err := CreateBodyStorageFromReader(bytes.NewReader(payload), threshold, threshold*4)
+	require.NoError(t, err)
+	t.Cleanup(func() { declared.Close() })
+	require.True(t, declared.IsDisk(), "the declared path spills at the threshold too")
+
+	for name, storage := range map[string]BodyStorage{"undeclared": undeclared, "declared": declared} {
+		stored, err := storage.Bytes()
+		require.NoError(t, err)
+		assert.Equal(t, payload, stored, name)
+	}
 }
 
 // A body that crosses the threshold lands on disk with its bytes intact.
@@ -466,6 +493,82 @@ func TestCreateBodyStorageFromReaderBuffersADisabledCacheInMemory(t *testing.T) 
 
 	require.False(t, storage.IsDisk())
 	assert.EqualValues(t, len(payload), storage.Size())
+}
+
+// With the disk cache disabled — the default configuration — the fallback must
+// not cost more heap than the pre-change path did. That path was one io.ReadAll
+// into a single storage, so the test measures both in the same run and compares
+// them: anything that materialises the body twice shows up as roughly a doubling,
+// which the pre-change path never did.
+func TestCreateBodyStorageFromReaderBuffersADisabledCacheInOneBuffer(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: false, ThresholdMB: 4, MaxSizeMB: 64, Path: t.TempDir()})
+
+	payload := make([]byte, 32<<20)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("fill payload: %v", err)
+	}
+	reader := func() io.Reader {
+		return io.LimitReader(bytes.NewReader(payload), int64(len(payload))+1)
+	}
+
+	// The pre-change path, measured here so the bound is the implementation it
+	// replaces rather than a guess about growth slack.
+	var reference BodyStorage
+	referenceAllocated := totalAllocDelta(func() {
+		data, err := io.ReadAll(reader())
+		require.NoError(t, err)
+		reference = newMemoryStorage(data)
+	})
+	reference.Close()
+
+	var storage BodyStorage
+	allocated := totalAllocDelta(func() {
+		var err error
+		storage, err = CreateBodyStorageFromReader(reader(), -1, int64(len(payload)))
+		require.NoError(t, err)
+	})
+	t.Cleanup(func() { storage.Close() })
+
+	require.False(t, storage.IsDisk())
+	stored, err := storage.Bytes()
+	require.NoError(t, err)
+	assert.Equal(t, payload, stored)
+
+	t.Logf("allocated %d bytes for a %d-byte body with the disk cache disabled, pre-change path %d",
+		allocated, len(payload), referenceAllocated)
+	assert.LessOrEqual(t, allocated, referenceAllocated+1<<20,
+		"the disabled-cache fallback must not allocate more than the single-buffer read it replaced")
+}
+
+// An unknown-length body has no declaration to bound it against the cache
+// budget, so the budget is re-checked as the body arrives. A body that would
+// take usage past MaxSizeMB finishes in memory instead of overcommitting.
+func TestCreateBodyStorageFromReaderDoesNotOvercommitTheDiskBudget(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 4)
+	threshold := int64(thresholdMB) << 20
+	baseline := GetDiskCacheStats()
+
+	// Eight thresholds into a four-megabyte budget: the body is admitted at the
+	// probe and must be abandoned once the remaining room is spent.
+	payload := bytes.Repeat([]byte("o"), int(threshold)*8)
+	storage, err := CreateBodyStorageFromReader(bytes.NewReader(payload), -1, int64(len(payload)))
+	require.NoError(t, err)
+	t.Cleanup(func() { storage.Close() })
+
+	after := GetDiskCacheStats()
+	assert.LessOrEqual(t, after.CurrentDiskUsageBytes, GetDiskCacheMaxSizeBytes(),
+		"disk usage must stay within MaxSizeMB")
+	assert.LessOrEqual(t, after.CurrentDiskUsageBytes-baseline.CurrentDiskUsageBytes, GetDiskCacheMaxSizeBytes(),
+		"one unknown-length body must not take more than the configured budget")
+	assert.False(t, storage.IsDisk(), "the spill was cut short, so the body finished in memory")
+	assert.Zero(t, bodyCacheFileCount(t, cacheRoot), "the cut-short spill must unlink its cache file")
+
+	stored, err := storage.Bytes()
+	require.NoError(t, err, "the body must still be delivered, from memory if not from disk")
+	assert.Equal(t, payload, stored, "the bytes written before the spill was cut short must be recovered")
 }
 
 // Every storage the spill path creates releases its accounting on Close, so the

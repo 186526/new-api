@@ -198,43 +198,75 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 	}, nil
 }
 
-// newDiskStorageFromBufferedAndReader seeds a cache file with the bytes already
-// held in the heap, then copies the rest of the reader straight into the file.
-// The bool reports whether the reader is still untouched: only then may the
-// caller read it again as the memory fallback. Once the copy starts, the reader
-// has been consumed and any failure is the caller's to return.
-func newDiskStorageFromBufferedAndReader(held []byte, reader io.Reader, maxBytes int64) (*diskStorage, bool, error) {
+// bodySpillChunkSize is how much a spill reads from the source at a time. The
+// heap cost of a spilled body is this chunk, not the body.
+const bodySpillChunkSize = 32 << 10
+
+// spillBodyToCache seeds a cache file with the bytes already held in the heap,
+// then copies the rest of the reader straight into the file, staying within
+// maxBytes and within the disk-cache budget. A budget that runs out while the
+// body is arriving ends the spill and finishes the body in the heap; the bytes
+// already written are read back out of the file for that. It returns an error
+// only when no storage can be built from what was read: the body is too large,
+// or the source failed.
+func spillBodyToCache(held []byte, reader io.Reader, maxBytes int64) (BodyStorage, error) {
+	written := int64(len(held))
+	if !IsDiskCacheAvailable(written) {
+		return bufferBodyInMemory(held, nil, reader, maxBytes)
+	}
+
 	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
 	if err != nil {
-		return nil, true, err
+		SysError(LogText("failed to create the body cache file, keeping the request body in memory: %v", err))
+		return bufferBodyInMemory(held, nil, reader, maxBytes)
 	}
-	discard := func() {
+	abandon := func() {
 		file.Close()
 		os.Remove(filePath)
 	}
 
 	if _, err := file.Write(held); err != nil {
-		discard()
-		return nil, true, fmt.Errorf("failed to write to temp file: %w", err)
+		abandon()
+		SysError(LogText("failed to write the request body to the cache file, keeping it in memory: %v", err))
+		return bufferBodyInMemory(held, nil, reader, maxBytes)
 	}
 
-	written := int64(len(held))
-	copied, err := io.Copy(file, io.LimitReader(reader, maxBytes-written+1))
-	if err != nil {
-		// The reader itself may be what failed here, so name the copy rather
-		// than the write.
-		discard()
-		return nil, false, fmt.Errorf("failed to copy the request body to the temp file: %w", err)
-	}
-	written += copied
-	if written > maxBytes {
-		discard()
-		return nil, false, ErrRequestBodyTooLarge
+	chunk := make([]byte, bodySpillChunkSize)
+	for {
+		n, readErr := reader.Read(chunk)
+		if n > 0 {
+			next := written + int64(n)
+			if next > maxBytes {
+				abandon()
+				return nil, ErrRequestBodyTooLarge
+			}
+			// The cache budget is re-read for every chunk: another request may
+			// have taken the room this body was admitted against, and a body of
+			// unknown length has no declaration to bound its total. chunk[:n] is
+			// handed to the memory fallback because it has been read.
+			if !IsDiskCacheAvailable(next) {
+				storage, fallbackErr := bufferSpilledBodyInMemory(file, written, chunk[:n], reader, maxBytes)
+				abandon()
+				return storage, fallbackErr
+			}
+			if _, err := file.Write(chunk[:n]); err != nil {
+				abandon()
+				return nil, fmt.Errorf("failed to write to temp file: %w", err)
+			}
+			written = next
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			abandon()
+			return nil, fmt.Errorf("failed to copy the request body to the temp file: %w", readErr)
+		}
 	}
 
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		discard()
-		return nil, false, fmt.Errorf("failed to seek temp file: %w", err)
+		abandon()
+		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
 	IncrementDiskFiles(written)
@@ -243,7 +275,62 @@ func newDiskStorageFromBufferedAndReader(held []byte, reader io.Reader, maxBytes
 		file:     file,
 		filePath: filePath,
 		size:     written,
-	}, false, nil
+	}, nil
+}
+
+// bufferBodyInMemory finishes a body in the heap. prefix and pending have
+// already been read; reader is positioned after them. One slice is grown and
+// both are appended into it, so the body is copied once into its final array
+// instead of being rebuilt from several full-size arrays.
+func bufferBodyInMemory(prefix, pending []byte, reader io.Reader, maxBytes int64) (BodyStorage, error) {
+	initial := len(prefix) + len(pending)
+	if int64(initial) > maxBytes {
+		return nil, ErrRequestBodyTooLarge
+	}
+	data := make([]byte, 0, initial+initial/2)
+	data = append(data, prefix...)
+	data = append(data, pending...)
+	return appendToMemoryBody(data, reader, maxBytes)
+}
+
+// bufferSpilledBodyInMemory finishes a body in the heap after its spill was cut
+// short. The file holds the bytes the spill already wrote; they are read
+// straight into the final array, so the body is still copied once.
+func bufferSpilledBodyInMemory(file *os.File, spilled int64, pending []byte, reader io.Reader, maxBytes int64) (BodyStorage, error) {
+	if spilled > maxBytes {
+		return nil, ErrRequestBodyTooLarge
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("failed to seek temp file: %w", err)
+	}
+	data := make([]byte, spilled, spilled+int64(len(pending))+spilled/2+1)
+	if _, err := io.ReadFull(file, data); err != nil {
+		return nil, fmt.Errorf("failed to read back temp file: %w", err)
+	}
+	data = append(data, pending...)
+	return appendToMemoryBody(data, reader, maxBytes)
+}
+
+// appendToMemoryBody appends whatever the reader still holds to data, failing
+// once the total passes maxBytes.
+func appendToMemoryBody(data []byte, reader io.Reader, maxBytes int64) (BodyStorage, error) {
+	chunk := make([]byte, bodySpillChunkSize)
+	for {
+		n, readErr := reader.Read(chunk)
+		if n > 0 {
+			if int64(len(data)+n) > maxBytes {
+				return nil, ErrRequestBodyTooLarge
+			}
+			data = append(data, chunk[:n]...)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+	}
+	return newMemoryStorage(data), nil
 }
 
 func (d *diskStorage) Read(p []byte) (n int, err error) {
@@ -399,13 +486,19 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 }
 
 // createBodyStorageFromUnknownLengthReader reads a body whose length is not
-// declared, keeping at most the disk-cache threshold in the heap. The disk
-// decision is made when the buffer crosses the threshold, not at entry, because
-// a cache budget that another request has taken in the meantime must fall back
-// to memory rather than fail this body.
+// declared. With the disk cache disabled — the default configuration — it takes
+// exactly the path this function took before the spill work: one growing buffer,
+// no probe, so the heap cost is unchanged. With the cache enabled it keeps at
+// most the threshold in the heap and then spills. The boundary is the one the
+// declared-length path uses: a body of exactly the threshold is a disk body.
 func createBodyStorageFromUnknownLengthReader(reader io.Reader, threshold, maxBytes int64) (BodyStorage, error) {
-	// Read one byte past the threshold: exactly that much proves the body
-	// belongs on disk, and a drained reader proves it belongs in memory.
+	if !IsDiskCacheEnabled() {
+		IncrementMemoryCacheHits()
+		return readBodyIntoMemory(reader, maxBytes)
+	}
+
+	// Read up to the threshold: if the reader drains here, the body never needs
+	// the disk. One byte more proves it does.
 	probeLimit := threshold + 1
 	if maxBytes+1 < probeLimit {
 		probeLimit = maxBytes + 1
@@ -418,38 +511,34 @@ func createBodyStorageFromUnknownLengthReader(reader io.Reader, threshold, maxBy
 	if int64(len(held)) > maxBytes {
 		return nil, ErrRequestBodyTooLarge
 	}
-	if int64(len(held)) <= threshold {
+	if int64(len(held)) < threshold {
 		IncrementMemoryCacheHits()
 		return newMemoryStorage(held), nil
 	}
 
-	// The body's total length is unknown, so only the bytes already held can be
-	// weighed against the budget. A body that later outgrows the free space is
-	// still written, exactly as the declared-length path writes a body whose
-	// declaration was admitted.
-	if IsDiskCacheEnabled() && IsDiskCacheAvailable(int64(len(held))) {
-		storage, unconsumed, err := newDiskStorageFromBufferedAndReader(held, reader, maxBytes)
-		if err == nil {
-			IncrementDiskCacheHits()
-			return storage, nil
-		}
-		if IsRequestBodyTooLargeError(err) || !unconsumed {
-			return nil, err
-		}
-		// The cache file could not be created or seeded, and nothing past held
-		// has been read, so the rest of the body is still readable into memory.
-		SysError(LogText("failed to spill the request body to the disk cache, keeping it in memory: %v", err))
-	}
-
-	rest, err := io.ReadAll(io.LimitReader(reader, maxBytes-int64(len(held))+1))
+	storage, err := spillBodyToCache(held, reader, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	data := append(held, rest...)
+	if storage.IsDisk() {
+		IncrementDiskCacheHits()
+	} else {
+		IncrementMemoryCacheHits()
+	}
+	return storage, nil
+}
+
+// readBodyIntoMemory buffers a body in one growing slice. This is the path the
+// unknown-length branch took before the spill work, kept allocation-for-
+// allocation so a deployment without the disk cache pays nothing for it.
+func readBodyIntoMemory(reader io.Reader, maxBytes int64) (BodyStorage, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
 	if int64(len(data)) > maxBytes {
 		return nil, ErrRequestBodyTooLarge
 	}
-	IncrementMemoryCacheHits()
 	return newMemoryStorage(data), nil
 }
 
