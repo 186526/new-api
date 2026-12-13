@@ -603,9 +603,16 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// the only thing that can commit the response before this line. With the
 		// heartbeat off (ping_interval_enabled defaults to false)
 		// StartRelayStreamKeepAlive writes no byte, the condition below is false,
-		// and the body is kept for the request's lifetime. A protocol bridge that
-		// queues the body rewrites RelayMode before the send, so
-		// streamErrorsSkipRetry is false on those lanes and this block never runs.
+		// and the body is kept for the request's lifetime.
+		//
+		// The lane check does not exclude a bridged attempt by itself. The bridge
+		// rewrites RelayMode to the channel's native one (nativeRelayMode), and a
+		// channel whose native format is OpenAI lands on RelayModeChatCompletions
+		// with ApiType APITypeOpenAI, so streamErrorsSkipRetry holds there although
+		// the client reads Responses events. ProtocolBridgeApplied is recorded
+		// while the bridge converts the body and stays set through DoRequest, so
+		// the empty check below keeps every bridged lane out of this block
+		// whatever mode it was rewritten to.
 		//
 		// The rewritten body a preprocessing pass installed is not touched; it
 		// belongs to that pass.
@@ -613,6 +620,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			clientWantsStream &&
 			info.RelayMode != constant.RelayModeRealtime &&
 			streamErrorsSkipRetry(info) &&
+			info.ProtocolBridgeApplied == "" &&
 			upstreamRequestBodyWritten(req) &&
 			!committedBefore &&
 			c.Writer.Written() {
