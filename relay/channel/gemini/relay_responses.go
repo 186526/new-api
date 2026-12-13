@@ -199,7 +199,13 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 			if failResponsesStream(streamAPIError) {
 				if writeErr != nil {
 					// The failure event did not reach the client either, so it
-					// read neither a completion nor a failure.
+					// read neither a completion nor a failure. A client that
+					// left cannot read it in any case: the reservation settles
+					// at the usage the upstream produced.
+					if clientLeft() {
+						logger.LogWarn(c, "Gemini responses stream write failed after the client left: %s", failureError().Error())
+						return usage, nil
+					}
 					return nil, failureError()
 				}
 				if streamErr == nil {
@@ -283,6 +289,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 			return usage, nil
 		}
 		if failResponsesStream(err) {
+			if clientLeft() {
+				logger.LogWarn(c, "Gemini responses stream write failed after the client left: %s", failureError().Error())
+				return usage, nil
+			}
 			return usage, failureError()
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)

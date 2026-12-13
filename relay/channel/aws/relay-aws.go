@@ -383,9 +383,12 @@ streamLoop:
 	// write that fails before it reached the client must reach the controller as
 	// a failed request instead of a charged one. A stream the client left is the
 	// one exception: nothing can reach a closed connection, and the cancellation
-	// is already the result of this request.
+	// is already the result of this request. The request context says that, not
+	// the end reason: recordAwsStreamEnd records eof before this frame is
+	// written and SetEndReason is first-wins, so a client that hangs up exactly
+	// here leaves the reason at eof and an end-reason guard never fires.
 	if finalErr := claude.HandleStreamFinalResponse(c, info, claudeInfo); finalErr != nil {
-		if info.StreamStatus.EndReason() == relaycommon.StreamEndReasonClientGone {
+		if c.Request != nil && c.Request.Context().Err() != nil {
 			common.SysLog(common.LogText("failed to write the closing frame of a stream the client left: %s", finalErr.Error()))
 			return nil, claudeInfo.Usage
 		}

@@ -138,3 +138,118 @@ func TestAwsStreamHandlerRequiresTheProtocolTerminal(t *testing.T) {
 	assert.False(t, info.StreamStatus.Complete(), "a stream cut before message_stop is not complete")
 	assert.True(t, info.StreamStatus.IncompleteEnd())
 }
+
+// leaveAtMarkerWriter accepts every write until one of them carries marker,
+// then cancels the request context and refuses the rest: the client hung up
+// exactly as the closing frame of the answer was being written.
+type leaveAtMarkerWriter struct {
+	*httptest.ResponseRecorder
+	marker []byte
+	cancel context.CancelFunc
+	left   bool
+}
+
+func newLeaveAtMarkerWriter(marker string, cancel context.CancelFunc) *leaveAtMarkerWriter {
+	return &leaveAtMarkerWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		marker:           []byte(marker),
+		cancel:           cancel,
+	}
+}
+
+func (w *leaveAtMarkerWriter) Write(p []byte) (int, error) {
+	if !w.left && bytes.Contains(p, w.marker) {
+		w.left = true
+		w.cancel()
+	}
+	if w.left {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *leaveAtMarkerWriter) Flush() {
+	if !w.left {
+		w.ResponseRecorder.Flush()
+	}
+}
+
+// TestAwsStreamHandlerKeepsTheChargeWhenTheClientLeftAtTheClosingFrame covers
+// a client that hangs up exactly as the closing frame is written. The request
+// context is canceled at that write, so the handler must settle the answer as
+// delivered and leave the request charged: the customer asked for the answer,
+// the answer was written, and the connection died on the last frame of it.
+//
+// The guard cannot ask the recorded end reason. recordAwsStreamEnd runs before
+// the closing frame and SetEndReason is first-wins, so this stream records eof
+// and an end-reason guard would report the failed write as a refund.
+func TestAwsStreamHandlerKeepsTheChargeWhenTheClientLeftAtTheClosingFrame(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []string
+	}{
+		{
+			// message_stop reached the client, so the answer is concluded
+			// upstream; only the chat marker that follows it failed.
+			name: "message_stop then the chat marker fails",
+			events: []string{
+				`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9,"output_tokens":0}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the whole answer"}}`,
+				`{"type":"message_stop"}`,
+			},
+		},
+		{
+			// The upstream closed without message_stop and the client stopped
+			// reading at the closing frames the lane writes itself.
+			name: "no typed terminal, the closing frames fail",
+			events: []string{
+				`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9,"output_tokens":0}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half an ans"}}`,
+			},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			originalRelayTimeout := common.RelayTimeout
+			common.RelayTimeout = 0
+			t.Cleanup(func() {
+				common.RelayTimeout = originalRelayTimeout
+			})
+
+			events := testCase.events
+			client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+				var body bytes.Buffer
+				for _, event := range events {
+					if err := writeAwsStreamEvent(&body, event); err != nil {
+						return nil, err
+					}
+				}
+				return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+			}))
+			adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+
+			requestContext, cancelRequest := context.WithCancel(context.Background())
+			t.Cleanup(cancelRequest)
+			writer := newLeaveAtMarkerWriter("[DONE]", cancelRequest)
+			c := newAwsTestContext(writer, requestContext)
+			info := newAwsTestRelayInfo()
+
+			handlerErr, usage := awsStreamHandler(c, info, adaptor)
+
+			require.True(t, writer.left, "the client left at the closing frame")
+			require.Nil(t, handlerErr, "a client that left at the closing frame keeps the request settled")
+			require.NotNil(t, usage, "the settled request carries the usage it is charged for")
+			require.NotNil(t, info.StreamStatus)
+			t.Logf("end_reason=%s delivered=%t complete=%t usage=%+v",
+				info.StreamStatus.EndReason(), info.StreamStatus.DeliveredTerminal(),
+				info.StreamStatus.Complete(), usage)
+
+			assert.Contains(t, writer.Body.String(), "message", "the answer frames reached the client")
+			assert.NotContains(t, writer.Body.String(), "[DONE]",
+				"the client refused the closing frame")
+		})
+	}
+}
