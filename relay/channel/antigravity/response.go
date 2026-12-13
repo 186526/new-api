@@ -1117,6 +1117,15 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 		if !r.scanner.Scan() {
 			r.done = true
 			if err := r.scanner.Err(); err != nil {
+				// A transport break is a failure of this answer unless the client
+				// already read the frame that ends it: a stream that delivered its
+				// terminal before the connection broke is complete, and recording
+				// the break would rewrite that outcome and add an error frame after
+				// an answer the client already has. DoResponse reads the recorded
+				// failure to write the one error frame of Chat and Claude streams.
+				if r.info == nil || r.info.StreamStatus == nil || !r.info.StreamStatus.DeliveredTerminal() {
+					r.recordFailure(err)
+				}
 				return 0, err
 			}
 			// A stream that simply closed ends on the error it already recorded,

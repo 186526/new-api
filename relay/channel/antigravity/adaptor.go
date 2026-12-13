@@ -233,7 +233,15 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 				// frames and no single failure a client can bind to.
 				return usage, nil
 			}
-			writeStreamErrorFrame(c, info, failure)
+			if writeErr := writeStreamErrorFrame(c, info, failure); writeErr != nil {
+				// The frame that ends the stream never reached the client, so the
+				// connection is gone. The helper recorded the write failure on the
+				// stream status; raising it here ends the request the way every
+				// other failed write does, instead of settling an answer whose
+				// error frame was lost.
+				common.SysLog(common.LogText("antigravity stream error frame was not written: %s", writeErr.Error()))
+				return usage, helper.WriteError(writeErr)
+			}
 			return usage, nil
 		}
 		return usage, nil
@@ -262,8 +270,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 // format decides, the header is never consulted, and the status of the response
 // is already settled. The reader marked the stream failed the moment it refused
 // the frame, which is what kept the shared Gemini handler from closing the
-// answer, so the frame written here is the last frame of the stream.
-func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure error) {
+// answer, so the frame written here is the last frame of the stream. A failed
+// write is returned rather than discarded: it means the frame that ends the
+// stream never reached the client, and the caller decides what that failure
+// refunds.
+func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure error) error {
 	if info.StreamStatus != nil {
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	}
@@ -271,12 +282,14 @@ func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure 
 	upstreamURLs := common.UpstreamAddresses(c)
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		return helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
 	case types.RelayFormatOpenAIResponses:
-		_ = helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}})
+		return helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}})
 	default:
-		_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-		helper.Done(c)
+		if err := helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}); err != nil {
+			return err
+		}
+		return helper.Done(c)
 	}
 }
 
