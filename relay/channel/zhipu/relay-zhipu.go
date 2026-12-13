@@ -157,7 +157,10 @@ func streamMetaResponseZhipu2OpenAI(zhipuResponse *ZhipuStreamMetaResponse) (*dt
 }
 
 func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	var usage *dto.Usage
+	// usage stays non-nil on every exit: the caller dereferences it as soon as
+	// this handler reports no error, and both a client that left before the
+	// meta frame and a canceled write path end the stream without one.
+	usage := &dto.Usage{}
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
 	dataChan := make(chan string)

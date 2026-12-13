@@ -4,6 +4,7 @@
   "%s failed: %s": "%s 构建失败，%s",
   "%s must be positive, using default value: %d": "%s 必须大于 0，已使用默认值: %d",
   "%s must be positive; using default": "%s 必须大于 0，已使用默认值",
+  "%s stream write failed: %s": "%s 写入流失败: %s",
   "%s%.6f quota": "%s%.6f 额度",
   "--form 'file=@\"%s\"' (size: %d bytes, content-type: %s)": "--form 'file=@\"%s\"' (大小: %d 字节, content-type: %s)",
   "Add abilities for channel %d failed: %s": "修复渠道一致性: 为渠道 %d 重建 abilities 记录失败: %s",
