@@ -55,7 +55,11 @@ func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError,
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
 	dataChan := make(chan string)
-	stopChan := make(chan bool)
+	stopChan := make(chan bool, 1)
+	// done tells the reader below that nothing reads its channel any more, so a
+	// stream the client stopped taking releases it instead of leaving the
+	// goroutine blocked on a send.
+	done := make(chan struct{})
 	go func() {
 		responseBody, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -83,22 +87,56 @@ func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError,
 			stopChan <- true
 			return
 		}
-		dataChan <- string(jsonResponse)
+		select {
+		case dataChan <- string(jsonResponse):
+		case <-done:
+		}
 		stopChan <- true
 	}()
 	helper.SetEventStreamHeaders(c)
+	var writeErr *types.NewAPIError
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
-			c.Render(-1, common.CustomEvent{Data: "data: " + data})
+			if err := writeStreamFrame(c, data); err != nil {
+				writeErr = streamWriteError(c, err)
+				return false
+			}
 			return true
 		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			if err := writeStreamFrame(c, "[DONE]"); err != nil {
+				writeErr = streamWriteError(c, err)
+			}
 			return false
 		}
 	})
+	close(done)
 	service.CloseResponseBodyGracefully(resp)
-	return nil, responseText
+	return writeErr, responseText
+}
+
+// writeStreamFrame writes one SSE data frame and flushes it. A frame the
+// connection refused and a failed flush are both reported, so the caller can
+// stop instead of writing into a dead connection.
+func writeStreamFrame(c *gin.Context, payload string) error {
+	if err := (common.CustomEvent{Data: "data: " + payload}).Render(c.Writer); err != nil {
+		return err
+	}
+	return helper.FlushWriter(c)
+}
+
+// streamWriteError is the error a frame this adaptor could not deliver to the
+// client is raised as. It carries the channel name, because this write is the
+// only place the failure is seen, and it asks for no retry: the bytes the
+// client already read cannot be unsent. A client that left is not a failed
+// request: the loop still stops, nothing more is written, and the request
+// settles the way a delivered answer does, as every other lane settles it.
+func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
+	common.SysLog(common.LogText("%s stream write failed: %s", ChannelName, err.Error()))
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return nil
+	}
+	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func palmHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

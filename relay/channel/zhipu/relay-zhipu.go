@@ -157,12 +157,19 @@ func streamMetaResponseZhipu2OpenAI(zhipuResponse *ZhipuStreamMetaResponse) (*dt
 }
 
 func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	var usage *dto.Usage
+	// usage stays non-nil on every exit: the caller dereferences it as soon as
+	// this handler reports no error, and both a client that left before the
+	// meta frame and a canceled write path end the stream without one.
+	usage := &dto.Usage{}
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
 	dataChan := make(chan string)
 	metaChan := make(chan string)
-	stopChan := make(chan bool)
+	stopChan := make(chan bool, 1)
+	// done tells the reader below that nothing reads its channel any more, so a
+	// stream the client stopped taking releases it and the upstream body instead
+	// of leaving the goroutine blocked on a send.
+	done := make(chan struct{})
 	go func() {
 		for scanner.Scan() {
 			data := scanner.Text()
@@ -172,12 +179,24 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 					continue
 				}
 				if line[:5] == "data:" {
-					dataChan <- line[5:]
+					select {
+					case dataChan <- line[5:]:
+					case <-done:
+						return
+					}
 					if i != len(lines)-1 {
-						dataChan <- "\n"
+						select {
+						case dataChan <- "\n":
+						case <-done:
+							return
+						}
 					}
 				} else if line[:5] == "meta:" {
-					metaChan <- line[5:]
+					select {
+					case metaChan <- line[5:]:
+					case <-done:
+						return
+					}
 				}
 			}
 		}
@@ -187,6 +206,7 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		stopChan <- true
 	}()
 	helper.SetEventStreamHeaders(c)
+	var writeErr *types.NewAPIError
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
@@ -196,7 +216,10 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
 				return true
 			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			if err := writeStreamFrame(c, string(jsonResponse)); err != nil {
+				writeErr = streamWriteError(c, err)
+				return false
+			}
 			return true
 		case data := <-metaChan:
 			var zhipuResponse ZhipuStreamMetaResponse
@@ -212,15 +235,50 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 				return true
 			}
 			usage = zhipuUsage
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			if err := writeStreamFrame(c, string(jsonResponse)); err != nil {
+				writeErr = streamWriteError(c, err)
+				return false
+			}
 			return true
 		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			if err := writeStreamFrame(c, "[DONE]"); err != nil {
+				writeErr = streamWriteError(c, err)
+			}
 			return false
 		}
 	})
+	close(done)
+	// The reader is released above, but it may be blocked inside a read of the
+	// upstream body; closing that body ends the read.
 	service.CloseResponseBodyGracefully(resp)
+	if writeErr != nil {
+		return usage, writeErr
+	}
 	return usage, nil
+}
+
+// writeStreamFrame writes one SSE data frame and flushes it. A frame the
+// connection refused and a failed flush are both reported, so the caller can
+// stop instead of writing into a dead connection.
+func writeStreamFrame(c *gin.Context, payload string) error {
+	if err := (common.CustomEvent{Data: "data: " + payload}).Render(c.Writer); err != nil {
+		return err
+	}
+	return helper.FlushWriter(c)
+}
+
+// streamWriteError is the error a frame this adaptor could not deliver to the
+// client is raised as. It carries the channel name, because this write is the
+// only place the failure is seen, and it asks for no retry: the bytes the
+// client already read cannot be unsent. A client that left is not a failed
+// request: the loop still stops, nothing more is written, and the request
+// settles the way a delivered answer does, as every other lane settles it.
+func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
+	common.SysLog(common.LogText("%s stream write failed: %s", ChannelName, err.Error()))
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return nil
+	}
+	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func zhipuHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

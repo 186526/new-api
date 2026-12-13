@@ -142,12 +142,14 @@ func buildXunfeiAuthUrl(hostUrl string, apiKey, apiSecret string) string {
 
 func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
+	dataChan, stopChan, done, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
+	defer close(done)
 	helper.SetEventStreamHeaders(c)
 	var usage dto.Usage
+	var writeErr *types.NewAPIError
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case xunfeiResponse := <-dataChan:
@@ -160,22 +162,52 @@ func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, a
 				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
 				return true
 			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			if err := writeStreamFrame(c, string(jsonResponse)); err != nil {
+				writeErr = streamWriteError(c, err)
+				return false
+			}
 			return true
 		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			if err := writeStreamFrame(c, "[DONE]"); err != nil {
+				writeErr = streamWriteError(c, err)
+			}
 			return false
 		}
 	})
-	return &usage, nil
+	return &usage, writeErr
+}
+
+// writeStreamFrame writes one SSE data frame and flushes it. A frame the
+// connection refused and a failed flush are both reported, so the caller can
+// stop instead of writing into a dead connection.
+func writeStreamFrame(c *gin.Context, payload string) error {
+	if err := (common.CustomEvent{Data: "data: " + payload}).Render(c.Writer); err != nil {
+		return err
+	}
+	return helper.FlushWriter(c)
+}
+
+// streamWriteError is the error a frame this adaptor could not deliver to the
+// client is raised as. It carries the channel name, because this write is the
+// only place the failure is seen, and it asks for no retry: the bytes the
+// client already read cannot be unsent. A client that left is not a failed
+// request: the loop still stops, nothing more is written, and the request
+// settles the way a delivered answer does, as every other lane settles it.
+func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
+	common.SysLog(common.LogText("%s stream write failed: %s", ChannelName, err.Error()))
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return nil
+	}
+	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
+	dataChan, stopChan, done, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
+	defer close(done)
 	var usage dto.Usage
 	var content string
 	var xunfeiResponse XunfeiChatResponse
@@ -212,23 +244,27 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 	return &usage, nil
 }
 
-func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, error) {
+// xunfeiMakeRequest opens the upstream socket and returns its frames. done
+// releases the reader when the caller stops consuming, so a stream the client
+// stopped taking closes the socket instead of leaving the reader blocked.
+func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, chan struct{}, error) {
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 	}
 	conn, resp, err := d.Dial(authUrl, nil)
 	if err != nil || resp.StatusCode != 101 {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	data := requestOpenAI2Xunfei(textRequest, appId, domain)
 	err = conn.WriteJSON(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	dataChan := make(chan XunfeiChatResponse)
-	stopChan := make(chan bool)
+	stopChan := make(chan bool, 1)
+	done := make(chan struct{})
 	go func() {
 		defer func() {
 			conn.Close()
@@ -245,7 +281,11 @@ func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, ap
 				common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 				break
 			}
-			dataChan <- response
+			select {
+			case dataChan <- response:
+			case <-done:
+				return
+			}
 			if response.Payload.Choices.Status == 2 {
 				if err != nil {
 					common.SysLog(common.LogText("error closing websocket connection: %s", err.Error()))
@@ -253,10 +293,13 @@ func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, ap
 				break
 			}
 		}
-		stopChan <- true
+		select {
+		case stopChan <- true:
+		case <-done:
+		}
 	}()
 
-	return dataChan, stopChan, nil
+	return dataChan, stopChan, done, nil
 }
 
 func apiVersion2domain(apiVersion string) string {
