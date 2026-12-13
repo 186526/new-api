@@ -63,12 +63,19 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	// adaptor builds the upstream URL from them. PrepareResponsesRequest set
 	// ProtocolBridgeApplied while it converted the body, so the two halves read
 	// one decision.
+	var bridge *protocolBridge
 	if info.ProtocolBridgeApplied != "" {
-		restore := enterProtocolBridge(c, info, info.ProtocolBridgeApplied)
-		if restore == nil {
+		bridge = enterProtocolBridge(c, info, info.ProtocolBridgeApplied)
+		if bridge == nil {
 			return bridgeUnavailableError()
 		}
-		defer restore()
+		// The defer restores the relay info after the settlement read it, and
+		// still covers every early return below.
+		defer func() {
+			if err := bridge.Restore(); err != nil && newAPIError == nil {
+				newAPIError = err
+			}
+		}()
 	}
 
 	var httpResp *http.Response
@@ -98,11 +105,22 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
-	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
-	if newAPIError != nil {
+	usage, responseErr := adaptor.DoResponse(c, httpResp, info)
+	if responseErr != nil {
 		// reset status code 重置状态码
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
+		service.ResetStatusCode(responseErr, statusCodeMappingStr)
+		return responseErr
+	}
+
+	// The answer is delivered before the quota is settled, so a refused write is
+	// the error this handler returns and the reservation it never delivered is
+	// refunded, exactly as a native lane refunds it. The relay info keeps its
+	// attempt shape until the deferred Restore, so the settlement prices the
+	// attempt exactly as it did before the bridge reported delivery.
+	if bridge != nil {
+		if delivery := bridge.Deliver(); delivery != nil {
+			return delivery
+		}
 	}
 
 	usageDto := usage.(*dto.Usage)

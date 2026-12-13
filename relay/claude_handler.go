@@ -162,6 +162,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var buildBody func() (io.Reader, io.Closer, *types.NewAPIError)
+	var bridge *protocolBridge
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		// A pass-through body is the client's own, so the retry replays the
 		// stored bytes; the ledger switch then does nothing, because the global
@@ -185,11 +186,17 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		// channel's native format by claudeLedgerBody, and the writer converts
 		// the answer back into the Messages protocol.
 		if bridged {
-			restore := enterProtocolBridge(c, info, types.RelayFormatClaude)
-			if restore == nil {
+			bridge = enterProtocolBridge(c, info, types.RelayFormatClaude)
+			if bridge == nil {
 				return bridgeUnavailableError()
 			}
-			defer restore()
+			// The defer restores the relay info after the settlement read it,
+			// and still covers every early return below.
+			defer func() {
+				if err := bridge.Restore(); err != nil && newAPIError == nil {
+					newAPIError = err
+				}
+			}()
 		}
 	}
 
@@ -214,11 +221,22 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return newAPIError
 	}
 
-	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
-	if newAPIError != nil {
+	usage, responseErr := adaptor.DoResponse(c, httpResp, info)
+	if responseErr != nil {
 		// reset status code 重置状态码
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
+		service.ResetStatusCode(responseErr, statusCodeMappingStr)
+		return responseErr
+	}
+
+	// The answer is delivered before the quota is settled, so a refused write is
+	// the error this handler returns and the reservation it never delivered is
+	// refunded, exactly as a native lane refunds it. The relay info keeps its
+	// attempt shape until the deferred Restore, so the settlement prices the
+	// attempt exactly as it did before the bridge reported delivery.
+	if bridge != nil {
+		if delivery := bridge.Deliver(); delivery != nil {
+			return delivery
+		}
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)

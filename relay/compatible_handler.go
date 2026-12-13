@@ -137,7 +137,7 @@ type textRound struct {
 	bridged bool
 }
 
-func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (*dto.Usage, *types.NewAPIError) {
+func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (textUsage *dto.Usage, apiErr *types.NewAPIError) {
 	if round.viaResponses {
 		applySystemPromptIfNeeded(c, info, request)
 		return textRequestViaResponses(c, info, round.adaptor, request)
@@ -150,11 +150,18 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 	// The switch sits after the pass-through branch, which owns the client's
 	// own bytes.
 	if round.bridged {
-		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAI)
-		if restore == nil {
+		bridge := enterProtocolBridge(c, info, types.RelayFormatOpenAI)
+		if bridge == nil {
 			return nil, bridgeUnavailableError()
 		}
-		defer restore()
+		// The defer delivers the answer and restores the relay info when run
+		// returns, which is before TextHelper settles the quota: a refused write
+		// becomes run's error here.
+		defer func() {
+			if err := bridge.Restore(); err != nil && apiErr == nil {
+				apiErr = err
+			}
+		}()
 	}
 	// A Mistral channel whose ledger reports its allowance exhausted is asked
 	// again on the other ledger before the refusal is final.
