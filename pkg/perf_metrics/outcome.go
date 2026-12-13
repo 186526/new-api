@@ -22,6 +22,9 @@ const (
 // samples; a stream already completed normally without errors remains eligible
 // after its context is canceled, and so does an error-free non-stream response,
 // since a proxy may close the connection right after it is written.
+// A completed stream whose handler then failed is not normal: a client that
+// disconnects while the terminal frame is written fails that write, and the
+// resulting cancellation belongs to the client rather than to the channel.
 // Classification is independent of retries, channel disabling and billing.
 func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) Outcome {
 	if info == nil || info.PerformanceBusinessRejection {
@@ -33,7 +36,8 @@ func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiE
 		completedNormally = completedNormally &&
 			stream.Response == relaycommon.ResponseOutcomeCompleted &&
 			(stream.EndReason == relaycommon.StreamEndReasonEOF || stream.EndReason == relaycommon.StreamEndReasonDone) &&
-			!stream.HasErrors && info.StreamStatus.EndError() == nil
+			!stream.HasErrors && info.StreamStatus.EndError() == nil &&
+			!stream.HandlingFailed && !stream.TerminalIncomplete()
 	}
 	if ctx != nil && ctx.Err() == context.Canceled && !completedNormally {
 		return OutcomeIgnored

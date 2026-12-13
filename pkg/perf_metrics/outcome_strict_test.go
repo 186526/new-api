@@ -8,6 +8,33 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A client that disconnects while the terminal frame is being flushed leaves a
+// completed response behind together with the failed write. The stream was
+// healthy up to that point, so the sample is the client's cancellation and not
+// a channel failure; a completed stream whose connection closes without a
+// failed write stays a success, the same way a non-stream response does.
+func TestStreamOutcomeClassification_ClientGoneAsTerminalFlushes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, end := range []relaycommon.StreamEndReason{relaycommon.StreamEndReasonDone, relaycommon.StreamEndReasonEOF} {
+		raced := relaycommon.NewStreamStatus()
+		raced.RequireProtocolTerminal()
+		raced.MarkCompleted()
+		raced.MarkHandlingFailed()
+		raced.SetEndReason(end, nil)
+		assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(ctx, &relaycommon.RelayInfo{StreamStatus: raced}, nil),
+			"a cancellation that races the terminal frame is not a channel failure (%s)", end)
+	}
+
+	closed := relaycommon.NewStreamStatus()
+	closed.RequireProtocolTerminal()
+	closed.MarkCompleted()
+	closed.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	assert.Equal(t, OutcomeSuccess, ClassifyRelayOutcome(ctx, &relaycommon.RelayInfo{StreamStatus: closed}, nil),
+		"a proxy that closes the connection after the answer is still a success")
+}
+
 // The strict protocol requirement is separate from the legacy RequireTerminal:
 // a stream that ends on [DONE] without its protocol terminal frame fails,
 // while a protocol completion, a legitimate output-limit stop or a client
