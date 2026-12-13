@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +178,59 @@ func TestDecompressRequestMiddlewareAppliesTheSystemOneCeilingToDecodedBytes(t *
 	}
 }
 
+// gzipWithoutOutput builds a gzip stream that consumes input without producing
+// any decoded byte: a valid header followed by empty stored blocks that never
+// declare themselves final. Each block costs five bytes on the wire and decodes
+// to nothing, so the decoded ceiling never fires and only the bound on the
+// arriving bytes can stop a reader.
+func gzipWithoutOutput(size int) []byte {
+	body := make([]byte, 0, size+18)
+	body = append(body, 0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff) // gzip header
+	for len(body)+5 < size {
+		// BFINAL 0, BTYPE 00 (stored), LEN 0, NLEN 0xffff.
+		body = append(body, 0x00, 0x00, 0x00, 0xff, 0xff)
+	}
+	return body
+}
+
+// TestDecompressRequestMiddlewareAppliesTheCeilingToAnArrivingBodyOnEveryRoute
+// pins the compressed half outside the contract too: the middleware runs before
+// authentication on every relay route, so a decoder must not pull more than the
+// ceiling from any client, authenticated or not. The stream decodes to nothing,
+// so only the bound on the arriving bytes can stop it.
+func TestDecompressRequestMiddlewareAppliesTheCeilingToAnArrivingBodyOnEveryRoute(t *testing.T) {
+	previous := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+
+	compressed := gzipWithoutOutput(2 << 20)
+	require.Greater(t, len(compressed), 1<<20)
+
+	for _, path := range []string{"/v1/chat/completions", "/systemone/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			router.Use(DecompressRequestMiddleware())
+			var readErr error
+			router.POST(path, func(c *gin.Context) {
+				_, readErr = io.ReadAll(c.Request.Body)
+			})
+
+			counter := &countingReadCloser{reader: bytes.NewReader(compressed)}
+			request := httptest.NewRequest(http.MethodPost, path, counter)
+			request.Header.Set("Content-Encoding", "gzip")
+			request.ContentLength = int64(len(compressed))
+			router.ServeHTTP(httptest.NewRecorder(), request)
+
+			require.Error(t, readErr)
+			// MaxBytesReader hands out the ceiling and one byte more before it
+			// refuses, so the bound is the ceiling plus that probe.
+			assert.LessOrEqual(t, counter.bytesRead(), int64(1<<20)+1,
+				"the decoder pulled more than the ceiling from the client")
+		})
+	}
+}
+
 // TestDecompressRequestMiddlewareKeepsTheSharedCeilingOutsideSystemOne pins that
 // a body which System One refuses still reaches every other endpoint.
 func TestDecompressRequestMiddlewareKeepsTheSharedCeilingOutsideSystemOne(t *testing.T) {
@@ -195,21 +250,196 @@ func TestDecompressRequestMiddlewareKeepsTheSharedCeilingOutsideSystemOne(t *tes
 	assert.LessOrEqual(t, probe.read, int64(systemOneCeiling))
 }
 
-// TestDecompressRequestMiddlewareRefusesAWideZstdWindowOnSystemOne pins the
-// contract's 8 MiB window. The same stream reaches another endpoint, whose
-// decoder keeps its own default window.
-func TestDecompressRequestMiddlewareRefusesAWideZstdWindowOnSystemOne(t *testing.T) {
+// TestDecompressRequestMiddlewareRefusesAWideZstdWindowOnEveryRoute pins the
+// 8 MiB window on every route. A frame declares its window in a few header
+// bytes, so a small body would otherwise let the decoder reserve whatever the
+// frame asks for; the relay routes are reachable without authentication.
+func TestDecompressRequestMiddlewareRefusesAWideZstdWindowOnEveryRoute(t *testing.T) {
 	payload := bytes.Repeat([]byte("a"), 20<<20)
 	compressed := zstdBytesOf(t, payload, 16<<20)
-	probe, recorder := probeDecompress(t, "/systemone/v1/systemone", "zstd", compressed)
-	assert.Equal(t, http.StatusOK, recorder.Code)
-	require.Error(t, probe.err)
-	assert.Contains(t, probe.err.Error(), "window")
+	for _, path := range []string{"/systemone/v1/systemone", "/v1/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			probe, recorder := probeDecompress(t, path, "zstd", compressed)
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			require.Error(t, probe.err)
+			assert.Contains(t, probe.err.Error(), "window")
+			assert.Zero(t, probe.read, "a refused body reached the handler")
+		})
+	}
+}
 
-	probe, recorder = probeDecompress(t, "/v1/chat/completions", "zstd", compressed)
-	assert.Equal(t, http.StatusOK, recorder.Code)
-	require.NoError(t, probe.err)
-	assert.Equal(t, int64(len(payload)), probe.read)
+// zstdWideWindowFrame is a ten-byte zstd frame that declares a 64 MiB window and
+// carries one raw byte. It is the shape a client sends to make the decoder
+// reserve far more memory than the body weighs, and the default decoder accepts
+// it and answers "a".
+func zstdWideWindowFrame() []byte {
+	return []byte{
+		0x28, 0xb5, 0x2f, 0xfd, // magic
+		0x00,             // frame header: no content size, not single segment, no checksum, no dictionary
+		0x80,             // window descriptor: windowLog 26, a 64 MiB window
+		0x09, 0x00, 0x00, // block header: last block, raw, one byte
+		'a',
+	}
+}
+
+// TestDecompressRequestMiddlewareRefusesACraftedWideWindowFrame pins that the
+// ten-byte frame never reaches a handler on a relay route. Without the window
+// limit the default decoder accepts it, so the request would be served after
+// reserving 64 MiB.
+func TestDecompressRequestMiddlewareRefusesACraftedWideWindowFrame(t *testing.T) {
+	frame := zstdWideWindowFrame()
+	require.Len(t, frame, 10)
+	for _, path := range []string{"/v1/chat/completions", "/systemone/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			probe, recorder := probeDecompress(t, path, "zstd", frame)
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			require.Error(t, probe.err)
+			assert.Contains(t, probe.err.Error(), "window")
+			assert.Zero(t, probe.read, "a refused frame reached the handler")
+		})
+	}
+}
+
+// TestDecompressRequestMiddlewareStopsTrustingTheCompressedLength pins that a
+// decoded body no longer carries the length the client declared for the
+// compressed one: that number describes bytes the handler will never see. The
+// declaration is kept in the context for the checks that still need it.
+func TestDecompressRequestMiddlewareStopsTrustingTheCompressedLength(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 2<<20)
+	var brotliBuffer bytes.Buffer
+	brotliWriter := brotli.NewWriter(&brotliBuffer)
+	_, err := brotliWriter.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, brotliWriter.Close())
+
+	cases := map[string][]byte{
+		"gzip": gzipBytesOf(t, payload),
+		"zstd": zstdBytesOf(t, payload, 1<<20),
+		"br":   brotliBuffer.Bytes(),
+	}
+	for coding, compressed := range cases {
+		t.Run(coding, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			var observedLength int64
+			var observedHeader string
+			var observedDeclaration any
+			router.Use(DecompressRequestMiddleware())
+			router.POST("/v1/chat/completions", func(c *gin.Context) {
+				observedLength = c.Request.ContentLength
+				observedHeader = c.Request.Header.Get("Content-Length")
+				observedDeclaration, _ = c.Get(keyDeclaredContentLength)
+				_, _ = io.Copy(io.Discard, c.Request.Body)
+			})
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed))
+			request.Header.Set("Content-Encoding", coding)
+			request.Header.Set("Content-Length", strconv.Itoa(len(compressed)))
+			router.ServeHTTP(httptest.NewRecorder(), request)
+
+			assert.EqualValues(t, -1, observedLength, "the compressed length still describes the body")
+			assert.Empty(t, observedHeader, "the compressed length is still published as a header")
+			assert.EqualValues(t, len(compressed), observedDeclaration)
+		})
+	}
+}
+
+// TestDecompressRequestMiddlewareKeepsTheLengthOfAPlainBody pins the other half:
+// an uncompressed body still declares its own length, so nothing that reads it
+// loses the declaration.
+func TestDecompressRequestMiddlewareKeepsTheLengthOfAPlainBody(t *testing.T) {
+	payload := []byte(`{"model":"jev-latest"}`)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	var observedLength int64
+	var observedHeader string
+	router.Use(DecompressRequestMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		observedLength = c.Request.ContentLength
+		observedHeader = c.Request.Header.Get("Content-Length")
+		_, _ = io.Copy(io.Discard, c.Request.Body)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload))
+	request.Header.Set("Content-Length", strconv.Itoa(len(payload)))
+	router.ServeHTTP(httptest.NewRecorder(), request)
+
+	assert.EqualValues(t, len(payload), observedLength)
+	assert.Equal(t, strconv.Itoa(len(payload)), observedHeader)
+}
+
+// TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold pins
+// the property the length reset must not cost: a body compressed to a few
+// kilobytes that decodes past the disk threshold still ends up on disk rather
+// than living only in the heap. It is a regression guard rather than a check on
+// the reset itself, because the body storage spills a buffered payload of that
+// size anyway.
+func TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold(t *testing.T) {
+	previous := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+
+	payload := bytes.Repeat([]byte("a"), 3<<20)
+	compressed := gzipBytesOf(t, payload)
+	require.Less(t, len(compressed), 1<<20)
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	var stored common.BodyStorage
+	var storageErr error
+	router.Use(DecompressRequestMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		stored, storageErr = common.GetBodyStorage(c)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed))
+	request.Header.Set("Content-Encoding", "gzip")
+	router.ServeHTTP(httptest.NewRecorder(), request)
+
+	require.NoError(t, storageErr)
+	defer stored.Close()
+	assert.True(t, stored.IsDisk(), "a decoded body past the disk threshold was kept in the heap")
+	assert.EqualValues(t, len(payload), stored.Size())
+}
+
+// TestDecompressRequestMiddlewareDecodesZstdInTheCallingGoroutine pins the
+// concurrency limit on a relay route: a stream decoder left at its default runs
+// background goroutines per body, and every route is reachable without
+// authentication.
+func TestDecompressRequestMiddlewareDecodesZstdInTheCallingGoroutine(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousProcs := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
+
+	const requestCount = 4
+	router := gin.New()
+	router.Use(DecompressRequestMiddleware())
+	arrived := make(chan struct{}, requestCount)
+	release := make(chan struct{})
+	router.POST("/v1/chat/completions", func(*gin.Context) {
+		arrived <- struct{}{}
+		<-release
+	})
+
+	compressed := zstdBytesOf(t, bytes.Repeat([]byte("a"), 1<<20), 1<<20)
+	baseline := settleGoroutines()
+
+	var requests sync.WaitGroup
+	for attempt := 0; attempt < requestCount; attempt++ {
+		requests.Add(1)
+		go func() {
+			defer requests.Done()
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed))
+			request.Header.Set("Content-Encoding", "zstd")
+			router.ServeHTTP(httptest.NewRecorder(), request)
+		}()
+	}
+	for attempt := 0; attempt < requestCount; attempt++ {
+		<-arrived
+	}
+	inFlight := runtime.NumGoroutine()
+	close(release)
+	requests.Wait()
+
+	assert.LessOrEqual(t, inFlight-baseline, requestCount+2,
+		"a zstd body started decoder goroutines of its own")
 }
 
 // TestDecompressRequestMiddlewareKeepsASmallerSharedCeiling pins that
