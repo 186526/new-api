@@ -50,11 +50,20 @@ func streamResponsePaLM2OpenAI(palmResponse *PaLMChatResponse) *dto.ChatCompleti
 	return &response
 }
 
+// palmStreamFrame is one answer frame the reader hands the writer: the encoded
+// chunk plus the text that chunk carries. The text travels with the frame so
+// that the goroutine that consumes frames owns the running total; a variable
+// the reader wrote and the handler read would be a data race on every return
+// path the reader cannot see, such as the client leaving.
+type palmStreamFrame struct {
+	payload string
+	text    string
+}
+
 func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError, string) {
-	responseText := ""
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
-	dataChan := make(chan string)
+	dataChan := make(chan palmStreamFrame)
 	stopChan := make(chan bool, 1)
 	// done tells the reader below that nothing reads its channel any more, so a
 	// stream the client stopped taking releases it instead of leaving the
@@ -78,8 +87,9 @@ func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError,
 		fullTextResponse := streamResponsePaLM2OpenAI(&palmResponse)
 		fullTextResponse.Id = responseId
 		fullTextResponse.Created = createdTime
+		var text string
 		if len(palmResponse.Candidates) > 0 {
-			responseText = palmResponse.Candidates[0].Content
+			text = palmResponse.Candidates[0].Content
 		}
 		jsonResponse, err := json.Marshal(fullTextResponse)
 		if err != nil {
@@ -88,17 +98,19 @@ func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError,
 			return
 		}
 		select {
-		case dataChan <- string(jsonResponse):
+		case dataChan <- palmStreamFrame{payload: string(jsonResponse), text: text}:
 		case <-done:
 		}
 		stopChan <- true
 	}()
 	helper.SetEventStreamHeaders(c)
 	var writeErr *types.NewAPIError
+	var responseText string
 	c.Stream(func(w io.Writer) bool {
 		select {
-		case data := <-dataChan:
-			if err := writeStreamFrame(c, data); err != nil {
+		case frame := <-dataChan:
+			responseText += frame.text
+			if err := writeStreamFrame(c, frame.payload); err != nil {
 				writeErr = streamWriteError(c, err)
 				return false
 			}

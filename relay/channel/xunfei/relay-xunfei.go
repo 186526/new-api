@@ -251,21 +251,34 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 	return &usage, nil
 }
 
-// xunfeiMakeRequest opens the upstream socket and returns its frames. done
-// releases the reader when the caller stops consuming, so a stream the client
-// stopped taking closes the socket instead of leaving the reader blocked.
-func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, chan struct{}, error) {
+// xunfeiDialSocket opens the upstream socket. The handshake status is checked
+// by the dialer itself: gorilla returns ErrBadHandshake for any answer other
+// than 101 and closes the connection it opened, so a failed dial leaves nothing
+// to release here. Tests replace it to hand back a socket they control.
+var xunfeiDialSocket = func(authUrl string) (*websocket.Conn, error) {
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 	}
-	conn, resp, err := d.Dial(authUrl, nil)
-	if err != nil || resp.StatusCode != 101 {
+	conn, _, err := d.Dial(authUrl, nil)
+	return conn, err
+}
+
+// xunfeiMakeRequest opens the upstream socket and returns its frames. Closing
+// done closes that socket, which is the only thing that ends the reader's
+// ReadMessage: the reader cannot watch done while it waits for a frame, so a
+// caller that stops consuming (a client that left, a failed write) would
+// otherwise leave both the read and the socket alive until the upstream closed
+// it.
+func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, chan struct{}, error) {
+	conn, err := xunfeiDialSocket(authUrl)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	data := requestOpenAI2Xunfei(textRequest, appId, domain)
 	err = conn.WriteJSON(data)
 	if err != nil {
+		conn.Close()
 		return nil, nil, nil, err
 	}
 
@@ -273,13 +286,23 @@ func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, ap
 	stopChan := make(chan bool, 1)
 	done := make(chan struct{})
 	go func() {
+		<-done
+		conn.Close()
+	}()
+	go func() {
 		defer func() {
 			conn.Close()
 		}()
 		for {
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
-				common.SysLog(common.LogText("error reading stream response: %s", err.Error()))
+				// A read that fails because done closed the socket is not an
+				// upstream failure, so it is not logged as one.
+				select {
+				case <-done:
+				default:
+					common.SysLog(common.LogText("error reading stream response: %s", err.Error()))
+				}
 				break
 			}
 			var response XunfeiChatResponse
