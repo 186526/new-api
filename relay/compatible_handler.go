@@ -137,7 +137,7 @@ type textRound struct {
 	bridged bool
 }
 
-func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (*dto.Usage, *types.NewAPIError) {
+func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (textUsage *dto.Usage, apiErr *types.NewAPIError) {
 	if round.viaResponses {
 		applySystemPromptIfNeeded(c, info, request)
 		return textRequestViaResponses(c, info, round.adaptor, request)
@@ -154,7 +154,11 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 		if restore == nil {
 			return nil, bridgeUnavailableError()
 		}
-		defer restore()
+		defer func() {
+			if err := restore(); err != nil && apiErr == nil {
+				apiErr = err
+			}
+		}()
 	}
 	// A Mistral channel whose ledger reports its allowance exhausted is asked
 	// again on the other ledger before the refusal is final.

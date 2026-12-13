@@ -2,6 +2,8 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -736,8 +738,337 @@ func bridgedHandlerContext(t *testing.T, channelType int, path, model, baseURL s
 		info = relaycommon.GenRelayInfoGemini(c, typed)
 	case *dto.OpenAIResponsesRequest:
 		info = relaycommon.GenRelayInfoResponses(c, typed)
+	case *dto.ClaudeRequest:
+		info = relaycommon.GenRelayInfoClaude(c, typed)
 	default:
 		t.Fatalf("unsupported request type %T", request)
 	}
 	return recorder, c, info
+}
+
+// The three shapes a broken connection takes, seen from the writer the bridge
+// hands the adaptor: the body is refused, the body is accepted and the flush is
+// refused, or the whole connection is gone.
+//
+// A bridge buffers what the adaptor writes and sends it from finish(), so these
+// failures reach no adaptor: the handler's deferred restore is the only place
+// that sees them, and it used to discard them.
+
+// bridgeDeadConnectionWriter refuses every body write, the way a closed
+// connection answers a write.
+type bridgeDeadConnectionWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *bridgeDeadConnectionWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// bridgeFlushRefusingWriter accepts every write and records the failure on the
+// flush, the way a connection that broke after the transport accepted the bytes
+// does. Gin's bare Flush discards that error.
+type bridgeFlushRefusingWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *bridgeFlushRefusingWriter) Flush() {}
+
+func (w *bridgeFlushRefusingWriter) FlushError() error { return io.ErrClosedPipe }
+
+// TestProtocolBridgeReportsTheAnswerTheClientNeverRead pins the reported
+// failure: an answer the bridge could not write used to leave all four handlers
+// returning nil, so the request settled as delivered and was billed as one.
+func TestProtocolBridgeReportsTheAnswerTheClientNeverRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		writer func(gin.ResponseWriter) gin.ResponseWriter
+		status int
+		body   string
+	}{
+		{
+			name:   "the refused body write of an upstream refusal",
+			writer: func(w gin.ResponseWriter) gin.ResponseWriter { return &bridgeDeadConnectionWriter{ResponseWriter: w} },
+			status: http.StatusTooManyRequests,
+			body:   `{"error":{"message":"slow down"}}`,
+		},
+		{
+			name:   "the refused body write of a converted answer",
+			writer: func(w gin.ResponseWriter) gin.ResponseWriter { return &bridgeDeadConnectionWriter{ResponseWriter: w} },
+			status: http.StatusOK,
+			body:   nativeChatResponse,
+		},
+		{
+			name:   "the refused flush of a converted answer",
+			writer: func(w gin.ResponseWriter) gin.ResponseWriter { return &bridgeFlushRefusingWriter{ResponseWriter: w} },
+			status: http.StatusOK,
+			body:   nativeChatResponse,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+			c.Writer = tc.writer(c.Writer)
+
+			restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+			require.NotNil(t, restore)
+
+			c.Writer.Header().Set("Content-Type", "application/json")
+			c.Writer.WriteHeader(tc.status)
+			_, err := c.Writer.Write([]byte(tc.body))
+			require.NoError(t, err, "the bridge buffers the body, so the adaptor's write succeeds")
+
+			apiErr := restore()
+
+			require.NotNil(t, apiErr, "the client never received the answer, so the request failed")
+			assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+			assert.True(t, types.IsSkipRetryError(apiErr), "bytes the client never read must not be re-sent")
+			assert.ErrorIs(t, apiErr, io.ErrClosedPipe)
+		})
+	}
+}
+
+// TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered covers the two
+// reasons a failed write is not a failed request, plus the no-op finish.
+func TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered(t *testing.T) {
+	t.Run("the client left before the answer was written", func(t *testing.T) {
+		c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+		c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
+		// The handler's own cancellation, the predicate every lane in this tree
+		// reads: relay/server_search.go:618 and relay/channel/xunfei/relay-xunfei.go:198.
+		requestContext, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.Request = c.Request.WithContext(requestContext)
+
+		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, restore)
+		c.Writer.Header().Set("Content-Type", "application/json")
+		_, _ = c.Writer.Write([]byte(nativeChatResponse))
+
+		assert.Nil(t, restore(),
+			"an answer attempted for a client that already left is not a failed request")
+	})
+
+	t.Run("the frame ending the answer already reached the client", func(t *testing.T) {
+		c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+		c.Writer = &bridgeFlushRefusingWriter{ResponseWriter: c.Writer}
+		// Hand-set, and the only honest way at this level: every adaptor absorbs a
+		// write failure that follows a delivered terminal (deliveredFrameFailure,
+		// finalFrameFailure, ClaudeStreamHandler's DeliveredTerminal branch), so the
+		// failure can only be observed by the bridge's own finish. The status is the
+		// one the adaptor records: MarkCompleted on the frame carrying the
+		// conclusion, MarkDownstreamTerminalFlushed only after its write returned.
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamStatus.MarkCompleted()
+		info.StreamStatus.MarkDownstreamTerminalFlushed()
+
+		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, restore)
+		c.Writer.Header().Set("Content-Type", "application/json")
+		_, _ = c.Writer.Write([]byte(nativeChatResponse))
+
+		apiErr := restore()
+
+		require.NotNil(t, info.StreamStatus, "the delivered terminal must have been observed")
+		assert.True(t, info.StreamStatus.DeliveredTerminal())
+		assert.Nil(t, apiErr,
+			"an answer the client already read is settled as delivered, not refunded")
+	})
+
+	t.Run("an answer already committed with nothing left to write", func(t *testing.T) {
+		c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, restore)
+		bridge, ok := c.Writer.(*bridgeResponseWriter)
+		require.True(t, ok)
+
+		c.Writer.Header().Set("Content-Type", "application/json")
+		_, err := c.Writer.Write([]byte(nativeChatResponse))
+		require.NoError(t, err)
+		require.Nil(t, restore())
+		require.Equal(t, http.StatusOK, recorder.Code)
+
+		assert.Nil(t, bridge.finish(),
+			"a finish with nothing left to write is not a failure")
+	})
+}
+
+// bridgeRefusingAfterTheConclusion accepts the converted frames up to the one
+// that completes the answer, then refuses every write and every flush, the way
+// a connection that broke right after the answer reached it answers the tail
+// the bridge still holds.
+type bridgeRefusingAfterTheConclusion struct {
+	gin.ResponseWriter
+	armed bool
+}
+
+func (w *bridgeRefusingAfterTheConclusion) Write(p []byte) (int, error) {
+	if w.armed {
+		return 0, io.ErrClosedPipe
+	}
+	if bytes.Contains(p, []byte(`"type":"response.completed"`)) {
+		w.armed = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *bridgeRefusingAfterTheConclusion) Flush() {}
+
+func (w *bridgeRefusingAfterTheConclusion) FlushError() error {
+	if w.armed {
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+// TestProtocolBridgeKeepsAnAnswerAlreadyDelivered drives the real OpenAI
+// adaptor through the bridge and leaves one native frame half written, the way
+// a connection that broke mid-frame does. The adaptor already recorded the
+// converted frame ending the answer as delivered, so the tail that fails at
+// finish must not turn a delivered answer into a refunded one.
+func TestProtocolBridgeKeepsAnAnswerAlreadyDelivered(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	refusing := &bridgeRefusingAfterTheConclusion{ResponseWriter: c.Writer}
+	c.Writer = refusing
+
+	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, restore)
+
+	writeNativeChatAnswer(t, c, info, nativeChatStream, true)
+	require.True(t, info.StreamStatus.DeliveredTerminal(),
+		"the adaptor must have recorded the frame that ended the answer")
+
+	// A frame the adaptor never finished: no blank-line terminator, so it stays
+	// in the buffer until finish.
+	_, err := c.Writer.Write([]byte(`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"lost"}}]}`))
+	require.NoError(t, err)
+
+	apiErr := restore()
+
+	require.True(t, refusing.armed, "the tail must have been refused by the client's connection")
+	assert.Nil(t, apiErr,
+		"an answer the client already read is settled as delivered, not refunded")
+}
+
+// bridgedDeliveringHandlers are the three handlers whose bridged attempt writes
+// a buffered answer from the deferred restore: Gemini bridged onto a chat
+// adaptor, Responses bridged onto a chat adaptor, and Claude bridged onto one.
+// The fourth, Responses on AWS, is covered at the closure level because its
+// adaptor is replaced by a fixture in this package.
+func TestBridgedHandlersReportTheAnswerTheClientNeverRead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, nativeChatResponse)
+	}))
+	defer server.Close()
+
+	entries := []struct {
+		name        string
+		channelType int
+		path        string
+		model       string
+		request     dto.Request
+		relay       func(*gin.Context, *relaycommon.RelayInfo) *types.NewAPIError
+	}{
+		{
+			name:        "gemini on moonshot",
+			channelType: constant.ChannelTypeMoonshot,
+			path:        "/v1beta/models/" + bridgeModel + ":generateContent",
+			model:       bridgeModel,
+			request: &dto.GeminiChatRequest{
+				Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "ping"}}}},
+			},
+			relay: GeminiHelper,
+		},
+		{
+			name:        "responses on siliconflow",
+			channelType: constant.ChannelTypeSiliconFlow,
+			path:        "/v1/responses",
+			model:       bridgeModel,
+			request:     &dto.OpenAIResponsesRequest{Model: bridgeModel, Input: []byte(`"ping"`)},
+			relay:       ResponsesHelper,
+		},
+		{
+			name:        "claude on xai",
+			channelType: constant.ChannelTypeXai,
+			path:        "/v1/messages",
+			model:       "grok-4",
+			request: &dto.ClaudeRequest{
+				Model:    "grok-4",
+				Messages: []dto.ClaudeMessage{{Role: "user", Content: "ping"}},
+			},
+			relay: ClaudeHelper,
+		},
+	}
+
+	for _, entry := range entries {
+		t.Run(entry.name, func(t *testing.T) {
+			recorder, c, info := bridgedHandlerContext(t, entry.channelType, entry.path, entry.model, server.URL, entry.request)
+			// The client's connection refuses the body the handler sends it.
+			c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
+
+			apiErr := entry.relay(c, info)
+
+			require.NotNil(t, apiErr,
+				"an answer the client never read must not settle as delivered")
+			assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+			assert.True(t, types.IsSkipRetryError(apiErr),
+				"the bytes the client never read must not be re-sent")
+			assert.Zero(t, recorder.Body.Len(), "nothing reached the client")
+		})
+	}
+}
+
+// TestTextHelperBridgedRoundReportsTheAnswerTheClientNeverRead covers the fourth
+// caller. legacyAccepts refuses every inbound protocol on a Codex channel, so a
+// chat request is routed through textRequestViaResponses and never reaches the
+// bridge. A /v1/completions request is not that mode: the bridge converts it
+// into the Responses body the Codex adaptor speaks, and textRound.run's deferred
+// restore is the only place that sees the refused answer.
+func TestTextHelperBridgedRoundReportsTheAnswerTheClientNeverRead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/backend-api/codex/responses" {
+			http.Error(writer, "unexpected upstream path", http.StatusBadRequest)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeCodex)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 1)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, `{"access_token":"fixture-token","account_id":"fixture-account"}`)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-6.2-sol")
+
+	request := &dto.GeneralOpenAIRequest{Model: "gpt-6.2-sol", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+	info := relaycommon.GenRelayInfoOpenAI(c, request)
+	info.RelayMode = relayconstant.RelayModeCompletions
+	info.RelayFormat = types.RelayFormatOpenAI
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
+
+	apiErr := TextHelper(c, info)
+
+	require.NotNil(t, apiErr,
+		"an answer the client never read must not settle as delivered")
+	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(apiErr),
+		"the bytes the client never read must not be re-sent")
+	assert.Zero(t, recorder.Body.Len(), "nothing reached the client")
 }

@@ -156,7 +156,11 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if restore == nil {
 			return bridgeUnavailableError()
 		}
-		defer restore()
+		defer func() {
+			if err := restore(); err != nil && newAPIError == nil {
+				newAPIError = err
+			}
+		}()
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {

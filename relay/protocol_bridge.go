@@ -250,9 +250,9 @@ func nativeRelayMode(native types.RelayFormat, upstreamModel string) (int, strin
 // enterProtocolBridge switches the attempt into the channel's native format and
 // wraps the response writer so the answer comes back in the inbound protocol.
 // It returns nil when the bridge does not apply, and otherwise a function the
-// handler must defer: it flushes the buffered answer and restores the relay
-// info and the original writer.
-func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound types.RelayFormat) func() {
+// handler must defer: it flushes the buffered answer, restores the relay info
+// and the original writer, and reports an answer the client never received.
+func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound types.RelayFormat) func() *types.NewAPIError {
 	native, ok := bridgeTarget(info, inbound)
 	if !ok {
 		return nil
@@ -270,16 +270,36 @@ func enterProtocolBridge(c *gin.Context, info *relaycommon.RelayInfo, inbound ty
 
 	writer := newBridgeResponseWriter(c, info, native, inbound, savedWriter)
 	c.Writer = writer
-	return func() {
+	return func() *types.NewAPIError {
 		writer.stopKeepalive()
-		writer.finish()
+		err := writer.finish()
 		c.Writer = savedWriter
 		info.RelayFormat = savedFormat
 		info.RelayMode = savedMode
 		info.RequestURLPath = savedPath
 		info.FinalRequestRelayFormat = savedFinal
 		info.ProtocolBridgeApplied = savedApplied
+		return writer.deliveryError(err)
 	}
+}
+
+// deliveryError turns a failed write of the answer into the error the handler
+// returns. A client that already left is not a failed request, and neither is a
+// write that failed after the frame ending the answer reached it: the request
+// settles as delivered, exactly as deliveredFrameFailure and finalFrameFailure
+// decide it for the native lanes.
+func (w *bridgeResponseWriter) deliveryError(err error) *types.NewAPIError {
+	if err == nil {
+		return nil
+	}
+	logger.LogError(w.c, common.LogText("protocol bridge: deliver the %s answer as %s: %s", w.native, w.inbound, err.Error()))
+	if w.c.Request != nil && w.c.Request.Context().Err() != nil {
+		return nil
+	}
+	if w.info.StreamStatus.DeliveredTerminal() {
+		return nil
+	}
+	return helper.WriteError(err)
 }
 
 // bridgeResponseWriter buffers what the adaptor writes and converts it to the
@@ -469,28 +489,26 @@ func (w *bridgeResponseWriter) isEventStream() bool {
 // buffer and no status the adaptor chose. Committing the seeded 200 there would
 // send the client a success and discard the handler's own error status, and the
 // committed header would survive into the next retry attempt.
-func (w *bridgeResponseWriter) finish() {
+func (w *bridgeResponseWriter) finish() error {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 	if w.committed && w.buffer.Len() == 0 {
-		return
+		return nil
 	}
 	if w.buffer.Len() == 0 && !w.statusSet {
 		// Nothing of the answer arrived. A heartbeat may still be held; drop it,
 		// because the handler's error path writes its own status and body.
 		w.pending = nil
-		return
+		return nil
 	}
 	if w.status >= 400 || !w.convertible() {
-		w.writeRaw()
-		return
+		return w.writeRaw()
 	}
 	if w.streaming || w.isEventStream() {
 		w.streaming = true
-		w.convertBufferedFrames(true)
-		return
+		return w.convertBufferedFrames(true)
 	}
-	w.writeConvertedBody()
+	return w.writeConvertedBody()
 }
 
 // convertible reports whether the buffered answer is a text document the bridge
@@ -513,19 +531,23 @@ func (w *bridgeResponseWriter) commit(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w *bridgeResponseWriter) writeRaw() {
+func (w *bridgeResponseWriter) writeRaw() error {
 	if w.buffer.Len() == 0 && !w.committed && !w.statusSet {
-		return
+		return nil
 	}
 	w.commit(w.status)
-	_ = w.flushPending()
-	if w.buffer.Len() > 0 {
-		_, _ = w.buffer.WriteTo(w.ResponseWriter)
+	if err := w.flushPending(); err != nil {
+		return err
 	}
-	w.ResponseWriter.Flush()
+	if w.buffer.Len() > 0 {
+		if _, err := w.buffer.WriteTo(w.ResponseWriter); err != nil {
+			return err
+		}
+	}
+	return w.flushDelivery()
 }
 
-func (w *bridgeResponseWriter) writeConvertedBody() {
+func (w *bridgeResponseWriter) writeConvertedBody() error {
 	raw := w.buffer.Bytes()
 	w.buffer.Reset()
 	converted, ok := w.convertDocument(raw)
@@ -533,17 +555,53 @@ func (w *bridgeResponseWriter) writeConvertedBody() {
 		logger.LogDebug(w.c, "protocol bridge: left %s body unconverted", w.native)
 		w.Header().Del("Content-Length")
 		w.commit(w.status)
-		_ = w.flushPending()
-		_, _ = w.ResponseWriter.Write(raw)
-		w.ResponseWriter.Flush()
-		return
+		if err := w.flushPending(); err != nil {
+			return err
+		}
+		if _, err := w.ResponseWriter.Write(raw); err != nil {
+			return err
+		}
+		return w.flushDelivery()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(converted)))
 	w.commit(w.status)
-	_ = w.flushPending()
-	_, _ = w.ResponseWriter.Write(converted)
-	w.ResponseWriter.Flush()
+	if err := w.flushPending(); err != nil {
+		return err
+	}
+	if _, err := w.ResponseWriter.Write(converted); err != nil {
+		return err
+	}
+	return w.flushDelivery()
+}
+
+// flushDelivery pushes the committed answer out and reports a write failure the
+// connection recorded. It mirrors helper.FlushWriter, but reads the chain below
+// this writer rather than c.Writer: the bridge holds its own mutex here, and
+// flushing c.Writer would re-enter Flush on a writer that is not committed yet.
+func (w *bridgeResponseWriter) flushDelivery() error {
+	flusher, ok := w.ResponseWriter.(http.Flusher)
+	if !ok {
+		return nil
+	}
+	flusher.Flush()
+	var current http.ResponseWriter = w.ResponseWriter
+	for {
+		if stored, ok := current.(interface{ FlushError() error }); ok {
+			if err := stored.FlushError(); err != nil {
+				return err
+			}
+		}
+		unwrapper, ok := current.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		next := unwrapper.Unwrap()
+		if next == nil || next == current {
+			return nil
+		}
+		current = next
+	}
 }
 
 // convertDocument reads a native document and returns it in the inbound
