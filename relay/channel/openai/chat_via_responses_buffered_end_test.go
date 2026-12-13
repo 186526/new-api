@@ -39,8 +39,11 @@ func (r *bufferedFailingReader) Read(p []byte) (int, error) {
 }
 
 // newBufferedResponsesTestContext builds the request state both folded lanes
-// share. The stream is marked as one because the fold reads an upstream event
-// stream, which is what makes the consume log publish stream_status at all.
+// share. Both production callers reach the fold with IsStream false — codex
+// takes this branch in the else of its IsStream check, and the chat lane
+// clears it before calling — so setting it true here is incidental request
+// state, not a claim about the caller. The consume-log field comes from the
+// status the fold records, not from this flag.
 func newBufferedResponsesTestContext(t *testing.T, body io.ReadCloser) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
 	t.Helper()
 
