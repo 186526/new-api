@@ -452,11 +452,13 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if sr.done {
 		info.StreamStatus.ResolveClientCancelAsDone()
 	}
-	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() &&
-		!info.StreamStatus.HandlingFailed() && !info.StreamStatus.MissingTerminal() {
-		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
-	} else {
+	// IncompleteEnd is the one predicate the consume log, the request policy and
+	// the performance metrics read, so this line cannot call a stream a failure
+	// the three of them call a success or the other way round.
+	if info.StreamStatus.IncompleteEnd() {
 		logger.LogError(c, common.LogText("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
+	} else {
+		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	}
 }
 
