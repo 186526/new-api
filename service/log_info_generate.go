@@ -227,8 +227,11 @@ func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, othe
 	ss := relayInfo.StreamStatus
 	resolveStreamUsageSource(ctx, ss)
 	outcome := ss.OutcomeSnapshot()
+	// The status is read through the same predicate the request policy and the
+	// performance metrics use, so the log, the policy event and the health
+	// sample of one request cannot say different things about it.
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || ss.HandlingFailed() || outcome.TerminalIncomplete() {
+	if ss.IncompleteEnd() {
 		status = "error"
 	}
 	streamInfo := map[string]any{

@@ -342,14 +342,19 @@ func (s *StreamStatus) EndError() error {
 // ResolveClientCancelAsDone turns a client cancellation that raced the
 // delivered completion into a normal end, so it neither logs nor bills as a
 // failure. It only touches a cancellation still recorded after every stream
-// goroutine joined, and reports whether it did.
+// goroutine joined, and only when the client actually read the frame that ends
+// the answer: MarkCompleted is set before that frame is written, so a write
+// that then failed leaves a completion the client never received, and charging
+// it as done is what DeliveredTerminal exists to prevent. It reports whether it
+// corrected the end.
 func (s *StreamStatus) ResolveClientCancelAsDone() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.endReason != StreamEndReasonClientGone || !errors.Is(s.endError, context.Canceled) || s.ErrorCount > 0 {
+	if s.endReason != StreamEndReasonClientGone || !errors.Is(s.endError, context.Canceled) ||
+		s.ErrorCount > 0 || !s.deliveredTerminal() {
 		return false
 	}
 	s.endReason = StreamEndReasonDone
@@ -417,20 +422,35 @@ func (s *StreamStatus) MissingTerminal() bool {
 // because the client did not receive the rest of the stream. Controllers and
 // bridges use it instead of assembling the same checks themselves.
 func (s *StreamStatus) Complete() bool {
+	return !s.IncompleteEnd()
+}
+
+// IncompleteEnd reports whether the stream must not be counted as a clean end.
+// It is the one predicate the consume log, the request policy and the
+// performance metrics share: a stream that ends on a reason other than a
+// normal one, recorded a soft error or a handling failure that preceded
+// delivery, failed or was cancelled, or was promised a terminal frame it never
+// saw was cut short. A protocol that expects a terminal frame and recorded no
+// outcome ended before the frame that decides its result; [DONE] is the one end
+// that says the chat lane finished on its own, which is the same rule
+// ClassifyRelayOutcome applies.
+func (s *StreamStatus) IncompleteEnd() bool {
 	if s == nil {
-		return true
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return isNormalEndReason(s.endReason) && s.ErrorCount == 0 && !s.handlingFailedResult() &&
-		s.response != ResponseOutcomeFailed && s.response != ResponseOutcomeCancelled &&
-		!(s.requiresProtocolTerminal && !s.terminalSeen) &&
-		// A protocol that expects a terminal frame and recorded no outcome
-		// ended before the frame that decides its result; [DONE] is the one end
-		// that says the chat lane finished on its own. This is the same rule
-		// ClassifyRelayOutcome applies, so a request's policy event and its
-		// health sample never disagree.
-		!(s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone)
+	return s.incompleteEnd()
+}
+
+// incompleteEnd is IncompleteEnd for callers that hold mu.
+func (s *StreamStatus) incompleteEnd() bool {
+	if !isNormalEndReason(s.endReason) || s.ErrorCount > 0 || s.handlingFailedResult() ||
+		s.response == ResponseOutcomeFailed || s.response == ResponseOutcomeCancelled ||
+		(s.requiresProtocolTerminal && !s.terminalSeen) {
+		return true
+	}
+	return s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone
 }
 
 // DeliveredTerminal reports whether the client received the frame that ends

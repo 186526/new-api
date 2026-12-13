@@ -445,10 +445,11 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// All stream goroutines have joined, so both the end reason and the sticky
 	// handling failure are final. Done from a successfully delivered protocol
 	// completion can now correct a cancellation that won while its callback was
-	// still running. A stream whose own goroutine failed, or whose terminal
-	// frame never reached the client, is never corrected to done.
-	if sr.done && !info.StreamStatus.HandlingFailed() &&
-		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+	// still running. Whether the terminal frame reached the client is part of
+	// the method's own decision, so only the handler's signal stays here: a
+	// stream whose terminal write failed, or whose frame never flushed, is never
+	// corrected to done.
+	if sr.done {
 		info.StreamStatus.ResolveClientCancelAsDone()
 	}
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() &&

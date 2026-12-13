@@ -280,8 +280,21 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	if info.StreamStatus == nil {
 		info.StreamStatus = relaycommon.NewStreamStatus()
 	}
+	// The stream is read here rather than by the scanner helpers, so this
+	// function is also the only place that can say how it ended. Without the
+	// end reason the status is never a normal end, and a healthy stream would
+	// reach the consume log and the request policy as a failure.
+	//
+	// A return from inside the loop is a stop this handler decided on: the
+	// error it carries is the result, and the reason recorded here only keeps
+	// such a stream from looking like one the upstream finished.
 	stream := awsResp.GetStream()
 	defer stream.Close()
+	defer func() {
+		if info.StreamStatus.EndReason() == relaycommon.StreamEndReasonNone {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
+		}
+	}()
 
 	claudeInfo := &claude.ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
@@ -324,9 +337,35 @@ streamLoop:
 		}
 	}
 
+	recordAwsStreamEnd(ctx, requestContext, stream, info.StreamStatus)
 	_ = stream.Close()
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage
+}
+
+// recordAwsStreamEnd records the reason the invocation stream ended, the way
+// helper.StreamScannerHandler records it for the lanes it reads. A closed event
+// channel is a complete upstream answer unless the stream reports a read
+// failure; a canceled context is the client leaving, or the relay's own
+// deadline expiring, which decides whether the request settles as cancelled or
+// as a timeout.
+func recordAwsStreamEnd(ctx context.Context, requestContext context.Context, stream *bedrockruntime.InvokeModelWithResponseStreamEventStream, status *relaycommon.StreamStatus) {
+	if requestContext.Err() != nil {
+		status.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
+		status.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
+		return
+	}
+	if ctx.Err() != nil {
+		status.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
+		status.SetCancelSource(relaycommon.StreamCancelSourceServerTimeout)
+		return
+	}
+	if streamErr := stream.Err(); streamErr != nil {
+		status.MarkHandlingFailed()
+		status.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamErr)
+		return
+	}
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 }
 
 // Nova模型处理函数

@@ -461,19 +461,30 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		if frameErr == nil {
 			return
 		}
+		// The event that ended the answer already reached the client, so the
+		// frames still owed it are skipped and the stream ends as a success. A
+		// failure here would refund a request whose answer was delivered,
+		// whether the failing frame is a corrupt one or a refusal the upstream
+		// sent after its terminal.
+		if info.StreamStatus.DeliveredTerminal() {
+			sr.Done()
+			return
+		}
 		// A translated refusal is the end of the stream, not a fault of it:
 		// the controller writes it as the one error event after the events
 		// before it, and the status a stream that ended on its own would
 		// have is kept, so a refusal the client can act on is not counted
 		// as a broken stream.
-		if refusalErr := ImageCeilingRefusalFor(claudeStreamRelayFormat(info), data); refusalErr != nil && frameErr == refusalErr {
-			sr.Done()
-			return
-		}
-		// The event that ended the answer already reached the client, so the
-		// frames still owed it are skipped and the stream ends as a success.
-		// A failure here would refund a request whose answer was delivered.
-		if info.StreamStatus.DeliveredTerminal() {
+		//
+		// The check is not a comparison against frameErr: every call of the
+		// translation allocates a new error, so the pointer here is never the
+		// one that reached this callback. The helper returns its refusal
+		// before reading the frame as anything else, so within this callback a
+		// non-nil refusal means frameErr is that refusal.
+		if refusalErr := ImageCeilingRefusalFor(claudeStreamRelayFormat(info), data); refusalErr != nil {
+			// err carries the refusal to the controller; Done closes the stream
+			// the way one that ended on its own closes.
+			err = frameErr
 			sr.Done()
 			return
 		}

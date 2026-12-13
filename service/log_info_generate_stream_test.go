@@ -144,3 +144,23 @@ func TestAppendStreamStatus_HandlingFailureIsLoggedAsError(t *testing.T) {
 	assert.Equal(t, "error", logged["status"])
 	assert.Equal(t, true, logged["handling_failed"])
 }
+
+// TestStreamStatus_BareEOFAgreesWithThePolicy pins the shape a dropped
+// upstream connection leaves on a chat lane: it declared RequireTerminal, sent
+// its chunks and ended on EOF, so no typed terminal and no outcome was ever
+// recorded. The consume log and the request policy must both call that a
+// failure; a log that says "ok" while the policy stops the request is a
+// disagreement the shared predicate forbids.
+func TestStreamStatus_BareEOFAgreesWithThePolicy(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.RequireTerminal()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+
+	logged := streamStatusFromLog(t, status)
+	assert.Equal(t, "error", logged["status"])
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	MarkRequestPolicySuccess(c, status)
+	assert.False(t, RequestPolicy(c).Successful, "the policy must agree with the consume log")
+}

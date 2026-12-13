@@ -277,15 +277,33 @@ func TestStreamStatus_Accessors_NilSafe(t *testing.T) {
 func TestStreamStatus_ResolveClientCancelAsDone(t *testing.T) {
 	t.Parallel()
 
-	t.Run("client cancellation becomes done", func(t *testing.T) {
+	t.Run("client cancellation becomes done once the terminal was delivered", func(t *testing.T) {
 		t.Parallel()
 		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+		s.MarkDownstreamTerminalFlushed()
 		s.SetEndReason(StreamEndReasonClientGone, context.Canceled)
 
 		assert.True(t, s.ResolveClientCancelAsDone())
 		assert.Equal(t, StreamEndReasonDone, s.EndReason())
 		assert.NoError(t, s.EndError())
 		assert.True(t, s.IsNormalEnd())
+	})
+
+	// MarkCompleted is recorded before the frame is written, so a completion
+	// whose write failed is a completion the client never read. Upgrading the
+	// cancellation to done would charge an answer nobody received.
+	t.Run("a completion the client never received keeps the cancellation", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+		s.SetEndReason(StreamEndReasonClientGone, context.Canceled)
+
+		assert.False(t, s.ResolveClientCancelAsDone())
+		assert.Equal(t, StreamEndReasonClientGone, s.EndReason())
+		assert.False(t, s.Complete())
 	})
 
 	t.Run("a soft error keeps the cancellation", func(t *testing.T) {
