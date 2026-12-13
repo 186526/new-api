@@ -258,8 +258,27 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		if err := helper.ClaudeData(c, *resp); err != nil {
 			return err
 		}
+		// The chat chunk this frame was converted from is not what the client
+		// reads: the Claude client ends the answer on the stop_reason of the
+		// message_delta written here, while the finish_reason of the chunk stays
+		// inside the conversion. The delivery mark therefore follows this write,
+		// so a failed write of a later frame cannot report an answer the client
+		// already read as a failure.
+		if claudeFrameConcludes(resp) {
+			markDeliveredTerminal(info)
+		}
 	}
 	return nil
+}
+
+// claudeFrameConcludes reports whether a converted Claude frame carries the
+// stop_reason that ends the answer. The conversion leaves an empty reason on a
+// frame that stops no turn, which is why an empty value never counts.
+func claudeFrameConcludes(resp *dto.ClaudeResponse) bool {
+	if resp == nil || resp.Type != "message_delta" || resp.Delta == nil {
+		return false
+	}
+	return resp.Delta.StopReason != nil && *resp.Delta.StopReason != ""
 }
 
 func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
@@ -487,6 +506,12 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		for _, resp := range claudeResponses {
 			if err := helper.ClaudeData(c, *resp); err != nil {
 				return finalFrameFailure(info, err)
+			}
+			// This branch can emit the message_delta carrying the stop_reason
+			// when the conversion had not written one yet, so the delivery mark
+			// follows the write here for the same reason as in handleClaudeFormat.
+			if claudeFrameConcludes(resp) {
+				markDeliveredTerminal(info)
 			}
 		}
 		info.ClaudeConvertInfo.Done = true
