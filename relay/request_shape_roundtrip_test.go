@@ -221,6 +221,12 @@ func TestChatViaResponsesShortcutMatchesTheRoundTrip(t *testing.T) {
 				t.Fatalf("shortcut run: %v", apiErr)
 			}
 			got := <-captured
+			if newInfo.RequestShape.Plan != RequestShapeFullConversion {
+				t.Fatalf("plan = %s (reasons %v), want %s", newInfo.RequestShape.Plan, newInfo.RequestShape.ReasonList(), RequestShapeFullConversion)
+			}
+			if !newInfo.RequestShape.Has(relaycommon.ShapeReasonCrossProtocol) || !newInfo.RequestShape.Has(relaycommon.ShapeReasonSerialized) {
+				t.Fatalf("reasons = %v, want a serialized cross-protocol conversion", newInfo.RequestShape.ReasonList())
+			}
 
 			oldCtx, oldInfo := chatResponsesContext(t, tc.body, tc.settings, tc.other, server.URL)
 			oldRequest := oldInfo.Request.(*dto.GeneralOpenAIRequest)
@@ -239,5 +245,33 @@ func TestChatViaResponsesShortcutMatchesTheRoundTrip(t *testing.T) {
 				t.Fatalf("shortcut body differs from the round trip:\nshortcut    = %s\nround trip  = %s", got, want)
 			}
 		})
+	}
+}
+
+// TestChatPassThroughRecordsPassThrough pins the one lane that forwards the
+// client's bytes: the shape says so, and it is not claimed as a serialization.
+func TestChatPassThroughRecordsPassThrough(t *testing.T) {
+	const body = `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`
+	c, info := chatShapeContext(t, []byte(body), dto.ChannelSettings{PassThroughBodyEnabled: true})
+	round := textRound{adaptor: GetAdaptor(info.ApiType), passThrough: true}
+	reader, closer, apiErr := round.body(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+	if apiErr != nil {
+		t.Fatalf("body: %v", apiErr)
+	}
+	if closer != nil {
+		t.Cleanup(func() { _ = closer.Close() })
+	}
+	sent, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if info.RequestShape.Plan != RequestShapeFullConversion || !info.RequestShape.Has(relaycommon.ShapeReasonPassThrough) {
+		t.Fatalf("shape = %s %v, want a pass-through", info.RequestShape.Plan, info.RequestShape.ReasonList())
+	}
+	if info.RequestShape.Has(relaycommon.ShapeReasonSerialized) {
+		t.Fatalf("reasons = %v, a pass-through does not serialize", info.RequestShape.ReasonList())
+	}
+	if string(sent) != body {
+		t.Fatalf("body = %s, want the client's bytes %s", sent, body)
 	}
 }

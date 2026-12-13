@@ -87,25 +87,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return newConvertRequestFailedError(c, info, err)
 	}
 
-	includeUsage := true
-	// 判断用户是否需要返回使用情况
-	if request.StreamOptions != nil {
-		includeUsage = request.StreamOptions.IncludeUsage
-	}
-	streamOptionsBefore := request.StreamOptions
-
-	// 如果不支持StreamOptions，将StreamOptions设置为nil
-	if !info.SupportStreamOptions || !lo.FromPtrOr(request.Stream, false) {
-		request.StreamOptions = nil
-	} else {
-		// 如果支持StreamOptions，且请求中没有设置StreamOptions，根据配置文件设置StreamOptions
-		if constant.ForceStreamOption {
-			request.StreamOptions = &dto.StreamOptions{
-				IncludeUsage: true,
-			}
-		}
-	}
-
+	includeUsage, streamOptionsRewritten := resolveStreamOptions(request, info)
 	info.ShouldIncludeUsage = includeUsage
 
 	adaptor := adaptorFor(info.ApiType)
@@ -118,7 +100,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	round := textRound{
 		adaptor:                adaptor,
 		passThrough:            passThrough,
-		streamOptionsRewritten: !sameStreamOptions(streamOptionsBefore, request.StreamOptions),
+		streamOptionsRewritten: streamOptionsRewritten,
 		viaResponses: info.RelayMode == relayconstant.RelayModeChatCompletions && !passThrough &&
 			(info.ChannelType == constant.ChannelTypeCodex || ShouldUpgradeChatToResponses(info, request)),
 	}
@@ -291,6 +273,7 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		StreamOptions:   round.streamOptionsRewritten,
 		SystemPrompt:    systemPromptRewritten,
 		AdaptorBytes:    isRaw,
+		Serialized:      true,
 	})
 	logger.LogDebug(c, "text request body: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
@@ -298,6 +281,25 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	return body, closer, nil
+}
+
+// resolveStreamOptions decides the stream_options the attempt sends and
+// reports whether it changed them. A channel that does not accept the member
+// loses it; otherwise the configured default forces include_usage on.
+func resolveStreamOptions(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (includeUsage bool, rewritten bool) {
+	before := request.StreamOptions
+	includeUsage = true
+	if request.StreamOptions != nil {
+		includeUsage = request.StreamOptions.IncludeUsage
+	}
+	if !info.SupportStreamOptions || !lo.FromPtrOr(request.Stream, false) {
+		request.StreamOptions = nil
+	} else if constant.ForceStreamOption {
+		request.StreamOptions = &dto.StreamOptions{
+			IncludeUsage: true,
+		}
+	}
+	return includeUsage, !sameStreamOptions(before, request.StreamOptions)
 }
 
 // sameStreamOptions reports whether the two optional members carry the same

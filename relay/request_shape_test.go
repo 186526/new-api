@@ -115,6 +115,24 @@ func TestClassifyRequestShape(t *testing.T) {
 			},
 		},
 		{
+			name:    "serialization alone rules out reuse but stays local",
+			facts:   RequestShapeFacts{Serialized: true},
+			plan:    RequestShapeLocalRewrite,
+			reasons: []RequestShapeReason{relaycommon.ShapeReasonSerialized},
+		},
+		{
+			name:    "serialization beside a model rewrite stays local",
+			facts:   RequestShapeFacts{Serialized: true, ModelRewritten: true},
+			plan:    RequestShapeLocalRewrite,
+			reasons: []RequestShapeReason{relaycommon.ShapeReasonModelRewritten, relaycommon.ShapeReasonSerialized},
+		},
+		{
+			name:    "serialization beside a bridge stays a full conversion",
+			facts:   RequestShapeFacts{Serialized: true, Bridged: true},
+			plan:    RequestShapeFullConversion,
+			reasons: []RequestShapeReason{relaycommon.ShapeReasonProtocolBridge, relaycommon.ShapeReasonSerialized},
+		},
+		{
 			name:  "a local rewrite does not add reasons for facts that are absent",
 			facts: RequestShapeFacts{ModelRewritten: true, Preprocessed: false, ParamOverride: false},
 			plan:  RequestShapeLocalRewrite,
@@ -256,11 +274,11 @@ func planeResponsesBody() []byte {
 
 func TestPrepareResponsesRequestRecordsShapeAndKeepsBytes(t *testing.T) {
 	out, shape := preparedResponsesBody(t, planeResponsesBody())
-	if shape.Plan != RequestShapeReuseOriginal {
-		t.Fatalf("plan = %s (reasons %v), want %s", shape.Plan, shape.ReasonList(), RequestShapeReuseOriginal)
+	if shape.Plan != RequestShapeLocalRewrite {
+		t.Fatalf("plan = %s (reasons %v), want %s", shape.Plan, shape.ReasonList(), RequestShapeLocalRewrite)
 	}
-	if len(shape.ReasonList()) != 0 {
-		t.Fatalf("reasons = %v, want none", shape.ReasonList())
+	if !shape.Has(relaycommon.ShapeReasonSerialized) || len(shape.ReasonList()) != 1 {
+		t.Fatalf("reasons = %v, want only a serialization", shape.ReasonList())
 	}
 	// The OpenAI adaptor returns the typed request unchanged, so the body is a
 	// re-serialization of the same document. Pin it whole: step 2 changes how
@@ -359,13 +377,13 @@ func mustPrepare(t *testing.T, c *gin.Context, info *relaycommon.RelayInfo, req 
 func TestPrepareResponsesRequestLargeBodyHash(t *testing.T) {
 	body := responsesShapeBody(1 << 20)
 	out, shape := preparedResponsesBody(t, body)
-	if shape.Plan != RequestShapeReuseOriginal {
-		t.Fatalf("plan = %s, want %s", shape.Plan, RequestShapeReuseOriginal)
+	if shape.Plan != RequestShapeLocalRewrite || !shape.Has(relaycommon.ShapeReasonSerialized) {
+		t.Fatalf("shape = %s %v, want a serialized local rewrite", shape.Plan, shape.ReasonList())
 	}
 	sum := sha256.Sum256(out)
 	// The adaptor returns the typed request, which serializes to the same
-	// document; the digest pins the multimegabyte re-serialization so step 3
-	// can prove it did not change the bytes it is meant to stop producing.
+	// document; the digest pins the multimegabyte re-serialization so the
+	// shortcut's byte identity stays proven for a body this size.
 	const want = "b9da221050aae0e96bb7474bdf181314d46a370704380cf0af32532d4e78bf30"
 	if got := hex.EncodeToString(sum[:]); got != want {
 		t.Fatalf("body digest = %s, want %s", got, want)
@@ -394,12 +412,14 @@ func chatShapeContext(t *testing.T, body []byte, settings dto.ChannelSettings) (
 	return c, info
 }
 
-// A plain Chat request that nothing rewrites is recorded as reusable, and the
-// body the round builds is the client's own document. The adapter is the real
-// OpenAI one, so the check covers the adaptor's own fast path.
+// A plain Chat request that nothing rewrites is still serialized into the body
+// it sends, so it is recorded as a local rewrite whose only reason is the
+// serialization, and the body it builds is the client's own document. The
+// adapter is the real OpenAI one, so the check covers the adaptor's own fast
+// path.
 func TestTextRoundBodyRecordsShape(t *testing.T) {
 	const body = `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}`
-	t.Run("an untouched request is reusable", func(t *testing.T) {
+	t.Run("a serialized request is a local rewrite", func(t *testing.T) {
 		c, info := chatShapeContext(t, []byte(body), dto.ChannelSettings{})
 		round := textRound{adaptor: GetAdaptor(info.ApiType)}
 		reader, closer, apiErr := round.body(c, info, info.Request.(*dto.GeneralOpenAIRequest))
@@ -411,11 +431,14 @@ func TestTextRoundBodyRecordsShape(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read body: %v", err)
 		}
-		if info.RequestShape.Plan != RequestShapeReuseOriginal {
-			t.Fatalf("plan = %s (reasons %v), want %s", info.RequestShape.Plan, info.RequestShape.ReasonList(), RequestShapeReuseOriginal)
+		if info.RequestShape.Plan != RequestShapeLocalRewrite {
+			t.Fatalf("plan = %s (reasons %v), want %s", info.RequestShape.Plan, info.RequestShape.ReasonList(), RequestShapeLocalRewrite)
+		}
+		if !info.RequestShape.Has(relaycommon.ShapeReasonSerialized) {
+			t.Fatalf("reasons = %v, want a serialization", info.RequestShape.ReasonList())
 		}
 		// Key order follows the DTO, not the client, so only the document is
-		// pinned here; step 2 compares bytes against this same baseline.
+		// pinned here; the plan says the round rewrites nothing else.
 		const want = `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}`
 		if string(sent) != want {
 			t.Fatalf("body = %s, want %s", sent, want)
@@ -424,10 +447,16 @@ func TestTextRoundBodyRecordsShape(t *testing.T) {
 
 	t.Run("dropping stream_options is a rewrite of its own", func(t *testing.T) {
 		// A non-streaming request loses stream_options in TextHelper before the
-		// round builds the body, which no other fact covers.
-		c, info := chatShapeContext(t, []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`), dto.ChannelSettings{})
-		round := textRound{adaptor: GetAdaptor(info.ApiType), streamOptionsRewritten: true}
-		reader, closer, apiErr := round.body(c, info, info.Request.(*dto.GeneralOpenAIRequest))
+		// round builds the body, which no other fact covers. Drive the real
+		// resolution so the fact comes from the code the handler runs.
+		c, info := chatShapeContext(t, []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,"stream_options":{"include_usage":true}}`), dto.ChannelSettings{})
+		request := info.Request.(*dto.GeneralOpenAIRequest)
+		includeUsage, streamOptionsRewritten := resolveStreamOptions(request, info)
+		if !streamOptionsRewritten || !includeUsage {
+			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, true)", includeUsage, streamOptionsRewritten)
+		}
+		round := textRound{adaptor: GetAdaptor(info.ApiType), streamOptionsRewritten: streamOptionsRewritten}
+		reader, closer, apiErr := round.body(c, info, request)
 		if apiErr != nil {
 			t.Fatalf("body: %v", apiErr)
 		}
@@ -511,4 +540,54 @@ func TestChatRequestHasDisabledField(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResolveStreamOptions covers the three outcomes TextHelper can take on
+// the optional member, driving the same function the handler calls.
+func TestResolveStreamOptions(t *testing.T) {
+	previous := constant.ForceStreamOption
+	t.Cleanup(func() { constant.ForceStreamOption = previous })
+
+	stream := true
+	includeUsageOn := func() *dto.GeneralOpenAIRequest {
+		return &dto.GeneralOpenAIRequest{Stream: &stream, StreamOptions: &dto.StreamOptions{IncludeUsage: true}}
+	}
+	infoWith := func(support bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{SupportStreamOptions: support}}
+	}
+
+	t.Run("a channel that rejects stream_options loses them", func(t *testing.T) {
+		request := includeUsageOn()
+		includeUsage, rewritten := resolveStreamOptions(request, infoWith(false))
+		if request.StreamOptions != nil {
+			t.Fatalf("stream_options = %+v, want nil", request.StreamOptions)
+		}
+		if includeUsage != true || rewritten != true {
+			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, true)", includeUsage, rewritten)
+		}
+	})
+
+	t.Run("the configured default inserts stream_options", func(t *testing.T) {
+		constant.ForceStreamOption = true
+		request := &dto.GeneralOpenAIRequest{Stream: &stream}
+		includeUsage, rewritten := resolveStreamOptions(request, infoWith(true))
+		if request.StreamOptions == nil || !request.StreamOptions.IncludeUsage {
+			t.Fatalf("stream_options = %+v, want include_usage", request.StreamOptions)
+		}
+		if includeUsage != true || rewritten != true {
+			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, true)", includeUsage, rewritten)
+		}
+	})
+
+	t.Run("an allowed member the default agrees with is not a rewrite", func(t *testing.T) {
+		constant.ForceStreamOption = false
+		request := includeUsageOn()
+		includeUsage, rewritten := resolveStreamOptions(request, infoWith(true))
+		if request.StreamOptions == nil || !request.StreamOptions.IncludeUsage {
+			t.Fatalf("stream_options = %+v, want the client's value", request.StreamOptions)
+		}
+		if includeUsage != true || rewritten != false {
+			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, false)", includeUsage, rewritten)
+		}
+	})
 }

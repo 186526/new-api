@@ -45,6 +45,10 @@ type RequestShapeFacts struct {
 	// AdaptorBytes marks a converter that returned bytes instead of a typed
 	// request; the serialized body is the converter's own output.
 	AdaptorBytes bool
+	// Serialized marks a lane that builds the upstream bytes itself instead of
+	// forwarding the client's bytes. It still allows a local rewrite; it only
+	// rules out reuse of the inbound body.
+	Serialized bool
 }
 
 // ClassifyRequestShape maps the attempt's facts onto the cheapest plan they
@@ -63,6 +67,11 @@ func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
 		add(relaycommon.ShapeReasonPassThrough)
 		decision.Plan = RequestShapeFullConversion
 		return decision
+	}
+	// Serialization is recorded alongside whatever else fired: it states that
+	// the lane built the body itself, which stays true under a conversion.
+	if facts.Serialized {
+		add(relaycommon.ShapeReasonSerialized)
 	}
 	for _, full := range []struct {
 		reason RequestShapeReason
@@ -97,6 +106,11 @@ func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
 			decision.Plan = RequestShapeLocalRewrite
 		}
 	}
+	// Serialization rules out forwarding the client's bytes, but nothing beyond
+	// a local rewrite: the body is still the same document.
+	if facts.Serialized && decision.Plan == RequestShapeReuseOriginal {
+		decision.Plan = RequestShapeLocalRewrite
+	}
 	return decision
 }
 
@@ -122,7 +136,7 @@ func stripDisabledResponsesFields(convertedRequest any, info *relaycommon.RelayI
 			return common.Marshal(convertedRequest)
 		}
 		// Copy before rewriting: the pointer may belong to an adaptor that
-		// reuses it across attempts.
+		// reuses it across attempts, and the value members are cleared in place.
 		copied := *typed
 		stripResponsesFields(&copied, info)
 		return common.Marshal(copied)
@@ -149,6 +163,12 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 		return
 	}
 	settings := info.ChannelOtherSettings
+	// RemoveDisabledFields only touched stream_options when it fired on some
+	// filtered member, and then dropped the whole key if clearing
+	// include_obfuscation left it empty. Capture that condition before the
+	// members below are cleared so the typed rewrite keeps an empty object
+	// exactly when the byte filter would have.
+	filterFires := responsesRequestHasDisabledField(typed, settings)
 	if !settings.AllowServiceTier {
 		typed.ServiceTier = ""
 	}
@@ -158,12 +178,13 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	if !settings.AllowSafetyIdentifier {
 		typed.SafetyIdentifier = nil
 	}
-	if !settings.AllowIncludeObfuscation && typed.StreamOptions != nil && typed.StreamOptions.IncludeObfuscation {
+	if !settings.AllowIncludeObfuscation && typed.StreamOptions != nil {
 		// Replace the object instead of mutating it: the converted request is a
-		// value copy whose pointer members may still be read by the adaptor.
+		// value whose pointer members may still be shared with the request the
+		// adaptor holds, and a retried attempt must start from the client's value.
 		streamOptions := *typed.StreamOptions
 		streamOptions.IncludeObfuscation = false
-		if !streamOptions.IncludeUsage && len(streamOptions.ReasoningSummaryDelivery) == 0 {
+		if filterFires && !streamOptions.IncludeUsage && len(streamOptions.ReasoningSummaryDelivery) == 0 {
 			typed.StreamOptions = nil
 		} else {
 			typed.StreamOptions = &streamOptions

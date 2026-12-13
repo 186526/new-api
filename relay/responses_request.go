@@ -114,6 +114,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		Finalizer:       hasFinalizer,
 		Preprocessed:    info.ImageCompression != nil,
 		AdaptorBytes:    isRaw,
+		Serialized:      true,
 	})
 	logger.LogDebug(c, "requestBody: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)

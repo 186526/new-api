@@ -156,6 +156,16 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
+	// The conversion chain now ends with the Responses format, so a Chat
+	// request that took the upgrade hop records a cross-protocol conversion.
+	RecordRequestShape(info, RequestShapeFacts{
+		CrossProtocol:   len(info.RequestConversionChain) > 1,
+		ModelRewritten:  responsesReq.Model != info.OriginModelName,
+		ReasoningIntent: info.ReasoningState() != nil,
+		ParamOverride:   len(info.ParamOverride) > 0,
+		DisabledFields:  responsesRequestHasDisabledField(responsesReq, info.ChannelOtherSettings),
+		Serialized:      true,
+	})
 	if !paramOverrideApplied && len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 		if err != nil {

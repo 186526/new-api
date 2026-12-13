@@ -2,10 +2,12 @@ package relay
 
 import (
 	"bytes"
+	"io"
 	"reflect"
 	"testing"
 
 	common "github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -53,6 +55,19 @@ func TestStripDisabledResponsesFieldsMatchesLegacy(t *testing.T) {
 		"safety_identifier": `{"model":"gpt-4o","safety_identifier":"u1","input":"hi"}`,
 		"stream_options":    `{"model":"gpt-4o","stream":true,"stream_options":{"include_obfuscation":true,"include_usage":true},"input":"hi"}`,
 		"every_member":      `{"model":"gpt-4o","service_tier":"flex","store":false,"safety_identifier":"u1","stream":true,"stream_options":{"include_obfuscation":true},"input":"hi"}`,
+		// An empty stream_options object is only dropped when the byte filter
+		// fires on another member: it deletes include_obfuscation, sees the
+		// object empty and removes the key. Alone, it survives.
+		"empty_stream_options": `{"model":"gpt-4o","stream_options":{},"input":"hi"}`,
+		// include_obfuscation:false never reaches the byte filter from a typed
+		// request, because the field is omitempty and the old path serialized
+		// the typed request before filtering. It must behave like the empty
+		// object.
+		"obfuscation_false":        `{"model":"gpt-4o","stream_options":{"include_obfuscation":false},"input":"hi"}`,
+		"empty_so_service_tier":    `{"model":"gpt-4o","service_tier":"auto","stream_options":{},"input":"hi"}`,
+		"obf_false_service_tier":   `{"model":"gpt-4o","service_tier":"auto","stream_options":{"include_obfuscation":false},"input":"hi"}`,
+		"usage_false_service_tier": `{"model":"gpt-4o","stream":true,"service_tier":"auto","stream_options":{"include_usage":false},"input":"hi"}`,
+		"empty_so_store":           `{"model":"gpt-4o","store":true,"stream_options":{},"input":"hi"}`,
 		// inference_geo and speed have no Responses field, so a typed request
 		// cannot carry them; the legacy filter would drop them from raw bytes.
 		// A converter that emits raw bytes keeps the legacy call, which the
@@ -202,5 +217,125 @@ func TestStripDisabledResponsesFieldsTypedPathSkipsScan(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("clean typed request was not serialized once:\n got = %s\nwant = %s", got, want)
+	}
+}
+
+// TestStripDisabledResponsesFieldsDoesNotMutateTheClientRequest pins the copy:
+// the converted request may share its stream_options pointer with the request
+// the adaptor holds, so a retried attempt must still see the client's value.
+func TestStripDisabledResponsesFieldsDoesNotMutateTheClientRequest(t *testing.T) {
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+	// The pointer branch: strip serializes a cleared copy, not the request.
+	pointerRequest := &dto.OpenAIResponsesRequest{
+		Model:         "gpt-4o",
+		StreamOptions: &dto.StreamOptions{IncludeObfuscation: true, IncludeUsage: true},
+	}
+	originalOptions := pointerRequest.StreamOptions
+	body, err := stripDisabledResponsesFields(pointerRequest, info)
+	if err != nil {
+		t.Fatalf("strip: %v", err)
+	}
+	if bytes.Contains(body, []byte("include_obfuscation")) {
+		t.Fatalf("body still carries include_obfuscation: %s", body)
+	}
+	if pointerRequest.StreamOptions != originalOptions {
+		t.Fatalf("the request's stream_options pointer was replaced")
+	}
+	if !originalOptions.IncludeObfuscation {
+		t.Fatalf("the client's include_obfuscation was cleared in place")
+	}
+
+	// The value branch shares the same pointer, so it must not clear it either.
+	valueRequest := dto.OpenAIResponsesRequest{
+		Model:         "gpt-4o",
+		StreamOptions: &dto.StreamOptions{IncludeObfuscation: true},
+	}
+	sharedOptions := valueRequest.StreamOptions
+	body, err = stripDisabledResponsesFields(valueRequest, info)
+	if err != nil {
+		t.Fatalf("strip: %v", err)
+	}
+	if bytes.Contains(body, []byte("include_obfuscation")) {
+		t.Fatalf("body still carries include_obfuscation: %s", body)
+	}
+	if !sharedOptions.IncludeObfuscation {
+		t.Fatalf("the shared stream_options was cleared in place")
+	}
+}
+
+// TestPrepareResponsesStreamOptionsMatchesLegacy runs the production entry
+// point and compares the bytes it now sends against the body the whole-body
+// filter built before the typed rewrite. The cases are the ones where the two
+// paths could diverge: an empty stream_options object beside a member the
+// filter removes, and the same object with the filter allowed to touch it.
+func TestPrepareResponsesStreamOptionsMatchesLegacy(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		other    dto.ChannelOtherSettings
+		keepsKey bool
+	}{
+		{
+			name: "an empty object alone survives",
+			body: `{"model":"gpt-4o","stream_options":{},"input":"hi"}`,
+			// The filter would never run, so the object reaches the upstream.
+			keepsKey: true,
+		},
+		{
+			name: "an empty object beside a removed service_tier is dropped",
+			body: `{"model":"gpt-4o","service_tier":"auto","stream_options":{},"input":"hi"}`,
+		},
+		{
+			name: "include_obfuscation false beside a removed service_tier is dropped",
+			body: `{"model":"gpt-4o","service_tier":"auto","stream_options":{"include_obfuscation":false},"input":"hi"}`,
+		},
+		{
+			name: "an include_usage false object beside a removed service_tier is dropped",
+			body: `{"model":"gpt-4o","stream":true,"service_tier":"auto","stream_options":{"include_usage":false},"input":"hi"}`,
+		},
+		{
+			name:  "an empty object beside a disabled store is dropped",
+			body:  `{"model":"gpt-4o","store":true,"stream_options":{},"input":"hi"}`,
+			other: dto.ChannelOtherSettings{DisableStore: true},
+		},
+		{
+			name:  "an allowed object survives beside a removed service_tier",
+			body:  `{"model":"gpt-4o","service_tier":"auto","stream_options":{},"input":"hi"}`,
+			other: dto.ChannelOtherSettings{AllowIncludeObfuscation: true},
+			// The filter's stream_options branch is off, so the key stays even
+			// though service_tier is removed.
+			keepsKey: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, req, info := newShapeContext(t, []byte(tc.body))
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, tc.other)
+			_, replay, closer, apiErr := PrepareResponsesRequest(c, info, req)
+			if apiErr != nil {
+				t.Fatalf("prepare: %v", apiErr)
+			}
+			t.Cleanup(func() {
+				_ = closer.Close()
+				common.CleanupBodyStorage(c)
+			})
+			got, err := io.ReadAll(replay)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			// The reference is the body the old path built from the same typed
+			// request: serialize, then filter the bytes.
+			want, err := legacyResponsesBody(*req, info)
+			if err != nil {
+				t.Fatalf("legacy: %v", err)
+			}
+			if !sameJSONDocument(t, got, want) {
+				t.Fatalf("documents differ:\n got = %s\nwant = %s", got, want)
+			}
+			if has := bytes.Contains(got, []byte(`"stream_options"`)); has != tc.keepsKey {
+				t.Fatalf("stream_options present = %t, want %t: %s", has, tc.keepsKey, got)
+			}
+		})
 	}
 }
