@@ -50,8 +50,11 @@ func (processing *RequestPreprocessing) Close() {
 	}
 }
 
-// ResetRequestAttemptObservations clears previous channel attribution, including
-// when selection or an image ceiling rejects this attempt before conversion.
+// ResetRequestAttemptObservations clears previous attempt observations,
+// including when selection or an image ceiling rejects this attempt before
+// conversion. The shape probe is one of them: it describes the body one attempt
+// built, and the RelayInfo is reused by every attempt of a request, so a stale
+// plan would otherwise be published for an attempt that classified nothing.
 func ResetRequestAttemptObservations(info *relaycommon.RelayInfo) {
 	if previous := info.ImageCompression; previous != nil && previous.Preprocessing != nil {
 		info.ImageCompression = &relaycommon.ImageCompressionMeta{Preprocessing: previous.Preprocessing}
@@ -59,6 +62,7 @@ func ResetRequestAttemptObservations(info *relaycommon.RelayInfo) {
 		info.ImageCompression = nil
 	}
 	info.AutoReasoning.ResetAttempt()
+	info.RequestShape = relaycommon.RequestShape{}
 }
 
 // ApplyForAttempt checks the selected channel's ceiling on the baseline before

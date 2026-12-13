@@ -107,8 +107,10 @@ func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
 }
 
 // RecordRequestShape stores the attempt's plan on the relay info as a probe.
-// Nothing in the request path reads the value back, so recording it cannot
-// change what is sent; the tests read it.
+// Nothing in the request path branches on the value, so recording it cannot
+// change what is sent; settlement publishes it on the consume log.
+// ResetRequestAttemptObservations clears it at the top of every attempt, so it
+// always describes the attempt the log entry is for.
 func RecordRequestShape(info *relaycommon.RelayInfo, facts RequestShapeFacts) {
 	if info == nil {
 		return

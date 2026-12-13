@@ -15,17 +15,47 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/antigravity"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/image_compress"
 	"github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// TestRequestShapeDoesNotSurviveARetry drives one RelayInfo through two
+// attempts of one request. The first attempt records a plan; the reset between
+// attempts must clear it, because the second attempt here classifies nothing (it
+// stands for a rejection that runs before the handler, such as the channel image
+// ceiling). Publishing the first attempt's plan on the second attempt's consume
+// log would state a classification the attempt never made.
+func TestRequestShapeDoesNotSurviveARetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{OriginModelName: imageLimitTestModel}
+
+	RecordRequestShape(info, RequestShapeFacts{Bridged: true, Serialized: true})
+	first := model.NewLogOther()
+	service.AppendRelayLogAdminInfo(ctx, info, first)
+	firstAdmin, ok := first.Snapshot()["admin_info"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, firstAdmin, "request_shape", "the attempt that recorded a shape publishes it")
+
+	ResetRequestAttemptObservations(info)
+
+	second := model.NewLogOther()
+	service.AppendRelayLogAdminInfo(ctx, info, second)
+	secondAdmin, ok := second.Snapshot()["admin_info"].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, secondAdmin, "request_shape", "an attempt that classified nothing publishes no shape")
+	require.NotContains(t, second.JSONString(), "request_shape")
+}
 
 func TestImagePreprocessingSurvivesRetryToPassthrough(t *testing.T) {
 	work := &relaycommon.ImageCompressionWork{Processed: 1, SavedBytes: 456}

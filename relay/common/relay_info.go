@@ -402,8 +402,10 @@ type RelayInfo struct {
 	// ["openai", "openai_responses"] or ["openai", "claude"].
 	RequestConversionChain []types.RelayFormat
 	// RequestShape records how this attempt built its upstream body, and the
-	// facts that decided it. It is a probe: the request path never reads it
-	// back, so recording it cannot change what is sent.
+	// facts that decided it. It is a probe: no request-path decision reads it
+	// back, so recording it cannot change what is sent; settlement publishes it
+	// on the consume log. ResetRequestAttemptObservations clears it between
+	// attempts, so it always describes the current one.
 	RequestShape RequestShape
 	// 最终请求到上游的格式。可由 adaptor 显式设置；
 	// 若为空，调用 GetFinalRequestRelayFormat 会回退到 RequestConversionChain 的最后一项或 RelayFormat。
