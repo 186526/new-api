@@ -1203,9 +1203,23 @@ export type SystemOneAnswered = {
   outputTokens: number
 }
 
-function unit(value: unknown): number | null {
+/** A finite number the response reported, or null when it reported none. */
+function reportedNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
   return value
+}
+
+/**
+ * A reported fraction: a probability or a confidence, which the contract
+ * defines on 0..1. A value written outside that range is held to it, so the
+ * card neither prints a negative share nor a complement above 100 percent.
+ * A score is a level index rather than a fraction, and a box edge is already
+ * held to the image by `box-overlay`, so neither is read through this.
+ */
+function reportedFraction(value: unknown): number | null {
+  const number = reportedNumber(value)
+  if (number === null) return null
+  return Math.min(1, Math.max(0, number))
 }
 
 type ProbabilityEntry = { name: string; value: number }
@@ -1214,16 +1228,27 @@ function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
   if (!isJsonObject(probabilities)) return []
   const entries: ProbabilityEntry[] = []
   for (const [name, raw] of Object.entries(probabilities)) {
-    const value = unit(raw)
+    const value = reportedFraction(raw)
     if (value !== null) entries.push({ name, value })
   }
   return entries
 }
 
-/** The numeric level a probability key names, after any non-numeric key. */
+/**
+ * The level number a probability or legend key names, or null when the key is
+ * not written as an integer. `Number('')` and `Number(' ')` are 0, so reading
+ * a key through `Number` alone would let an empty key stand in for level 0 and
+ * push the real `"0"` entry out of its place.
+ */
+export function levelFromName(name: string): number | null {
+  const trimmed = name.trim()
+  if (!/^-?\d+$/.test(trimmed)) return null
+  return Number(trimmed)
+}
+
+/** The sort weight of a level key: its number, or after every numbered key. */
 function levelOrder(name: string): number {
-  const level = Number(name)
-  return Number.isFinite(level) ? level : Number.MAX_SAFE_INTEGER
+  return levelFromName(name) ?? Number.MAX_SAFE_INTEGER
 }
 
 /** A legend value as the text a card can show: strings stay as written. */
@@ -1298,11 +1323,11 @@ function submittedQuestions(
 
 function parseAnswer(raw: unknown): SystemOneAnswer | null {
   if (!isJsonObject(raw)) return null
-  const confidence = unit(raw.confidence)
+  const confidence = reportedFraction(raw.confidence)
 
   switch (raw.type) {
     case 'noul': {
-      const value = unit(raw.noul ?? raw.probability ?? raw.value)
+      const value = reportedFraction(raw.noul ?? raw.probability ?? raw.value)
       if (value === null) return null
       return { type: 'noul', value, confidence }
     }
@@ -1319,7 +1344,7 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
       }
     }
     case 'score': {
-      const score = unit(raw.score)
+      const score = reportedNumber(raw.score)
       if (score === null) return null
       const legend: { level: string; label: string }[] = []
       if (isJsonObject(raw.legend)) {
@@ -1341,10 +1366,10 @@ function parseAnswer(raw: unknown): SystemOneAnswer | null {
     }
     case 'box': {
       const box = isJsonObject(raw.box) ? raw.box : raw
-      const top = unit(box.top)
-      const bottom = unit(box.bottom)
-      const left = unit(box.left)
-      const right = unit(box.right)
+      const top = reportedNumber(box.top)
+      const bottom = reportedNumber(box.bottom)
+      const left = reportedNumber(box.left)
+      const right = reportedNumber(box.right)
       if (top === null || bottom === null || left === null || right === null) {
         return null
       }
@@ -1538,6 +1563,25 @@ function stateValueAt(state: unknown, path: string): unknown {
   return current
 }
 
+/** Whether a character can continue an identifier: an asset name ends here. */
+function isNameCharacter(character: string | undefined): boolean {
+  if (character === undefined) return false
+  return /[A-Za-z0-9_-]/.test(character)
+}
+
+/**
+ * Whether `name` sits in `value` at `at` as a whole name rather than as a
+ * fragment of a longer one. `room` is named in `the room, not the bedroom`,
+ * but not in `bedroom`: the character before it is a letter and the character
+ * after it continues the word. The ends of the string count as boundaries, so
+ * a name at the very start or end of the value still matches.
+ */
+function nameAt(value: string, at: number, name: string): boolean {
+  const end = at + name.length
+  if (isNameCharacter(value.charAt(at - 1))) return false
+  return !isNameCharacter(value.charAt(end))
+}
+
 /** The assets a string references: the whole value, or names written in it. */
 function assetsInString(value: string, names: string[]): string[] {
   const trimmed = value.trim()
@@ -1547,7 +1591,7 @@ function assetsInString(value: string, names: string[]): string[] {
     if (!name) continue
     let at = value.indexOf(name)
     while (at !== -1) {
-      hits.push({ at, name })
+      if (nameAt(value, at, name)) hits.push({ at, name })
       at = value.indexOf(name, at + name.length)
     }
   }

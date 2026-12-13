@@ -381,6 +381,68 @@ describe('resolveQuestionImageParts', () => {
     expect([...parts.entries()]).toEqual([['find', 'scene.jpg']])
   })
 
+  it('does not read an asset name out of a longer word in the state value', () => {
+    // `meet` sits inside `meeting` and `room` stands alone. A bare substring
+    // search reads both and concludes the path names two images, which drops
+    // the overlay; a name only counts where the word ends.
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'the meeting room is booked' },
+      assets: {
+        meet: { part: 'meet.jpg' },
+        room: { part: 'room.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the chair in `photo`',
+        },
+      },
+    })
+
+    expect([...parts.entries()]).toEqual([['find', 'room.jpg']])
+  })
+
+  it('does not read an asset name out of a word it merely ends', () => {
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'press the keyhole and then the room' },
+      assets: {
+        key: { part: 'key.jpg' },
+        room: { part: 'room.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the lock in `photo`',
+        },
+      },
+    })
+
+    expect([...parts.entries()]).toEqual([['find', 'room.jpg']])
+  })
+
+  it('still reads an asset name written between punctuation', () => {
+    // The boundary is a character that cannot continue the name, and a comma or
+    // a period is one: the name is still a reference there.
+    const parts = resolveQuestionImageParts({
+      model: 'jev-stable',
+      state: { photo: 'scene-key, then nothing else' },
+      assets: {
+        'scene-key': { part: 'scene.jpg' },
+        'sample-key': { part: 'sample.jpg' },
+      },
+      questions: {
+        find: {
+          type: 'box',
+          instructions: 'Find the person in `photo`',
+        },
+      },
+    })
+
+    expect([...parts.entries()]).toEqual([['find', 'scene.jpg']])
+  })
+
   it('draws nothing when one state path reaches two asset references', () => {
     const parts = resolveQuestionImageParts({
       model: 'jev-stable',

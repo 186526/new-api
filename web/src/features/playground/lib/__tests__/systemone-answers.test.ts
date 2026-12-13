@@ -193,6 +193,52 @@ describe('parseAnswered against the submitted document', () => {
     })
   })
 
+  it('does not let an empty probability key stand in for level 0', () => {
+    // `Number('')` is 0, so a bare `Number` read would sort the empty key into
+    // level 0's place and put it before the real `"0"` entry.
+    const answered = parseAnswered(
+      response({
+        confidence: {
+          type: 'score',
+          score: 0,
+          probabilities: { '': 0.2, '0': 0.6, '1': 0.2 },
+        },
+      }),
+      { questions: { confidence: { type: 'score' } } }
+    )
+
+    expect(answered?.answers[0].answer).toMatchObject({
+      probabilities: [
+        { name: '0', value: 0.6 },
+        { name: '1', value: 0.2 },
+        { name: '', value: 0.2 },
+      ],
+    })
+  })
+
+  it('does not let a blank probability key stand in for level 0', () => {
+    // A blank key is a number only through `Number`, which reads it as 0; it
+    // would then sort level 1 behind level 0 instead of after every level.
+    const answered = parseAnswered(
+      response({
+        confidence: {
+          type: 'score',
+          score: 0,
+          probabilities: { ' ': 0.2, '0': 0.5, '1': 0.3 },
+        },
+      }),
+      { questions: { confidence: { type: 'score' } } }
+    )
+
+    expect(answered?.answers[0].answer).toMatchObject({
+      probabilities: [
+        { name: '0', value: 0.5 },
+        { name: '1', value: 0.3 },
+        { name: ' ', value: 0.2 },
+      ],
+    })
+  })
+
   it('orders choice probabilities by probability', () => {
     const answered = parseAnswered(
       response({
@@ -299,5 +345,62 @@ describe('parseAnswered against the submitted document', () => {
     )
 
     expect(answered?.answers.map((entry) => entry.name)).toEqual(['verdict'])
+  })
+})
+
+describe('parseAnswered unit values', () => {
+  it('holds a probability written outside 0..1 to the nearest bound', () => {
+    const answered = parseAnswered(
+      response({
+        verdict: {
+          type: 'choice',
+          choice: 'high',
+          probabilities: { high: 1.4, low: -0.2 },
+        },
+      })
+    )
+
+    expect(answered?.answers[0].answer).toMatchObject({
+      probabilities: [
+        { name: 'high', value: 1 },
+        { name: 'low', value: 0 },
+      ],
+    })
+  })
+
+  it('holds a confidence written outside 0..1 to the nearest bound', () => {
+    const answered = parseAnswered(
+      response({ verdict: { type: 'noul', noul: 0.3, confidence: 3 } })
+    )
+
+    expect(answered?.answers[0].answer).toMatchObject({ confidence: 1 })
+  })
+
+  it('holds a noul probability written outside 0..1 to the nearest bound', () => {
+    const answered = parseAnswered(response({ verdict: noul(1.7) }))
+
+    expect(answered?.answers[0].answer).toMatchObject({ value: 1 })
+  })
+
+  it('keeps a score and a box edge as reported', () => {
+    // A score is a level index and a box edge is a fraction of the image, so
+    // neither is held to the unit range the probabilities use.
+    const scored = parseAnswered(
+      response({
+        confidence: { type: 'score', score: 2, confidence: 0.4 },
+        item: {
+          type: 'box',
+          top: 0.25,
+          bottom: 1.25,
+          left: 0.1,
+          right: 0.6,
+        },
+      })
+    )
+
+    expect(scored?.answers[0].answer).toMatchObject({ score: 2 })
+    expect(scored?.answers[1].answer).toMatchObject({
+      box: { top: 0.25, bottom: 1.25, left: 0.1, right: 0.6 },
+    })
   })
 })
