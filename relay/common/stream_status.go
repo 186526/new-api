@@ -23,6 +23,11 @@ const (
 	StreamEndReasonEOF         StreamEndReason = "eof"
 	StreamEndReasonPanic       StreamEndReason = "panic"
 	StreamEndReasonPingFail    StreamEndReason = "ping_fail"
+	// StreamEndReasonResponseFailed is the upstream's own failure terminal, such
+	// as a Responses response.failed frame. The stream ended exactly as the
+	// protocol said it would, on an answer that failed, so it is neither a
+	// normal end nor the short read eof and scanner_error describe.
+	StreamEndReasonResponseFailed StreamEndReason = "response_failed"
 )
 
 // ResponseOutcome is the protocol-level result of one response, independent of
