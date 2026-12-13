@@ -67,11 +67,16 @@ func newBufferedResponsesTestContext(t *testing.T, body io.ReadCloser) (*gin.Con
 	return c, recorder, resp, info
 }
 
-// TestBufferedResponsesStreamRecordsItsEndReason pins the four shapes the fold
-// can end in, and the agreement between the two readers of the same status:
+// TestBufferedResponsesStreamRecordsItsEndReason pins every shape the fold
+// classifies, and the agreement between the two readers of the same status:
 // the channel's health sample and the consume log. Before the fold recorded an
 // end reason the log wrote status=error beside a completed answer while the
 // metrics called the same request a success.
+//
+// Agreement means the log calls the request an error exactly when the health
+// sample calls it a failure. A sample the classifier ignores is not a failure,
+// so the log's "ok" and the sample's "ignored" agree; a log "ok" beside a
+// sample failure is the disagreement this table exists to catch.
 func TestBufferedResponsesStreamRecordsItsEndReason(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
@@ -132,6 +137,64 @@ func TestBufferedResponsesStreamRecordsItsEndReason(t *testing.T) {
 			wantLogStatus: "error",
 			wantClassify:  perfmetrics.OutcomeFailure,
 		},
+		{
+			// The upstream abandoned the answer. It is a typed terminal in
+			// relay/common, so the fold must stop there instead of parking on a
+			// body the upstream may hold open, and the reason names the
+			// cancellation rather than the reader giving up. The folded body is
+			// the upstream's own cancelled response, so the request still ends
+			// as a cancellation rather than as a channel failure.
+			name:          "cancelled frame",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.cancelled","response":{"model":"gpt-test","status":"cancelled"}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonResponseCancelled,
+			wantLogStatus: "error",
+			wantClassify:  perfmetrics.OutcomeIgnored,
+		},
+		{
+			name:          "canceled spelling",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.canceled","response":{"model":"gpt-test","status":"cancelled"}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonResponseCancelled,
+			wantLogStatus: "error",
+			wantClassify:  perfmetrics.OutcomeIgnored,
+		},
+		{
+			// A bare error event is a protocol failure frame in this tree:
+			// ObserveResponsesOutcome marks it failed through MarkFailed, which
+			// documents itself as the upstream saying the stream is over.
+			name:          "bare error event",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"error","code":"server_error","message":"upstream exploded"}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonResponseFailed,
+			wantErr:       true,
+			wantLogStatus: "error",
+			wantClassify:  perfmetrics.OutcomeFailure,
+		},
+		{
+			// A truncation the protocol announced with its own terminal frame.
+			// The log says ok and the sample is a success.
+			name:          "incomplete at the output limit",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.incomplete","response":{"model":"gpt-test","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonEOF,
+			wantLogStatus: "ok",
+			wantClassify:  perfmetrics.OutcomeSuccess,
+		},
+		{
+			// A content filter is neither a success nor a failure sample; the
+			// log's "ok" says only that the stream did not end short.
+			name:          "incomplete on a content filter",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.incomplete","response":{"model":"gpt-test","status":"incomplete","incomplete_details":{"reason":"content_filter"}}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonEOF,
+			wantLogStatus: "ok",
+			wantClassify:  perfmetrics.OutcomeIgnored,
+		},
+		{
+			// An incomplete the upstream never explained: the sample counts it
+			// a failure, so the log must not call the request ok.
+			name:          "incomplete with no reason",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.incomplete","response":{"model":"gpt-test","status":"incomplete"}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonEOF,
+			wantLogStatus: "error",
+			wantClassify:  perfmetrics.OutcomeFailure,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, resp, info := newBufferedResponsesTestContext(t, tc.body)
@@ -153,8 +216,14 @@ func TestBufferedResponsesStreamRecordsItsEndReason(t *testing.T) {
 
 			outcome := perfmetrics.ClassifyRelayOutcome(c.Request.Context(), info, apiErr)
 			assert.Equal(t, tc.wantClassify, outcome)
-			assert.Equal(t, tc.wantLogStatus == "ok", outcome == perfmetrics.OutcomeSuccess,
-				"the consume log and the health sample must agree on one request")
+			// A request the health sample counts as a failure must never reach
+			// the consume log as ok; that is the disagreement this table exists
+			// to catch. The other direction is legitimate: a cancellation is a
+			// failure for the log's readers and not a health sample.
+			if outcome == perfmetrics.OutcomeFailure {
+				assert.Equal(t, "error", tc.wantLogStatus,
+					"the consume log may not call ok a request the health sample calls a failure")
+			}
 		})
 	}
 }
@@ -196,61 +265,96 @@ func TestBufferedResponsesChatStreamRecordsAHealthyEnd(t *testing.T) {
 // the answer would park the request, the consume log and the client on a body
 // that may never close. The answer and its usage are already folded at that
 // point, so the fold must return without another read.
+//
+// A cancelled terminal and a bare error event are the same hazard: both are
+// frames after which the upstream may hold the body open, and both already say
+// what the stream's result is. Reading past either one is the parking this
+// probe exists to prevent.
 func TestBufferedResponsesFoldReturnsWhileTheBodyStaysOpen(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
 	t.Cleanup(func() { gin.SetMode(oldMode) })
 
 	deltaFrame := `data: {"type":"response.output_text.delta","delta":"buffered text"}` + "\n\n"
-	answerFrame := `data: {"type":"response.completed","response":{"model":"gpt-test","status":"completed","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}` + "\n\n"
 
-	// releaseBody is closed by the handler only after the fold has returned, so
-	// the server goroutine can exit and the test cannot leak it.
-	releaseBody := make(chan struct{})
-	frameWritten := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, deltaFrame+answerFrame)
-		w.(http.Flusher).Flush()
-		close(frameWritten)
-		// Hold the body open exactly as a stalled upstream would.
-		select {
-		case <-releaseBody:
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		name          string
+		terminalFrame string
+		wantEnd       relaycommon.StreamEndReason
+		wantErr       bool
+	}{
+		{
+			name:          "completed terminal",
+			terminalFrame: `data: {"type":"response.completed","response":{"model":"gpt-test","status":"completed","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}` + "\n\n",
+			wantEnd:       relaycommon.StreamEndReasonEOF,
+		},
+		{
+			name:          "cancelled terminal",
+			terminalFrame: `data: {"type":"response.cancelled","response":{"model":"gpt-test","status":"cancelled"}}` + "\n\n",
+			wantEnd:       relaycommon.StreamEndReasonResponseCancelled,
+		},
+		{
+			name:          "bare error event",
+			terminalFrame: `data: {"type":"error","code":"server_error","message":"upstream exploded"}` + "\n\n",
+			wantEnd:       relaycommon.StreamEndReasonResponseFailed,
+			wantErr:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// releaseBody is closed by the handler only after the fold has
+			// returned, so the server goroutine can exit and the test cannot
+			// leak it.
+			releaseBody := make(chan struct{})
+			frameWritten := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, deltaFrame+tc.terminalFrame)
+				w.(http.Flusher).Flush()
+				close(frameWritten)
+				// Hold the body open exactly as a stalled upstream would.
+				select {
+				case <-releaseBody:
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(server.Close)
 
-	upstream, err := http.Get(server.URL)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = upstream.Body.Close() })
+			upstream, err := http.Get(server.URL)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = upstream.Body.Close() })
 
-	c, recorder, _, info := newBufferedResponsesTestContext(t, upstream.Body)
-	type result struct {
-		apiErr *types.NewAPIError
-		took   time.Duration
-	}
-	done := make(chan result, 1)
-	go func() {
-		started := time.Now()
-		_, apiErr := OaiResponsesBufferedStreamHandler(c, info, upstream)
-		done <- result{apiErr: apiErr, took: time.Since(started)}
-	}()
+			c, recorder, _, info := newBufferedResponsesTestContext(t, upstream.Body)
+			type result struct {
+				apiErr *types.NewAPIError
+				took   time.Duration
+			}
+			done := make(chan result, 1)
+			go func() {
+				started := time.Now()
+				_, apiErr := OaiResponsesBufferedStreamHandler(c, info, upstream)
+				done <- result{apiErr: apiErr, took: time.Since(started)}
+			}()
 
-	<-frameWritten
-	select {
-	case got := <-done:
-		close(releaseBody)
-		require.Nil(t, got.apiErr)
-		assert.Contains(t, recorder.Body.String(), "buffered text",
-			"the folded answer must reach the client while the body is still open")
-		require.Less(t, got.took, 2*time.Second, "the fold must not wait on a body that never closes")
-		assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason(),
-			"a terminal frame without a buffered [DONE] ends on eof")
-	case <-time.After(3 * time.Second):
-		close(releaseBody)
-		t.Fatal("the fold blocked after the terminal frame while the body stayed open")
+			<-frameWritten
+			select {
+			case got := <-done:
+				close(releaseBody)
+				if tc.wantErr {
+					require.NotNil(t, got.apiErr)
+				} else {
+					require.Nil(t, got.apiErr)
+					assert.Contains(t, recorder.Body.String(), "buffered text",
+						"the folded answer must reach the client while the body is still open")
+				}
+				require.Less(t, got.took, 2*time.Second, "the fold must not wait on a body that never closes")
+				assert.Equal(t, tc.wantEnd, info.StreamStatus.EndReason())
+				t.Logf("fold returned %s after the terminal frame with the body still open", got.took)
+			case <-time.After(3 * time.Second):
+				close(releaseBody)
+				t.Fatal("the fold blocked after the terminal frame while the body stayed open")
+			}
+		})
 	}
 }
 
@@ -274,6 +378,38 @@ func TestBufferedResponsesFoldReadsTheDoneMarkerInTheSameRead(t *testing.T) {
 	require.Nil(t, apiErr)
 	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason(),
 		"a marker written after the terminal frame in the same read is still done")
+}
+
+// TestBufferedResponsesIncompletePredicateAgreesWithTheHealthSample covers the
+// shapes the fold returns as a completed terminal without a frame to read an
+// end reason from. The consume log reads IncompleteEnd and the health sample
+// reads ClassifyRelayOutcome, so the two must not disagree about the same
+// status; before this the log called a reasonless incomplete ok while the
+// sample called it a failure.
+func TestBufferedResponsesIncompletePredicateAgreesWithTheHealthSample(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reason       string
+		wantLogError bool
+		wantOutcome  perfmetrics.Outcome
+	}{
+		{name: "at the output limit", reason: "max_output_tokens", wantLogError: false, wantOutcome: perfmetrics.OutcomeSuccess},
+		{name: "on a content filter", reason: "content_filter", wantLogError: false, wantOutcome: perfmetrics.OutcomeIgnored},
+		{name: "with no reason", reason: "", wantLogError: true, wantOutcome: perfmetrics.OutcomeFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := relaycommon.NewStreamStatus()
+			status.RequireProtocolTerminal()
+			status.MarkIncomplete(tc.reason)
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+
+			info := &relaycommon.RelayInfo{StreamStatus: status}
+			outcome := perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil)
+			assert.Equal(t, tc.wantOutcome, outcome)
+			assert.Equal(t, tc.wantLogError, status.IncompleteEnd(),
+				"the log may only call this request an error when the sample calls it a failure")
+		})
+	}
 }
 
 // TestBufferedResponsesFoldRecordsAFailedFrameAsAFailure pins the reason a

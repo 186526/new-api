@@ -28,6 +28,11 @@ const (
 	// protocol said it would, on an answer that failed, so it is neither a
 	// normal end nor the short read eof and scanner_error describe.
 	StreamEndReasonResponseFailed StreamEndReason = "response_failed"
+	// StreamEndReasonResponseCancelled is the upstream's own cancellation
+	// terminal, such as a Responses response.cancelled frame. The answer was
+	// abandoned instead of completed, so it is not a normal end either; it is a
+	// different fact from the client leaving, which records client_gone.
+	StreamEndReasonResponseCancelled StreamEndReason = "response_cancelled"
 )
 
 // ResponseOutcome is the protocol-level result of one response, independent of
@@ -466,6 +471,12 @@ func (s *StreamStatus) Complete() bool {
 // outcome ended before the frame that decides its result; [DONE] is the one end
 // that says the chat lane finished on its own, which is the same rule
 // ClassifyRelayOutcome applies.
+//
+// An incomplete outcome with no reason is a failure too: the upstream said the
+// answer stopped short and named nothing that a reader accepts as a truncation
+// it can bill (ClassifyRelayOutcome ignores `content_filter` and the like and
+// counts a reasonless incomplete as a failure), so the log must not call it ok
+// while the health sample calls it a failure.
 func (s *StreamStatus) IncompleteEnd() bool {
 	if s == nil {
 		return false
@@ -479,10 +490,18 @@ func (s *StreamStatus) IncompleteEnd() bool {
 func (s *StreamStatus) incompleteEnd() bool {
 	if !isNormalEndReason(s.endReason) || s.ErrorCount > 0 || s.handlingFailedResult() ||
 		s.response == ResponseOutcomeFailed || s.response == ResponseOutcomeCancelled ||
+		s.incompleteWithoutReason() ||
 		(s.requiresProtocolTerminal && !s.terminalSeen) {
 		return true
 	}
 	return s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone
+}
+
+// incompleteWithoutReason reports an incomplete outcome the upstream never
+// explained. It is read by IncompleteEnd so the log agrees with the health
+// sample, which counts that shape as a failure. Callers hold mu.
+func (s *StreamStatus) incompleteWithoutReason() bool {
+	return s.response == ResponseOutcomeIncomplete && s.incompleteReason == ""
 }
 
 // DeliveredTerminal reports whether the client received the frame that ends
