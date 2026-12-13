@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -216,7 +217,22 @@ func TestOaiStreamHandlerChatLogAgreesWithTheClassifier(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var infoWriter, errorWriter bytes.Buffer
+			previousInfo, previousError := gin.DefaultWriter, gin.DefaultErrorWriter
+			gin.DefaultWriter, gin.DefaultErrorWriter = &infoWriter, &errorWriter
+			t.Cleanup(func() {
+				gin.DefaultWriter, gin.DefaultErrorWriter = previousInfo, previousError
+			})
+
 			_, info, apiErr, c := runOpenAIStrictStream(t, tc.stream)
+
+			// The scanner writes its own end line from the same predicate the
+			// consume log, the request policy and the sample read, so it must
+			// not call a stream healthy that they call a failure.
+			scannerCalledItAnError := strings.Contains(errorWriter.String(), "stream ended:")
+			assert.Equal(t, tc.wantStatus == "error", scannerCalledItAnError,
+				"the scanner's end line must not disagree with the consume log's status")
+			assert.Equal(t, tc.wantStatus != "error", strings.Contains(infoWriter.String(), "stream ended:"))
 
 			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 1, 1)
 			snapshot := other.Snapshot()
