@@ -101,11 +101,18 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return 0, nil, nil
 	})
 	dataChan := make(chan string)
-	stopChan := make(chan bool)
+	stopChan := make(chan bool, 1)
+	// done tells the reader below that nothing reads its channel any more, so a
+	// stream the client stopped taking releases it and the upstream body instead
+	// of leaving the goroutine blocked on a send.
+	done := make(chan struct{})
 	go func() {
 		for scanner.Scan() {
-			data := scanner.Text()
-			dataChan <- data
+			select {
+			case dataChan <- scanner.Text():
+			case <-done:
+				return
+			}
 		}
 		if err := scanner.Err(); err != nil {
 			common.SysLog(common.LogText("error reading stream: %s", err.Error()))
@@ -114,6 +121,7 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}()
 	helper.SetEventStreamHeaders(c)
 	isFirst := true
+	var writeErr *types.NewAPIError
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
@@ -163,17 +171,53 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
 				return true
 			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonStr)})
+			if err := writeStreamFrame(c, string(jsonStr)); err != nil {
+				writeErr = streamWriteError(c, err)
+				return false
+			}
 			return true
 		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			if err := writeStreamFrame(c, "[DONE]"); err != nil {
+				writeErr = streamWriteError(c, err)
+			}
 			return false
 		}
 	})
+	close(done)
+	if writeErr != nil {
+		// The reader is released above, but it may be blocked inside a read of
+		// the upstream body; closing that body ends the read. Nothing else
+		// closes it once the stream stops early.
+		service.CloseResponseBodyGracefully(resp)
+	}
 	if usage.PromptTokens == 0 {
 		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	}
-	return usage, nil
+	return usage, writeErr
+}
+
+// writeStreamFrame writes one SSE data frame and flushes it. A frame the
+// connection refused and a failed flush are both reported, so the caller can
+// stop instead of writing into a dead connection.
+func writeStreamFrame(c *gin.Context, payload string) error {
+	if err := (common.CustomEvent{Data: "data: " + payload}).Render(c.Writer); err != nil {
+		return err
+	}
+	return helper.FlushWriter(c)
+}
+
+// streamWriteError is the error a frame this adaptor could not deliver to the
+// client is raised as. It carries the channel name, because this write is the
+// only place the failure is seen, and it asks for no retry: the bytes the
+// client already read cannot be unsent. A client that left is not a failed
+// request: the loop still stops, nothing more is written, and the request
+// settles the way a delivered answer does, as every other lane settles it.
+func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
+	common.SysLog(common.LogText("%s stream write failed: %s", ChannelName, err.Error()))
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return nil
+	}
+	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func cohereHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
