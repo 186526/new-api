@@ -80,12 +80,14 @@ func hasOpenAIStreamOutput(data string) bool {
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
-	// Every format this handler forwards is a point at which a chunk carrying
-	// finish_reason may reach the client. Marking the stream completed here is
-	// what lets HandleFinalResponse tell that it still has to close one, and it
-	// also covers the handlers that build their own terminal chunk and send it
-	// through this path (the Gemini lane), so their chunk is not followed by a
-	// second one.
+	// This function forwards a chat chunk, so OpenAI is the only client format
+	// whose conclusion is in data. An adaptor that builds its own concluding chat
+	// chunk and sends it through this path — the Gemini adaptor serving an OpenAI
+	// client, the OpenAI adaptor itself — is covered by that arm, and marking the
+	// stream completed here is what lets HandleFinalResponse tell that it still
+	// has to close one. The other two formats conclude in frames this path never
+	// sees: a Claude client ends on the message_delta handleClaudeFormat writes,
+	// and a Gemini client on the candidate frame sendGeminiStreamResults writes.
 	carriesFinishReason := formatCarriesFinishReason(info.RelayFormat, data)
 	if carriesFinishReason {
 		if info.StreamStatus == nil {
@@ -106,14 +108,7 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 		return nil
 	case types.RelayFormatClaude:
 		info.SendResponseCount++
-		err := handleClaudeFormat(c, data, info)
-		if err != nil {
-			return err
-		}
-		if carriesFinishReason {
-			markDeliveredTerminal(info)
-		}
-		return nil
+		return handleClaudeFormat(c, data, info)
 	case types.RelayFormatGemini:
 		// The stateful relaykit path owns its chunk counter so multi-hop and
 		// direct conversions observe the same stream state semantics. The
@@ -139,6 +134,15 @@ func markDeliveredTerminal(info *relaycommon.RelayInfo) {
 // formatCarriesFinishReason reads the finish_reason out of one chunk in the
 // format the client asked for. An absent reason, or an empty one, reports false
 // so a frame with no conclusion never counts as the terminal one.
+//
+// Only the OpenAI arm can report true at either call site (HandleStreamFormat
+// and the held-back chunk in the OpenAI adaptor): both forward a chat chunk, so
+// data carries choices and no Claude type and no Gemini candidates, and the
+// Claude and Gemini arms stay false there. They are kept because they state the
+// predicate for a frame of their own format, which is what the frame-level test
+// checks, and because both the Claude and the Gemini conclusion is recorded
+// where that frame is written: handleClaudeFormat here and
+// sendGeminiStreamResults below, neither of which reads this predicate.
 func formatCarriesFinishReason(format types.RelayFormat, data string) bool {
 	if data == "" {
 		return false
