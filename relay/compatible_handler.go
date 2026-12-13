@@ -150,12 +150,15 @@ func (round textRound) run(c *gin.Context, info *relaycommon.RelayInfo, request 
 	// The switch sits after the pass-through branch, which owns the client's
 	// own bytes.
 	if round.bridged {
-		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAI)
-		if restore == nil {
+		bridge := enterProtocolBridge(c, info, types.RelayFormatOpenAI)
+		if bridge == nil {
 			return nil, bridgeUnavailableError()
 		}
+		// The defer delivers the answer and restores the relay info when run
+		// returns, which is before TextHelper settles the quota: a refused write
+		// becomes run's error here.
 		defer func() {
-			if err := restore(); err != nil && apiErr == nil {
+			if err := bridge.Restore(); err != nil && apiErr == nil {
 				apiErr = err
 			}
 		}()

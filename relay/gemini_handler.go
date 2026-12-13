@@ -151,15 +151,16 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	// The bridge has to be installed before DoRequest: it is what rewrites
 	// RelayMode and RequestURLPath into the channel's native shape, and the
 	// adaptor builds the upstream URL from them.
-	var restoreBridge func() *types.NewAPIError
+	var bridge *protocolBridge
 	if bridged {
-		restore := enterProtocolBridge(c, info, types.RelayFormatGemini)
-		if restore == nil {
+		bridge = enterProtocolBridge(c, info, types.RelayFormatGemini)
+		if bridge == nil {
 			return bridgeUnavailableError()
 		}
-		restoreBridge = restore
+		// The defer restores the relay info after the settlement read it, and
+		// still covers every early return below.
 		defer func() {
-			if err := restore(); err != nil && newAPIError == nil {
+			if err := bridge.Restore(); err != nil && newAPIError == nil {
 				newAPIError = err
 			}
 		}()
@@ -196,11 +197,13 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return openaiErr
 	}
 
-	// The restore flushes the buffered answer before the quota is settled, so a
-	// refused write is the error this handler returns and the reservation it
-	// never delivered is refunded, exactly as a native lane refunds it.
-	if restoreBridge != nil {
-		if delivery := restoreBridge(); delivery != nil {
+	// The answer is delivered before the quota is settled, so a refused write is
+	// the error this handler returns and the reservation it never delivered is
+	// refunded, exactly as a native lane refunds it. The relay info keeps its
+	// attempt shape until the deferred Restore, so the settlement prices the
+	// attempt exactly as it did before the bridge reported delivery.
+	if bridge != nil {
+		if delivery := bridge.Deliver(); delivery != nil {
 			return delivery
 		}
 	}

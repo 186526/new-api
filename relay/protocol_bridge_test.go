@@ -58,6 +58,123 @@ const nativeChatStream = `data: {"id":"chatcmpl_1","object":"chat.completion.chu
 	`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
 	"data: [DONE]\n\n"
 
+// nativeChatStreamTruncated is a chat completions stream the upstream cut
+// short: two delta frames and then EOF, with no chunk carrying finish_reason and
+// no [DONE] marker.
+const nativeChatStreamTruncated = `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+	`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"ok"}}]}` + "\n\n"
+
+// TestProtocolBridgeDoesNotCompleteAStreamTheUpstreamCutShort pins the stream
+// the upstream never finished: two delta frames and then EOF, with no chunk
+// carrying finish_reason and no [DONE]. Every frame was converted and written
+// before the restore, so the buffer is empty when finish runs. finish must write
+// nothing more there: synthesizing the converter's terminal events would tell
+// the client the answer completed when the upstream never said so, which the
+// relay rules forbid ("A frame that does not parse after the delivered terminal
+// records no error entry").
+//
+// The frames are written straight through the bridged writer, as the adaptor
+// writes them, rather than through the real adaptor: the OpenAI chat lane repairs
+// a truncated stream with its own finish_reason chunk and [DONE] before it
+// returns, so an adaptor-driven fixture cannot isolate finish.
+func TestProtocolBridgeDoesNotCompleteAStreamTheUpstreamCutShort(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	_, err := c.Writer.Write([]byte(nativeChatStreamTruncated))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+	bridge, ok := c.Writer.(*bridgeResponseWriter)
+	require.True(t, ok)
+	require.Zero(t, bridge.buffer.Len(), "every frame was converted and sent before the restore")
+
+	relayBridge.Restore()
+
+	body := recorder.Body.String()
+	for _, fabricated := range []string{
+		"response.completed",
+		"response.output_text.done",
+		"response.output_item.done",
+	} {
+		assert.NotContains(t, body, fabricated,
+			"the upstream stopped short, so the bridge must not invent %s", fabricated)
+	}
+	assert.Contains(t, body, "event: response.output_text.delta",
+		"the delta the upstream did send must still reach the client")
+}
+
+// TestProtocolBridgeCompletesAStreamOnceWhenTheUpstreamFinished is the positive
+// control for the test above: the same path with a stream that does end
+// (finish_reason chunk and [DONE]) emits the inbound terminal exactly once, and
+// a second restore does not write a second one.
+func TestProtocolBridgeCompletesAStreamOnceWhenTheUpstreamFinished(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	_, err := c.Writer.Write([]byte(nativeChatStream))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+	relayBridge.Restore()
+	relayBridge.Restore()
+
+	body := recorder.Body.String()
+	assert.Equal(t, 1, strings.Count(body, "event: response.completed"),
+		"a stream the upstream finished must emit its terminal exactly once")
+	assert.NotContains(t, body, "data: [DONE]",
+		"the Responses protocol ends on its own event, not [DONE]")
+}
+
+// TestProtocolBridgeRestoreKeepsTheInboundFormatUntilSettlement pins the two
+// phases of the restore: Deliver puts the original writer back but leaves the
+// relay info in the attempt's native shape, so settlement reads the same
+// RelayMode and RequestURLPath it read before the bridge reported delivery.
+// Restore then puts the inbound protocol back for the caller.
+func TestProtocolBridgeRestoreKeepsTheInboundFormatUntilSettlement(t *testing.T) {
+	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	originalWriter := c.Writer
+	inboundMode, inboundPath := info.RelayMode, info.RequestURLPath
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+	require.Equal(t, types.RelayFormatOpenAI, info.RelayFormat)
+	require.NotEqual(t, inboundMode, info.RelayMode,
+		"the bridge switches the attempt to the channel's native relay mode")
+	nativeMode, nativePath := info.RelayMode, info.RequestURLPath
+
+	c.Writer.Header().Set("Content-Type", "application/json")
+	_, _ = c.Writer.Write([]byte(nativeChatResponse))
+
+	require.Nil(t, relayBridge.Deliver())
+
+	assert.Same(t, originalWriter, c.Writer, "the delivery phase puts the original writer back")
+	assert.Equal(t, types.RelayFormatOpenAI, info.RelayFormat,
+		"settlement must still see the attempt's native format")
+	assert.Equal(t, nativeMode, info.RelayMode,
+		"settlement must still see the attempt's native relay mode")
+	assert.Equal(t, nativePath, info.RequestURLPath,
+		"settlement must still see the attempt's native request path")
+
+	require.Nil(t, relayBridge.Restore())
+
+	assert.Equal(t, string(types.RelayFormatOpenAIResponses), string(info.RelayFormat),
+		"the info phase puts the inbound format back for the caller")
+	assert.Equal(t, inboundMode, info.RelayMode)
+	assert.Equal(t, inboundPath, info.RequestURLPath)
+}
+
 // bridgeTestContext builds the context and relay info the bridge reads, and the
 // recorder the client's answer lands in.
 func bridgeTestContext(t *testing.T, channelType int, inbound types.RelayFormat, model string) (*gin.Context, *relaycommon.RelayInfo, *httptest.ResponseRecorder) {
@@ -108,13 +225,13 @@ func writeNativeChatAnswer(t *testing.T, c *gin.Context, info *relaycommon.Relay
 func TestProtocolBridgeConvertsTheNativeAnswerIntoTheInboundProtocol(t *testing.T) {
 	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore, "SiliconFlow has no Responses converter, so the bridge must take over")
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge, "SiliconFlow has no Responses converter, so the bridge must take over")
 
 	writeNativeChatAnswer(t, c, info, nativeChatResponse, false)
 	// The bridge buffers a whole document and converts it when the caller
 	// restores the writer, which is what a handler's deferred restore does.
-	restore()
+	relayBridge.Restore()
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	body := recorder.Body.String()
@@ -135,11 +252,11 @@ func TestProtocolBridgeConvertsTheNativeStreamIntoTheInboundProtocol(t *testing.
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 
 	writeNativeChatAnswer(t, c, info, nativeChatStream, true)
-	restore()
+	relayBridge.Restore()
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	body := recorder.Body.String()
@@ -157,8 +274,8 @@ func TestProtocolBridgeConvertsTheNativeStreamIntoTheInboundProtocol(t *testing.
 func TestProtocolBridgePassesAFailedAnswerThrough(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 	bridge, ok := c.Writer.(*bridgeResponseWriter)
 	require.True(t, ok)
 
@@ -170,7 +287,7 @@ func TestProtocolBridgePassesAFailedAnswerThrough(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, bridge.status)
 	assert.Equal(t, refusal, bridge.buffer.String(),
 		"a failed answer is buffered verbatim, for the caller to forward")
-	restore()
+	relayBridge.Restore()
 }
 
 // TestProtocolBridgeDeclinesTheDirectionsItMustNotTake covers every reason the
@@ -443,9 +560,9 @@ func TestBridgedResponsesRequestReachesTheChannelsMessagesEndpoint(t *testing.T)
 func TestProtocolBridgeLeavesTheWriterUncommittedWhenNothingWasWritten(t *testing.T) {
 	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
-	restore()
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+	relayBridge.Restore()
 
 	assert.False(t, c.Writer.Written(),
 		"an attempt that wrote nothing must leave the header uncommitted")
@@ -474,11 +591,11 @@ func TestProtocolBridgeLeavesAFailedAttemptUncommitted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, info, recorder := bridgeTestContext(t, tc.channelType, tc.inbound, tc.model)
 
-			restore := enterProtocolBridge(c, info, tc.inbound)
-			require.NotNil(t, restore)
+			relayBridge := enterProtocolBridge(c, info, tc.inbound)
+			require.NotNil(t, relayBridge)
 			// The adaptor wrote nothing: DoRequest failed, or the handler saw a
 			// non-200 and returned before DoResponse.
-			restore()
+			relayBridge.Restore()
 
 			// The handler's error path runs after the deferred restore.
 			c.Writer.WriteHeader(http.StatusTooManyRequests)
@@ -501,13 +618,13 @@ func TestProtocolBridgeHeartbeatDoesNotCommitTheStatus(t *testing.T) {
 	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 
 	require.NoError(t, helper.PingData(c), "the heartbeat must be accepted")
 	assert.False(t, c.Writer.Written(), "a comment-only frame must not commit the status")
 
-	restore()
+	relayBridge.Restore()
 	c.Writer.WriteHeader(http.StatusBadGateway)
 	_, err := c.Writer.Write([]byte(`{"error":"upstream down"}`))
 	require.NoError(t, err)
@@ -811,15 +928,15 @@ func TestProtocolBridgeReportsTheAnswerTheClientNeverRead(t *testing.T) {
 			c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 			c.Writer = tc.writer(c.Writer)
 
-			restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-			require.NotNil(t, restore)
+			relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+			require.NotNil(t, relayBridge)
 
 			c.Writer.Header().Set("Content-Type", "application/json")
 			c.Writer.WriteHeader(tc.status)
 			_, err := c.Writer.Write([]byte(tc.body))
 			require.NoError(t, err, "the bridge buffers the body, so the adaptor's write succeeds")
 
-			apiErr := restore()
+			apiErr := relayBridge.Restore()
 
 			require.NotNil(t, apiErr, "the client never received the answer, so the request failed")
 			assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
@@ -841,12 +958,12 @@ func TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered(t *testing.T)
 		cancel()
 		c.Request = c.Request.WithContext(requestContext)
 
-		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-		require.NotNil(t, restore)
+		relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, relayBridge)
 		c.Writer.Header().Set("Content-Type", "application/json")
 		_, _ = c.Writer.Write([]byte(nativeChatResponse))
 
-		assert.Nil(t, restore(),
+		assert.Nil(t, relayBridge.Restore(),
 			"an answer attempted for a client that already left is not a failed request")
 	})
 
@@ -863,12 +980,12 @@ func TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered(t *testing.T)
 		info.StreamStatus.MarkCompleted()
 		info.StreamStatus.MarkDownstreamTerminalFlushed()
 
-		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-		require.NotNil(t, restore)
+		relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, relayBridge)
 		c.Writer.Header().Set("Content-Type", "application/json")
 		_, _ = c.Writer.Write([]byte(nativeChatResponse))
 
-		apiErr := restore()
+		apiErr := relayBridge.Restore()
 
 		require.NotNil(t, info.StreamStatus, "the delivered terminal must have been observed")
 		assert.True(t, info.StreamStatus.DeliveredTerminal())
@@ -879,15 +996,15 @@ func TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered(t *testing.T)
 	t.Run("an answer already committed with nothing left to write", func(t *testing.T) {
 		c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 
-		restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-		require.NotNil(t, restore)
+		relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		require.NotNil(t, relayBridge)
 		bridge, ok := c.Writer.(*bridgeResponseWriter)
 		require.True(t, ok)
 
 		c.Writer.Header().Set("Content-Type", "application/json")
 		_, err := c.Writer.Write([]byte(nativeChatResponse))
 		require.NoError(t, err)
-		require.Nil(t, restore())
+		require.Nil(t, relayBridge.Restore())
 		require.Equal(t, http.StatusOK, recorder.Code)
 
 		assert.Nil(t, bridge.finish(),
@@ -903,14 +1020,14 @@ func TestProtocolBridgeStreamingFinishReportsARefusedFlush(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer = &bridgeFlushRefusingWriter{ResponseWriter: c.Writer}
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	_, err := c.Writer.Write([]byte(nativeChatStream))
 	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
 
-	apiErr := restore()
+	apiErr := relayBridge.Restore()
 
 	require.NotNil(t, apiErr, "the frames were accepted but the connection refused the flush that would have delivered them")
 	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
@@ -925,8 +1042,8 @@ func TestProtocolBridgeFlushReportsAFrameItCannotWrite(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 	bridge, ok := c.Writer.(*bridgeResponseWriter)
 	require.True(t, ok)
 
@@ -939,7 +1056,7 @@ func TestProtocolBridgeFlushReportsAFrameItCannotWrite(t *testing.T) {
 	c.Writer.Flush()
 	require.Error(t, bridge.deliveryErr, "the refused frame must be held for finish")
 
-	apiErr := restore()
+	apiErr := relayBridge.Restore()
 
 	require.NotNil(t, apiErr, "a frame the client never received must not settle as delivered")
 	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
@@ -954,13 +1071,13 @@ func TestProtocolBridgeRestoreIsIdempotent(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 	c.Writer.Header().Set("Content-Type", "application/json")
 	_, _ = c.Writer.Write([]byte(nativeChatResponse))
 
-	first := restore()
-	second := restore()
+	first := relayBridge.Restore()
+	second := relayBridge.Restore()
 
 	require.NotNil(t, first)
 	assert.Same(t, first, second, "a second restore must answer the first call's error")
@@ -974,8 +1091,8 @@ func TestProtocolBridgeRestoreKeepsTheBilledFormat(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer = &bridgeDeadConnectionWriter{ResponseWriter: c.Writer}
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 	// What claudeLedgerBody, responses_request.go, textRound.body and
 	// GeminiHelper record while they build the bridged body.
 	relaycommon.AppendRequestConversionFromRequest(info, &dto.GeneralOpenAIRequest{Model: bridgeModel})
@@ -984,7 +1101,7 @@ func TestProtocolBridgeRestoreKeepsTheBilledFormat(t *testing.T) {
 	c.Writer.Header().Set("Content-Type", "application/json")
 	_, _ = c.Writer.Write([]byte(nativeChatResponse))
 
-	require.NotNil(t, restore())
+	require.NotNil(t, relayBridge.Restore())
 	assert.Equal(t, types.RelayFormatOpenAI, info.GetFinalRequestRelayFormat(),
 		"the restore must not change the format the request is billed as")
 	assert.Equal(t, string(types.RelayFormatOpenAIResponses), string(info.RelayFormat),
@@ -1033,8 +1150,8 @@ func TestProtocolBridgeKeepsAnAnswerAlreadyDelivered(t *testing.T) {
 	refusing := &bridgeRefusingAfterTheConclusion{ResponseWriter: c.Writer}
 	c.Writer = refusing
 
-	restore := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
-	require.NotNil(t, restore)
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
 
 	writeNativeChatAnswer(t, c, info, nativeChatStream, true)
 	require.True(t, info.StreamStatus.DeliveredTerminal(),
@@ -1045,7 +1162,7 @@ func TestProtocolBridgeKeepsAnAnswerAlreadyDelivered(t *testing.T) {
 	_, err := c.Writer.Write([]byte(`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"lost"}}]}`))
 	require.NoError(t, err)
 
-	apiErr := restore()
+	apiErr := relayBridge.Restore()
 
 	require.True(t, refusing.armed, "the tail must have been refused by the client's connection")
 	assert.Nil(t, apiErr,
@@ -1466,6 +1583,125 @@ func TestBridgedHandlersRefundTheAnswerTheClientNeverRead(t *testing.T) {
 				"the token must be refunded, not charged for an answer the client never read")
 		})
 	}
+}
+
+// bridgeSearchPreviewModel is a Responses model the price sheet surcharges for
+// web_search_preview when the request was not placed in Responses mode.
+const bridgeSearchPreviewModel = "gpt-4o-search-preview"
+
+// bridgeSearchPreviewSurcharge is what one web_search_preview call costs at the
+// fixture price sheet: 25 USD/1K × QuotaPerUnit, with every ratio at 1.
+const bridgeSearchPreviewSurcharge = 25 * 500
+
+// startSearchPreviewBilling reserves the same 6 as every other lane, at the
+// price snapshot below, for the model the surcharge hangs off.
+func startSearchPreviewBilling(t *testing.T, c *gin.Context, info *relaycommon.RelayInfo, database *gorm.DB, userID int) {
+	t.Helper()
+	quotaWarningDisabled := false
+	info.UserSetting = dto.UserSetting{
+		BillingPreference:   "wallet_only",
+		QuotaWarningEnabled: &quotaWarningDisabled,
+	}
+	info.ForcePreConsume = true
+	info.PriceData = bridgeBillingPriceData()
+	info.StartTime = time.Now()
+	require.Nil(t, service.PreConsumeBilling(c, bridgeBillingPreConsume, info),
+		"the wallet and the token both hold the reservation")
+	require.NotNil(t, info.Billing, "the lane must bill through a session")
+}
+
+// bridgeSearchPreviewUpstream answers a Responses request and a chat request
+// from the same chat body, so the two lanes see the same upstream tokens.
+func bridgeSearchPreviewUpstream() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, nativeChatResponse)
+	}))
+}
+
+// TestBridgedResponsesChargesTheSameSurchargeAsANativeChatCall pins what a
+// bridged Responses request costs. The price sheet charges one
+// web_search_preview call when the model name ends in "search-preview" and the
+// relay mode is not Responses (service/text_quota.go's surcharge branch). A
+// Responses request bridged onto a chat-only channel is attempted in the chat
+// mode, exactly as the same call placed natively in chat, so the two must bill
+// the same amount. An early restore that put the inbound Responses mode back
+// before settlement would silently stop charging the surcharge.
+func TestBridgedResponsesChargesTheSameSurchargeAsANativeChatCall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+
+	upstream := bridgeSearchPreviewUpstream()
+	defer upstream.Close()
+
+	settled := map[string]int{}
+	for index, lane := range []struct {
+		name    string
+		prepare func(t *testing.T, gateway string, userID int) (*httptest.ResponseRecorder, *gin.Context, *relaycommon.RelayInfo)
+		relay   func(*gin.Context, *relaycommon.RelayInfo) *types.NewAPIError
+	}{
+		{
+			name: "responses bridged onto a chat channel",
+			prepare: func(t *testing.T, gateway string, userID int) (*httptest.ResponseRecorder, *gin.Context, *relaycommon.RelayInfo) {
+				recorder, c, info := bridgedHandlerContext(t, constant.ChannelTypeSiliconFlow,
+					"/v1/responses", bridgeSearchPreviewModel, gateway,
+					&dto.OpenAIResponsesRequest{Model: bridgeSearchPreviewModel, Input: []byte(`"ping"`)})
+				common.SetContextKey(c, constant.ContextKeyUserId, userID)
+				common.SetContextKey(c, constant.ContextKeyTokenId, userID+1)
+				common.SetContextKey(c, constant.ContextKeyTokenKey, fmt.Sprintf("bridge-billing-token-%d", userID))
+				info.UserId, info.TokenId, info.TokenKey = userID, userID+1, fmt.Sprintf("bridge-billing-token-%d", userID)
+				return recorder, c, info
+			},
+			relay: ResponsesHelper,
+		},
+		{
+			name: "the same call placed natively in chat",
+			prepare: func(t *testing.T, gateway string, userID int) (*httptest.ResponseRecorder, *gin.Context, *relaycommon.RelayInfo) {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				c.Request.Header.Set("Content-Type", "application/json")
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeSiliconFlow)
+				common.SetContextKey(c, constant.ContextKeyChannelId, 1)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, gateway)
+				common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, bridgeSearchPreviewModel)
+				common.SetContextKey(c, constant.ContextKeyUserId, userID)
+				common.SetContextKey(c, constant.ContextKeyTokenId, userID+1)
+				common.SetContextKey(c, constant.ContextKeyTokenKey, fmt.Sprintf("bridge-billing-token-%d", userID))
+				request := &dto.GeneralOpenAIRequest{Model: bridgeSearchPreviewModel, Messages: []dto.Message{{Role: "user", Content: "ping"}}}
+				info := relaycommon.GenRelayInfoOpenAI(c, request)
+				info.UserId, info.TokenId, info.TokenKey = userID, userID+1, fmt.Sprintf("bridge-billing-token-%d", userID)
+				return recorder, c, info
+			},
+			relay: TextHelper,
+		},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			database := setupBridgeBillingDB(t)
+			userID := 7101 + index
+			seedBridgeBilling(t, database, userID)
+			recorder, c, info := lane.prepare(t, upstream.URL, userID)
+			startSearchPreviewBilling(t, c, info, database, userID)
+
+			apiErr := lane.relay(c, info)
+
+			require.Nil(t, apiErr, "the client read the whole answer")
+			assert.NotZero(t, recorder.Body.Len(), "the client received the answer")
+			wallet, _ := bridgeBillingQuotas(t, database, userID)
+			settled[lane.name] = bridgeBillingUserQuota - wallet
+			t.Logf("%s charged %d quota", lane.name, settled[lane.name])
+		})
+	}
+
+	// The chat body reports 3 prompt + 2 completion tokens, 5 at ratio 1, plus
+	// the 25/1K web_search_preview surcharge both lanes must carry.
+	const expected = 5 + bridgeSearchPreviewSurcharge
+	assert.Equal(t, expected, settled["responses bridged onto a chat channel"],
+		"the bridged Responses call must carry the same surcharge as the chat call")
+	assert.Equal(t, settled["the same call placed natively in chat"],
+		settled["responses bridged onto a chat channel"],
+		"the bridged call and the native chat call must cost the same")
 }
 
 // TestBridgedHandlersChargeADeliveredAnswer is the control for the test above:
