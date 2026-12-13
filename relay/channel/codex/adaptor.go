@@ -159,6 +159,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if info.IsStream {
 			return openai.OaiResponsesStreamHandler(c, info, resp)
 		}
+		// The upstream answers this channel with an event stream whatever the
+		// client asked for, so the fold below reads a stream and records how it
+		// ended. The consume log publishes that status although this lane hands
+		// the client one JSON body.
 		return openai.OaiResponsesBufferedStreamHandler(c, info, resp)
 	default:
 		return nil, types.NewError(errors.New("codex channel: endpoint not supported"), types.ErrorCodeInvalidRequest)

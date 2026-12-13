@@ -220,8 +220,14 @@ func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other *model.LogO
 	other.SetPublic("po", relayInfo.ParamOverrideAudit)
 }
 
+// appendStreamStatus publishes how an upstream event stream this relay consumed
+// ended. The gate is the status itself, not RelayInfo.IsStream: a lane that
+// folds the stream into one JSON body for a non-streaming client builds the
+// same status, and `IsStream` describes what the client asked for there, not
+// what this relay read. Every lane that never built a status leaves the field
+// out, which is the same output those lanes published before.
 func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
-	if relayInfo == nil || other == nil || !relayInfo.IsStream || relayInfo.StreamStatus == nil {
+	if relayInfo == nil || other == nil || relayInfo.StreamStatus == nil {
 		return
 	}
 	ss := relayInfo.StreamStatus

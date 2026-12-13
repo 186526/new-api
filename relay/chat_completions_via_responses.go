@@ -231,6 +231,9 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		return usage, nil
 	}
 	if upstreamStream {
+		// The client reads one JSON body, so the lane is not a stream for it.
+		// The fold still records its end on the status, and the consume log
+		// publishes that status because the upstream was an event stream.
 		info.IsStream = false
 		usage, newApiErr := openaichannel.OaiResponsesToChatBufferedStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
