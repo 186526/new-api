@@ -368,10 +368,13 @@ func TestDecompressRequestMiddlewareKeepsTheLengthOfAPlainBody(t *testing.T) {
 
 // TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold is a
 // regression guard, not a check on the length reset: it passes with and without
-// the reset, because CreateBodyStorageFromReader buffers a body of either
-// declared length and CreateBodyStorage spills that buffer to disk anyway. It
-// pins only that a body compressed to a few kilobytes that decodes past the disk
-// threshold still ends up on disk.
+// the reset. This payload compresses to a few kilobytes, under the 1 MiB disk
+// threshold, so without the reset CreateBodyStorageFromReader takes its io.ReadAll
+// branch rather than the streaming branch at common/body_storage.go:316-319, and
+// the decoded result is the same either way. It pins only that a body compressed
+// to a few kilobytes that decodes past the disk threshold still ends up on disk.
+// A compressed body at or above the threshold takes the streaming branch instead
+// and is not covered here; that case is tracked separately.
 func TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold(t *testing.T) {
 	previous := common.GetDiskCacheConfig()
 	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })

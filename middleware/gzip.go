@@ -61,8 +61,11 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		// Every route bounds the bytes a decoder may pull as well as the bytes it
 		// produces: the arriving body is cut at the same ceiling, so a chunked
 		// body is stopped while it arrives and a decoder never reads past what the
-		// decoded body is allowed to weigh. A declared length beyond the ceiling
-		// is settled by SystemOneBodyLimit after authentication.
+		// decoded body is allowed to weigh. On the contract paths a declared length
+		// beyond the ceiling is settled by SystemOneBodyLimit before a byte is
+		// read; on every other route SystemOneBodyLimit passes the request through,
+		// so the arriving-body ceiling below is what stops a body that declares
+		// more than the ceiling, and it stops it as the bytes arrive.
 		arrivingBody := http.MaxBytesReader(c.Writer, origBody, limit)
 		wrapMaxBytes := func(body io.ReadCloser) io.ReadCloser {
 			return http.MaxBytesReader(c.Writer, body, limit)
