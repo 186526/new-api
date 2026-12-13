@@ -138,13 +138,41 @@ func GetBodyStorage(c *gin.Context) (BodyStorage, error) {
 	return bs, nil
 }
 
-// CleanupBodyStorage 清理请求体存储（应在请求结束时调用）
+// CleanupBodyStorage releases every body storage this context owns at the end of
+// the request. It closes and clears both KeyBodyStorage and KeyRawBodyStorage,
+// so neither a storage nor the disk-cache file behind it outlives the context
+// that created it.
+//
+// This is the ownership contract, not a repair of a reachable leak. While an
+// attempt is installed, install() puts the outbound body under KeyBodyStorage
+// and anchors the client body under KeyRawBodyStorage, but install() restores
+// the baseline on its own failure paths and ApplyForAttempt restores it before
+// returning, so by the time the request ends both keys name one storage again.
+// The usual case is therefore a single object under two keys, and closing it
+// twice is safe: memoryStorage.Close and diskStorage.Close both guard on a CAS
+// flag and return nil.
+//
+// KeyRawBodyStorage is closed only when this context still holds a body under
+// KeyBodyStorage. service/websearch clones the context with gin.Context.Copy,
+// deletes KeyBodyStorage from the copy, and keeps the inherited
+// KeyRawBodyStorage; closing that anchor there would release the parent
+// request's body, which the relay is still reading.
 func CleanupBodyStorage(c *gin.Context) {
-	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {
-		if bs, ok := storage.(BodyStorage); ok {
-			bs.Close()
-		}
-		c.Set(KeyBodyStorage, nil)
+	body, hasBody := c.Get(KeyBodyStorage)
+	if !hasBody {
+		return
+	}
+	closeBodyStorage(body)
+	c.Set(KeyBodyStorage, nil)
+	if raw, hasRaw := c.Get(KeyRawBodyStorage); hasRaw {
+		closeBodyStorage(raw)
+		c.Set(KeyRawBodyStorage, nil)
+	}
+}
+
+func closeBodyStorage(value any) {
+	if storage, ok := value.(BodyStorage); ok {
+		_ = storage.Close()
 	}
 }
 
