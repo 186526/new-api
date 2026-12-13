@@ -213,3 +213,44 @@ func TestLogHelperRotatesOnceAtThreshold(t *testing.T) {
 		t.Fatalf("rotated log files = %d, want 1", rotated)
 	}
 }
+
+// TestSetupLoggerLeavesTheFlagToTheRotationItSkipped requires a caller that
+// lost the rotation lock to clear nothing: the goroutine that took the lock
+// owns setupLogWorking until its own rotation ends, and clearing it early lets
+// logHelper start a second rotation over the one still running.
+func TestSetupLoggerLeavesTheFlagToTheRotationItSkipped(t *testing.T) {
+	previousLogDir := *common.LogDir
+	*common.LogDir = t.TempDir()
+	t.Cleanup(func() { *common.LogDir = previousLogDir })
+
+	// Stand in for a rotation that holds both the lock and the flag.
+	setupLogLock.Lock()
+	setupLogWorking.Store(true)
+	t.Cleanup(func() {
+		setupLogWorking.Store(false)
+		setupLogLock.Unlock()
+	})
+
+	SetupLogger()
+
+	if !setupLogWorking.Load() {
+		t.Fatal("a skipped rotation cleared the flag of the rotation in progress")
+	}
+}
+
+// TestSetupLoggerClearsTheFlagWithoutLogDir keeps the other clearing path: with
+// no log directory there is no rotation to protect, so the flag must not stay
+// set and block every later rotation.
+func TestSetupLoggerClearsTheFlagWithoutLogDir(t *testing.T) {
+	previousLogDir := *common.LogDir
+	*common.LogDir = ""
+	t.Cleanup(func() { *common.LogDir = previousLogDir })
+	setupLogWorking.Store(true)
+	t.Cleanup(func() { setupLogWorking.Store(false) })
+
+	SetupLogger()
+
+	if setupLogWorking.Load() {
+		t.Fatal("setupLogWorking stayed set although no log directory was configured")
+	}
+}

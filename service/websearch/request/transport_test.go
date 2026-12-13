@@ -217,3 +217,31 @@ func TestForwardCacheTTLResolvesTheThreeLevels(t *testing.T) {
 		})
 	}
 }
+
+// TestForwardRejectsARequestWithoutURL pins that a builder which returns a
+// request without a URL fails as unsent instead of panicking when the plan hashes
+// the target.
+func TestForwardRejectsARequestWithoutURL(t *testing.T) {
+	for name, build := range map[string]func(context.Context) (*http.Request, error){
+		"no request": func(context.Context) (*http.Request, error) { return nil, nil },
+		"no URL": func(context.Context) (*http.Request, error) {
+			return &http.Request{Method: http.MethodPost, Header: http.Header{}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Forward(t.Context(), abstract.ChannelContext{}, build, ForwardOptions{CacheTTLSeconds: 60, TimeoutSeconds: 2})
+			if err == nil || WasSent(err) {
+				t.Fatalf("error = %v, sent = %v; want an unsent error", err, WasSent(err))
+			}
+		})
+	}
+}
+
+// TestTrustedTransportRejectsNil pins that a nil transport is never trusted:
+// reflect.TypeOf(nil) has no Kind, and a client whose transport resolved to nil
+// has no transport this package can name.
+func TestTrustedTransportRejectsNil(t *testing.T) {
+	if trustedTransport(nil) {
+		t.Fatal("a nil transport was trusted")
+	}
+}

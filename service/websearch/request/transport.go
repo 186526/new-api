@@ -218,6 +218,9 @@ func buildForwardPlan(ctx context.Context, build func(context.Context) (*http.Re
 	if req == nil {
 		return forwardPlan{}, errors.New("websearch: request builder returned no request")
 	}
+	if req.URL == nil {
+		return forwardPlan{}, errors.New("websearch: request builder returned a request without a URL")
+	}
 	plan := forwardPlan{
 		method: req.Method,
 		target: cloneURL(req.URL),
@@ -397,6 +400,11 @@ var forwardClient = channelHTTPClient
 // forwardOnce sends: a client with no transport of its own would otherwise be
 // read as http.DefaultTransport at send time, after it may have been replaced.
 func trustedTransport(transport http.RoundTripper) bool {
+	// A nil transport decides nothing: http.DefaultTransport itself is a variable
+	// and a caller may have cleared it, and reflect.TypeOf(nil) has no Kind.
+	if transport == nil {
+		return false
+	}
 	// net/http's own transport reports the dial, the connection and the write
 	// through the request's trace.
 	if _, standard := transport.(*http.Transport); standard {

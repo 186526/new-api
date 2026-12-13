@@ -221,3 +221,41 @@ func TestEncodeCompactionContentUsesStandardBase64(t *testing.T) {
 	expected := CompactionContentPrefix + base64.StdEncoding.EncodeToString([]byte("hi"))
 	assert.Equal(t, expected, encoded)
 }
+
+// TestResponsesInputItemsDedupesAgainstRepairedText pins the dedupe on the text
+// the model would read, not on the raw bytes the blob carries: a summary whose
+// bytes are not UTF-8 is written as U+FFFD, so an input that already spells out
+// that text must drop the compaction instead of reading the summary twice.
+func TestResponsesInputItemsDedupesAgainstRepairedText(t *testing.T) {
+	repaired := "\uFFFD"
+	for name, tt := range map[string]struct {
+		raw  string
+		want []string
+	}{
+		"a readable message already carries the repaired text": {
+			raw: `[{"type":"message","role":"user","content":[{"type":"input_text","text":"\uFFFD"}]},` +
+				`{"type":"compaction","encrypted_content":` + mustQuote(t, EncodeCompactionContent("\xff")) + `}]`,
+			want: []string{"message"},
+		},
+		"one invalid and one literal replacement character are the same text": {
+			raw: `[{"type":"compaction","encrypted_content":` + mustQuote(t, EncodeCompactionContent("\xff")) + `},` +
+				`{"type":"compaction","encrypted_content":` + mustQuote(t, EncodeCompactionContent(repaired)) + `}]`,
+			want: []string{"message"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			items, changed, err := ResponsesInputItems(json.RawMessage(tt.raw))
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Len(t, items, len(tt.want))
+			for index, want := range tt.want {
+				assert.Equal(t, want, itemType(items[index]))
+			}
+			for _, item := range items {
+				if itemType(item) == "message" {
+					assert.Equal(t, repaired, itemText(t, item))
+				}
+			}
+		})
+	}
+}
