@@ -427,6 +427,47 @@ func geminiChatStreamBodyDoneOnly() *http.Response {
 	return &http.Response{Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n"))}
 }
 
+// refusingWriter fails every write, the way a connection the client already
+// closed looks to the handler.
+type refusingWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *refusingWriter) Write([]byte) (int, error)       { return 0, io.ErrClosedPipe }
+func (w *refusingWriter) WriteString(string) (int, error) { return 0, io.ErrClosedPipe }
+func (w *refusingWriter) Flush()                          {}
+
+// TestGeminiChatStreamHandlerDoneOnlyStreamWriteFailureIsNotDelivered pins the
+// other half of the Gemini client close path: the terminal frame is written by
+// the handler itself, so the delivery mark must follow that write and never
+// precede it. A writer that refuses every write leaves the client with nothing,
+// and the request must read that as a failure — an error, no completion, no
+// delivered terminal, a recorded handling failure, and no refund claimed as
+// charged. Before sendGeminiStreamResults reported the writer's error both marks
+// fired here and the request settled completed on a dead connection.
+func TestGeminiChatStreamHandlerDoneOnlyStreamWriteFailureIsNotDelivered(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatGemini)
+	c.Writer = &refusingWriter{ResponseWriter: c.Writer}
+
+	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyDoneOnly())
+
+	body := recorder.Body.String()
+	t.Logf("apiErrNil=%t bodyLen=%d body=%q", apiErr == nil, len(body), body)
+	require.NotNil(t, apiErr, "a terminal frame the writer refused is not a delivered answer")
+	assert.Zero(t, len(body), "nothing reached the client")
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d delivered=%t complete=%t handlingFailed=%t cancel=%s",
+		info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount(),
+		info.StreamStatus.DeliveredTerminal(), info.StreamStatus.Complete(),
+		info.StreamStatus.HandlingFailed(), info.StreamStatus.Observation().CancelSource)
+	assert.False(t, info.StreamStatus.DeliveredTerminal(),
+		"the frame the client never received must not be counted as delivered")
+	assert.False(t, info.StreamStatus.Complete())
+	assert.True(t, info.StreamStatus.HandlingFailed(), "the refused write is a handling failure")
+	assert.Equal(t, relaycommon.StreamCancelSourceWriteError, info.StreamStatus.Observation().CancelSource)
+}
+
 // TestGeminiChatStreamHandlerDoneOnlyStreamClosesAGeminiClient covers the same
 // input as the OpenAI test above for the third client protocol. A Gemini client
 // reads its conclusion from a candidate's finishReason, and the final usage

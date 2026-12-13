@@ -306,8 +306,14 @@ func sendGeminiStreamResults(c *gin.Context, results []relayconvert.ResponseResu
 			logger.LogError(c, common.LogText("failed to marshal gemini response: %s", err.Error()))
 			return err
 		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(data)})
-		_ = helper.FlushWriter(c)
+		// StringData renders the same "data: <json>\n\n" event and flushes it,
+		// and reports both failures, which is what the OpenAI and Claude formats
+		// already get from their own writer helpers. The caller records delivery
+		// only after this returns nil, so a failed write must reach it.
+		if err := helper.StringData(c, string(data)); err != nil {
+			logger.LogError(c, common.LogText("failed to write gemini stream response: %s", err.Error()))
+			return err
+		}
 	}
 	return nil
 }
