@@ -198,6 +198,54 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 	}, nil
 }
 
+// newDiskStorageFromBufferedAndReader seeds a cache file with the bytes already
+// held in the heap, then copies the rest of the reader straight into the file.
+// The bool reports whether the reader is still untouched: only then may the
+// caller read it again as the memory fallback. Once the copy starts, the reader
+// has been consumed and any failure is the caller's to return.
+func newDiskStorageFromBufferedAndReader(held []byte, reader io.Reader, maxBytes int64) (*diskStorage, bool, error) {
+	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
+	if err != nil {
+		return nil, true, err
+	}
+	discard := func() {
+		file.Close()
+		os.Remove(filePath)
+	}
+
+	if _, err := file.Write(held); err != nil {
+		discard()
+		return nil, true, fmt.Errorf("failed to write to temp file: %w", err)
+	}
+
+	written := int64(len(held))
+	copied, err := io.Copy(file, io.LimitReader(reader, maxBytes-written+1))
+	if err != nil {
+		// The reader itself may be what failed here, so name the copy rather
+		// than the write.
+		discard()
+		return nil, false, fmt.Errorf("failed to copy the request body to the temp file: %w", err)
+	}
+	written += copied
+	if written > maxBytes {
+		discard()
+		return nil, false, ErrRequestBodyTooLarge
+	}
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		discard()
+		return nil, false, fmt.Errorf("failed to seek temp file: %w", err)
+	}
+
+	IncrementDiskFiles(written)
+
+	return &diskStorage{
+		file:     file,
+		filePath: filePath,
+		size:     written,
+	}, false, nil
+}
+
 func (d *diskStorage) Read(p []byte) (n int, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -308,7 +356,24 @@ func CreateBodyStorage(data []byte) (BodyStorage, error) {
 	return newMemoryStorage(data), nil
 }
 
-// CreateBodyStorageFromReader 从 Reader 创建存储（用于大请求的流式处理）
+// CreateBodyStorageFromReader builds a storage from a body that has not been
+// read yet, with maxBytes bounding the total. It has three paths:
+//
+//   - A declared length at or above the disk-cache threshold streams straight
+//     into a cache file, so the body never enters the heap.
+//   - A body of unknown length, or of a declared length below the threshold,
+//     buffers in memory up to the threshold and then spills what it holds into
+//     a cache file, copying the remainder there directly. The heap therefore
+//     holds the threshold plus one copy chunk rather than the whole body. This
+//     is the path every decoded gzip, brotli or zstd request takes: decoding
+//     resets ContentLength to -1, because the declaration described the
+//     compressed bytes.
+//   - When the disk cache is disabled, or its budget is exhausted at the moment
+//     the buffer reaches the threshold, the body stays in memory.
+//
+// A body past maxBytes fails with ErrRequestBodyTooLarge and leaves no cache
+// file behind. A disk write failure after the reader has been consumed is
+// returned rather than retried in memory.
 func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes int64) (BodyStorage, error) {
 	threshold := GetDiskCacheThresholdBytes()
 
@@ -330,26 +395,62 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 		return storage, nil
 	}
 
-	// 使用内存读取
-	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	return createBodyStorageFromUnknownLengthReader(reader, threshold, maxBytes)
+}
+
+// createBodyStorageFromUnknownLengthReader reads a body whose length is not
+// declared, keeping at most the disk-cache threshold in the heap. The disk
+// decision is made when the buffer crosses the threshold, not at entry, because
+// a cache budget that another request has taken in the meantime must fall back
+// to memory rather than fail this body.
+func createBodyStorageFromUnknownLengthReader(reader io.Reader, threshold, maxBytes int64) (BodyStorage, error) {
+	// Read one byte past the threshold: exactly that much proves the body
+	// belongs on disk, and a drained reader proves it belongs in memory.
+	probeLimit := threshold + 1
+	if maxBytes+1 < probeLimit {
+		probeLimit = maxBytes + 1
+	}
+
+	held, err := io.ReadAll(io.LimitReader(reader, probeLimit))
 	if err != nil {
 		return nil, err
 	}
+	if int64(len(held)) > maxBytes {
+		return nil, ErrRequestBodyTooLarge
+	}
+	if int64(len(held)) <= threshold {
+		IncrementMemoryCacheHits()
+		return newMemoryStorage(held), nil
+	}
+
+	// The body's total length is unknown, so only the bytes already held can be
+	// weighed against the budget. A body that later outgrows the free space is
+	// still written, exactly as the declared-length path writes a body whose
+	// declaration was admitted.
+	if IsDiskCacheEnabled() && IsDiskCacheAvailable(int64(len(held))) {
+		storage, unconsumed, err := newDiskStorageFromBufferedAndReader(held, reader, maxBytes)
+		if err == nil {
+			IncrementDiskCacheHits()
+			return storage, nil
+		}
+		if IsRequestBodyTooLargeError(err) || !unconsumed {
+			return nil, err
+		}
+		// The cache file could not be created or seeded, and nothing past held
+		// has been read, so the rest of the body is still readable into memory.
+		SysError(LogText("failed to spill the request body to the disk cache, keeping it in memory: %v", err))
+	}
+
+	rest, err := io.ReadAll(io.LimitReader(reader, maxBytes-int64(len(held))+1))
+	if err != nil {
+		return nil, err
+	}
+	data := append(held, rest...)
 	if int64(len(data)) > maxBytes {
 		return nil, ErrRequestBodyTooLarge
 	}
-
-	storage, err := CreateBodyStorage(data)
-	if err != nil {
-		return nil, err
-	}
-	// 如果最终使用内存存储，记录内存缓存命中
-	if !storage.IsDisk() {
-		IncrementMemoryCacheHits()
-	} else {
-		IncrementDiskCacheHits()
-	}
-	return storage, nil
+	IncrementMemoryCacheHits()
+	return newMemoryStorage(data), nil
 }
 
 type replayableBodyReader struct {
