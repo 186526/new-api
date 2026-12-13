@@ -154,12 +154,47 @@ func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 			return false
 		}
 		info.SendResponseCount++
+		if nativeFrameConcludes(geminiResponse) {
+			// A native frame carries no event name, so the write helpers cannot
+			// tell that this one ended the answer: StringData reads a terminal
+			// out of a frame's "type" member, which this lane never writes. The
+			// conclusion is recorded here, after the write returned, so a frame
+			// the client never received is not counted as delivered.
+			info.StreamStatus.MarkCompleted()
+			info.StreamStatus.MarkDownstreamTerminalFlushed()
+		}
 		return true
 	})
 	if deliveredRefusal != nil {
 		return usage, deliveredRefusal
 	}
+	if err != nil && info.StreamStatus.DeliveredTerminal() {
+		// A write after the frame that ended the answer failed. The client had
+		// already read the answer, so the failure cannot refund the request:
+		// the usage below is what the caller settles it with.
+		logger.LogWarn(c, common.LogText("Gemini native stream write failed after the delivered terminal frame"))
+		return usage, nil
+	}
 	return usage, err
+}
+
+// nativeFrameConcludes reports whether a native frame carries the conclusion of
+// the answer. It is the predicate geminiStreamHandler marks completion with, so
+// the frame that is recorded as delivered is the same frame the protocol result
+// was read from.
+func nativeFrameConcludes(geminiResponse *dto.GeminiChatResponse) bool {
+	if geminiResponse == nil {
+		return false
+	}
+	for _, candidate := range geminiResponse.Candidates {
+		if candidate.FinishReason == nil {
+			continue
+		}
+		if reason := *candidate.FinishReason; reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+			return true
+		}
+	}
+	return false
 }
 
 // streamRefusalErrorFor returns the error of the image refusal an event carries,

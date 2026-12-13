@@ -33,6 +33,17 @@ Files: `relay/channel/gemini/relay-gemini.go`, `relaykit/relayconvert/internal/g
 - Usage reaches a chat client exactly once, from the final usage chunk, under `stream_options.include_usage`. `handleStream` removes the `usage` object an upstream frame may carry, and the start chunk repeats none, so no frame before the final one states usage. The Claude lane keeps the upstream usage on `message_start`, which is where an Anthropic client reads it.
 - `GeminiChatStreamHandler` serves the gemini, vertex and antigravity channels, so the guarantee covers all three. Vertex is covered by shared-handler reasoning only; no Vertex frame has been captured against a real upstream.
 
+## A delivered terminal frame is never refunded
+
+Files: `relay/common/stream_status.go`, `relay/helper/common.go`, `relay/channel/*/`, `relay/request_billing.go`.
+
+- `StreamStatus.DeliveredTerminal()` is the one predicate for "the client read the frame that ends the answer". It holds when a protocol terminal was recorded (`terminalSeen`), the protocol outcome is `completed`, and the observation recorded that a terminal frame was flushed downstream.
+- `MarkCompleted()` alone is not enough, because the adaptors mark it before the frame is written. `MarkDownstreamTerminalFlushed()` is what says the write returned successfully, so every adaptor calls it only after the write that carried the conclusion.
+- The refund is keyed off the error the handler returns: `controller/relay.go` hands a non-nil error to `RefundFailedRequestBilling`, which refunds the reservation. A write that fails after `DeliveredTerminal()` is therefore not reported as a failure; the usage the handler collected is what the request is settled with. `HandlingFailed()` and `Complete()` apply the same rule, so the health sample and the request policy event agree with the billing decision.
+- Frames the write helpers can name (`[DONE]` and the typed protocol terminals) record delivery inside `helper.StringData` and `helper.ResponseChunkData`. A frame they cannot name needs the adaptor to record it: the native Gemini lane writes frames with no `type` member, so `GeminiTextGenerationStreamHandler` checks the candidate `finishReason` itself.
+- The conclusion predicate is the same everywhere: a candidate whose `finishReason` is non-nil, non-empty and not `FINISH_REASON_UNSPECIFIED` ends the answer. That covers `relay/channel/openai/helper.go`'s `formatCarriesFinishReason`, `geminiStreamHandler`'s completion switch, and `nativeFrameConcludes`.
+- The marking happens after the write returned, never before: a frame the client never received must not be counted as delivered.
+
 ## Payment signatures never reach the logs
 
 Files: `middleware/logger.go`, `middleware/recover.go`, `relay/common/relay_utils.go`.
