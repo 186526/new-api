@@ -147,10 +147,14 @@ func GetBodyStorage(c *gin.Context) (BodyStorage, error) {
 // attempt is installed, install() puts the outbound body under KeyBodyStorage
 // and anchors the client body under KeyRawBodyStorage, but install() restores
 // the baseline on its own failure paths and ApplyForAttempt restores it before
-// returning, so by the time the request ends both keys name one storage again.
-// The usual case is therefore a single object under two keys, and closing it
-// twice is safe: memoryStorage.Close and diskStorage.Close both guard on a CAS
-// flag and return nil.
+// returning, so the keys normally name one storage again by the time the
+// request ends; that single object under two keys is the usual case, and
+// closing it twice is safe because memoryStorage.Close and diskStorage.Close
+// both guard on a CAS flag and return nil. ReleaseRequestBodyStorage, which
+// relay/channel/api_request.go calls mid-attempt, is the exception: it may
+// leave one or both keys present with a nil value. The ownership gate below
+// and the CAS guard absorb both shapes, so cleanup needs no per-key
+// bookkeeping of its own.
 //
 // KeyRawBodyStorage is closed only when this context still holds a body under
 // KeyBodyStorage. service/websearch clones the context with gin.Context.Copy,

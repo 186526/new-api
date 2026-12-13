@@ -115,12 +115,14 @@ func TestCleanupBodyStorageClosesOneStorageThroughBothKeysOnce(t *testing.T) {
 	assert.Equal(t, before, GetDiskCacheStats().ActiveMemoryBuffers, "double Close must decrement once")
 }
 
-// Synthetic precondition: KeyBodyStorage holds an explicit nil, a state the
-// relay does not produce — it either clears the key or leaves a storage. The
-// test pins the ownership gate's actual reading: the key exists, so cleanup
-// proceeds and releases the anchor too. It is the absent-key case, in
-// TestCleanupBodyStorageWithoutARequestBodyLeavesTheAnchor, that leaves an
-// anchor alone.
+// KeyBodyStorage holds a present-but-nil value, which is what
+// ReleaseRequestBodyStorage leaves when it releases a body this context held
+// under the same key. The test pins the ownership gate's reading of that shape:
+// the key exists, so cleanup proceeds and releases the anchor too. What it
+// synthesizes is only the absence of a parent anchor — production reaches this
+// shape mid-attempt, not with an orphaned KeyRawBodyStorage. The absent-key
+// case, in TestCleanupBodyStorageWithoutARequestBodyLeavesTheAnchor, is the
+// shape that leaves an anchor alone.
 func TestCleanupBodyStorageReleasesAnAnchorBehindANilBody(t *testing.T) {
 	c := newBodyCleanupContext(t)
 	before := GetDiskCacheStats().ActiveMemoryBuffers
