@@ -487,10 +487,16 @@ describe('Score decision answer', () => {
   // the named container below that, so it shrinks with the card under any body
   // face instead of stepping through fixed widths; the amount and its `/ max`
   // range stay separate nowrap units, so no break can leave a second line that
-  // reads as a number of its own. 160/180/200px are the narrow cards this
-  // fixed; the browser measurements behind them are recorded in the commit,
-  // not run here.
-  const LONG_FRACTIONS = ['0.6153846153846154', '0.12345678901234568']
+  // reads as a number of its own. The fractions are the shortest and longest
+  // forms the contract can print: the parser takes any finite double, and a
+  // negative 19-digit amount plus its range is 27 characters. 160/180/200px are
+  // the narrow cards this fixed; the browser measurements behind them are
+  // recorded in the commit, not run here.
+  const LONG_FRACTIONS = [
+    '0.6153846153846154',
+    '0.00000012345678901235',
+    '-0.00000012345678901235',
+  ]
 
   function scoreValue(container: HTMLElement): HTMLElement {
     const value = container.querySelector('[data-slot="systemone-score-value"]')
@@ -531,7 +537,7 @@ describe('Score decision answer', () => {
       // wrapping the value, and the cap keeps the wide card unchanged.
       expect(value).toHaveClass('whitespace-nowrap', 'tabular-nums')
       expect(value).not.toHaveClass('wrap-anywhere')
-      expect(value).toHaveClass('text-[min(22px,6.3cqw)]')
+      expect(value).toHaveClass('text-[min(22px,5.4cqw)]')
       expect(value).not.toHaveClass('text-[22px]')
 
       const units = [...value.querySelectorAll('span')]

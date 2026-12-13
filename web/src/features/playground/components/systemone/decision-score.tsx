@@ -211,19 +211,25 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
 /**
  * The score itself: a long fraction keeps every digit the contract reported.
  * The type is capped at 22px and follows the named container below that, so a
- * narrow card shrinks the number instead of breaking it. The 6.3cqw factor
- * leaves roughly 5% of the container free for the widest form — the 19-digit
- * amount plus its `/ max` range — under the widest body face the font axis
- * offers (Public Sans). At the small sizes a narrow card reaches, Chrome
- * rounds each glyph's advance to a whole pixel, so that form grows from 14.1em
- * at 22px to 15.0em at 11px; the factor is calibrated against the grown form,
- * and a 1px sweep from 150 to 420px keeps at least 4px of slack everywhere.
- * `whitespace-nowrap` on each unit keeps a break from ever landing inside the
- * amount or between the amount and its `/ max` range, which would leave a
- * second line that reads as its own number.
+ * narrow card shrinks the number instead of breaking it. The payload parser
+ * accepts any finite double and the formatter prints up to 20 fraction digits
+ * without grouping, so the widest reachable form is 27 characters: a negative
+ * 19-digit amount plus its ` / max` range. Measured against this card in
+ * headless Chromium, that form spans 16.5em at 22px under Public Sans, the
+ * widest body face the font axis offers. Chrome rounds each glyph's advance to
+ * a whole pixel, and the rounding is a larger share of the em the smaller the
+ * type gets, so the same form grows to 18.0em around the 8-9px a narrow card
+ * reaches. 100/18.0 = 5.56cqw would fit with no slack, so the factor is
+ * 5.4cqw: a 1px sweep of the real card from 160 to 420px, in the default
+ * fallback, Public Sans and Lora, with 22- to 27-character forms, with and
+ * without a range, keeps one line and at least 5px of free space on the right
+ * (Public Sans; 7px under Lora, 41px under the fallback). `whitespace-nowrap`
+ * on each unit keeps a break from ever landing inside the amount or between
+ * the amount and its `/ max` range, which would leave a second line that reads
+ * as its own number.
  */
 const SCORE_VALUE_CLASSES =
-  'tabular-nums whitespace-nowrap text-[min(22px,6.3cqw)]'
+  'tabular-nums whitespace-nowrap text-[min(22px,5.4cqw)]'
 
 function ScoreScaleBody(props: {
   answer: ScoreAnswer
