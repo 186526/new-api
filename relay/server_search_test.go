@@ -733,3 +733,36 @@ func serverSearchToolReply(t *testing.T, round, count int, usage bool) string {
 	}
 	return fmt.Sprintf(`{"id":"hidden-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":%s},"finish_reason":"tool_calls"}]%s}`, encoded, usageJSON)
 }
+
+// refusingSSEWriter accepts the headers and refuses the body, the way a
+// connection the client already closed looks to the writer that sends the
+// streamed search answer.
+type refusingSSEWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *refusingSSEWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// TestServerSearchStreamReportsTheWriteThatFailed pins the streamed answer. The
+// round buffers the upstream reply and hands it to the client through the one
+// write in writeSearchReply, so a refused write leaves the client with nothing;
+// the round must report it instead of settling as delivered and charging for
+// it. The buffered writer the round installs is already restored to the client
+// writer by the time this write runs, so the error is the client writer's.
+func TestServerSearchStreamReportsTheWriteThatFailed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Writer = &refusingSSEWriter{ResponseWriter: c.Writer}
+	info := &relaycommon.RelayInfo{}
+	info.IsStream = true
+	reply := newSearchReply(c.Writer)
+	_, err := reply.Write([]byte(`{"id":"final-id","choices":[{"index":0,"message":{"role":"assistant","content":"Final forecast"},"finish_reason":"stop"}]}`))
+	require.NoError(t, err, "the round writes into its buffer, not the client")
+	info.ShouldIncludeUsage = false
+
+	apiErr := writeSearchReply(c, info, reply, nil)
+
+	require.NotNil(t, apiErr, "a refused write must be reported, not settled as delivered")
+	require.Zero(t, recorder.Body.Len(), "nothing reached the client")
+}

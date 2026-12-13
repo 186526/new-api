@@ -585,10 +585,21 @@ func writeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *search
 	if len(trace) > 0 {
 		// The trace frame goes out after the headers are committed and before the
 		// answer, so a client that only reads choices still sees the same stream.
-		_ = helper.ObjectData(c, gin.H{"newapi_server_tools": trace})
+		if err := helper.ObjectData(c, gin.H{"newapi_server_tools": trace}); err != nil {
+			logger.LogError(c, common.LogText("server search trace write failed: %s", err.Error()))
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
 	}
-	_, _ = c.Writer.Write(stream)
-	c.Writer.Flush()
+	// A write or flush the connection refused means the client read no answer at
+	// all, so the round reports it instead of settling as delivered.
+	if _, err := c.Writer.Write(stream); err != nil {
+		logger.LogError(c, common.LogText("server search reply write failed: %s", err.Error()))
+		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	if err := helper.FlushWriter(c); err != nil {
+		logger.LogError(c, common.LogText("server search reply flush failed: %s", err.Error()))
+		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
 	return nil
 }
 

@@ -201,9 +201,13 @@ func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
 	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
+// xunfeiOpenUpstream opens the upstream socket and hands back its frames. Tests
+// replace it to feed a handler a fixed answer without a live socket.
+var xunfeiOpenUpstream = xunfeiMakeRequest
+
 func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, done, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
+	dataChan, stopChan, done, err := xunfeiOpenUpstream(textRequest, domain, authUrl, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
@@ -240,7 +244,10 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	c.Writer.Header().Set("Content-Type", "application/json")
-	_, _ = c.Writer.Write(jsonResponse)
+	if _, err := c.Writer.Write(jsonResponse); err != nil {
+		common.SysLog(common.LogText("%s response write failed: %s", ChannelName, err.Error()))
+		return &usage, types.NewError(err, types.ErrorCodeBadResponseBody)
+	}
 	return &usage, nil
 }
 

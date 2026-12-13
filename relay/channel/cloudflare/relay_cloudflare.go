@@ -22,6 +22,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// writeJSONResponse sends a handler's answer to the client. A write the
+// connection refused means nothing reached the client, so the caller reports
+// it instead of settling the request as a delivered answer.
+func writeJSONResponse(c *gin.Context, status int, body []byte) *types.NewAPIError {
+	c.Writer.Header().Set("Content-Type", "application/json")
+	c.Writer.WriteHeader(status)
+	if _, err := c.Writer.Write(body); err != nil {
+		logger.LogError(c, common.LogText("%s response write failed: %s", ChannelName, err.Error()))
+		return types.NewError(err, types.ErrorCodeBadResponseBody)
+	}
+	return nil
+}
+
 func convertCf2CompletionsRequest(textRequest dto.GeneralOpenAIRequest) *CfRequest {
 	p, _ := textRequest.Prompt.(string)
 	return &CfRequest{
@@ -120,9 +133,9 @@ func cfHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(resp.StatusCode)
-	_, _ = c.Writer.Write(jsonResponse)
+	if writeErr := writeJSONResponse(c, resp.StatusCode, jsonResponse); writeErr != nil {
+		return writeErr, nil
+	}
 	return nil, usage
 }
 
@@ -161,9 +174,9 @@ func cfCompletionsHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(resp.StatusCode)
-	_, _ = c.Writer.Write(jsonResponse)
+	if writeErr := writeJSONResponse(c, resp.StatusCode, jsonResponse); writeErr != nil {
+		return writeErr, nil
+	}
 	return nil, usage
 }
 
@@ -252,9 +265,9 @@ func cfSTTHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respon
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(resp.StatusCode)
-	_, _ = c.Writer.Write(jsonResponse)
+	if writeErr := writeJSONResponse(c, resp.StatusCode, jsonResponse); writeErr != nil {
+		return writeErr, nil
+	}
 
 	usage := service.ResponseText2Usage(c, cfResp.Result.Text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	return nil, usage

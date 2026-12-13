@@ -285,7 +285,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 
 	c.Writer.Header().Set("Content-Type", "application/json")
 	c.Writer.WriteHeader(http.StatusOK)
-	_, _ = c.Writer.Write(responseBytes)
+	if _, err := c.Writer.Write(responseBytes); err != nil {
+		return nil, types.NewError(fmt.Errorf("replicate adaptor: write response failed: %w", err), types.ErrorCodeBadResponseBody)
+	}
 
 	usage := &dto.Usage{}
 	return usage, nil
