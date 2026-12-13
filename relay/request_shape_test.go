@@ -24,9 +24,9 @@ func TestClassifyRequestShape(t *testing.T) {
 		reasons []RequestShapeReason
 	}{
 		{
-			name:  "nothing rewrites the body",
+			name:  "an empty fact set starts from the cheapest plan",
 			facts: RequestShapeFacts{},
-			plan:  RequestShapeReuseOriginal,
+			plan:  RequestShapeLocalRewrite,
 		},
 		{
 			name:    "model name alone allows a local rewrite",
@@ -115,7 +115,7 @@ func TestClassifyRequestShape(t *testing.T) {
 			},
 		},
 		{
-			name:    "serialization alone rules out reuse but stays local",
+			name:    "serialization alone stays a local rewrite",
 			facts:   RequestShapeFacts{Serialized: true},
 			plan:    RequestShapeLocalRewrite,
 			reasons: []RequestShapeReason{relaycommon.ShapeReasonSerialized},
@@ -164,6 +164,46 @@ func sameReasons(got, want []RequestShapeReason) bool {
 		}
 	}
 	return true
+}
+
+// TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite pins the
+// plan ordering for every fact combination. Plans run from the most general to
+// the cheapest, so a value above RequestShapeLocalRewrite would name a plan
+// cheaper than a local rewrite. A serialized lane builds the body it sends
+// itself, so it must never classify below a local rewrite.
+func TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite(t *testing.T) {
+	var facts RequestShapeFacts
+	// Serialized stays set in every case; the rest are swept.
+	fields := []*bool{
+		&facts.PassThrough,
+		&facts.Bridged,
+		&facts.CrossProtocol,
+		&facts.ModelRewritten,
+		&facts.ReasoningIntent,
+		&facts.ParamOverride,
+		&facts.DisabledFields,
+		&facts.Finalizer,
+		&facts.Preprocessed,
+		&facts.ServerSearch,
+		&facts.StreamOptions,
+		&facts.SystemPrompt,
+		&facts.AdaptorBytes,
+	}
+	for bits := 0; bits < 1<<len(fields); bits++ {
+		facts.Serialized = true
+		for index, field := range fields {
+			*field = bits&(1<<index) != 0
+		}
+		decision := ClassifyRequestShape(facts)
+		if decision.Plan > RequestShapeLocalRewrite {
+			t.Fatalf("facts %+v classified as %s, cheaper than a local rewrite", facts, decision.Plan)
+		}
+		// Pass-through returns before the serialization fact is recorded; it
+		// is the one case where a serialized attempt carries no such reason.
+		if !facts.PassThrough && !decision.Has(relaycommon.ShapeReasonSerialized) {
+			t.Fatalf("facts %+v lost the serialization reason", facts)
+		}
+	}
 }
 
 func TestResponsesRequestHasDisabledField(t *testing.T) {
@@ -590,4 +630,45 @@ func TestResolveStreamOptions(t *testing.T) {
 			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, false)", includeUsage, rewritten)
 		}
 	})
+
+	// The forced default rebuilds stream_options as {include_usage:true}, so a
+	// client-only include_obfuscation is dropped. The rewrite must be noticed:
+	// nothing else in the facts records it.
+	t.Run("the forced default dropping another member is a rewrite", func(t *testing.T) {
+		constant.ForceStreamOption = true
+		request := &dto.GeneralOpenAIRequest{Stream: &stream, StreamOptions: &dto.StreamOptions{IncludeUsage: true, IncludeObfuscation: true}}
+		includeUsage, rewritten := resolveStreamOptions(request, infoWith(true))
+		if !includeUsage || !rewritten {
+			t.Fatalf("resolveStreamOptions = (%t, %t), want (true, true)", includeUsage, rewritten)
+		}
+		if request.StreamOptions == nil || request.StreamOptions.IncludeObfuscation {
+			t.Fatalf("stream_options = %+v, want include_obfuscation dropped", request.StreamOptions)
+		}
+	})
+}
+
+// TestSameStreamOptions pins each member the comparator notices, so a
+// resolver that stops comparing one of them fails here rather than silently
+// recording no rewrite.
+func TestSameStreamOptions(t *testing.T) {
+	tests := []struct {
+		name  string
+		left  *dto.StreamOptions
+		right *dto.StreamOptions
+		want  bool
+	}{
+		{name: "both absent", want: true},
+		{name: "one absent", left: &dto.StreamOptions{}, want: false},
+		{name: "equal values", left: &dto.StreamOptions{IncludeUsage: true, IncludeObfuscation: true}, right: &dto.StreamOptions{IncludeUsage: true, IncludeObfuscation: true}, want: true},
+		{name: "include_usage differs", left: &dto.StreamOptions{IncludeUsage: true}, right: &dto.StreamOptions{}, want: false},
+		{name: "include_obfuscation differs", left: &dto.StreamOptions{IncludeObfuscation: true}, right: &dto.StreamOptions{}, want: false},
+		{name: "reasoning_summary_delivery differs", left: &dto.StreamOptions{ReasoningSummaryDelivery: []byte(`"detailed"`)}, right: &dto.StreamOptions{}, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sameStreamOptions(test.left, test.right); got != test.want {
+				t.Fatalf("sameStreamOptions = %t, want %t", got, test.want)
+			}
+		})
+	}
 }

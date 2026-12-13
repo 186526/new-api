@@ -108,23 +108,18 @@ type RequestShapePlan int
 const (
 	// RequestShapeFullConversion serializes a request that a converter, an
 	// override, a reasoning policy or the channel filter rewrote beyond the
-	// model name.
+	// model name. The pass-through lane records this plan too: it forwards the
+	// client's bytes without converting them, and its ShapeReasonPassThrough is
+	// what names it, so the plan alone must not be read as "a converter ran".
 	RequestShapeFullConversion RequestShapePlan = iota
 	// RequestShapeLocalRewrite serializes the request in place, changing at
 	// most the model name and the members the channel disables, or re-encoding
 	// an unchanged document.
 	RequestShapeLocalRewrite
-	// RequestShapeReuseOriginal forwards the client's own bytes. No lane
-	// records this plan today: a lane that keeps the document still serializes
-	// it and records ShapeReasonSerialized instead. A caller may only take this
-	// plan after comparing the body it would send against the inbound bytes.
-	RequestShapeReuseOriginal
 )
 
 func (plan RequestShapePlan) String() string {
 	switch plan {
-	case RequestShapeReuseOriginal:
-		return "reuse-original"
 	case RequestShapeLocalRewrite:
 		return "local-rewrite"
 	default:

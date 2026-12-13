@@ -14,7 +14,6 @@ type RequestShapePlan = relaycommon.RequestShapePlan
 const (
 	RequestShapeFullConversion = relaycommon.RequestShapeFullConversion
 	RequestShapeLocalRewrite   = relaycommon.RequestShapeLocalRewrite
-	RequestShapeReuseOriginal  = relaycommon.RequestShapeReuseOriginal
 )
 
 type RequestShapeReason = relaycommon.RequestShapeReason
@@ -46,20 +45,21 @@ type RequestShapeFacts struct {
 	// request; the serialized body is the converter's own output.
 	AdaptorBytes bool
 	// Serialized marks a lane that builds the upstream bytes itself instead of
-	// forwarding the client's bytes. It still allows a local rewrite; it only
-	// rules out reuse of the inbound body.
+	// forwarding the client's bytes, so the body is at least a re-encoding of
+	// the inbound document.
 	Serialized bool
 }
 
 // ClassifyRequestShape maps the attempt's facts onto the cheapest plan they
-// prove. Every fact that rewrites more than the model name and the disabled
-// members forces a full conversion; the model name and the disabled-member
-// filter alone allow a local rewrite; nothing at all allows reuse of the
-// client's bytes.
+// prove. Every lane this fork serves that builds a body from the request
+// serializes it, so those lanes cannot forward the client's bytes and there is
+// no reuse-original plan; the cheapest plan they can take is a local rewrite.
+// The pass-through lane forwards the bytes unchanged and is named by its
+// pass-through reason instead.
 func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
-	// The zero plan is the full conversion, so a probe nobody recorded reads
+	// Full conversion is the zero plan, so a probe nobody recorded reads
 	// conservatively. Classification starts from the cheapest plan instead.
-	decision := RequestShapeDecision{Plan: RequestShapeReuseOriginal}
+	decision := RequestShapeDecision{Plan: RequestShapeLocalRewrite}
 	add := func(reason RequestShapeReason) {
 		decision.Reasons |= reason
 	}
@@ -102,14 +102,6 @@ func ClassifyRequestShape(facts RequestShapeFacts) RequestShapeDecision {
 	}
 	if facts.DisabledFields {
 		add(relaycommon.ShapeReasonDisabledFields)
-		if decision.Plan == RequestShapeReuseOriginal {
-			decision.Plan = RequestShapeLocalRewrite
-		}
-	}
-	// Serialization rules out forwarding the client's bytes, but nothing beyond
-	// a local rewrite: the body is still the same document.
-	if facts.Serialized && decision.Plan == RequestShapeReuseOriginal {
-		decision.Plan = RequestShapeLocalRewrite
 	}
 	return decision
 }
