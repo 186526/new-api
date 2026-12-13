@@ -217,6 +217,41 @@ describe('Score decision answer', () => {
     ])
   })
 
+  it('keeps the real level 0 row and its legend label ahead of an empty key', async () => {
+    // `Number('')` is 0, so a bare `Number` read gives an empty key level 0's
+    // place: it would sort ahead of the real `"0"` row and, because the legend
+    // keeps the first label per level, would supply level 0's label instead.
+    const user = userEvent.setup()
+    render(
+      <DecisionResult
+        answered={answered(
+          scoreEntry(0.9, 3, {
+            legend: [
+              { level: '', label: 'blank' },
+              { level: '0', label: 'zero' },
+            ],
+            probabilities: [
+              { name: '', value: 0.25 },
+              { name: '0', value: 0.6 },
+              { name: '1', value: 0.15 },
+            ],
+          })
+        )}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show probabilities' }))
+
+    const rows = within(
+      screen.getByRole('list', { name: 'Level probabilities' })
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      '0zero60%',
+      '115%',
+      '25%',
+    ])
+  })
+
   it('writes a level with no legend label once, as its level number', async () => {
     const user = userEvent.setup()
     render(

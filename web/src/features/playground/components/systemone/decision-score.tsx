@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
 
-import type { SystemOneAnswer } from '../../lib/systemone-schema'
+import { levelFromName, type SystemOneAnswer } from '../../lib/systemone-schema'
 import { DecisionConfidence } from './decision-confidence'
 import { useDecisionFormat, type DecisionFormatters } from './decision-format'
 
@@ -44,9 +44,14 @@ type Tick = {
   align: 'start' | 'center' | 'end'
 }
 
+/**
+ * The level a probability or legend key names. A key that is not written as a
+ * non-negative integer names no level, so an empty or blank key cannot stand
+ * in for level 0 and shadow the real `"0"` entry.
+ */
 function levelOf(name: string): number | null {
-  const level = Number(name)
-  return Number.isInteger(level) && level >= 0 ? level : null
+  const level = levelFromName(name)
+  return level !== null && level >= 0 ? level : null
 }
 
 function legendByLevel(legend: LegendEntry[]): Map<number, string> {
