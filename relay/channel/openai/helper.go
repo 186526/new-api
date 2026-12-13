@@ -80,12 +80,14 @@ func hasOpenAIStreamOutput(data string) bool {
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
-	// Every format this handler forwards is a point at which a chunk carrying
-	// finish_reason may reach the client. Marking the stream completed here is
-	// what lets HandleFinalResponse tell that it still has to close one, and it
-	// also covers the handlers that build their own terminal chunk and send it
-	// through this path (the Gemini lane), so their chunk is not followed by a
-	// second one.
+	// This function forwards a chat chunk, so OpenAI is the only client format
+	// whose conclusion is in data. An adaptor that builds its own concluding chat
+	// chunk and sends it through this path — the Gemini adaptor serving an OpenAI
+	// client, the OpenAI adaptor itself — is covered by that arm, and marking the
+	// stream completed here is what lets HandleFinalResponse tell that it still
+	// has to close one. The other two formats conclude in frames this path never
+	// sees: a Claude client ends on the message_delta handleClaudeFormat writes,
+	// and a Gemini client on the candidate frame sendGeminiStreamResults writes.
 	carriesFinishReason := formatCarriesFinishReason(info.RelayFormat, data)
 	if carriesFinishReason {
 		if info.StreamStatus == nil {
@@ -106,14 +108,7 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 		return nil
 	case types.RelayFormatClaude:
 		info.SendResponseCount++
-		err := handleClaudeFormat(c, data, info)
-		if err != nil {
-			return err
-		}
-		if carriesFinishReason {
-			markDeliveredTerminal(info)
-		}
-		return nil
+		return handleClaudeFormat(c, data, info)
 	case types.RelayFormatGemini:
 		// The stateful relaykit path owns its chunk counter so multi-hop and
 		// direct conversions observe the same stream state semantics. The
@@ -139,6 +134,15 @@ func markDeliveredTerminal(info *relaycommon.RelayInfo) {
 // formatCarriesFinishReason reads the finish_reason out of one chunk in the
 // format the client asked for. An absent reason, or an empty one, reports false
 // so a frame with no conclusion never counts as the terminal one.
+//
+// Only the OpenAI arm can report true at either call site (HandleStreamFormat
+// and the held-back chunk in the OpenAI adaptor): both forward a chat chunk, so
+// data carries choices and no Claude type and no Gemini candidates, and the
+// Claude and Gemini arms stay false there. They are kept because they state the
+// predicate for a frame of their own format, which is what the frame-level test
+// checks, and because both the Claude and the Gemini conclusion is recorded
+// where that frame is written: handleClaudeFormat here and
+// sendGeminiStreamResults below, neither of which reads this predicate.
 func formatCarriesFinishReason(format types.RelayFormat, data string) bool {
 	if data == "" {
 		return false
@@ -258,8 +262,27 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		if err := helper.ClaudeData(c, *resp); err != nil {
 			return err
 		}
+		// The chat chunk this frame was converted from is not what the client
+		// reads: the Claude client ends the answer on the stop_reason of the
+		// message_delta written here, while the finish_reason of the chunk stays
+		// inside the conversion. The delivery mark therefore follows this write,
+		// so a failed write of a later frame cannot report an answer the client
+		// already read as a failure.
+		if claudeFrameConcludes(resp) {
+			markDeliveredTerminal(info)
+		}
 	}
 	return nil
+}
+
+// claudeFrameConcludes reports whether a converted Claude frame carries the
+// stop_reason that ends the answer. The conversion leaves an empty reason on a
+// frame that stops no turn, which is why an empty value never counts.
+func claudeFrameConcludes(resp *dto.ClaudeResponse) bool {
+	if resp == nil || resp.Type != "message_delta" || resp.Delta == nil {
+		return false
+	}
+	return resp.Delta.StopReason != nil && *resp.Delta.StopReason != ""
 }
 
 func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
@@ -487,6 +510,12 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		for _, resp := range claudeResponses {
 			if err := helper.ClaudeData(c, *resp); err != nil {
 				return finalFrameFailure(info, err)
+			}
+			// This branch can emit the message_delta carrying the stop_reason
+			// when the conversion had not written one yet, so the delivery mark
+			// follows the write here for the same reason as in handleClaudeFormat.
+			if claudeFrameConcludes(resp) {
+				markDeliveredTerminal(info)
 			}
 		}
 		info.ClaudeConvertInfo.Done = true
