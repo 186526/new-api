@@ -109,6 +109,14 @@ export const USAGE_BILLING_PATH = {
 export type UsageBillingPath =
   (typeof USAGE_BILLING_PATH)[keyof typeof USAGE_BILLING_PATH]
 
+// How the relay built this attempt's upstream body, published by
+// service/log_info_generate.go under admin_info. The reason names are the
+// closed set relay/common/relay_info.go RequestShapeReason.String emits.
+export interface RequestShapeInfo {
+  plan: string
+  reasons: string[]
+}
+
 export interface ToolSurchargeItem {
   name: string
   count: number
@@ -183,6 +191,8 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    // How this attempt built its upstream body (admin only)
+    request_shape?: RequestShapeInfo
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
