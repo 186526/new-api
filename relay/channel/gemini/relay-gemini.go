@@ -674,6 +674,15 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			return usage, helper.WriteError(handleErr)
 		}
 	}
+	if answeredOnly {
+		// The close path above wrote the frame that states the conclusion for
+		// every client format, so the stream is complete. The repair chunk in
+		// HandleFinalResponse records delivery alone because an upstream that
+		// closed without finishing never said it was done; this stream ended on
+		// its own end marker, so its outcome is a completion. MarkCompleted is
+		// idempotent, which leaves the Gemini branch above as it is.
+		status.MarkCompleted()
+	}
 	return usage, nil
 }
 
