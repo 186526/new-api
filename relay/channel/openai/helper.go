@@ -475,9 +475,10 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 			// reached the client. It is repair, not a protocol completion: the
 			// upstream never said it was finished, so the outcome stays unknown
 			// and a bare EOF still reads as the cut. Only the delivery is
-			// recorded, which is what keeps a write failure after this frame
-			// from refunding the request.
-			info.StreamStatus.MarkDownstreamTerminalFlushed()
+			// recorded, through the repair half of ClosingFrameDelivered, which
+			// is what keeps a write failure after this frame — the usage chunk
+			// or [DONE] — from refunding the request.
+			info.StreamStatus.MarkRepairFrameFlushed()
 		}
 		if info.ShouldIncludeUsage && !containStreamUsage {
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
@@ -562,13 +563,16 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 // finalFrameFailure decides what a failed write of a closing frame means. When
 // the client already received the frame that ended the answer, the write that
 // failed carried nothing it needed, so the stream stays a success: reporting it
-// as a failure would refund a request the client read to the end. Anywhere
-// else the write failure is what it always was.
+// as a failure would refund a request the client read to the end. The frame that
+// ended it is either the protocol completion DeliveredTerminal reports or the
+// repair chunk written when the upstream sent none, which ClosingFrameDelivered
+// unions without changing the outcome. Anywhere else the write failure is what
+// it always was.
 func finalFrameFailure(info *relaycommon.RelayInfo, err error) error {
 	if err == nil {
 		return nil
 	}
-	if info.StreamStatus.DeliveredTerminal() {
+	if info.StreamStatus.ClosingFrameDelivered() {
 		return nil
 	}
 	return err

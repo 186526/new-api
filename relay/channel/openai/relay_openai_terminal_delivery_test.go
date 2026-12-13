@@ -222,3 +222,145 @@ func TestOaiStreamHandlerFailsWhenTheClientLeavesBeforeTheTerminalFrame(t *testi
 	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
 	_ = info
 }
+
+// refuseAfterTheTerminalWriter delivers frames until one of them carries the
+// conclusion the client reads, then refuses every write after it, the way a
+// client that closed the connection right after reading the answer does. The
+// refused payloads are kept so a test can tell how many frames the handler
+// still tried to send into the dead connection.
+type refuseAfterTheTerminalWriter struct {
+	gin.ResponseWriter
+	ended   bool
+	pending bool
+	refused []string
+}
+
+func (w *refuseAfterTheTerminalWriter) Write(p []byte) (int, error) {
+	return w.write(string(p))
+}
+
+func (w *refuseAfterTheTerminalWriter) WriteString(s string) (int, error) {
+	return w.write(s)
+}
+
+func (w *refuseAfterTheTerminalWriter) write(s string) (int, error) {
+	if w.ended {
+		w.refused = append(w.refused, s)
+		return 0, errTerminalClientGone
+	}
+	if strings.Contains(s, `"finish_reason":"stop"`) {
+		w.pending = true
+	}
+	return w.ResponseWriter.WriteString(s)
+}
+
+// Flush ends the connection once the frame holding the conclusion was flushed,
+// not inside its own write: a client reads a frame whole, so the newline that
+// terminates the event is part of it.
+func (w *refuseAfterTheTerminalWriter) Flush() {
+	w.ResponseWriter.Flush()
+	if w.pending {
+		w.pending = false
+		w.ended = true
+	}
+}
+
+// TestOaiStreamHandlerDoesNotRefundAUsageWriteAfterTheRepairFrame covers an
+// upstream that closed without any finish_reason. HandleFinalResponse writes
+// the repair chunk, then the usage frame and [DONE]; a client that closed after
+// reading the repair chunk refuses both. The client read the whole answer, so
+// neither refusal may refund the request — and the repair chunk must still not
+// be a protocol completion: the upstream never said it was finished, so the
+// stream stays the cut.
+func TestOaiStreamHandlerDoesNotRefundAUsageWriteAfterTheRepairFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	writer := &refuseAfterTheTerminalWriter{ResponseWriter: c.Writer}
+	c.Writer = writer
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(openAITextChunk("the answer that was cut"))),
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAI,
+		IsStream:           true,
+		ShouldIncludeUsage: true,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "deepseek-v4.1-flash-dedicated"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	_, apiErr := OaiStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr,
+		"the repair chunk reached the client, so a refused usage frame must not refund the request")
+	assert.Contains(t, recorder.Body.String(), `"finish_reason":"stop"`,
+		"the client reads the repair chunk:\n%s", recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), `"prompt_tokens"`,
+		"the refused usage frame never reached the client")
+	assert.NotContains(t, recorder.Body.String(), "[DONE]",
+		"the refused end marker never reached the client")
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ClosingFrameDelivered(),
+		"the repair chunk is the frame that ended the answer the client read")
+	assert.False(t, info.StreamStatus.DeliveredTerminal(),
+		"a repair chunk is not a protocol completion")
+	assert.Equal(t, "", info.StreamStatus.ResponseOutcome(),
+		"the upstream never said it finished, so no outcome is recorded")
+	assert.False(t, info.StreamStatus.Complete(),
+		"a bare EOF repaired into a concluding chunk is still the cut")
+}
+
+// TestOaiStreamHandlerStopsWritingOnceAWriteAfterTheDeliveredTerminalFails
+// covers a client that reads the chunk carrying finish_reason and leaves. The
+// next held-back chunk cannot be written, and the handler must stop there
+// instead of writing the remaining chunk, the usage frame and [DONE] into the
+// dead connection.
+func TestOaiStreamHandlerStopsWritingOnceAWriteAfterTheDeliveredTerminalFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	stream := openAITextChunk("the whole answer") +
+		openAITerminalChunk("stop") +
+		openAITextChunk("after the answer") +
+		openAITextChunk("still after the answer") +
+		openAIEvent("[DONE]")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	writer := &refuseAfterTheTerminalWriter{ResponseWriter: c.Writer}
+	c.Writer = writer
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAI,
+		IsStream:           true,
+		ShouldIncludeUsage: true,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "deepseek-v4.1-flash-dedicated"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	_, apiErr := OaiStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr,
+		"the terminal frame reached the client, so the stream is a delivered success")
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+	assert.Len(t, writer.refused, 1,
+		"only the chunk held back when the connection died is attempted: %q", writer.refused)
+	assert.NotContains(t, strings.Join(writer.refused, "\n"), "still after the answer")
+	assert.NotContains(t, recorder.Body.String(), "[DONE]",
+		"no end marker is written into a connection that refused the previous write")
+}
