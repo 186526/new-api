@@ -55,6 +55,10 @@ func (processing *RequestPreprocessing) Close() {
 // conversion. The shape probe is one of them: it describes the body one attempt
 // built, and the RelayInfo is reused by every attempt of a request, so a stale
 // plan would otherwise be published for an attempt that classified nothing.
+// The conversion chain is another, and it is user-visible in the consume log: a
+// handler rewrites it, so an attempt rejected before its handler runs would
+// publish the previous attempt's hops. It is re-seeded with the inbound format,
+// exactly as GenRelayInfo seeded it for the first attempt.
 func ResetRequestAttemptObservations(info *relaycommon.RelayInfo) {
 	if previous := info.ImageCompression; previous != nil && previous.Preprocessing != nil {
 		info.ImageCompression = &relaycommon.ImageCompressionMeta{Preprocessing: previous.Preprocessing}
@@ -63,6 +67,8 @@ func ResetRequestAttemptObservations(info *relaycommon.RelayInfo) {
 	}
 	info.AutoReasoning.ResetAttempt()
 	info.RequestShape = relaycommon.RequestShape{}
+	info.RequestConversionChain = nil
+	info.InitRequestConversionChain()
 }
 
 // ApplyForAttempt checks the selected channel's ceiling on the baseline before
