@@ -84,10 +84,17 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	// upstreamFailure is the upstream or conversion failure the client was
 	// told about with response.failed.
 	var upstreamFailure *types.NewAPIError
-	// sawFinishReason records that the chat upstream ended its answer. Without
-	// one the stream closed mid-answer, and finalizing would report a
-	// completion the upstream never sent.
-	sawFinishReason := false
+	// sawChunkFinishReason records that a chunk named the ending with
+	// finish_reason. A chat upstream can instead name it with the [DONE]
+	// marker, which the scanner consumes itself and never hands to this
+	// callback, so that fact is read from the stream status after the scan.
+	// Without either fact the stream closed mid-answer, and finalizing would
+	// report a completion the upstream never sent.
+	//
+	// The callback runs on the scanner's handler goroutine; the field is read
+	// after StreamScannerHandler returns, which joins every stream goroutine
+	// through its WaitGroup, so the write happens before the read.
+	sawChunkFinishReason := false
 
 	sendEvent := func(event relayconvert.ChatToResponsesStreamEvent) bool {
 		data, err := common.Marshal(event.Payload)
@@ -164,7 +171,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		info.ObserveResponseModel(chunk.Model)
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
-				sawFinishReason = true
+				sawChunkFinishReason = true
 			}
 		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
@@ -211,12 +218,15 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
-	// A chat stream that closed without a finish_reason was cut mid-answer: the
+	// A chat stream that closed without naming an ending was cut mid-answer: the
 	// converted state still reads completed, so finalizing would tell the client
-	// the answer ended normally. The lane closes it the way the native Responses
-	// lane closes a stream missing its terminal, with response.failed written
-	// into the still-open stream, and still settles the usage it received.
-	if !sawFinishReason && chatStreamTruncated(c, info.StreamStatus) {
+	// the answer ended normally. The upstream names its ending on a chunk's
+	// finish_reason or with the [DONE] marker; the lane accepts either, and the
+	// marker is the one the scanner records itself. The lane closes a stream
+	// that named neither the way the native Responses lane closes a stream
+	// missing its terminal, with response.failed written into the still-open
+	// stream, and still settles the usage it received.
+	if chatStreamTruncated(c, info.StreamStatus, sawChunkFinishReason) {
 		failResponsesStream(errors.New(chatToResponsesTruncatedStreamMessage))
 		// The failure is recorded whether or not the frame could still be
 		// written: a failed write already left the stream failed, and a stream
@@ -264,13 +274,24 @@ func stopStream(sr *helper.StreamResult, streamErr *types.NewAPIError) {
 }
 
 // chatToResponsesTruncatedStreamMessage names a chat stream that closed before
-// any chunk carried a finish_reason.
-const chatToResponsesTruncatedStreamMessage = "chat stream ended without a finish reason"
+// the upstream named its ending, on a chunk's finish_reason or with [DONE].
+const chatToResponsesTruncatedStreamMessage = "chat stream ended without a finish reason or [DONE]"
 
 // chatStreamTruncated reports whether the bridged stream stopped before the
-// chat upstream named an ending. A client that left reads no frame, and a
-// stream whose own writes already failed cannot carry another one.
-func chatStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
+// chat upstream named an ending. A chat upstream names it one of two ways: on a
+// chunk's finish_reason, which the scan callback sees, or with the [DONE]
+// marker, which the scanner consumes itself and records as the done end reason.
+// Reading only the marker would call a finish_reason stream truncated, and
+// reading only the callback's flag would call every marker-only stream
+// truncated, so the determination needs both facts. A client that left reads no
+// frame, and a stream whose own writes already failed cannot carry another one.
+func chatStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus, sawChunkFinishReason bool) bool {
+	if sawChunkFinishReason {
+		return false
+	}
+	if status != nil && status.EndReason() == relaycommon.StreamEndReasonDone {
+		return false
+	}
 	if c.Request.Context().Err() != nil {
 		return false
 	}

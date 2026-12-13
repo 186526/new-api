@@ -121,21 +121,40 @@ func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 }
 
-// TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal pins the paths the
-// fix must not change: a chat stream that did name an ending keeps the event
-// the bridge already chose for it, with or without the [DONE] marker after it.
+// TestChatToResponsesStreamThatNamesItsEndingKeepsItsTerminal pins the paths the
+// fix must not change: a chat stream that named an ending keeps the event the
+// bridge already chose for it. The upstream names it either on a chunk's
+// finish_reason or with the [DONE] marker, and the marker is what most
+// OpenAI-compatible relays send after the last chunk.
 // The scanner's own end line must agree with the three readers that classify the
 // same stream, so each healthy case is asserted at INFO, not at ERR.
-func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
+func TestChatToResponsesStreamThatNamesItsEndingKeepsItsTerminal(t *testing.T) {
+	doneOnlyBody := chatChunk(`"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]`) +
+		chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
+		"data: [DONE]\n\n"
+
 	for _, tc := range []struct {
 		name         string
 		finishReason string
 		done         bool
+		body         string
 		wantEvent    string
 		wantReason   string
 		wantComplete bool
 		wantOutcome  perfmetrics.Outcome
 	}{
+		{
+			// No chunk carries a finish_reason; the upstream closes the answer
+			// with the marker. The scanner consumes [DONE] itself and never
+			// hands it to the callback, so the lane reads it from the end
+			// reason instead. This is the shape most OpenAI-compatible relays
+			// and proxies send, and it was not cut short.
+			name:         "no finish_reason closes on the done marker",
+			body:         doneOnlyBody,
+			wantEvent:    "event: response.completed",
+			wantComplete: true,
+			wantOutcome:  perfmetrics.OutcomeSuccess,
+		},
 		{
 			name:         "stop completes",
 			finishReason: "stop",
@@ -169,10 +188,13 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			infoLog, errorLog := captureEndLogs(t)
 
-			body := chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
-				chatChunk(`"choices":[{"index":0,"delta":{},"finish_reason":"`+tc.finishReason+`"}]`)
-			if tc.done {
-				body += "data: [DONE]\n\n"
+			body := tc.body
+			if body == "" {
+				body = chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
+					chatChunk(`"choices":[{"index":0,"delta":{},"finish_reason":"`+tc.finishReason+`"}]`)
+				if tc.done {
+					body += "data: [DONE]\n\n"
+				}
 			}
 
 			recorder, info, result := newChatToResponsesTruncationCase(t, body)
@@ -308,7 +330,7 @@ func TestChatToResponsesTruncationPredicateExcludesADepartedClient(t *testing.T)
 	status := relaycommon.NewStreamStatus()
 	status.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
 
-	assert.False(t, chatStreamTruncated(c, status))
+	assert.False(t, chatStreamTruncated(c, status, false))
 }
 
 // TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures pins that
@@ -324,10 +346,38 @@ func TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures(t *test
 	writeFailed.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
 	writeFailed.SetCancelSource(relaycommon.StreamCancelSourceWriteError)
 
-	assert.False(t, chatStreamTruncated(c, writeFailed))
+	assert.False(t, chatStreamTruncated(c, writeFailed, false))
 
 	intact := relaycommon.NewStreamStatus()
 	intact.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 
-	assert.True(t, chatStreamTruncated(c, intact))
+	assert.True(t, chatStreamTruncated(c, intact, false))
+}
+
+// TestChatToResponsesTruncationPredicateAcceptsEitherEndingFact pins the two
+// facts the predicate reads. A chat upstream names its ending on a chunk's
+// finish_reason or with the [DONE] marker; the marker never reaches the scan
+// callback, so a predicate that read only the callback's flag would call every
+// marker-only stream truncated, and one that read only the end reason would call
+// a stream that named its ending and then closed truncated.
+func TestChatToResponsesTruncationPredicateAcceptsEitherEndingFact(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	closedAfterFinishReason := relaycommon.NewStreamStatus()
+	closedAfterFinishReason.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	assert.False(t, chatStreamTruncated(c, closedAfterFinishReason, true),
+		"finish_reason named the ending even though the upstream then closed")
+
+	endedOnTheMarker := relaycommon.NewStreamStatus()
+	endedOnTheMarker.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	assert.False(t, chatStreamTruncated(c, endedOnTheMarker, false),
+		"the [DONE] marker named the ending on its own")
+
+	closedMidAnswer := relaycommon.NewStreamStatus()
+	closedMidAnswer.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	assert.True(t, chatStreamTruncated(c, closedMidAnswer, false),
+		"neither fact was recorded, so the answer was cut short")
 }
