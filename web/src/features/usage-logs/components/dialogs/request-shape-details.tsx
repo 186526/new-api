@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 
-import type { LogOtherData } from '../../types'
+import type { LogOtherData, RequestShapeInfo } from '../../types'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
 // The two plan names RequestShapePlan.String emits, each with the one-line
@@ -35,6 +35,15 @@ const PLAN_LABELS: Record<string, { label: string; explanation: string }> = {
     label: 'Local rewrite',
     explanation: 'Sent as written, with small field edits.',
   },
+}
+
+// ClassifyRequestShape records a pass-through attempt as full-conversion, the
+// zero plan, and lets ShapeReasonPassThrough name it, so the plan alone does
+// not say a converter ran. Show the pass-through fact instead of the
+// full-conversion explanation the plan would otherwise imply.
+const PASS_THROUGH_PLAN = {
+  label: 'Pass-through',
+  explanation: 'The client body was forwarded to the channel unchanged.',
 }
 
 // Every reason name RequestShapeReason.String emits. The Go set is closed, so a
@@ -56,6 +65,12 @@ const REASON_LABELS: Record<string, string> = {
   serialized: 'Request serialized',
 }
 
+function planFor(shape: RequestShapeInfo) {
+  const reasons = Array.isArray(shape.reasons) ? shape.reasons : []
+  if (reasons.includes('passthrough')) return PASS_THROUGH_PLAN
+  return Object.hasOwn(PLAN_LABELS, shape.plan) ? PLAN_LABELS[shape.plan] : null
+}
+
 export function RequestShapeDetails(props: {
   other?: LogOtherData | null
   isAdmin: boolean
@@ -64,9 +79,7 @@ export function RequestShapeDetails(props: {
   const shape = props.isAdmin ? props.other?.admin_info?.request_shape : null
   if (!shape) return null
 
-  const plan = Object.hasOwn(PLAN_LABELS, shape.plan)
-    ? PLAN_LABELS[shape.plan]
-    : null
+  const plan = planFor(shape)
   const reasons = (Array.isArray(shape.reasons) ? shape.reasons : [])
     .filter((reason) => typeof reason === 'string')
     .map((reason) =>

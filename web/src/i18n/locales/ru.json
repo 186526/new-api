@@ -8229,6 +8229,7 @@
     "Request serialized": "Запрос сериализован",
     "Build plan": "Способ сборки",
     "Rebuilt and re-serialized before sending.": "Пересобрано и сериализовано заново перед отправкой.",
-    "Sent as written, with small field edits.": "Отправлено как есть, с мелкими правками полей."
+    "Sent as written, with small field edits.": "Отправлено как есть, с мелкими правками полей.",
+    "The client body was forwarded to the channel unchanged.": "Тело запроса клиента передано в канал без изменений."
   }
 }

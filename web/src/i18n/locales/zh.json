@@ -8215,6 +8215,7 @@
     "Request serialized": "请求体重序列化",
     "Build plan": "构建方式",
     "Rebuilt and re-serialized before sending.": "发送前重建并重新序列化。",
-    "Sent as written, with small field edits.": "基本按原样发送，仅改动少量字段。"
+    "Sent as written, with small field edits.": "基本原样发送，仅改少量字段。",
+    "The client body was forwarded to the channel unchanged.": "客户端请求体已原样转发到渠道。"
   }
 }

@@ -8200,7 +8200,7 @@
     "Local rewrite": "本地改寫",
     "Reasons": "原因",
     "Original body forwarded": "原始請求體直接轉發",
-    "Converted to the channel protocol": "已轉換為頻道協定",
+    "Converted to the channel protocol": "已轉換為渠道協定",
     "A protocol hop rewrote the body": "協定轉換重寫了請求體",
     "Model name changed": "模型名稱已變更",
     "Reasoning intent written": "已寫入推理意圖",
@@ -8215,6 +8215,7 @@
     "Request serialized": "請求體重新序列化",
     "Build plan": "建構方式",
     "Rebuilt and re-serialized before sending.": "傳送前重建並重新序列化。",
-    "Sent as written, with small field edits.": "大致依原樣傳送，僅變更少量欄位。"
+    "Sent as written, with small field edits.": "大致原樣傳送，僅改少量欄位。",
+    "The client body was forwarded to the channel unchanged.": "客戶端請求體已原樣轉發到渠道。"
   }
 }

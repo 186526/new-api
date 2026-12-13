@@ -8225,6 +8225,7 @@
     "Request serialized": "Requête sérialisée",
     "Build plan": "Construction",
     "Rebuilt and re-serialized before sending.": "Reconstruite et resérialisée avant l’envoi.",
-    "Sent as written, with small field edits.": "Envoyée telle quelle, avec de légers ajustements."
+    "Sent as written, with small field edits.": "Envoyée telle quelle, avec de légers ajustements.",
+    "The client body was forwarded to the channel unchanged.": "Le corps du client a été transmis au canal sans modification."
   }
 }

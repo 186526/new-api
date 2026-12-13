@@ -8215,6 +8215,7 @@
     "Request serialized": "リクエストをシリアライズ",
     "Build plan": "構築方式",
     "Rebuilt and re-serialized before sending.": "送信前に再構築して再シリアライズ。",
-    "Sent as written, with small field edits.": "ほぼそのまま送信し、一部のフィールドのみ変更。"
+    "Sent as written, with small field edits.": "ほぼそのまま送信し、一部のフィールドのみ変更。",
+    "The client body was forwarded to the channel unchanged.": "クライアントの本文は変更されずにチャネルへ転送されました。"
   }
 }

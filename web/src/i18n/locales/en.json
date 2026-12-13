@@ -8221,6 +8221,7 @@
     "Request serialized": "Request serialized",
     "Build plan": "Build plan",
     "Rebuilt and re-serialized before sending.": "Rebuilt and re-serialized before sending.",
-    "Sent as written, with small field edits.": "Sent as written, with small field edits."
+    "Sent as written, with small field edits.": "Sent as written, with small field edits.",
+    "The client body was forwarded to the channel unchanged.": "The client body was forwarded to the channel unchanged."
   }
 }

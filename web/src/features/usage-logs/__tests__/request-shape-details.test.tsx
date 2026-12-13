@@ -69,6 +69,15 @@ const PLANS = [
   ],
 ] as const
 
+// ClassifyRequestShape records pass-through as full-conversion, so the plan
+// label and explanation come from the reason set instead.
+const PASS_THROUGH = {
+  plan: 'full-conversion',
+  reason: 'passthrough',
+  label: 'Pass-through',
+  explanation: 'The client body was forwarded to the channel unchanged.',
+} as const
+
 const LOCALES = [
   { code: 'en', translation: en.translation },
   { code: 'zhCN', translation: zhCN.translation },
@@ -188,6 +197,44 @@ describe('request shape section', () => {
   })
 })
 
+describe('request shape plan explanation', () => {
+  const CANDIDATE_PLANS = [
+    ...PLANS.map(([, label, explanation]) => ({ label, explanation })),
+    { label: PASS_THROUGH.label, explanation: PASS_THROUGH.explanation },
+  ]
+
+  test.each([
+    {
+      name: 'reports a pass-through attempt as pass-through, not full conversion',
+      shape: { plan: PASS_THROUGH.plan, reasons: [PASS_THROUGH.reason] },
+      label: PASS_THROUGH.label,
+      explanation: PASS_THROUGH.explanation,
+    },
+    {
+      name: 'keeps the full-conversion explanation when nothing was forwarded',
+      shape: { plan: 'full-conversion', reasons: ['protocol-bridge'] },
+      label: 'Full conversion',
+      explanation: 'Rebuilt and re-serialized before sending.',
+    },
+    {
+      name: 'keeps the local-rewrite explanation unchanged',
+      shape: { plan: 'local-rewrite', reasons: ['serialized'] },
+      label: 'Local rewrite',
+      explanation: 'Sent as written, with small field edits.',
+    },
+  ])('$name', ({ shape, label, explanation }) => {
+    renderShape(fixture(shape))
+
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.getByText(explanation)).toBeInTheDocument()
+    for (const candidate of CANDIDATE_PLANS) {
+      if (candidate.label === label) continue
+      expect(screen.queryByText(candidate.label)).toBeNull()
+      expect(screen.queryByText(candidate.explanation)).toBeNull()
+    }
+  })
+})
+
 describe('request shape in the log detail view', () => {
   test('renders inside the details dialog for an admin', () => {
     renderDetails(
@@ -216,6 +263,8 @@ describe('request shape labels', () => {
       'Build plan',
       'Reasons',
       ...PLANS.flatMap(([, label, explanation]) => [label, explanation]),
+      PASS_THROUGH.label,
+      PASS_THROUGH.explanation,
       ...REASONS.map(([, key]) => key),
     ]
 
@@ -235,14 +284,18 @@ describe('request shape labels', () => {
     '$code renders its own label for every plan and reason',
     async (locale) => {
       const i18n = await i18nFor(locale)
-      const allReasons = REASONS.map(([reason]) => reason)
+      // passthrough is excluded here because it switches the section to the
+      // pass-through plan, which the plan-explanation tests cover.
+      const rewriteReasons = REASONS.map(([reason]) => reason).filter(
+        (reason) => reason !== PASS_THROUGH.reason
+      )
 
       render(
         <I18nextProvider i18n={i18n}>
           <RequestShapeDetails
             other={fixture({
               plan: 'full-conversion',
-              reasons: allReasons,
+              reasons: rewriteReasons,
             })}
             isAdmin
           />
@@ -256,14 +309,40 @@ describe('request shape labels', () => {
       expect(
         screen.getByText(locale.translation[planExplanation])
       ).toBeInTheDocument()
-      expect(
-        screen.getByText(
-          REASONS.map(([, key]) => locale.translation[key]).join(', ')
-        )
-      ).toBeInTheDocument()
+      const translatedReasons = REASONS.filter(
+        ([reason]) => reason !== PASS_THROUGH.reason
+      ).map(([, key]) => locale.translation[key])
+      expect(screen.getByText(translatedReasons.join(', '))).toBeInTheDocument()
       for (const [reason] of REASONS) {
         expect(screen.queryByText(reason)).toBeNull()
       }
+    }
+  )
+
+  test.each(LOCALES)(
+    '$code renders the pass-through plan in its own words',
+    async (locale) => {
+      const i18n = await i18nFor(locale)
+
+      render(
+        <I18nextProvider i18n={i18n}>
+          <RequestShapeDetails
+            other={fixture({
+              plan: PASS_THROUGH.plan,
+              reasons: [PASS_THROUGH.reason],
+            })}
+            isAdmin
+          />
+        </I18nextProvider>
+      )
+
+      expect(
+        screen.getByText(locale.translation[PASS_THROUGH.label])
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(locale.translation[PASS_THROUGH.explanation])
+      ).toBeInTheDocument()
+      expect(screen.queryByText(locale.translation[PLANS[0][2]])).toBeNull()
     }
   )
 })

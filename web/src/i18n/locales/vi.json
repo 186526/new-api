@@ -8215,6 +8215,7 @@
     "Request serialized": "Yêu cầu đã được tuần tự hóa",
     "Build plan": "Cách dựng body",
     "Rebuilt and re-serialized before sending.": "Dựng lại và tuần tự hóa trước khi gửi.",
-    "Sent as written, with small field edits.": "Gửi gần như nguyên bản, chỉ sửa vài trường."
+    "Sent as written, with small field edits.": "Gửi gần như nguyên bản, chỉ sửa vài trường.",
+    "The client body was forwarded to the channel unchanged.": "Body của client đã được chuyển nguyên vẹn tới kênh."
   }
 }
