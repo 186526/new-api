@@ -378,6 +378,14 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				sr.Stop(nil)
 				return
 			}
+			if info.StreamStatus.DeliveredTerminal() {
+				// The client already read the frame that ended the answer, so a
+				// write after it failed. Nothing the client still needs was
+				// lost: the stream ended normally, and the health sample and the
+				// request policy read the same verdict as the billing decision.
+				sr.Done()
+				return
+			}
 			streamErr = errors.New("Gemini stream callback stopped")
 			sr.Stop(streamErr)
 		}
@@ -400,14 +408,22 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if streamErr != nil {
-		// The status is marked failed before the error leaves, so a completion
-		// already recorded by an earlier frame cannot describe this stream.
 		// Usage is returned with the error so a caller that can still write the
 		// failure inside an open response (the Responses lane) settles it. The
 		// HTTP lanes return the error before PostTextConsumeQuota, so the usage
 		// is dropped and the controller refunds the pre-consumed quota instead
 		// of billing what the upstream delivered.
-		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
+		//
+		// The status is marked failed before the error leaves, so a completion
+		// already recorded by an earlier frame cannot describe this stream —
+		// unless that frame reached the client, which DeliveredTerminal reports.
+		// MarkFailed overwrites the completed outcome unconditionally, and a
+		// delivered answer rewritten that way reaches the health sample, the
+		// request policy event and the consume log as a failure while the lane
+		// that wrote the terminal frame keeps the request charged.
+		if !info.StreamStatus.DeliveredTerminal() {
+			info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
+		}
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {

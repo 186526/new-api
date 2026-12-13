@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -143,6 +144,19 @@ func TestGeminiNativeTerminalFrameIsCharged(t *testing.T) {
 	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), c.info.StreamStatus.ResponseOutcome())
 	assert.True(t, c.info.StreamStatus.Observation().DownstreamTerminalFlushed)
 	assert.True(t, c.charged(apiErr), "a delivered answer is charged, not refunded")
+
+	// The write failure after the delivered terminal must not reach any other
+	// reader of the stream status as a failure. The health sample counts a
+	// channel failure, the request policy event records a stopped request and
+	// the consume log adds an error entry, each from the status alone; a charged
+	// request that all three call failed is the split this lane must not have.
+	assert.Equal(t, perfmetrics.OutcomeSuccess,
+		perfmetrics.ClassifyRelayOutcome(c.ctx.Request.Context(), c.info, apiErr),
+		"a delivered answer is a health sample of success")
+	assert.True(t, c.info.StreamStatus.Complete(),
+		"the request policy event reads the same verdict as the billing decision")
+	assert.Zero(t, c.info.StreamStatus.TotalErrorCount(),
+		"the consume log records no error for a delivered answer")
 }
 
 // TestGeminiNativeStreamWithoutAConclusionIsRefunded keeps the other half: an
@@ -154,6 +168,24 @@ func TestGeminiNativeStreamWithoutAConclusionIsRefunded(t *testing.T) {
 	require.NotNil(t, apiErr, "no frame ended the answer, so the failed write is a failure")
 	assert.False(t, c.info.StreamStatus.DeliveredTerminal())
 	assert.False(t, c.charged(apiErr), "an answer that never concluded is refunded")
+}
+
+// TestGeminiNativeTerminalSurvivesALaterStreamFailure pins the shared handler's
+// failure mark against the delivery record, which is the only place the two
+// still meet: a written frame can no longer reach it, because a dropped frame
+// after a delivered terminal ends the stream normally. A frame that does not
+// parse is the upstream's own defect, so it keeps its entry and its failure
+// sample; what it must not do is rewrite the outcome the client already
+// received, because MarkFailed overwrites a completed outcome unconditionally
+// and that turns the refund back on for an answer the client read.
+func TestGeminiNativeTerminalSurvivesALaterStreamFailure(t *testing.T) {
+	c, apiErr := newNativeStreamCase(t, nativeUpstream(nativeStopFrame, "{not a frame"), 1)
+
+	assert.Nil(t, apiErr, "the frame that ended the answer reached the client, so nothing is refunded")
+	assert.True(t, c.info.StreamStatus.DeliveredTerminal())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), c.info.StreamStatus.ResponseOutcome(),
+		"a failure after the delivered terminal does not rewrite the outcome it recorded")
+	assert.True(t, c.charged(apiErr), "a delivered answer is charged, not refunded")
 }
 
 // TestGeminiNativeUnspecifiedFinishReasonIsNotAConclusion pins the predicate:
