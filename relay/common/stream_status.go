@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 type StreamEndReason string
@@ -37,6 +39,235 @@ const (
 
 const maxStreamErrorEntries = 20
 
+// StreamObservation is a bounded, content-free record of one stream. Event
+// names and sources only ever hold the constants below, so a frame, an error
+// message, a URL or a credential cannot reach it.
+type StreamObservation struct {
+	ReceivedBytes             int64
+	FlushedBytes              int64
+	LastEvent                 string
+	UpstreamTerminal          string
+	DownstreamTerminalFlushed bool
+	CancelSource              StreamCancelSource
+	// UpstreamUsage records that the upstream reported token counts. It is an
+	// observation, not a billing decision: settlement may still use a local
+	// count, which UsageSource records when an adapter declares it.
+	UpstreamUsage bool
+	UsageSource   StreamUsageSource
+}
+
+// StreamCancelSource names what ended the stream before its protocol terminal.
+type StreamCancelSource string
+
+const (
+	StreamCancelSourceNone          StreamCancelSource = ""
+	StreamCancelSourceClientContext StreamCancelSource = "client_context"
+	StreamCancelSourceServerTimeout StreamCancelSource = "server_timeout"
+	StreamCancelSourcePingFailure   StreamCancelSource = "ping_failure"
+	StreamCancelSourceWriteError    StreamCancelSource = "write_error"
+)
+
+// StreamUsageSource names where the billed usage came from.
+type StreamUsageSource string
+
+const (
+	StreamUsageSourceNone     StreamUsageSource = ""
+	StreamUsageSourceUpstream StreamUsageSource = "upstream"
+	StreamUsageSourceLocal    StreamUsageSource = "local"
+)
+
+// StreamEventDone is the chat-completions end marker. It is recorded as an
+// event, but it is not a protocol terminal event: a protocol with typed
+// terminals must still deliver one.
+const StreamEventDone = "[DONE]"
+
+// streamObservedEvents is the only set of event names the observation may
+// keep. It maps each accepted name to the interned constant that is stored:
+// a name read out of a frame is a slice of that frame, so storing the lookup
+// key would keep the whole frame alive through the observation.
+var streamObservedEvents = map[string]string{
+	StreamEventDone:                                StreamEventDone,
+	"error":                                        "error",
+	"ping":                                         "ping",
+	"message_start":                                "message_start",
+	"message_delta":                                "message_delta",
+	"message_stop":                                 "message_stop",
+	"content_block_start":                          "content_block_start",
+	"content_block_delta":                          "content_block_delta",
+	"content_block_stop":                           "content_block_stop",
+	"response.created":                             "response.created",
+	"response.in_progress":                         "response.in_progress",
+	"response.completed":                           "response.completed",
+	"response.done":                                "response.done",
+	"response.failed":                              "response.failed",
+	"response.incomplete":                          "response.incomplete",
+	"response.cancelled":                           "response.cancelled",
+	"response.canceled":                            "response.canceled",
+	"response.output_item.added":                   "response.output_item.added",
+	"response.output_item.done":                    "response.output_item.done",
+	"response.content_part.added":                  "response.content_part.added",
+	"response.content_part.done":                   "response.content_part.done",
+	"response.output_text.delta":                   "response.output_text.delta",
+	"response.output_text.done":                    "response.output_text.done",
+	"response.output_text.annotation.added":        "response.output_text.annotation.added",
+	"response.reasoning_text.delta":                "response.reasoning_text.delta",
+	"response.reasoning_text.done":                 "response.reasoning_text.done",
+	"response.reasoning_summary_part.added":        "response.reasoning_summary_part.added",
+	"response.reasoning_summary_part.done":         "response.reasoning_summary_part.done",
+	"response.reasoning_summary_text.delta":        "response.reasoning_summary_text.delta",
+	"response.reasoning_summary_text.done":         "response.reasoning_summary_text.done",
+	"response.function_call_arguments.delta":       "response.function_call_arguments.delta",
+	"response.function_call_arguments.done":        "response.function_call_arguments.done",
+	"response.custom_tool_call_input.delta":        "response.custom_tool_call_input.delta",
+	"response.custom_tool_call_input.done":         "response.custom_tool_call_input.done",
+	"response.audio.delta":                         "response.audio.delta",
+	"response.audio_transcript.delta":              "response.audio_transcript.delta",
+	"response.image_generation_call.partial_image": "response.image_generation_call.partial_image",
+	"response.refusal.delta":                       "response.refusal.delta",
+	"response.mcp_call":                            "response.mcp_call",
+	"response.mcp_call_arguments.delta":            "response.mcp_call_arguments.delta",
+	"response.mcp_call_arguments.done":             "response.mcp_call_arguments.done",
+	"response.web_search_call":                     "response.web_search_call",
+	"response.compaction":                          "response.compaction",
+}
+
+// streamProtocolTerminalEvents are the protocol-level terminal events. The
+// chat [DONE] marker is deliberately absent. Like streamObservedEvents, it
+// maps each name to the interned constant stored in the observation.
+var streamProtocolTerminalEvents = map[string]string{
+	"message_stop":        "message_stop",
+	"response.completed":  "response.completed",
+	"response.done":       "response.done",
+	"response.failed":     "response.failed",
+	"response.incomplete": "response.incomplete",
+	"response.cancelled":  "response.cancelled",
+	"response.canceled":   "response.canceled",
+}
+
+// IsProtocolTerminalEvent reports whether name is a typed protocol terminal.
+func IsProtocolTerminalEvent(name string) bool {
+	_, ok := streamProtocolTerminalEvents[name]
+	return ok
+}
+
+// IsDownstreamTerminalEvent reports whether name ends the stream a client
+// reads, including the chat [DONE] marker.
+func IsDownstreamTerminalEvent(name string) bool {
+	return name == StreamEventDone || IsProtocolTerminalEvent(name)
+}
+
+// StreamFrameFacts is what one upstream frame tells the observation. It holds
+// only trusted constants and a boolean, so no frame content is retained.
+type StreamFrameFacts struct {
+	Event        string
+	EventKnown   bool
+	CarriesUsage bool
+}
+
+// streamUsageTokenFields are the usage members that make a usage object the
+// upstream's own billing report. An empty object, or one holding only flags,
+// says nothing about how the request was billed.
+var streamUsageTokenFields = map[string]struct{}{
+	"input_tokens":                {},
+	"output_tokens":               {},
+	"prompt_tokens":               {},
+	"completion_tokens":           {},
+	"total_tokens":                {},
+	"promptTokenCount":            {},
+	"candidatesTokenCount":        {},
+	"totalTokenCount":             {},
+	"cache_read_input_tokens":     {},
+	"cache_creation_input_tokens": {},
+	"cached_tokens":               {},
+	"thoughtsTokenCount":          {},
+	"toolUsePromptTokenCount":     {},
+	"cachedContentTokenCount":     {},
+}
+
+// InspectStreamFrame reads everything the observation needs from one frame in
+// a single pass over its top-level members: the event name and whether a usage
+// object carries actual token counts. Nested protocol members (Anthropic's
+// message.usage, the Responses response.usage) are read from their own values
+// only, so unrelated large members never cost a second scan of the frame.
+func InspectStreamFrame(data string) StreamFrameFacts {
+	if data == StreamEventDone {
+		return StreamFrameFacts{Event: StreamEventDone, EventKnown: true}
+	}
+	if len(data) < 2 || data[0] != '{' {
+		return StreamFrameFacts{}
+	}
+	frame := gjson.Parse(data)
+	if !frame.IsObject() {
+		return StreamFrameFacts{}
+	}
+	var facts StreamFrameFacts
+	frame.ForEach(func(key, value gjson.Result) bool {
+		switch key.String() {
+		case "type":
+			if canonical, ok := streamObservedEvents[value.String()]; ok {
+				facts.Event, facts.EventKnown = canonical, true
+			}
+		case "usage", "usageMetadata":
+			if usageObjectCarriesTokens(value) {
+				facts.CarriesUsage = true
+			}
+		case "message", "response":
+			if usageObjectCarriesTokens(value.Get("usage")) {
+				facts.CarriesUsage = true
+			}
+		}
+		return !facts.EventKnown || !facts.CarriesUsage
+	})
+	return facts
+}
+
+func usageObjectCarriesTokens(usage gjson.Result) bool {
+	if !usage.IsObject() {
+		return false
+	}
+	carries := false
+	usage.ForEach(func(key, value gjson.Result) bool {
+		if _, ok := streamUsageTokenFields[key.String()]; !ok {
+			return true
+		}
+		if value.Type == gjson.Number && value.Num > 0 {
+			carries = true
+			return false
+		}
+		return true
+	})
+	return carries
+}
+
+// StreamEventName reads the event name a JSON frame carries, or the chat end
+// marker, and reports whether the name is trusted. The returned name is always
+// one of the interned constants, never a slice of the frame.
+func StreamEventName(data string) (string, bool) {
+	facts := InspectStreamFrame(data)
+	return facts.Event, facts.EventKnown
+}
+
+// ObserveFrame records what one upstream frame tells the observation: the
+// trusted event name, the protocol terminal it carried and whether it reported
+// token counts. It is the one place both lanes that read a stream call, so a
+// frame is parsed once and the two lanes observe the same facts. Names outside
+// the whitelist are dropped, so no frame content is retained.
+func (s *StreamStatus) ObserveFrame(data string) {
+	if s == nil {
+		return
+	}
+	facts := InspectStreamFrame(data)
+	if facts.EventKnown {
+		s.ObserveEvent(facts.Event)
+		if IsProtocolTerminalEvent(facts.Event) {
+			s.MarkUpstreamTerminal(facts.Event)
+		}
+	}
+	if facts.CarriesUsage {
+		s.MarkUpstreamUsage()
+	}
+}
+
 type StreamErrorEntry struct {
 	Message   string
 	Timestamp time.Time
@@ -58,6 +289,11 @@ type StreamStatus struct {
 	errorStatus      int
 	incompleteReason string
 	expectsTerminal  bool
+
+	requiresProtocolTerminal bool
+	terminalSeen             bool
+	handlingFailed           bool
+	observation              StreamObservation
 }
 
 // StreamOutcome holds classification facts only; upstream messages never
@@ -71,6 +307,16 @@ type StreamOutcome struct {
 	ErrorType        string
 	ErrorStatus      int
 	IncompleteReason string
+	TerminalRequired bool
+	TerminalSeen     bool
+	HandlingFailed   bool
+}
+
+// TerminalIncomplete reports whether a protocol that promises a typed
+// terminal event ended without a terminal outcome. Callers classify that
+// stream as failed.
+func (o StreamOutcome) TerminalIncomplete() bool {
+	return o.TerminalRequired && !o.TerminalSeen
 }
 
 func NewStreamStatus() *StreamStatus {
@@ -117,14 +363,19 @@ func (s *StreamStatus) EndError() error {
 // ResolveClientCancelAsDone turns a client cancellation that raced the
 // delivered completion into a normal end, so it neither logs nor bills as a
 // failure. It only touches a cancellation still recorded after every stream
-// goroutine joined, and reports whether it did.
+// goroutine joined, and only when the client actually read the frame that ends
+// the answer: MarkCompleted is set before that frame is written, so a write
+// that then failed leaves a completion the client never received, and charging
+// it as done is what DeliveredTerminal exists to prevent. It reports whether it
+// corrected the end.
 func (s *StreamStatus) ResolveClientCancelAsDone() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.endReason != StreamEndReasonClientGone || !errors.Is(s.endError, context.Canceled) || s.ErrorCount > 0 {
+	if s.endReason != StreamEndReasonClientGone || !errors.Is(s.endError, context.Canceled) ||
+		s.ErrorCount > 0 || !s.deliveredTerminal() {
 		return false
 	}
 	s.endReason = StreamEndReasonDone
@@ -148,7 +399,9 @@ func (s *StreamStatus) RecordError(msg string) {
 }
 
 // RequireTerminal declares that the protocol always ends with an explicit
-// terminal event, so a stream that ends without one was cut short.
+// terminal event, so a stream that ends without one was cut short. The legacy
+// requirement treats the chat [DONE] marker as a satisfactory end; use
+// RequireProtocolTerminal for protocols whose typed terminal frame must arrive.
 func (s *StreamStatus) RequireTerminal() {
 	if s == nil {
 		return
@@ -158,26 +411,258 @@ func (s *StreamStatus) RequireTerminal() {
 	s.expectsTerminal = true
 }
 
-// MarkCompleted, MarkIncomplete and MarkCancelled keep the first terminal seen;
-// MarkFailed always wins because an error after completion is still a failure.
-func (s *StreamStatus) MarkCompleted() {
-	s.markTerminal(ResponseOutcomeCompleted, "")
-}
-
-func (s *StreamStatus) MarkIncomplete(reason string) {
-	s.markTerminal(ResponseOutcomeIncomplete, reason)
-}
-
-func (s *StreamStatus) MarkCancelled() {
-	s.markTerminal(ResponseOutcomeCancelled, "")
-}
-
-func (s *StreamStatus) markTerminal(outcome ResponseOutcome, incompleteReason string) {
+// RequireProtocolTerminal declares that the protocol ends with a typed
+// terminal event even on the paths that also write the chat [DONE] marker, so
+// an end that only saw [DONE] was cut short.
+func (s *StreamStatus) RequireProtocolTerminal() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.requiresProtocolTerminal = true
+	s.expectsTerminal = true
+}
+
+// MissingTerminal reports whether a protocol that promised a terminal event
+// ended without recording one. It is false for streams that never declared
+// the requirement.
+func (s *StreamStatus) MissingTerminal() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requiresProtocolTerminal && !s.terminalSeen
+}
+
+// Complete reports whether the stream delivered its deliverable answer: a
+// normal end, no soft errors, no protocol failure or cancellation and, when
+// the protocol promised one, its terminal event. A cancellation is never
+// complete even when the upstream had already announced a protocol terminal,
+// because the client did not receive the rest of the stream. Controllers and
+// bridges use it instead of assembling the same checks themselves.
+func (s *StreamStatus) Complete() bool {
+	return !s.IncompleteEnd()
+}
+
+// IncompleteEnd reports whether the stream must not be counted as a clean end.
+// It is the one predicate the consume log, the request policy and the
+// performance metrics share: a stream that ends on a reason other than a
+// normal one, recorded a soft error or a handling failure that preceded
+// delivery, failed or was cancelled, or was promised a terminal frame it never
+// saw was cut short. A protocol that expects a terminal frame and recorded no
+// outcome ended before the frame that decides its result; [DONE] is the one end
+// that says the chat lane finished on its own, which is the same rule
+// ClassifyRelayOutcome applies.
+func (s *StreamStatus) IncompleteEnd() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.incompleteEnd()
+}
+
+// incompleteEnd is IncompleteEnd for callers that hold mu.
+func (s *StreamStatus) incompleteEnd() bool {
+	if !isNormalEndReason(s.endReason) || s.ErrorCount > 0 || s.handlingFailedResult() ||
+		s.response == ResponseOutcomeFailed || s.response == ResponseOutcomeCancelled ||
+		(s.requiresProtocolTerminal && !s.terminalSeen) {
+		return true
+	}
+	return s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone
+}
+
+// DeliveredTerminal reports whether the client received the frame that ends
+// the answer it asked for: a protocol completion was recorded and at least one
+// terminal frame reached the client through a successful flush. It says
+// nothing about how the stream ended afterwards, which is why MarkCompleted
+// alone is not enough: the adaptors mark it before the frame is written, and a
+// write that then fails leaves the client without the answer.
+func (s *StreamStatus) DeliveredTerminal() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deliveredTerminal()
+}
+
+// deliveredTerminal is DeliveredTerminal for callers that hold mu.
+func (s *StreamStatus) deliveredTerminal() bool {
+	return s.terminalSeen && s.response == ResponseOutcomeCompleted &&
+		s.observation.DownstreamTerminalFlushed
+}
+
+// handlingFailedResult is the handling failure without the failures that came
+// after the client had already read the answer: a write into a connection the
+// client closed, or a stop that follows the delivered frame, cannot change
+// what the client received, so it is not part of the result either. Callers
+// hold mu.
+func (s *StreamStatus) handlingFailedResult() bool {
+	return s.handlingFailed && !s.deliveredTerminal()
+}
+
+func isNormalEndReason(reason StreamEndReason) bool {
+	switch reason {
+	case StreamEndReasonDone, StreamEndReasonEOF, StreamEndReasonHandlerStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// ObserveReceivedBytes counts bytes read from the upstream stream.
+func (s *StreamStatus) ObserveReceivedBytes(n int64) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.ReceivedBytes += n
+}
+
+// ObserveFlushedTotal records the total body size the response writer reports
+// after a successful flush. The writer's size is monotonic, so the latest total
+// is the flushed byte count and no cross-call state is needed.
+func (s *StreamStatus) ObserveFlushedTotal(total int64) {
+	if s == nil || total < 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.FlushedBytes = total
+}
+
+// ObserveEvent records the last trusted event name. Names outside the
+// whitelist are dropped so no frame content can be stored, and accepted names
+// are stored as the interned constant rather than as a slice of the frame.
+func (s *StreamStatus) ObserveEvent(name string) {
+	if s == nil {
+		return
+	}
+	canonical, ok := streamObservedEvents[name]
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.LastEvent = canonical
+}
+
+// MarkUpstreamTerminal records the protocol terminal event the upstream sent.
+func (s *StreamStatus) MarkUpstreamTerminal(name string) {
+	if s == nil {
+		return
+	}
+	canonical, ok := streamProtocolTerminalEvents[name]
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.observation.UpstreamTerminal == "" {
+		s.observation.UpstreamTerminal = canonical
+	}
+}
+
+// MarkDownstreamTerminalFlushed records that a terminal frame reached the
+// client through a successful flush.
+func (s *StreamStatus) MarkDownstreamTerminalFlushed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.DownstreamTerminalFlushed = true
+}
+
+// SetCancelSource records why the stream ended before its protocol terminal.
+func (s *StreamStatus) SetCancelSource(source StreamCancelSource) {
+	if s == nil || !isKnownCancelSource(source) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.observation.CancelSource == StreamCancelSourceNone {
+		s.observation.CancelSource = source
+	}
+}
+
+func isKnownCancelSource(source StreamCancelSource) bool {
+	switch source {
+	case StreamCancelSourceNone, StreamCancelSourceClientContext, StreamCancelSourceServerTimeout,
+		StreamCancelSourcePingFailure, StreamCancelSourceWriteError:
+		return true
+	default:
+		return false
+	}
+}
+
+// MarkUpstreamUsage records that an upstream frame carried usage token counts.
+// It is an observation only: it never decides the billing source, which stays
+// whichever adapter or settlement path declares through SetUsageSource.
+func (s *StreamStatus) MarkUpstreamUsage() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.UpstreamUsage = true
+}
+
+// SetUsageSource records where the billed usage came from.
+func (s *StreamStatus) SetUsageSource(source StreamUsageSource) {
+	if s == nil {
+		return
+	}
+	switch source {
+	case StreamUsageSourceNone, StreamUsageSourceUpstream, StreamUsageSourceLocal:
+	default:
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observation.UsageSource = source
+}
+
+// Observation returns a copy of the bounded stream record.
+func (s *StreamStatus) Observation() StreamObservation {
+	if s == nil {
+		return StreamObservation{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observation
+}
+
+// MarkCompleted, MarkIncomplete and MarkCancelled keep the first terminal seen;
+// MarkFailed always wins because an error after completion is still a failure,
+// and MarkProtocolFailure does not overwrite a terminal already recorded because
+// an error frame of a completed protocol changes nothing the client received.
+// All of them record a protocol terminal: they are called from a typed protocol
+// event, so a strict stream that delivered one was not cut short. A
+// cancellation still never counts as Complete.
+func (s *StreamStatus) MarkCompleted() {
+	s.markProtocolTerminal(ResponseOutcomeCompleted, "")
+}
+
+func (s *StreamStatus) MarkIncomplete(reason string) {
+	s.markProtocolTerminal(ResponseOutcomeIncomplete, reason)
+}
+
+func (s *StreamStatus) MarkCancelled() {
+	s.markProtocolTerminal(ResponseOutcomeCancelled, "")
+}
+
+func (s *StreamStatus) markProtocolTerminal(outcome ResponseOutcome, incompleteReason string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalSeen = true
 	if s.response != ResponseOutcomeUnknown {
 		return
 	}
@@ -185,7 +670,29 @@ func (s *StreamStatus) markTerminal(outcome ResponseOutcome, incompleteReason st
 	s.incompleteReason = incompleteReason
 }
 
-// MarkFailed records a protocol failure. Empty details never erase details
+// MarkLocalFailure records a failure the relay itself detected, such as a
+// conversion error or a failed write, without pretending the upstream sent a
+// protocol failure terminal. A stream that only saw local failures still has
+// no terminal event. Once the client read the frame that ended the answer, that
+// frame decides the stream's result: only the handling failure and its details
+// are recorded, so a failure of a later write cannot turn a delivered answer
+// into a failed request.
+func (s *StreamStatus) MarkLocalFailure(code, errorType string, status int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handlingFailed = true
+	if !s.deliveredTerminal() {
+		s.response = ResponseOutcomeFailed
+	}
+	s.setErrorDetails(code, errorType, status)
+}
+
+// MarkFailed records a protocol failure the upstream announced with its own
+// terminal frame, such as response.failed. It counts as a terminal because the
+// upstream said the stream was over. Empty details never erase details
 // recorded earlier, so a bare error envelope keeps the structured error.
 func (s *StreamStatus) MarkFailed(code, errorType string, status int) {
 	if s == nil {
@@ -193,7 +700,34 @@ func (s *StreamStatus) MarkFailed(code, errorType string, status int) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.terminalSeen = true
 	s.response = ResponseOutcomeFailed
+	s.setErrorDetails(code, errorType, status)
+}
+
+// MarkProtocolFailure records a failure the upstream announced in its own
+// protocol, such as an Anthropic error event. It counts as a terminal, and it
+// keeps an outcome an earlier terminal already recorded instead of overwriting
+// it: the stream was complete when the error arrived, and the error is an
+// observation of it rather than a different result. Only a stream that had no
+// outcome yet becomes failed, which is the case of an error event the upstream
+// sends in place of the rest of the stream. Unlike MarkLocalFailure it does not
+// mark the relay's own handling failed: the failure is the upstream's.
+func (s *StreamStatus) MarkProtocolFailure(code, errorType string, status int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalSeen = true
+	if s.response == ResponseOutcomeUnknown {
+		s.response = ResponseOutcomeFailed
+	}
+	s.setErrorDetails(code, errorType, status)
+}
+
+// setErrorDetails keeps the first non-empty detail of each kind. Callers hold mu.
+func (s *StreamStatus) setErrorDetails(code, errorType string, status int) {
 	if code != "" {
 		s.errorCode = code
 	}
@@ -203,6 +737,34 @@ func (s *StreamStatus) MarkFailed(code, errorType string, status int) {
 	if status != 0 {
 		s.errorStatus = status
 	}
+}
+
+// MarkHandlingFailed records that one of the stream's own goroutines failed,
+// for example on a panic or a failed downstream write. It is sticky: a handler
+// failure that happens after the stream already recorded [DONE] or EOF must
+// still classify as a failure, so it cannot live in the first-wins end reason.
+func (s *StreamStatus) MarkHandlingFailed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handlingFailed = true
+}
+
+// HandlingFailed reports whether a stream goroutine failed after or while the
+// stream ran, independently of the end reason that happened to be recorded
+// first. A failure recorded after the client had already read the frame that
+// ends the answer is not part of the result: a failed write into a connection
+// the client closed after reading the answer, or a stop that follows the
+// delivered frame, cannot change what it received.
+func (s *StreamStatus) HandlingFailed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handlingFailedResult()
 }
 
 func (s *StreamStatus) ResponseOutcome() string {
@@ -233,6 +795,9 @@ func (s *StreamStatus) OutcomeSnapshot() StreamOutcome {
 		ErrorType:        s.errorType,
 		ErrorStatus:      s.errorStatus,
 		IncompleteReason: s.incompleteReason,
+		TerminalRequired: s.requiresProtocolTerminal,
+		TerminalSeen:     s.terminalSeen,
+		HandlingFailed:   s.handlingFailedResult(),
 	}
 }
 
@@ -260,12 +825,7 @@ func (s *StreamStatus) IsNormalEnd() bool {
 	if s == nil {
 		return true
 	}
-	switch s.EndReason() {
-	case StreamEndReasonDone, StreamEndReasonEOF, StreamEndReasonHandlerStop:
-		return true
-	default:
-		return false
-	}
+	return isNormalEndReason(s.EndReason())
 }
 
 func (s *StreamStatus) Summary() string {

@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -276,15 +277,33 @@ func TestStreamStatus_Accessors_NilSafe(t *testing.T) {
 func TestStreamStatus_ResolveClientCancelAsDone(t *testing.T) {
 	t.Parallel()
 
-	t.Run("client cancellation becomes done", func(t *testing.T) {
+	t.Run("client cancellation becomes done once the terminal was delivered", func(t *testing.T) {
 		t.Parallel()
 		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+		s.MarkDownstreamTerminalFlushed()
 		s.SetEndReason(StreamEndReasonClientGone, context.Canceled)
 
 		assert.True(t, s.ResolveClientCancelAsDone())
 		assert.Equal(t, StreamEndReasonDone, s.EndReason())
 		assert.NoError(t, s.EndError())
 		assert.True(t, s.IsNormalEnd())
+	})
+
+	// MarkCompleted is recorded before the frame is written, so a completion
+	// whose write failed is a completion the client never read. Upgrading the
+	// cancellation to done would charge an answer nobody received.
+	t.Run("a completion the client never received keeps the cancellation", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+		s.SetEndReason(StreamEndReasonClientGone, context.Canceled)
+
+		assert.False(t, s.ResolveClientCancelAsDone())
+		assert.Equal(t, StreamEndReasonClientGone, s.EndReason())
+		assert.False(t, s.Complete())
 	})
 
 	t.Run("a soft error keeps the cancellation", func(t *testing.T) {
@@ -314,4 +333,127 @@ func TestStreamStatus_ResolveClientCancelAsDone(t *testing.T) {
 		assert.False(t, s.ResolveClientCancelAsDone())
 		assert.Equal(t, StreamEndReasonDone, s.EndReason())
 	})
+}
+
+// TestStreamStatus_MarkProtocolFailureKeepsAnEarlierOutcome covers the entry
+// the Claude adaptor records an Anthropic error event with. The event is a
+// protocol terminal, so it satisfies a strict requirement, but it does not turn
+// an outcome an earlier terminal already recorded: the client received a
+// completed answer and the error came after it.
+func TestStreamStatus_MarkProtocolFailureKeepsAnEarlierOutcome(t *testing.T) {
+	t.Run("no earlier outcome becomes failed", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+
+		assert.False(t, s.MissingTerminal(), "the error event is a terminal")
+		assert.Equal(t, string(ResponseOutcomeFailed), s.ResponseOutcome())
+		assert.False(t, s.HandlingFailed(), "the failure is the upstream's, not the relay's")
+		assert.Equal(t, "api_error", s.OutcomeSnapshot().ErrorCode)
+	})
+
+	t.Run("a completed outcome is kept", func(t *testing.T) {
+		t.Parallel()
+		s := NewStreamStatus()
+		s.RequireProtocolTerminal()
+		s.MarkCompleted()
+
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+
+		assert.False(t, s.MissingTerminal())
+		assert.Equal(t, string(ResponseOutcomeCompleted), s.ResponseOutcome())
+		assert.Equal(t, "api_error", s.OutcomeSnapshot().ErrorCode)
+	})
+
+	t.Run("nil status is safe", func(t *testing.T) {
+		t.Parallel()
+		var s *StreamStatus
+		s.MarkProtocolFailure("api_error", "claude_error", 500)
+	})
+}
+
+func TestStreamStatus_DeliveredTerminal(t *testing.T) {
+	t.Parallel()
+
+	var nilStatus *StreamStatus
+	assert.False(t, nilStatus.DeliveredTerminal(), "a nil status never delivered a terminal")
+
+	delivered := NewStreamStatus()
+	delivered.MarkCompleted()
+	delivered.MarkDownstreamTerminalFlushed()
+	assert.True(t, delivered.DeliveredTerminal())
+
+	// MarkCompleted is set before the frame is written, so a completed stream
+	// whose terminal never reached the client must not report a delivery.
+	notFlushed := NewStreamStatus()
+	notFlushed.MarkCompleted()
+	assert.False(t, notFlushed.DeliveredTerminal(), "a terminal recorded before the write is not a delivery")
+
+	// A client that left before the terminal frame keeps the completion it
+	// raced, but nothing was delivered.
+	canceled := NewStreamStatus()
+	canceled.MarkCompleted()
+	canceled.SetEndReason(StreamEndReasonClientGone, context.Canceled)
+	canceled.MarkHandlingFailed()
+	assert.False(t, canceled.DeliveredTerminal())
+
+	failed := NewStreamStatus()
+	failed.MarkDownstreamTerminalFlushed()
+	failed.MarkFailed("bad_response", "new_api_error", 500)
+	assert.False(t, failed.DeliveredTerminal(), "a failed stream delivered no answer")
+}
+
+// TestStreamStatus_DeliveredTerminalAbsorbsLaterFailures covers a write that
+// fails after the client read the frame ending the answer. The failure is
+// recorded on the stream, but it happened after the answer was delivered, so it
+// must not turn the result into a failure.
+func TestStreamStatus_DeliveredTerminalAbsorbsLaterFailures(t *testing.T) {
+	t.Parallel()
+
+	delivered := NewStreamStatus()
+	delivered.RequireTerminal()
+	delivered.MarkCompleted()
+	delivered.MarkDownstreamTerminalFlushed()
+	delivered.MarkHandlingFailed()
+	delivered.SetEndReason(StreamEndReasonHandlerStop, errors.New("write failed"))
+
+	assert.True(t, delivered.DeliveredTerminal())
+	assert.False(t, delivered.HandlingFailed(), "a write failure after the delivered answer is not part of the result")
+	assert.False(t, delivered.OutcomeSnapshot().HandlingFailed)
+	assert.True(t, delivered.Complete())
+
+	// The failure recorded before any terminal frame reached the client keeps
+	// its meaning.
+	failedWrite := NewStreamStatus()
+	failedWrite.RequireTerminal()
+	failedWrite.MarkCompleted()
+	failedWrite.MarkHandlingFailed()
+	assert.False(t, failedWrite.DeliveredTerminal())
+	assert.True(t, failedWrite.HandlingFailed(), "a write failure before delivery is the result")
+	assert.False(t, failedWrite.Complete())
+}
+
+// TestStreamStatus_CompleteMatchesOutcomeClassifier pins the rule Complete
+// shares with ClassifyRelayOutcome: a protocol that expects a terminal frame,
+// recorded no outcome, and did not end on the chat marker was cut short.
+func TestStreamStatus_CompleteMatchesOutcomeClassifier(t *testing.T) {
+	t.Parallel()
+
+	bareEOF := NewStreamStatus()
+	bareEOF.RequireTerminal()
+	bareEOF.SetEndReason(StreamEndReasonEOF, nil)
+	assert.False(t, bareEOF.Complete(), "an EOF without an outcome on a strict lane is not a success")
+
+	chatDone := NewStreamStatus()
+	chatDone.RequireTerminal()
+	chatDone.SetEndReason(StreamEndReasonDone, nil)
+	assert.True(t, chatDone.Complete(), "the chat [DONE] marker is the one end that completes a lane without an outcome")
+
+	completed := NewStreamStatus()
+	completed.RequireTerminal()
+	completed.MarkCompleted()
+	completed.SetEndReason(StreamEndReasonEOF, nil)
+	assert.True(t, completed.Complete(), "a protocol completion ends the stream whatever the transport did")
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -273,8 +274,36 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 	info.AutoReasoning.ObserveOutboundJSON(input.Body)
 	info.ImageCompression.ObserveOutboundJSON(input.Body, types.RelayFormatClaude)
+	// This lane reads the invocation stream itself instead of handing it to
+	// helper.StreamScannerHandler, so no caller creates the status the events
+	// are recorded in. HandleStreamResponseData needs it to tell a failure the
+	// client already read the answer past from one that cut the answer short.
+	if info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+	}
+	// The stream is read here rather than by the scanner helpers, so this
+	// function is also the only place that can say how it ended. Without the
+	// end reason the status is never a normal end, and a healthy stream would
+	// reach the consume log and the request policy as a failure.
+	//
+	// Bedrock Claude events always end with the typed message_stop, so a stream
+	// that saw none was cut short. The end reason alone cannot say that: a
+	// closed stream and a truncated one both record eof.
+	info.StreamStatus.RequireTerminal()
+	// Publish the status before the first frame so the write helpers can record
+	// a failed downstream write and a flushed terminal on it.
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	// A return from inside the loop is a stop this handler decided on: the
+	// error it carries is the result, so the handling failure is recorded where
+	// the decision is made, not here. This only keeps a path that returns
+	// without either from looking like a stream the upstream finished.
 	stream := awsResp.GetStream()
 	defer stream.Close()
+	defer func() {
+		if info.StreamStatus.EndReason() == relaycommon.StreamEndReasonNone {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
+		}
+	}()
 
 	claudeInfo := &claude.ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
@@ -301,25 +330,74 @@ streamLoop:
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 				info.SetFirstResponseTime()
+				// Observe the frame the same way helper.StreamScannerHandler
+				// does for the lanes it reads, so a lane that reads its own
+				// stream still records the bytes it received, the last event
+				// and the terminal and usage the upstream reported.
+				info.StreamStatus.ObserveReceivedBytes(int64(len(v.Value.Bytes)))
+				info.StreamStatus.ObserveFrame(string(v.Value.Bytes))
 				// An invocation stream answers no HTTP status of its own, so an
 				// error event it carries is raised the way it always was.
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes), nil)
 				if respErr != nil {
+					// A translated refusal is the relay's own answer, not a
+					// fault of this handler: the controller writes it as the
+					// one error event after the events before it. Every other
+					// error ends a stream this handler could not carry on.
+					if !types.IsSkipRetryError(respErr) {
+						info.StreamStatus.MarkHandlingFailed()
+						// An error event after the client already read the
+						// answer changes nothing it received, the same way the
+						// Claude scanner lane decides it: record the failure but
+						// end the stream as the delivery it already was, so the
+						// controller does not refund a delivered answer.
+						if info.StreamStatus.DeliveredTerminal() {
+							break streamLoop
+						}
+					}
 					return respErr, nil
 				}
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
+				info.StreamStatus.MarkHandlingFailed()
 				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
 			default:
 				fmt.Println(common.LogText("union is nil or unknown type"))
+				info.StreamStatus.MarkHandlingFailed()
 				return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
 			}
 		}
 	}
 
+	recordAwsStreamEnd(ctx, requestContext, stream, info.StreamStatus)
 	_ = stream.Close()
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage
+}
+
+// recordAwsStreamEnd records the reason the invocation stream ended, the way
+// helper.StreamScannerHandler records it for the lanes it reads. A closed event
+// channel is a complete upstream answer unless the stream reports a read
+// failure; a canceled context is the client leaving, or the relay's own
+// deadline expiring, which decides whether the request settles as cancelled or
+// as a timeout.
+func recordAwsStreamEnd(ctx context.Context, requestContext context.Context, stream *bedrockruntime.InvokeModelWithResponseStreamEventStream, status *relaycommon.StreamStatus) {
+	if requestContext.Err() != nil {
+		status.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
+		status.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
+		return
+	}
+	if ctx.Err() != nil {
+		status.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
+		status.SetCancelSource(relaycommon.StreamCancelSourceServerTimeout)
+		return
+	}
+	if streamErr := stream.Err(); streamErr != nil {
+		status.MarkHandlingFailed()
+		status.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamErr)
+		return
+	}
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 }
 
 // Nova模型处理函数

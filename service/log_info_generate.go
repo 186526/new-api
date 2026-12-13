@@ -195,7 +195,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendFinalRequestFormat(relayInfo, other)
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
-	appendStreamStatus(relayInfo, other)
+	appendStreamStatus(ctx, relayInfo, other)
 	appendRequestObservation(relayInfo, other)
 	return other
 }
@@ -220,21 +220,33 @@ func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other *model.LogO
 	other.SetPublic("po", relayInfo.ParamOverrideAudit)
 }
 
-func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+func appendStreamStatus(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if relayInfo == nil || other == nil || !relayInfo.IsStream || relayInfo.StreamStatus == nil {
 		return
 	}
 	ss := relayInfo.StreamStatus
+	resolveStreamUsageSource(ctx, ss)
+	outcome := ss.OutcomeSnapshot()
+	// The status is read through the same predicate the request policy and the
+	// performance metrics use, so the log, the policy event and the health
+	// sample of one request cannot say different things about it.
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() {
+	if ss.IncompleteEnd() {
 		status = "error"
 	}
 	streamInfo := map[string]any{
 		"status":     status,
 		"end_reason": string(ss.EndReason()),
 	}
-	if outcome := ss.ResponseOutcome(); outcome != "" {
-		streamInfo["response_status"] = outcome
+	if outcome.TerminalRequired {
+		streamInfo["terminal_required"] = true
+		streamInfo["missing_terminal"] = outcome.TerminalIncomplete()
+	}
+	if outcome.HandlingFailed {
+		streamInfo["handling_failed"] = true
+	}
+	if value := ss.ResponseOutcome(); value != "" {
+		streamInfo["response_status"] = value
 	}
 	if endErr := ss.EndError(); endErr != nil {
 		streamInfo["end_error"] = endErr.Error()
@@ -247,7 +259,51 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		}
 		streamInfo["errors"] = messages
 	}
+	appendStreamObservation(streamInfo, ss.Observation())
 	other.SetPublic("stream_status", streamInfo)
+}
+
+// resolveStreamUsageSource names the count settlement actually billed with.
+// A locally counted request bills the relay's own count even when an upstream
+// frame also reported usage, so the local count wins.
+func resolveStreamUsageSource(ctx *gin.Context, ss *relaycommon.StreamStatus) {
+	if ctx != nil && common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		ss.SetUsageSource(relaycommon.StreamUsageSourceLocal)
+		return
+	}
+	if ss.Observation().UpstreamUsage {
+		ss.SetUsageSource(relaycommon.StreamUsageSourceUpstream)
+	}
+}
+
+// appendStreamObservation adds the bounded observation. Every value is either
+// a counter or one of the trusted constants the observation accepts, so no
+// frame content reaches the log.
+func appendStreamObservation(streamInfo map[string]any, observation relaycommon.StreamObservation) {
+	if observation.ReceivedBytes > 0 {
+		streamInfo["received_bytes"] = observation.ReceivedBytes
+	}
+	if observation.FlushedBytes > 0 {
+		streamInfo["flushed_bytes"] = observation.FlushedBytes
+	}
+	if observation.LastEvent != "" {
+		streamInfo["last_event"] = observation.LastEvent
+	}
+	if observation.UpstreamTerminal != "" {
+		streamInfo["upstream_terminal"] = observation.UpstreamTerminal
+	}
+	if observation.DownstreamTerminalFlushed {
+		streamInfo["downstream_terminal_flushed"] = true
+	}
+	if observation.CancelSource != relaycommon.StreamCancelSourceNone {
+		streamInfo["cancel_source"] = string(observation.CancelSource)
+	}
+	if observation.UpstreamUsage {
+		streamInfo["upstream_usage"] = true
+	}
+	if observation.UsageSource != relaycommon.StreamUsageSourceNone {
+		streamInfo["usage_source"] = string(observation.UsageSource)
+	}
 }
 
 func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {

@@ -49,12 +49,15 @@ func chatFramesWithFinishReason(t *testing.T, body string) []string {
 	return finished
 }
 
-// TestAntigravityChatStreamEndsWithFinishReason drives the Antigravity adaptor's
-// own streaming entry point, so the envelope unwrapping the adaptor does before
-// the shared Gemini handler runs is part of the case. The body is the one-frame
-// answer the content filter replaced: HTTP 200, a candidate with the refusal
-// text, and neither finishReason nor usageMetadata.
-func TestAntigravityChatStreamEndsWithFinishReason(t *testing.T) {
+// TestAntigravityChatStreamKeepsTheRefusalWithoutATerminalFrame drives the
+// Antigravity adaptor's own streaming entry point, so the envelope unwrapping
+// the adaptor does before the shared Gemini handler runs is part of the case.
+// The body is the one-frame answer the content filter replaced: HTTP 200, a
+// candidate with the refusal text, and neither finishReason nor usageMetadata.
+// The refusal reaches the client, and nothing closes the turn the upstream
+// never finished: no chunk carries finish_reason and no [DONE] is written,
+// because a calling proxy reads that as an answer that ended normally.
+func TestAntigravityChatStreamKeepsTheRefusalWithoutATerminalFrame(t *testing.T) {
 	upstream := "data: {\"response\":" + geminiFilteredFrame + ",\"traceId\":\"trace-1\",\"metadata\":{}}\n\n" +
 		"data: [DONE]\n\n"
 
@@ -85,16 +88,19 @@ func TestAntigravityChatStreamEndsWithFinishReason(t *testing.T) {
 	}
 	assert.Contains(t, content.String(), "This request was blocked by Gemini's filters.")
 
-	finished := chatFramesWithFinishReason(t, recorder.Body.String())
-	require.Len(t, finished, 1, "the Antigravity stream must end with one chunk carrying finish_reason")
-	assert.Equal(t, "stop", gjson.Get(finished[0], "choices.0.finish_reason").String())
+	assert.Empty(t, chatFramesWithFinishReason(t, recorder.Body.String()),
+		"the truncated Antigravity stream must not carry finish_reason: %s", recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), "[DONE]")
+
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
 }
 
-// TestVertexChatStreamEndsWithFinishReason covers the third channel on the same
-// handler. It rests on shared-handler reasoning only: no Vertex frame has been
-// captured against a real upstream, so the body below is the Gemini frame shape
-// the handler parses.
-func TestVertexChatStreamEndsWithFinishReason(t *testing.T) {
+// TestVertexChatStreamKeepsTheRefusalWithoutATerminalFrame covers the third
+// channel on the same handler. It rests on shared-handler reasoning only: no
+// Vertex frame has been captured against a real upstream, so the body below is
+// the Gemini frame shape the handler parses.
+func TestVertexChatStreamKeepsTheRefusalWithoutATerminalFrame(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -118,9 +124,18 @@ func TestVertexChatStreamEndsWithFinishReason(t *testing.T) {
 	_, apiErr := adaptor.DoResponse(c, resp, info)
 	require.Nil(t, apiErr)
 
-	finished := chatFramesWithFinishReason(t, recorder.Body.String())
-	require.Len(t, finished, 1, "the Vertex chat stream must end with one chunk carrying finish_reason: %s", recorder.Body.String())
-	assert.Equal(t, "stop", gjson.Get(finished[0], "choices.0.finish_reason").String())
+	var content strings.Builder
+	for _, frame := range chatFrames(t, recorder.Body.String()) {
+		content.WriteString(gjson.Get(frame, "choices.0.delta.content").String())
+	}
+	assert.Contains(t, content.String(), "This request was blocked by Gemini's filters.")
+
+	assert.Empty(t, chatFramesWithFinishReason(t, recorder.Body.String()),
+		"the truncated Vertex stream must not carry finish_reason: %s", recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), "[DONE]")
+
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
 }
 
 // chatFrames returns the SSE JSON documents of a recorder body.

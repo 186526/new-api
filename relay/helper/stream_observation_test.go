@@ -1,0 +1,522 @@
+package helper
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// commonSetStatus publishes a status the way the scanner does.
+func commonSetStatus(c *gin.Context, status *relaycommon.StreamStatus) {
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+}
+
+func contextWithCancel(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithCancel(context.Background())
+}
+
+// awaitingBody delivers its first bytes and then blocks until it is closed, so
+// a test can observe a stream that is still running. Close unblocks a pending
+// read the way a real upstream body does.
+type awaitingBody struct {
+	pending []byte
+	done    chan struct{}
+	once    sync.Once
+}
+
+func newAwaitingBody(first string) *awaitingBody {
+	return &awaitingBody{pending: []byte(first), done: make(chan struct{})}
+}
+
+func (b *awaitingBody) Read(p []byte) (int, error) {
+	if len(b.pending) == 0 {
+		<-b.done
+		return 0, io.EOF
+	}
+	n := copy(p, b.pending)
+	b.pending = b.pending[n:]
+	return n, nil
+}
+
+func (b *awaitingBody) Close() error {
+	b.once.Do(func() { close(b.done) })
+	return nil
+}
+
+func TestStreamScannerHandler_Observation(t *testing.T) {
+	body := "data: {\"type\":\"message_start\"}\ndata: {\"type\":\"message_delta\"}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	var handlerSawStatus bool
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		status, ok := c.Get(string(constant.ContextKeyResponseStreamStatus))
+		handlerSawStatus = ok && status == info.StreamStatus
+	})
+
+	require.True(t, handlerSawStatus, "the scanner must publish its status on the context before the first frame")
+	observation := info.StreamStatus.Observation()
+	assert.Equal(t, int64(len(body)), observation.ReceivedBytes)
+	assert.Equal(t, relaycommon.StreamEventDone, observation.LastEvent)
+	assert.Empty(t, observation.UpstreamTerminal, "[DONE] is not a protocol terminal")
+	assert.False(t, observation.DownstreamTerminalFlushed)
+}
+
+func TestStreamScannerHandler_ObservationRecordsProtocolTerminal(t *testing.T) {
+	body := "data: {\"type\":\"message_start\"}\ndata: {\"type\":\"message_stop\"}\ndata: {\"type\":\"response.output_text.delta\"}\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	observation := info.StreamStatus.Observation()
+	assert.Equal(t, "message_stop", observation.UpstreamTerminal)
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
+	assert.False(t, info.StreamStatus.MissingTerminal(), "the scanner does not declare the strict requirement itself")
+	assert.True(t, info.StreamStatus.Complete())
+}
+
+func TestStreamScannerHandler_ClientGoneRecordsCancelSource(t *testing.T) {
+	// The request context is canceled before the scanner starts, so the main
+	// select always takes the client-gone branch.
+	requestCtx, cancelRequest := contextWithCancel(t)
+	cancelRequest()
+	body := newAwaitingBody("data: {\"type\":\"message_start\"}\n")
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(requestCtx)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, DisablePing: true}
+	resp := &http.Response{Body: body}
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason())
+	assert.Equal(t, relaycommon.StreamCancelSourceClientContext, info.StreamStatus.Observation().CancelSource)
+}
+
+func TestFlushWriter_ObservesFlushedBytesAndTerminal(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	SetEventStreamHeaders(c)
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+
+	require.NoError(t, StringData(c, `{"type":"content_block_delta"}`))
+	first := status.Observation()
+	require.Greater(t, first.FlushedBytes, int64(0))
+	assert.False(t, first.DownstreamTerminalFlushed)
+
+	require.NoError(t, StringData(c, `{"type":"message_stop"}`))
+	second := status.Observation()
+	assert.Greater(t, second.FlushedBytes, first.FlushedBytes)
+	assert.True(t, second.DownstreamTerminalFlushed)
+}
+
+func TestFlushWriter_MarksDoneMarkerAsDownstreamTerminal(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	SetEventStreamHeaders(c)
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+
+	require.NoError(t, StringData(c, "[DONE]"))
+
+	assert.True(t, status.Observation().DownstreamTerminalFlushed)
+}
+
+func TestFlushWriter_DoesNotMarkTerminalOnFailedFlush(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Writer = &flushErrorWriter{ResponseWriter: c.Writer, err: errors.New("flush failed")}
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+
+	err := StringData(c, `{"type":"message_stop"}`)
+
+	require.Error(t, err)
+	assert.False(t, status.Observation().DownstreamTerminalFlushed)
+}
+
+// flushErrorWriter adds the FlushError member FlushWriter reads after a flush.
+type flushErrorWriter struct {
+	gin.ResponseWriter
+	err error
+}
+
+func (w *flushErrorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// FlushError reports a write failure the wrapper recorded. FlushWriter reads it
+// after flushing, so the underlying recorder never has to fail a write.
+func (w *flushErrorWriter) FlushError() error { return w.err }
+
+func TestStreamScannerHandler_PingFailureStopsTheStream(t *testing.T) {
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled, previousInterval := settings.PingIntervalEnabled, settings.PingIntervalSeconds
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = true, 1
+	t.Cleanup(func() {
+		settings.PingIntervalEnabled, settings.PingIntervalSeconds = previousEnabled, previousInterval
+	})
+
+	writer := &pingFailWriter{ResponseRecorder: httptest.NewRecorder()}
+	c, _ := gin.CreateTestContext(writer)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	body := newAwaitingBody("data: {\"type\":\"message_start\"}\n")
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+	resp := &http.Response{Body: body}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a failed ping must stop the stream instead of leaving it to the timeout")
+	}
+
+	assert.Equal(t, relaycommon.StreamEndReasonPingFail, info.StreamStatus.EndReason())
+	assert.Equal(t, relaycommon.StreamCancelSourcePingFailure, info.StreamStatus.Observation().CancelSource)
+}
+
+type pingFailWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (w *pingFailWriter) Write(p []byte) (int, error) {
+	return 0, errors.New("client connection is gone")
+}
+
+func TestStreamScannerHandler_RecordsUpstreamUsageFrames(t *testing.T) {
+	body := "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\ndata: {\"type\":\"message_delta\"}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	observation := info.StreamStatus.Observation()
+	assert.True(t, observation.UpstreamUsage, "the nested Anthropic message.usage must be observed")
+	assert.Equal(t, relaycommon.StreamUsageSourceNone, observation.UsageSource,
+		"an observed usage object is not by itself the billing source")
+}
+
+func TestStreamScannerHandler_EmptyUsageObjectIsNotABillingSource(t *testing.T) {
+	body := "data: {\"type\":\"message_start\",\"message\":{\"usage\":{}}}\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":0}}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	assert.False(t, info.StreamStatus.Observation().UpstreamUsage,
+		"an empty usage object, or one holding only zeros, names no billed tokens")
+}
+
+func TestStreamScannerHandler_NoUsageFrameKeepsUsageSourceEmpty(t *testing.T) {
+	body := "data: {\"type\":\"message_start\"}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	assert.False(t, info.StreamStatus.Observation().UpstreamUsage)
+	assert.Equal(t, relaycommon.StreamUsageSourceNone, info.StreamStatus.Observation().UsageSource)
+}
+
+// ---------- Review regressions: strict terminal, cancellation, write errors ----------
+
+func TestStreamScannerHandler_StrictTerminalRequiredForEmptyStream(t *testing.T) {
+	c, resp, info := setupStreamTest(t, strings.NewReader(""))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {},
+		WithProtocolTerminalRequired())
+
+	assert.True(t, info.StreamStatus.MissingTerminal(),
+		"an empty stream that promised a typed terminal is missing it")
+	assert.False(t, info.StreamStatus.Complete())
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
+}
+
+func TestStreamScannerHandler_StrictTerminalRequiredForDoneOnlyStream(t *testing.T) {
+	c, resp, info := setupStreamTest(t, strings.NewReader("data: [DONE]\n"))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {},
+		WithProtocolTerminalRequired())
+
+	assert.True(t, info.StreamStatus.MissingTerminal(),
+		"the chat [DONE] marker does not satisfy a typed protocol terminal")
+	assert.False(t, info.StreamStatus.Complete())
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+}
+
+func TestStreamScannerHandler_StrictTerminalSatisfiedByProtocolFrame(t *testing.T) {
+	body := "data: {\"type\":\"message_start\"}\ndata: {\"type\":\"message_stop\"}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		info.StreamStatus.MarkCompleted()
+	}, WithProtocolTerminalRequired())
+
+	assert.False(t, info.StreamStatus.MissingTerminal())
+	assert.True(t, info.StreamStatus.Complete())
+}
+
+// A strict requirement declared on a status handed to the scanner must not
+// leak into the stream the scanner creates; only the option declares it now.
+func TestStreamScannerHandler_StrictRequirementDoesNotLeakFromPreviousStatus(t *testing.T) {
+	body := "data: {\"type\":\"message_start\"}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.RequireProtocolTerminal()
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {})
+
+	assert.False(t, info.StreamStatus.MissingTerminal(),
+		"a fresh status without WithProtocolTerminalRequired is not strict")
+}
+
+func TestStreamScannerHandler_CancelledStreamIsNotComplete(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	cancelRequest()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(requestCtx)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, DisablePing: true}
+	resp := &http.Response{Body: newAwaitingBody("data: {\"type\":\"message_start\"}\n")}
+
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		// The protocol completed, then the client left before the rest arrived.
+		info.StreamStatus.MarkCompleted()
+	}, WithProtocolTerminalRequired())
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason())
+	assert.False(t, info.StreamStatus.Complete(),
+		"a cancelled stream never delivered the rest of the answer")
+}
+
+func TestStreamScannerHandler_HandlerStopIsNotComplete(t *testing.T) {
+	body := "data: {\"type\":\"response.created\"}\ndata: {\"type\":\"response.output_text.delta\"}\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		sr.Stop(errors.New("the handler cannot continue"))
+	}, WithProtocolTerminalRequired())
+
+	assert.True(t, info.StreamStatus.HandlingFailed(),
+		"a handler that stopped on an error failed, whichever reason was recorded first")
+	assert.True(t, info.StreamStatus.MissingTerminal())
+	assert.False(t, info.StreamStatus.Complete())
+}
+
+// A deliberate stop without an error is how an adapter ends a stream on a
+// client abort or a translated refusal. It must not become a health failure,
+// but a strict protocol still missed its terminal frame.
+func TestStreamScannerHandler_DeliberateStopIsNotAHandlingFailure(t *testing.T) {
+	body := "data: {\"type\":\"response.created\"}\ndata: {\"type\":\"response.output_text.delta\"}\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		sr.Stop(nil)
+	}, WithProtocolTerminalRequired())
+
+	assert.False(t, info.StreamStatus.HandlingFailed())
+	assert.True(t, info.StreamStatus.MissingTerminal())
+	assert.False(t, info.StreamStatus.Complete())
+}
+
+// The end marker can be recorded by the scanner while the handler that is
+// still processing the frame before it panics. The panic must remain visible
+// after the join, even though the end reason was already [DONE].
+func TestStreamScannerHandler_HandlerPanicAfterDoneIsAFailure(t *testing.T) {
+	body := "data: {\"spoken\":true}\ndata: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+	info.DisablePing = true
+
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		deadline := time.Now().Add(5 * time.Second)
+		for info.StreamStatus.EndReason() != relaycommon.StreamEndReasonDone {
+			if time.Now().After(deadline) {
+				t.Fatal("the scanner never recorded [DONE]")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		panic("handler failed after the end marker")
+	}, WithProtocolTerminalRequired())
+
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason(),
+		"the first recorded end reason keeps [DONE]")
+	assert.True(t, info.StreamStatus.HandlingFailed(),
+		"the handler panic is recorded independently of the end reason")
+	assert.False(t, info.StreamStatus.Complete())
+}
+
+func TestStreamScannerHandler_ReceivedBytesCountsAfterJoin(t *testing.T) {
+	// Close unblocks a read that then returns 10 bytes. The snapshot must be
+	// taken after the reader goroutine joined, not before Close.
+	requestCtx, cancelRequest := contextWithCancel(t)
+	cancelRequest()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(requestCtx)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, DisablePing: true}
+
+	body := newBytesOnCloseBody("0123456789\n")
+	StreamScannerHandler(c, &http.Response{Body: body}, info, func(data string, _ *StreamResult) {})
+
+	assert.Equal(t, int64(11), info.StreamStatus.Observation().ReceivedBytes,
+		"bytes read after Close must be included")
+}
+
+// bytesOnCloseBody blocks on Read until Close, then returns its bytes on the
+// next call together with io.EOF, the way a real upstream body can.
+type bytesOnCloseBody struct {
+	bytes  string
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newBytesOnCloseBody(bytes string) *bytesOnCloseBody {
+	return &bytesOnCloseBody{bytes: bytes, closed: make(chan struct{})}
+}
+
+func (b *bytesOnCloseBody) Read(p []byte) (int, error) {
+	<-b.closed
+	n := copy(p, b.bytes)
+	b.bytes = b.bytes[n:]
+	return n, io.EOF
+}
+
+func (b *bytesOnCloseBody) Close() error {
+	b.once.Do(func() {
+		close(b.closed)
+	})
+	return nil
+}
+
+// rejectWriteWriter accepts Flush but refuses every write, so a helper that
+// only checked FlushError would report the frame as sent.
+type rejectWriteWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *rejectWriteWriter) Write(p []byte) (int, error) {
+	return 0, errors.New("client connection is gone")
+}
+
+func (w *rejectWriteWriter) WriteString(string) (int, error) {
+	return 0, errors.New("client connection is gone")
+}
+
+func newRejectWriteContext(t *testing.T) (*gin.Context, *relaycommon.StreamStatus) {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Writer = &rejectWriteWriter{ResponseWriter: c.Writer}
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+	return c, status
+}
+
+func TestStreamWriteHelpers_PropagateRejectedWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		write  func(*gin.Context) error
+		needed bool
+	}{
+		{"StringData", func(c *gin.Context) error { return StringData(c, "[DONE]") }, false},
+		{"ClaudeData", func(c *gin.Context) error { return ClaudeData(c, dto.ClaudeResponse{Type: "message_stop"}) }, false},
+		{"ClaudeChunkData", func(c *gin.Context) error {
+			return ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, "{}")
+		}, false},
+		{"ResponseChunkData", func(c *gin.Context) error {
+			return ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.completed"}, "{}")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, status := newRejectWriteContext(t)
+			err := tc.write(c)
+			require.Error(t, err, "a rejected write must reach the caller")
+			observation := status.Observation()
+			assert.False(t, observation.DownstreamTerminalFlushed,
+				"a terminal that was never written did not reach the client")
+			assert.Equal(t, relaycommon.StreamCancelSourceWriteError, observation.CancelSource)
+			assert.True(t, status.HandlingFailed())
+		})
+	}
+}
+
+// A wrapper can report no flush error while the writer it wraps recorded one.
+// The walk must reach the inner writer instead of stopping at the outer one.
+func TestFlushWriter_SurfacesNestedFlushError(t *testing.T) {
+	inner := errors.New("inner flush failed")
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	SetEventStreamHeaders(c)
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+	// Two layered wrappers: the outer one reports no error, the inner one does.
+	// A walk that stops at the first FlushError member would miss it.
+	c.Writer = &flushErrorWriter{
+		ResponseWriter: &flushErrorWriter{ResponseWriter: c.Writer, err: inner},
+		err:            nil,
+	}
+
+	err := StringData(c, `{"type":"message_stop"}`)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, inner)
+	assert.False(t, status.Observation().DownstreamTerminalFlushed)
+}
+
+func TestClaudeChunkData_ReturnsErrorOnCancelledContext(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	cancelRequest()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(requestCtx)
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+
+	err := ClaudeChunkData(c, dto.ClaudeResponse{Type: "content_block_delta"}, "{}")
+
+	require.Error(t, err, "a canceled request must not report the frame as sent")
+	assert.False(t, status.Observation().DownstreamTerminalFlushed)
+}
+
+func TestClaudeData_ReturnsMarshalError(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	SetEventStreamHeaders(c)
+	status := relaycommon.NewStreamStatus()
+	commonSetStatus(c, status)
+
+	err := ClaudeData(c, dto.ClaudeResponse{Type: "message_stop", Error: make(chan int)})
+
+	require.Error(t, err)
+	assert.False(t, status.Observation().DownstreamTerminalFlushed,
+		"a payload that failed to serialize never reached the client")
+}

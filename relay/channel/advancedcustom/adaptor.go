@@ -181,6 +181,14 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if err := a.resolve(nil, info); err != nil {
 		return "", err
 	}
+	// GetRequestURL runs once per attempt and the relay keeps one RelayInfo
+	// across retries, so the flag is assigned from this attempt's route rather
+	// than raised. A streaming native Gemini route needs it because the
+	// upstream already speaks SSE; any other route keeps the relay's heartbeat,
+	// including the converted route a retry lands on after a native stream
+	// failed. That keeps one route's answer independent of the attempt before
+	// it.
+	info.DisablePing = shouldUseGeminiStreamURL(a.converter, info) && info.RelayMode == relayconstant.RelayModeGemini
 	return a.routeURL(info)
 }
 
@@ -488,7 +496,8 @@ func shouldUseGeminiStreamURL(converter string, info *relaycommon.RelayInfo) boo
 	return info != nil &&
 		info.IsStream &&
 		(converter == relayconvert.ConverterOpenAIChatToGeminiContent ||
-			converter == relayconvert.ConverterOpenAIResponsesToGemini)
+			converter == relayconvert.ConverterOpenAIResponsesToGemini ||
+			(converter == relayconvert.ConverterNone && info.RelayFormat == types.RelayFormatGemini))
 }
 
 func useGeminiStreamGenerateContentURL(parsedURL *url.URL) {

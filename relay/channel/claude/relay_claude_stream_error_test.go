@@ -204,6 +204,105 @@ func TestClaudeStreamHandlerKeepsTheStatusOfAnErrorEnvelope(t *testing.T) {
 	}
 }
 
+// TestClaudeStreamHandlerClassifiesATranslatedRefusalAsHandled pins the refusal
+// branch itself, which the delivery tests above cannot: they pass through the
+// generic stop path as well, so a branch that never runs still delivers the
+// refusal and still looks green. Only the recorded status tells the two paths
+// apart — the generic one records a soft error and a sticky handling failure,
+// and the refusal branch records neither.
+//
+// The end reason is not asserted. Both this branch and the scanner's own tail
+// write it, and SetEndReason keeps the first writer; the scanner reaches its
+// EOF before the handler has written the refusal frame, so the recorded reason
+// stays eof. Complete() therefore remains false: this lane declared the legacy
+// RequireTerminal, and a stream that expected a terminal, recorded no outcome
+// and ended on something other than done counts as cut short.
+func TestClaudeStreamHandlerClassifiesATranslatedRefusalAsHandled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	claudeImageCeilingRefusal(t)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	stream := claudeEvent("message_start",
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-opus-4-8","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}`) +
+		claudeTextChunk("before-the-ceiling") +
+		claudeErrorEvent("invalid_request_error", claudeImageCeilingMessage)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	}
+	info := &common.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		IsStream:    true,
+		ChannelMeta: &common.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+	require.NotNil(t, apiErr, "the refusal still reaches the controller: %s", recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "before-the-ceiling")
+	require.NotNil(t, info.StreamStatus)
+	assert.False(t, info.StreamStatus.HandlingFailed(),
+		"the refusal branch skips the sticky handling failure the generic stop path records")
+	assert.Equal(t, 0, info.StreamStatus.ErrorCount,
+		"the refusal branch skips the soft error the generic stop path records")
+	assert.False(t, info.StreamStatus.Complete())
+}
+
+// TestClaudeStreamHandlerRefusesAfterTheTerminalWithoutRefunding covers the
+// other order the two branches can meet in: the answer was delivered in full
+// and the upstream then sends an image-ceiling error event. Both branches call
+// Done and end the stream as done, so only the value the handler returns tells
+// them apart, and the ordering does. The delivered-terminal guard must run
+// first: the controller refunds any request the handler returns an error for,
+// so a refusal that arrives after the terminal frame would refund an answer the
+// client already read.
+func TestClaudeStreamHandlerRefusesAfterTheTerminalWithoutRefunding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	claudeImageCeilingRefusal(t)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	stream := claudeEvent("message_start",
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-opus-4-8","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}`) +
+		claudeTextChunk("the whole answer") +
+		claudeEvent("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`) +
+		claudeEvent("message_stop", `{"type":"message_stop"}`) +
+		claudeErrorEvent("invalid_request_error", claudeImageCeilingMessage)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	}
+	info := &common.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		IsStream:    true,
+		ChannelMeta: &common.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+	assert.Nil(t, apiErr, "a delivered answer is not refunded for a refusal that arrived after it")
+	assert.Contains(t, recorder.Body.String(), "the whole answer")
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+	assert.Equal(t, string(common.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.True(t, info.StreamStatus.Complete())
+}
+
 // TestClaudeStreamHandlerLeavesTheStreamAloneWithoutATranslation covers the
 // handler on its own, where the relay package has registered nothing: the
 // refusal keeps the error the handler raises for it, and the stream of events

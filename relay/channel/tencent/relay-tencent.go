@@ -127,7 +127,7 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		common.SysLog(common.LogText("error reading stream: %s", err.Error()))
 	}
 
-	helper.Done(c)
+	_ = helper.Done(c)
 
 	service.CloseResponseBodyGracefully(resp)
 

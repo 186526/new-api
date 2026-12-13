@@ -86,7 +86,7 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 			logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
 		}
 	}
-	helper.Done(c)
+	_ = helper.Done(c)
 
 	service.CloseResponseBodyGracefully(resp)
 
@@ -219,7 +219,7 @@ func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, res
 		}); err != nil {
 			logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
 		}
-		helper.Done(c)
+		_ = helper.Done(c)
 	}
 	return nil, usage
 }
