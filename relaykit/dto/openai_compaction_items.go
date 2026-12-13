@@ -132,15 +132,20 @@ func expandResponsesItems(items []map[string]any) ([]map[string]any, bool, error
 			existing = readableResponsesText(items)
 			existingCollected = true
 		}
-		trimmed := strings.TrimSpace(summary)
+		// The readable text of the input is already repaired the way JSON writes
+		// it, so the comparison and the dedupe key must use the repaired summary
+		// too: a raw byte that is not UTF-8 would otherwise never match the text
+		// it was written as, and the summary would be read twice.
+		text := compactSummaryText(summary)
+		trimmed := strings.TrimSpace(text)
 		// An empty summary carries nothing a model can read, and a summary the
 		// input already spells out in a message would be read twice.
-		if trimmed == "" || strings.Contains(existing, summary) || inserted[summary] {
+		if trimmed == "" || strings.Contains(existing, text) || inserted[text] {
 			changed = true
 			continue
 		}
-		inserted[summary] = true
-		expanded = append(expanded, compactionSummaryMessage(summary))
+		inserted[text] = true
+		expanded = append(expanded, compactionSummaryMessage(text))
 		changed = true
 	}
 	if !changed {

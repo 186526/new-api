@@ -43,37 +43,39 @@ func GetCurrentLogPath() string {
 }
 
 func SetupLogger() {
-	defer func() {
+	if *common.LogDir == "" {
 		setupLogWorking.Store(false)
-	}()
-	if *common.LogDir != "" {
-		ok := setupLogLock.TryLock()
-		if !ok {
-			log.Println(common.LogText("setup log is already working"))
-			return
-		}
-		defer func() {
-			setupLogLock.Unlock()
-		}()
-		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
-		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			log.Fatal(common.LogText("failed to open log file"))
-		}
-		currentLogPathMu.Lock()
-		oldFile := currentLogFile
-		currentLogPath = logPath
-		currentLogFile = fd
-		currentLogPathMu.Unlock()
-
-		common.LogWriterMu.Lock()
-		gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
-		gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
-		if oldFile != nil {
-			_ = oldFile.Close()
-		}
-		common.LogWriterMu.Unlock()
+		return
 	}
+	ok := setupLogLock.TryLock()
+	if !ok {
+		// Another goroutine is rotating right now and owns setupLogWorking; this
+		// caller clears nothing, because it is not the one that set the flag.
+		log.Println(common.LogText("setup log is already working"))
+		return
+	}
+	// The flag is cleared only once the lock is free, so no log line can claim a
+	// rotation between the two and find the lock still held.
+	defer setupLogWorking.Store(false)
+	defer setupLogLock.Unlock()
+	logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
+	fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		log.Fatal(common.LogText("failed to open log file"))
+	}
+	currentLogPathMu.Lock()
+	oldFile := currentLogFile
+	currentLogPath = logPath
+	currentLogFile = fd
+	currentLogPathMu.Unlock()
+
+	common.LogWriterMu.Lock()
+	gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
+	gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
+	if oldFile != nil {
+		_ = oldFile.Close()
+	}
+	common.LogWriterMu.Unlock()
 }
 
 func LogInfo(ctx context.Context, msg string) {
