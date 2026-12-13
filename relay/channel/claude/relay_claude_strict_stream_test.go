@@ -23,6 +23,15 @@ import (
 // for the same upstream stream.
 func newClaudeStrictStreamContext(t *testing.T, format types.RelayFormat, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo) {
 	t.Helper()
+	recorder, info, _ := runClaudeStrictStream(t, format, stream)
+	return recorder, info
+}
+
+// runClaudeStrictStream is newClaudeStrictStreamContext with the error the
+// handler returned: a nil error is what the controller needs to write no error
+// event of its own.
+func runClaudeStrictStream(t *testing.T, format types.RelayFormat, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
@@ -42,12 +51,13 @@ func newClaudeStrictStreamContext(t *testing.T, format types.RelayFormat, stream
 		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
 	}
 	info.SetEstimatePromptTokens(10)
+	var apiErr *types.NewAPIError
 	if format == types.RelayFormatOpenAIResponses {
-		_, _ = ClaudeResponsesStreamHandler(c, resp, info)
+		_, apiErr = ClaudeResponsesStreamHandler(c, resp, info)
 	} else {
-		_, _ = ClaudeStreamHandler(c, resp, info)
+		_, apiErr = ClaudeStreamHandler(c, resp, info)
 	}
-	return recorder, info
+	return recorder, info, apiErr
 }
 
 // TestClaudeStreamHandlerStrictTerminalOutcomes covers the Anthropic adaptor
@@ -147,4 +157,33 @@ func TestClaudeStreamHandlerRefusalIsNotMissingItsTerminal(t *testing.T) {
 	assert.False(t, info.StreamStatus.MissingTerminal(), "the refusal is the end of the stream")
 	assert.True(t, info.StreamStatus.ResponseFailed(), "the refusal is still the upstream's failure")
 	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
+}
+
+// TestClaudeStreamHandlerDeliveredTerminalSurvivesACorruptFrame covers the
+// answer the client already read followed by an unreadable event. The terminal
+// gate has to run before the fault is recorded: the stream ends on the frame
+// that ends the answer, so the corrupt one neither fails it nor refunds it, and
+// the handler returns no error because the controller would write that error as
+// a second event after the answer. The frame that ends the answer is
+// message_stop for the Claude client and the chunk carrying the stop reason for
+// the two formats converted from it.
+func TestClaudeStreamHandlerDeliveredTerminalSurvivesACorruptFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatGemini} {
+		t.Run(string(format), func(t *testing.T) {
+			stream := claudeStreamPrefix() + claudeTextChunk("hello") + claudeStreamFooter("end_turn") +
+				claudeEvent("content_block_delta", `{"type":`)
+
+			recorder, info, apiErr := runClaudeStrictStream(t, format, stream)
+
+			require.NotNil(t, info.StreamStatus)
+			assert.True(t, info.StreamStatus.DeliveredTerminal(), "the client read the frame that ended the answer")
+			assert.False(t, info.StreamStatus.IncompleteEnd(), "a corrupt frame after the answer does not un-deliver it")
+			assert.True(t, info.StreamStatus.Complete())
+			assert.Equal(t, perfmetrics.OutcomeSuccess, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr))
+			assert.Nil(t, apiErr, "the controller writes no error event after the delivered answer")
+			assert.Contains(t, recorder.Body.String(), "hello", "the answer reached the client")
+		})
+	}
 }
