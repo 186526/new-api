@@ -609,7 +609,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 	truncated := status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) ||
 		status.ResponseFailed() || status.HasErrors() || !status.IsNormalEnd()
-	if truncated && answeredOnlyWithTheDoneMarker(info, status) {
+	answeredOnly := truncated && answeredOnlyWithTheDoneMarker(info, status)
+	if answeredOnly {
 		truncated = false
 	}
 	if truncated && delivered {
@@ -639,6 +640,23 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	// carried the reason. No earlier chunk carried usage — handleStream removes
 	// the upstream copy from a chat frame — so the final chunk is the one place
 	// the client reads it, and it is written under the include_usage gate.
+	//
+	// A Gemini client is the exception: its terminal frame is a candidate whose
+	// finishReason ends the answer, and the chunk the close path below writes
+	// carries usage alone, so nothing would ever state the conclusion. The
+	// [DONE]-alone stream therefore writes that frame itself, the way the OpenAI
+	// and Claude branches of HandleFinalResponse write their own terminal chunk.
+	// The write is what records delivery, so the marking follows it and never
+	// precedes it.
+	if answeredOnly && info.RelayFormat == types.RelayFormatGemini {
+		terminal := helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
+		if terminalErr := handleStream(c, info, terminal); terminalErr != nil {
+			common.SysLog(common.LogText("send Gemini terminal response failed: %s", terminalErr.Error()))
+			return usage, helper.WriteError(terminalErr)
+		}
+		status.MarkCompleted()
+		status.MarkDownstreamTerminalFlushed()
+	}
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil && !info.ClaudeConvertInfo.Done {
 		response = helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)

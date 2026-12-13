@@ -368,6 +368,14 @@ func TestGeminiChatStreamHandlerDoneOnlyStreamKeepsTheEmptyAnswer(t *testing.T) 
 	assert.True(t, info.StreamStatus.Complete())
 }
 
+// geminiChatStreamBodyDoneThenReadError delivers the [DONE] marker and then
+// fails the next read, the way a connection that breaks after a whole stream
+// looks to the scanner.
+func geminiChatStreamBodyDoneThenReadError(t *testing.T) *http.Response {
+	t.Helper()
+	return &http.Response{Body: io.NopCloser(&geminiFailingReader{data: []byte("data: [DONE]\n\n"), err: errors.New("read failed")})}
+}
+
 // TestGeminiChatStreamHandlerContentThenDoneWithoutFinishReasonStaysTruncated
 // pins the boundary of the exception above: an upstream that wrote a frame and
 // then stopped on the end marker without a finish reason delivered an answer
@@ -391,6 +399,151 @@ func TestGeminiChatStreamHandlerContentThenDoneWithoutFinishReasonStaysTruncated
 	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
 	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
 	assert.NotZero(t, info.StreamStatus.TotalErrorCount())
+}
+
+// geminiNativeFinishedFrames applies the predicate a Gemini client applies: a
+// frame ends the answer when one of its candidates carries a finishReason that
+// exists, is not null, is not empty, and is not FINISH_REASON_UNSPECIFIED.
+func geminiNativeFinishedFrames(frames []string) []string {
+	finished := make([]string, 0, 1)
+	for _, frame := range frames {
+		for _, candidate := range gjson.Get(frame, "candidates").Array() {
+			reason := candidate.Get("finishReason")
+			if !reason.Exists() || reason.Type == gjson.Null {
+				continue
+			}
+			if value := reason.String(); value != "" && value != "FINISH_REASON_UNSPECIFIED" {
+				finished = append(finished, frame)
+				break
+			}
+		}
+	}
+	return finished
+}
+
+// geminiChatStreamBodyDoneOnly is the upstream that answered with the chat end
+// marker and nothing else.
+func geminiChatStreamBodyDoneOnly() *http.Response {
+	return &http.Response{Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n"))}
+}
+
+// TestGeminiChatStreamHandlerDoneOnlyStreamClosesAGeminiClient covers the same
+// input as the OpenAI test above for the third client protocol. A Gemini client
+// reads its conclusion from a candidate's finishReason, and the final usage
+// frame carries only usage, so the close path has to write the frame carrying
+// that reason itself. Without it the client reads the empty answer as an
+// unfinished turn while the request is settled as completed.
+func TestGeminiChatStreamHandlerDoneOnlyStreamClosesAGeminiClient(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatGemini)
+	usage, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyDoneOnly())
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	body := recorder.Body.String()
+	t.Logf("bodyLen=%d body=%q", len(body), body)
+	frames := geminiChatStreamFrames(t, body)
+	finished := geminiNativeFinishedFrames(frames)
+	require.Len(t, finished, 1, "a Gemini client must read exactly one terminal frame: %v", frames)
+	assert.Equal(t, "STOP", gjson.Get(finished[0], "candidates.0.finishReason").String())
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.Zero(t, info.StreamStatus.TotalErrorCount())
+	assert.True(t, info.StreamStatus.Complete())
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+}
+
+// TestGeminiChatStreamHandlerGeminiClientKeepsTheStrictShapes pins the boundary
+// for a Gemini client: the [DONE]-alone exception must not widen into any stream
+// that ends on the marker. A frame written and then cut short still gets no
+// terminal frame, no completion, and the error entry that records it.
+func TestGeminiChatStreamHandlerGeminiClientKeepsTheStrictShapes(t *testing.T) {
+	tests := []struct {
+		name   string
+		body   func(*testing.T, ...string) *http.Response
+		frames []string
+	}{
+		{
+			name:   "content then [DONE] without a finish reason",
+			frames: []string{`{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial answer"}]}}]}`},
+		},
+		{
+			name:   "content then a read error before [DONE]",
+			body:   geminiChatStreamBodyThenReadError,
+			frames: []string{`{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial answer"}]}}]}`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatGemini)
+			var requestBody *http.Response
+			if tt.body != nil {
+				requestBody = tt.body(t, tt.frames...)
+			} else {
+				requestBody = geminiChatStreamBody(tt.frames...)
+			}
+			_, apiErr := GeminiChatStreamHandler(c, info, requestBody)
+			require.Nil(t, apiErr)
+
+			bodyText := recorder.Body.String()
+			t.Logf("bodyLen=%d body=%q", len(bodyText), bodyText)
+			assert.Empty(t, geminiNativeFinishedFrames(geminiChatStreamFrames(t, bodyText)),
+				"a stream cut short must not carry a finishReason: %q", bodyText)
+
+			require.NotNil(t, info.StreamStatus)
+			t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+			assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
+			assert.NotZero(t, info.StreamStatus.TotalErrorCount())
+			assert.False(t, info.StreamStatus.DeliveredTerminal())
+		})
+	}
+}
+
+// TestGeminiChatStreamHandlerReadErrorAfterDoneClosesBothClientFormats pins the
+// shape the reviewer called out as unpinned: a read error that arrives after the
+// upstream already wrote [DONE]. The scanner stopped on the marker, so the whole
+// answer is the marker and nothing was cut short. Both client formats close the
+// stream, and the OpenAI client still reads exactly one chunk carrying
+// finish_reason.
+func TestGeminiChatStreamHandlerReadErrorAfterDoneClosesBothClientFormats(t *testing.T) {
+	t.Run("OpenAI client", func(t *testing.T) {
+		c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+		_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyDoneThenReadError(t))
+		require.Nil(t, apiErr)
+
+		body := recorder.Body.String()
+		frames := geminiChatStreamFrames(t, body)
+		finished := geminiChatFinishedFrames(frames)
+		require.Len(t, finished, 1, "the closed answer carries exactly one finish_reason: %v", frames)
+		assert.Equal(t, types.FinishReasonStop, gjson.Get(finished[0], "choices.0.finish_reason").String())
+		assert.Equal(t, 1, strings.Count(body, "[DONE]"))
+
+		require.NotNil(t, info.StreamStatus)
+		assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+		assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+		assert.Zero(t, info.StreamStatus.TotalErrorCount())
+	})
+
+	t.Run("Gemini client", func(t *testing.T) {
+		c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatGemini)
+		_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyDoneThenReadError(t))
+		require.Nil(t, apiErr)
+
+		body := recorder.Body.String()
+		frames := geminiChatStreamFrames(t, body)
+		finished := geminiNativeFinishedFrames(frames)
+		require.Len(t, finished, 1, "the closed answer carries exactly one finishReason: %q", body)
+		assert.Equal(t, "STOP", gjson.Get(finished[0], "candidates.0.finishReason").String())
+
+		require.NotNil(t, info.StreamStatus)
+		assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+		assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+		assert.Zero(t, info.StreamStatus.TotalErrorCount())
+		assert.True(t, info.StreamStatus.DeliveredTerminal())
+	})
 }
 
 // TestGeminiChatStreamHandlerKeepsAssistantText guards the truncation path from
