@@ -58,6 +58,13 @@ const nativeChatStream = `data: {"id":"chatcmpl_1","object":"chat.completion.chu
 	`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
 	"data: [DONE]\n\n"
 
+// nativeChatStreamCutMidFrame is a chat completions stream the connection cut
+// inside its second frame: the first frame is whole and converted on the way in,
+// while the second one carries no blank-line terminator, so it is still in the
+// bridge's buffer when finish runs.
+const nativeChatStreamCutMidFrame = `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+	`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"o`
+
 // nativeChatStreamTruncated is a chat completions stream the upstream cut
 // short: two delta frames and then EOF, with no chunk carrying finish_reason and
 // no [DONE] marker.
@@ -1012,11 +1019,17 @@ func TestProtocolBridgeReportsNoFailureForAnAnswerAlreadyDelivered(t *testing.T)
 	})
 }
 
-// TestProtocolBridgeStreamingFinishReportsARefusedFlush pins the streaming
-// terminal path: finish converts the last frames itself, and the flush that
-// pushes them out can be refused after every write was accepted. That flush used
-// to be skipped, so an SSE answer the client never received settled as delivered.
-func TestProtocolBridgeStreamingFinishReportsARefusedFlush(t *testing.T) {
+// TestProtocolBridgeFinishWithNothingBufferedReportsARefusedFlush pins the
+// empty-buffer path of finish: the stream was fully converted inside Write, so
+// the early return for a committed writer with nothing left to convert is the
+// one that runs, and the flush it attempts there can be refused after every
+// write was accepted. That flush used to be skipped, so an SSE answer the client
+// never received settled as delivered.
+//
+// The streaming conversion branch of finish, which only runs with a frame still
+// buffered, is pinned separately by
+// TestProtocolBridgeStreamingConversionReportsARefusedFlush.
+func TestProtocolBridgeFinishWithNothingBufferedReportsARefusedFlush(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	c.Writer = &bridgeFlushRefusingWriter{ResponseWriter: c.Writer}
 
@@ -1026,10 +1039,46 @@ func TestProtocolBridgeStreamingFinishReportsARefusedFlush(t *testing.T) {
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	_, err := c.Writer.Write([]byte(nativeChatStream))
 	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+	bridge, ok := c.Writer.(*bridgeResponseWriter)
+	require.True(t, ok)
+	require.Zero(t, bridge.buffer.Len(), "every frame was converted inside Write, so finish takes its empty-buffer return")
 
 	apiErr := relayBridge.Restore()
 
 	require.NotNil(t, apiErr, "the frames were accepted but the connection refused the flush that would have delivered them")
+	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+	assert.ErrorIs(t, apiErr, io.ErrClosedPipe)
+}
+
+// TestProtocolBridgeStreamingConversionReportsARefusedFlush pins the streaming
+// conversion branch of finish (protocol_bridge.go:600-613), the one that runs
+// when a frame is still buffered because the connection cut the stream
+// mid-frame. finish converts that trailing partial frame, and the flush pushing
+// it out can be refused after every write was accepted; the refusal must reach
+// the handler instead of settling the answer as delivered.
+//
+// The trailing partial frame is what reaches this branch: a fully framed stream
+// is converted inside Write, so finish returns before the streaming conversion
+// there, which is what TestProtocolBridgeFinishWithNothingBufferedReportsARefusedFlush
+// covers.
+func TestProtocolBridgeStreamingConversionReportsARefusedFlush(t *testing.T) {
+	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	c.Writer = &bridgeFlushRefusingWriter{ResponseWriter: c.Writer}
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	_, err := c.Writer.Write([]byte(nativeChatStreamCutMidFrame))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+	bridge, ok := c.Writer.(*bridgeResponseWriter)
+	require.True(t, ok, "the bridge installs its own writer")
+	assert.True(t, bridge.committed, "the whole first frame was converted and sent, so the answer is committed")
+	require.NotZero(t, bridge.buffer.Len(), "the frame the connection cut is still buffered, so finish converts it itself")
+
+	apiErr := relayBridge.Restore()
+
+	require.NotNil(t, apiErr, "the trailing frame was accepted but the connection refused the flush that would have delivered it")
 	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
 	assert.ErrorIs(t, apiErr, io.ErrClosedPipe)
 }
