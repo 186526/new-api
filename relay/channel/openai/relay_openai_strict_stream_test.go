@@ -155,22 +155,32 @@ func TestOaiStreamHandlerChatTerminalOutcomes(t *testing.T) {
 	}
 }
 
-// TestOaiStreamHandlerRefusalIsRecordedAsItsTerminal covers the image ceiling
-// refusal the handler returns to the controller after the headers. The refused
-// event is the end of the stream the upstream announced, so the stream is not
-// reported as cut short; the 400 it carries is the business rejection the
-// performance metrics ignore.
-func TestOaiStreamHandlerRefusalIsRecordedAsItsTerminal(t *testing.T) {
+// TestOaiStreamHandlerRefusalIsLoggedAsItsError covers the image ceiling
+// refusal the handler returns to the controller after the headers. The frame
+// that carried it stopped the scanner, so the status the scanner recorded is
+// the error the client received: the consume log prints it as a failed
+// response with the error counted, and the 400 the refusal carries is the
+// business rejection the performance metrics ignore.
+func TestOaiStreamHandlerRefusalIsLoggedAsItsError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	openAIImageCeilingRefusal(t)
 	stream := openAITextChunk("before-the-ceiling") + openAIErrorEvent(openAIImageCeilingMessage, "bad_request")
 
-	_, info, apiErr := newOpenAIStrictStreamContext(t, stream)
+	_, info, apiErr, c := runOpenAIStrictStream(t, stream)
 
 	require.NotNil(t, apiErr, "the refusal reaches the controller")
 	require.NotNil(t, info.StreamStatus)
 	assert.False(t, info.StreamStatus.MissingTerminal(), "the refused event is the end of the stream")
 	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr))
+
+	other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 1, 1)
+	streamInfo, ok := other.Snapshot()["stream_status"].(map[string]any)
+	require.True(t, ok, "the consume log carries the stream status")
+	assert.Equal(t, "error", streamInfo["status"])
+	assert.Equal(t, "failed", streamInfo["response_status"], "the frame that stopped the scanner is the failure the log reports")
+	errorCount, ok := streamInfo["error_count"].(int)
+	require.True(t, ok, "the refusal is counted as an error")
+	assert.Greater(t, errorCount, 0)
 }
 
 // TestOaiStreamHandlerChatLogAgreesWithTheClassifier drives the chat ends

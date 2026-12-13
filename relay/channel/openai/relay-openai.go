@@ -218,15 +218,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		// The refusal is read after the chunk before it was written, so the
 		// client already holds every chunk of the answer, in its own format.
 		// Nothing else is written: the relay's one error event follows, which
-		// is the last frame the client reads.
-		//
-		// An upstream error frame is the end of the stream the upstream
-		// announced, so it is recorded as the protocol terminal: a strict
-		// stream that ended on one is not also reported as missing its
-		// terminal. The refusal is still an error the client received, so the
-		// request is logged as one and the status the frame carries decides
-		// whether it counts as a channel failure.
-		info.StreamStatus.MarkProtocolFailure(string(refusal.GetErrorCode()), refusal.ToOpenAIError().Type, refusal.StatusCode)
+		// is the last frame the client reads. The status was recorded before
+		// this branch ran — the failure by the callback's stop, the end reason
+		// by that stop or the scanner's own EOF — and the end reason is
+		// first-wins, so the call below cannot change it.
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 		return nil, refusal
 	}

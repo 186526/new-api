@@ -106,6 +106,7 @@ func TestClaudeResponsesBridgeStrictTerminalOutcomes(t *testing.T) {
 
 	complete := claudeTextChunk("hello") + claudeEvent("message_stop", `{"type":"message_stop"}`) + claudeEvent("done", "[DONE]")
 	truncated := claudeTextChunk("hello") + claudeEvent("done", "[DONE]")
+	errored := claudeTextChunk("hello") + claudeErrorEvent("api_error", "boom")
 
 	for _, tc := range []struct {
 		name         string
@@ -123,6 +124,13 @@ func TestClaudeResponsesBridgeStrictTerminalOutcomes(t *testing.T) {
 		{
 			name: "truncated after content with done", stream: truncated,
 			wantMissing: true, wantOutcome: perfmetrics.OutcomeFailure,
+		},
+		{
+			// The bridge answers the upstream's own error event with
+			// response.failed, so the strict stream ended on a terminal the
+			// client read and is not also reported as missing one.
+			name: "error event becomes response failed", stream: errored,
+			wantFailed: true, wantOutcome: perfmetrics.OutcomeFailure, wantBody: "event: response.failed",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
