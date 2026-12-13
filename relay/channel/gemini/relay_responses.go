@@ -175,6 +175,15 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		return types.NewOpenAIError(errors.New("gemini responses stream stopped without an error"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
+	// clientLeft reports whether the client's own request context ended. It is
+	// the only fact that says the client left: the end reason cannot, because
+	// the scanner records eof before a failed write is seen and SetEndReason is
+	// first-wins. Nothing written after this point can reach the client, so the
+	// write failure is not this request's result: the upstream did the work and
+	// the reservation settles at what it produced.
+	clientLeft := func() bool {
+		return c.Request != nil && c.Request.Context().Err() != nil
+	}
 
 	if streamAPIError != nil {
 		if delivered() {
@@ -203,10 +212,15 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 
 	// A failed write before the client read the conclusion means it can no
 	// longer receive the rest of the answer, the terminal frame included, so
-	// the request fails instead of settling as a delivered one.
+	// the request fails instead of settling as a delivered one — unless the
+	// client itself left, in which case the failure is the hang-up it caused.
 	if writeErr != nil {
 		if delivered() {
 			logger.LogWarn(c, "Gemini responses stream write failed after the delivered terminal frame: %s", writeErr.Error())
+			return usage, nil
+		}
+		if clientLeft() {
+			logger.LogWarn(c, "Gemini responses stream write failed after the client left: %s", writeErr.Error())
 			return usage, nil
 		}
 		logger.LogWarn(c, "Gemini responses stream write failed before the frame that ends the answer reached the client: %s", writeErr.Error())
@@ -251,6 +265,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 				logger.LogWarn(c, "Gemini responses stream write failed after the delivered terminal frame: %s", writeFailure.Error())
 				return usage, nil
 			}
+			if clientLeft() {
+				logger.LogWarn(c, "Gemini responses stream write failed after the client left: %s", writeFailure.Error())
+				return usage, nil
+			}
 			return nil, writeFailure
 		}
 	}
@@ -278,6 +296,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 			writeFailure := failureError()
 			if delivered() {
 				logger.LogWarn(c, "Gemini responses stream write failed after the delivered terminal frame: %s", writeFailure.Error())
+				return usage, nil
+			}
+			if clientLeft() {
+				logger.LogWarn(c, "Gemini responses stream write failed after the client left: %s", writeFailure.Error())
 				return usage, nil
 			}
 			// The frame that ends the answer did not reach the client, and no
