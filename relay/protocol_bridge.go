@@ -859,6 +859,7 @@ func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
 		if !ok {
 			return w.writeRawFrame(frame)
 		}
+		w.dropRepairFinishReason(chunk)
 		chunks[index] = chunk
 	}
 	var writeErr error
@@ -1027,10 +1028,13 @@ func (w *bridgeResponseWriter) observeNativeChunk(chunk any) {
 	}
 }
 
-// observeChatChunk applies the per-choice rule: the first choice that carries
-// answer text, reasoning or a tool call is the one this bridge reports, and only
-// its finish_reason concludes the stream. A chunk may carry both, so the answer
-// is recognised before the finish_reason of the same chunk is read.
+// observeChatChunk applies the per-choice rule: once a choice carried answer
+// text, reasoning or a tool call, only that choice's finish_reason concludes the
+// stream. Before that, any choice's finish_reason does: an empty answer, a
+// refusal the upstream fully filtered, and a choice that only ever carried a
+// role or logprobs all finish on a delta that carries nothing else, and none of
+// them is a truncated stream. A chunk may carry both, so the answer is
+// recognised before the finish_reason of the same chunk is read.
 func (w *bridgeResponseWriter) observeChatChunk(chunk *dto.ChatCompletionsStreamResponse) {
 	if w.nativeConcluded {
 		return
@@ -1040,14 +1044,39 @@ func (w *bridgeResponseWriter) observeChatChunk(chunk *dto.ChatCompletionsStream
 			w.answerChoice = choice.Index
 			w.answerChoiceSeen = true
 		}
-		if !w.answerChoiceSeen || choice.Index != w.answerChoice {
+		if choice.FinishReason == nil || strings.TrimSpace(*choice.FinishReason) == "" {
 			continue
 		}
-		if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
-			w.nativeConcluded = true
-			return
+		if w.answerChoiceSeen && choice.Index != w.answerChoice {
+			continue
 		}
+		w.nativeConcluded = true
+		return
 	}
+}
+
+// dropRepairFinishReason erases the finish_reason of a chunk the adaptor wrote
+// in place of a terminal the upstream never sent. The reason is the relay's,
+// not the upstream's, so the converter must not turn it into the inbound
+// protocol's conclusion — a response.output_text.done, a message_stop or a
+// Gemini finishReason would all tell the client the answer finished before the
+// bridge writes the failure frame. The chunk's delta is untouched, so content
+// the upstream did send is still converted.
+func (w *bridgeResponseWriter) dropRepairFinishReason(chunk any) {
+	if !w.repairFramePending() {
+		return
+	}
+	typed, ok := chunk.(*dto.ChatCompletionsStreamResponse)
+	if !ok {
+		return
+	}
+	for index := range typed.Choices {
+		typed.Choices[index].FinishReason = nil
+	}
+}
+
+func (w *bridgeResponseWriter) repairFramePending() bool {
+	return w.info != nil && w.info.StreamStatus != nil && w.info.StreamStatus.RepairFramePending()
 }
 
 func chatChoiceCarriesAnswer(choice dto.ChatCompletionsStreamResponseChoice) bool {

@@ -473,6 +473,10 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if streamLacksTerminalChunk(info) {
+			// The chunk is a finish_reason the upstream never sent, so a bridge
+			// converting it must not read it as the answer's conclusion. The mark
+			// is set before the write, because the conversion runs inside it.
+			info.StreamStatus.MarkRepairFramePending()
 			if err := helper.ObjectData(c, streamTerminalChunk(responseId, createAt, model, systemFingerprint)); err != nil {
 				common.SysLog(common.LogText("send terminal chunk failed: %s", err.Error()))
 				return finalFrameFailure(c, info, err, true)

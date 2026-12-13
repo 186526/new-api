@@ -175,7 +175,10 @@ const nativeGeminiStream = `data: {"candidates":[{"content":{"role":"model","par
 // own finish_reason chunk and [DONE], which used to make the bridge read those
 // frames as the upstream's conclusion and write response.completed for an
 // answer that never finished. RepairFrameDelivered is the signal that tells the
-// two apart, so the client must read the failure terminal instead.
+// two apart, so the client must read the failure terminal instead. The repair
+// chunk also must not reach the client as a finished answer: its
+// finish_reason is the relay's, and converted as written it closed the text and
+// the item before the failure frame.
 func TestProtocolBridgeFailsAChatStreamTheUpstreamCutShort(t *testing.T) {
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -195,9 +198,51 @@ func TestProtocolBridgeFailsAChatStreamTheUpstreamCutShort(t *testing.T) {
 	body := recorder.Body.String()
 	assert.NotContains(t, body, "event: response.completed",
 		"the upstream never announced the end, so the answer must not read as completed")
+	for _, fabricated := range []string{
+		"response.output_text.done",
+		"response.output_item.done",
+	} {
+		assert.NotContains(t, body, fabricated,
+			"the repair chunk ends nothing, so the bridge must not write %s", fabricated)
+	}
+	assert.Contains(t, body, "event: response.output_text.delta",
+		"the delta the upstream did send must still reach the client")
 	assert.Contains(t, body, "event: response.failed",
 		"the client must be told the answer stopped short")
 	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ResponseFailed(),
+		"the stream must settle as failed instead of as a delivered answer")
+}
+
+// TestProtocolBridgeDropsTheRepairChunksOtherConclusion covers the same repair
+// chunk on a Gemini inbound, whose conclusion is the candidate's finishReason
+// rather than a Responses event: the repair chunk must not turn the relay's
+// finish_reason into one. The Responses lane is covered above, and the Claude
+// lane never wrote a conclusion here even before the fix, because its
+// stop_reason is taken from a choice the converter read at finalize instead of
+// from the repair chunk.
+func TestProtocolBridgeDropsTheRepairChunksOtherConclusion(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeXai, types.RelayFormatGemini, bridgeModel)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatGemini)
+	require.NotNil(t, relayBridge, "xAI serves chat natively, so a Gemini inbound is bridged")
+
+	writeNativeChatAnswer(t, c, info, nativeChatStreamTruncated, true)
+	require.True(t, info.StreamStatus.RepairFrameDelivered(),
+		"the adaptor must have repaired the stream it was handed")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, `"finishReason":"STOP"`,
+		"the repair chunk ends nothing, so its finish_reason must not reach the Gemini client")
+	assert.Contains(t, body, `"text":"ok"`,
+		"the delta the upstream did send must still reach the client")
 	assert.True(t, info.StreamStatus.ResponseFailed(),
 		"the stream must settle as failed instead of as a delivered answer")
 }
@@ -289,8 +334,148 @@ func TestProtocolBridgeKeepsTheTerminalForAConcludedStream(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(body, "event: response.completed"),
 				"a stream whose upstream announced its end must emit the terminal exactly once")
 			assert.NotContains(t, body, "event: response.failed")
+			assert.Contains(t, body, "event: response.output_text.done",
+				"a concluded answer still closes its text")
 		})
 	}
+}
+
+// TestProtocolBridgeCompletesAnAnswerThatCarriedNoContent pins the shapes a
+// chat upstream concludes without ever sending text: an empty answer, a turn
+// the upstream's content filter fully replaced, and one that only ever carried a
+// role before its finish_reason. Each ends on a delta that carries nothing, so
+// reading the conclusion off the choice's content declared a healthy stream
+// truncated and replaced the client's terminal with a failure.
+func TestProtocolBridgeCompletesAnAnswerThatCarriedNoContent(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	for _, tc := range []struct {
+		name     string
+		stream   string
+		terminal string
+		outcome  string
+	}{
+		{
+			name: "empty answer",
+			stream: `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+				`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+				"data: [DONE]\n\n",
+			terminal: "event: response.completed",
+			outcome:  string(relaycommon.ResponseOutcomeCompleted),
+		},
+		{
+			name: "filtered answer",
+			stream: `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+				`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}` + "\n\n" +
+				"data: [DONE]\n\n",
+			terminal: "event: response.incomplete",
+			outcome:  string(relaycommon.ResponseOutcomeIncomplete),
+		},
+		{
+			name: "role only then finish",
+			stream: `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":{"content":[]}}]}` + "\n\n" +
+				`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n",
+			terminal: "event: response.completed",
+			outcome:  string(relaycommon.ResponseOutcomeCompleted),
+		},
+		{
+			name: "refusal only then finish",
+			stream: `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"refusal":"I cannot help with that."}}]}` + "\n\n" +
+				`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+				"data: [DONE]\n\n",
+			terminal: "event: response.completed",
+			outcome:  string(relaycommon.ResponseOutcomeCompleted),
+		},
+		{
+			name: "function call only then finish",
+			stream: `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"function_call":{"name":"lookup","arguments":"{}"}}}]}` + "\n\n" +
+				`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"function_call"}]}` + "\n\n" +
+				"data: [DONE]\n\n",
+			terminal: "event: response.completed",
+			outcome:  string(relaycommon.ResponseOutcomeCompleted),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+			info.StreamStatus = relaycommon.NewStreamStatus()
+
+			relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+			require.NotNil(t, relayBridge)
+
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			_, err := c.Writer.Write([]byte(tc.stream))
+			require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+			require.Nil(t, relayBridge.Restore())
+
+			body := recorder.Body.String()
+			assert.Equal(t, 1, strings.Count(body, tc.terminal),
+				"a choice that finished says the answer is over even when it carried nothing")
+			assert.NotContains(t, body, "event: response.failed")
+			assert.Equal(t, tc.outcome, info.StreamStatus.ResponseOutcome())
+		})
+	}
+}
+
+// TestProtocolBridgeKeepsAnEmptyAnswersTerminalThroughTheAdaptor covers the
+// same empty answer on the lane the review measured: the real OpenAI adaptor
+// hands the bridge the chunk carrying only finish_reason, and the adaptor's
+// terminal-chunk guard must see the answer as concluded, so it neither repairs
+// the stream nor closes it short.
+func TestProtocolBridgeKeepsAnEmptyAnswersTerminalThroughTheAdaptor(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	writeNativeChatAnswer(t, c, info, `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\n"+
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n"+
+		"data: [DONE]\n\n", true)
+
+	assert.False(t, info.StreamStatus.RepairFrameDelivered(),
+		"the upstream finished its answer, so the adaptor owes the client no repair chunk")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.Equal(t, 1, strings.Count(body, "event: response.completed"))
+	assert.NotContains(t, body, "event: response.failed")
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+}
+
+// TestProtocolBridgeKeepsTheIncompleteReason pins the reason the upstream gave
+// for an answer it stopped short of finishing, so the client and the settlement
+// read the same cause.
+func TestProtocolBridgeKeepsTheIncompleteReason(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	stream := `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"ok"}}]}` + "\n\n" +
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	_, err := c.Writer.Write([]byte(stream))
+	require.NoError(t, err)
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.Contains(t, body, `"incomplete_details":{"reason":"max_output_tokens"}`,
+		"the client must read the cause the upstream gave")
+	assert.Equal(t, "max_output_tokens", info.StreamStatus.OutcomeSnapshot().IncompleteReason)
 }
 
 // TestProtocolBridgeWritesNoFailureForAClientThatLeft pins the suppressed lane
