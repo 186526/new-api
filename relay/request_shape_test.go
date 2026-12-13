@@ -174,9 +174,11 @@ func sameReasons(got, want []RequestShapeReason) bool {
 // serialized lane builds the body it sends itself, so it must never classify
 // below a local rewrite. The bound is one-sided: it catches a plan that is too
 // cheap and says nothing about one that is too expensive, which the lane table
-// in TestClassifyRequestShape catches. The reflection guard below keeps the
-// enumeration complete, so a fact added to the struct without a matching entry
-// fails here instead of escaping the sweep.
+// in TestClassifyRequestShape catches. The reflection guard below compares the
+// set of bool fields the struct declares against the field pointers the slice
+// writes, so a fact added without a matching entry, a duplicate swapped in for
+// it, or a fact whose type is not bool fails here. The guard proves the
+// enumeration is exact; it does not prove the classifier's logic is right.
 func TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite(t *testing.T) {
 	var facts RequestShapeFacts
 	// Serialized stays set in every case; the rest are swept.
@@ -195,17 +197,36 @@ func TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite(t *testing.T
 		&facts.SystemPrompt,
 		&facts.AdaptorBytes,
 	}
-	// Serialized is the one fact outside the slice, so the struct must hold
-	// exactly one bool more than the sweep covers.
-	boolFields := 0
-	structType := reflect.TypeOf(RequestShapeFacts{})
+	// Serialized is the one fact outside the slice, so the slice must name
+	// exactly the struct's other bool fields. The guard builds that set from the
+	// struct and requires the slice to write it, so a fact declared with another
+	// type, added without a matching entry, or swapped for a duplicate fails.
+	value := reflect.ValueOf(&facts).Elem()
+	structType := value.Type()
+	expected := make(map[uintptr]bool, structType.NumField()-1)
 	for index := 0; index < structType.NumField(); index++ {
-		if structType.Field(index).Type.Kind() == reflect.Bool {
-			boolFields++
+		field := structType.Field(index)
+		if field.Type.Kind() != reflect.Bool {
+			t.Fatalf("RequestShapeFacts field %s has type %s, the sweep can only express bools", field.Name, field.Type)
 		}
+		if field.Name == "Serialized" {
+			continue
+		}
+		expected[value.Field(index).Addr().Pointer()] = true
 	}
-	if boolFields != len(fields)+1 {
-		t.Fatalf("RequestShapeFacts holds %d bool fields, the sweep covers %d plus Serialized", boolFields, len(fields))
+	if len(expected) != len(fields) {
+		t.Fatalf("RequestShapeFacts holds %d bool fields besides Serialized, the sweep covers %d", len(expected), len(fields))
+	}
+	covered := make(map[uintptr]bool, len(fields))
+	for _, field := range fields {
+		pointer := reflect.ValueOf(field).Pointer()
+		if !expected[pointer] {
+			t.Fatalf("the sweep names a pointer that is not a non-Serialized bool field of RequestShapeFacts")
+		}
+		covered[pointer] = true
+	}
+	if len(covered) != len(expected) {
+		t.Fatalf("the sweep names %d entries but covers %d distinct fields", len(fields), len(covered))
 	}
 	for bits := 0; bits < 1<<len(fields); bits++ {
 		facts.Serialized = true
