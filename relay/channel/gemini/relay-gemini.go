@@ -336,6 +336,16 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		var geminiResponse dto.GeminiChatResponse
 		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
 			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
+			if info.StreamStatus.DeliveredTerminal() {
+				// The client already read the frame that ended the answer, so a
+				// later frame it cannot parse lost nothing it still needed. It
+				// is not an error of this request: the stream stops without one,
+				// which keeps the error count and the consume log clean, and the
+				// lane decides below whether to report the failure at all.
+				logger.LogDebug(c, "Gemini stream frame after the delivered terminal did not parse: %s", err.Error())
+				sr.Stop(nil)
+				return
+			}
 			sr.Stop(streamErr)
 			return
 		}
@@ -557,7 +567,18 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return true
 	})
 
+	// The delivery fact is read once, before anything can rewrite the outcome:
+	// MarkFailed below clears it, and a check made after that would read false
+	// for a stream whose answer the client already had.
+	delivered := info.StreamStatus != nil && info.StreamStatus.DeliveredTerminal()
 	if err != nil {
+		if delivered {
+			// The client read the frame that ended the answer and the transport
+			// broke afterwards. The usage the upstream delivered is returned so
+			// the request settles instead of refunding.
+			logger.LogWarn(c, common.LogText("Gemini stream failed after the delivered terminal frame: %s", err.Error()))
+			return usage, nil
+		}
 		return usage, err
 	}
 
@@ -572,6 +593,14 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 	truncated := status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) ||
 		status.ResponseFailed() || status.HasErrors() || !status.IsNormalEnd()
+	if truncated && delivered {
+		// The transport broke after the answer was delivered. Nothing the
+		// client still needed was lost, so the stream records no new failure;
+		// the end reason keeps describing the transport, and returning the
+		// usage settles the request instead of refunding it.
+		logger.LogWarn(c, common.LogText("Gemini stream broke after the delivered terminal frame: %s", status.Summary()))
+		return usage, nil
+	}
 	if truncated {
 		if status.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			// A completion recorded by an earlier frame cannot describe a stream

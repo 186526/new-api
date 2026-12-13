@@ -145,6 +145,14 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 				return false
 			}
 		}
+		if nativeFrameConcludes(chunk) {
+			// This lane writes frames whose event name is not the answer's
+			// terminal, so the write helpers cannot tell that it ended: the
+			// conclusion is recorded here, after every event of the chunk
+			// returned, so a chunk the client never received is not counted.
+			info.StreamStatus.MarkCompleted()
+			info.StreamStatus.MarkDownstreamTerminalFlushed()
+		}
 		return true
 	}
 
@@ -152,28 +160,50 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		hostedBridge.Observe(geminiResponse)
 		return sendChunk(geminiResponse)
 	})
+	// Read the delivery fact once, before a failure event can rewrite the
+	// outcome: response.failed overwrites a recorded completion, and a check
+	// made after it would read false for an answer the client already had.
+	delivered := info.StreamStatus != nil && info.StreamStatus.DeliveredTerminal()
 	if streamAPIError != nil {
-		if failResponsesStream(streamAPIError) && streamErr == nil {
-			return usage, nil
+		if delivered {
+			logger.LogWarn(c, "Gemini responses stream failed after the delivered terminal frame: %s", streamAPIError.Error())
+		} else {
+			if failResponsesStream(streamAPIError) && streamErr == nil {
+				return usage, nil
+			}
+			return usage, streamAPIError
 		}
-		return usage, streamAPIError
 	}
 	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
-		if info.StreamStatus.EndReason() != relaycommon.StreamEndReasonClientGone {
-			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+		if !delivered {
+			if info.StreamStatus.EndReason() != relaycommon.StreamEndReasonClientGone {
+				failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+			}
+			return usage, nil
 		}
-		return usage, nil
+		// The transport broke after the frame that concluded the answer. The
+		// client already read the whole answer, so the failure is not written
+		// over it: the stream is closed the way a delivered one always is.
+		logger.LogWarn(c, "Gemini responses stream broke after the delivered terminal frame: %s", info.StreamStatus.Summary())
 	}
 	if streamErr != nil {
+		if delivered {
+			logger.LogWarn(c, "Gemini responses stream write failed after the delivered terminal frame: %s", streamErr.Error())
+			return usage, nil
+		}
 		return nil, streamErr
 	}
 	hostedEvents, err := hostedBridge.Finalize(state)
 	if err != nil {
+		if delivered {
+			logger.LogWarn(c, "Gemini responses finalize failed after the delivered terminal frame: %s", err.Error())
+			return usage, nil
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	for _, event := range hostedEvents {
 		if !sendEvent(event) {
-			if streamErr != nil {
+			if streamErr != nil && !delivered {
 				return usage, streamErr
 			}
 			return usage, nil
@@ -185,6 +215,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	}
 	finalResults, err := service.FinalizeStreamResponse(c, info, state)
 	if err != nil {
+		if delivered {
+			logger.LogWarn(c, "Gemini responses stream could not be finalized after the delivered terminal frame: %s", err.Error())
+			return usage, nil
+		}
 		if failResponsesStream(err) {
 			return usage, streamErr
 		}
@@ -196,7 +230,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 			return nil, types.NewOpenAIError(fmt.Errorf("expected OAI responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 		}
 		if !sendEvent(event) {
-			if streamErr != nil {
+			if streamErr != nil && !delivered {
 				return usage, streamErr
 			}
 			return usage, nil

@@ -257,20 +257,22 @@ func TestGeminiChatStreamHandlerClosesOnUpstreamFinishReason(t *testing.T) {
 	}
 }
 
-// TestGeminiChatStreamHandlerReadErrorAfterFinishWritesNoSuccess replays the
-// upstream that delivered a whole STOP frame and then broke the connection.
+// TestGeminiChatStreamHandlerReadErrorAfterFinishKeepsTheDeliveredAnswer replays
+// the upstream that delivered a whole STOP frame and then broke the connection.
 // The frame is already with the client, so the handler must not append a second
-// terminal chunk or [DONE], and the completion that frame recorded must not
-// describe the broken stream: the outcome stays failed and the usage the
-// upstream delivered is returned for settlement.
-func TestGeminiChatStreamHandlerReadErrorAfterFinishWritesNoSuccess(t *testing.T) {
+// terminal chunk or [DONE], must not turn the delivered answer into a failure,
+// and must return the usage so the request settles instead of refunding. The end
+// reason keeps describing the transport: the connection did break, and the log
+// carries both facts.
+func TestGeminiChatStreamHandlerReadErrorAfterFinishKeepsTheDeliveredAnswer(t *testing.T) {
 	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
 	usage, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyThenReadError(t,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
 		geminiNormalStopFrame,
 	))
-	require.Nil(t, apiErr)
+	require.Nil(t, apiErr, "a delivered answer must not be reported as a failure")
 	require.NotNil(t, usage)
+	assert.NotZero(t, usage.TotalTokens, "the usage the upstream delivered must reach settlement")
 
 	body := recorder.Body.String()
 	frames := geminiChatStreamFrames(t, body)
@@ -281,8 +283,36 @@ func TestGeminiChatStreamHandlerReadErrorAfterFinishWritesNoSuccess(t *testing.T
 	require.NotNil(t, info.StreamStatus)
 	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
 	assert.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason())
-	assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
-	assert.Equal(t, 1, info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.Zero(t, info.StreamStatus.TotalErrorCount(), "a transport error after the delivered frame records no soft error")
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+}
+
+// TestGeminiChatStreamHandlerMalformedAfterFinishKeepsTheDeliveredAnswer covers
+// the upstream that delivered the STOP frame and then a frame that does not
+// parse. Nothing the client still needed was lost, so the frame records no
+// error, the request stays a success, and no second terminal frame follows.
+func TestGeminiChatStreamHandlerMalformedAfterFinishKeepsTheDeliveredAnswer(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	usage, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBodyWithoutDone(
+		geminiNormalStopFrame,
+		`{not a frame`,
+	))
+	require.Nil(t, apiErr, "a frame after the delivered terminal must not refund the request")
+	require.NotNil(t, usage)
+	assert.NotZero(t, usage.TotalTokens)
+
+	body := recorder.Body.String()
+	frames := geminiChatStreamFrames(t, body)
+	require.Len(t, frames, 2, "frames: %v", frames)
+	assert.NotContains(t, body, "[DONE]")
+	assert.Len(t, geminiChatFinishedFrames(frames), 1, "only the upstream STOP frame may carry finish_reason: %v", frames)
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.Zero(t, info.StreamStatus.TotalErrorCount(), "a frame the client never needed records no error entry")
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
 }
 
 // TestGeminiChatStreamHandlerEndsWithoutDoneOnEOF covers an upstream that
