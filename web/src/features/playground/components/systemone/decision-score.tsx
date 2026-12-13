@@ -235,11 +235,14 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
  * 35-character form of the widest face needs 3.72px, so a higher floor would
  * push that form past the card edge. `Number.MAX_VALUE` prints 309 digits and
  * would need 0.40px there, so at the 3px floor it is several times wider than
- * the card and cannot be shown whole. The score container clips that overflow
- * at its own edge (`overflow-x-clip`): the string is cut at the card edge and
- * never widens the response pane, its ancestors' scroll width or the document.
- * A container query on its own establishes an inline-size containing block and
- * does not clip, which is why the clipping is written as an overflow rule.
+ * the card and cannot be shown whole. The value clips that overflow at its own
+ * edge (`overflow-x-clip`): the string is cut at the card edge and never widens
+ * the response pane, its ancestors' scroll width or the document. A container
+ * query on its own establishes an inline-size containing block and does not
+ * clip, which is why the clipping is written as an overflow rule. The clip sits
+ * on the value and not on the card, because the card also holds the
+ * probabilities trigger and the confidence line, whose focus rings paint a few
+ * pixels outside their own box.
  *
  * The size is refitted when the card width changes, when a face finishes
  * loading, and when the body's font axis changes. The last signal matters
@@ -251,7 +254,7 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
  * amount or between the amount and its `/ max` range, which would leave a
  * second line that reads as its own number.
  */
-const SCORE_VALUE_CLASSES = 'tabular-nums whitespace-nowrap'
+const SCORE_VALUE_CLASSES = 'overflow-x-clip tabular-nums whitespace-nowrap'
 
 /** Where the score type stops growing, in pixels. */
 const SCORE_FONT_CAP = 22
@@ -361,7 +364,7 @@ function ScoreScaleBody(props: {
   return (
     <div
       ref={containerRef}
-      className='@container/systemone-score flex flex-col gap-2 overflow-x-clip'
+      className='@container/systemone-score flex flex-col gap-2'
     >
       {range === null ? (
         <span

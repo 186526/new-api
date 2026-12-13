@@ -679,7 +679,7 @@ describe('Score decision answer', () => {
       expect(disconnect).toHaveBeenCalled()
     })
 
-    it('clips the score at the card edge so an unfittable value cannot widen an ancestor', () => {
+    it('clips the score at the value so an unfittable value cannot widen an ancestor', () => {
       containerWidth = 288
       render(
         <DecisionResult
@@ -689,14 +689,20 @@ describe('Score decision answer', () => {
       const section = document.querySelector(
         '[class~="@container/systemone-score"]'
       ) as HTMLElement
-
-      expect(section).toHaveClass('overflow-x-clip')
-      // 313 characters at the 3px floor are far wider than the card, so the
-      // only thing keeping the string inside it is the overflow rule.
       const value = section.querySelector(
         '[data-slot="systemone-score-value"]'
       ) as HTMLElement
+
+      // 313 characters at the 3px floor are far wider than the card, so the
+      // only thing keeping the string inside it is the overflow rule.
       expect(value.style.fontSize).toBe('3px')
+      expect(value).toHaveClass('overflow-x-clip')
+      // The clip belongs to the value, not the card: the card also holds the
+      // probabilities trigger, whose focus ring paints outside its own box.
+      expect(section).not.toHaveClass('overflow-x-clip')
+      expect(section.className).not.toMatch(
+        /(^|\s)(overflow-hidden|overflow-x-hidden)(\s|$)/
+      )
     })
   })
 })
