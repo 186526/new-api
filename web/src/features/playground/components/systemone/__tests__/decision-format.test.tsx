@@ -99,6 +99,16 @@ const LOCALES = [
   },
 ]
 
+// The score and its range are two nowrap units inside one value span, so a
+// change of interface language is read from the value's normalized text: the
+// decimal separator and the range must both follow the locale, and the units
+// must still join into one value.
+function scoreText(): string {
+  const value = document.querySelector('[data-slot="systemone-score-value"]')
+  if (value === null) throw new Error('the score value is not rendered')
+  return (value.textContent ?? '').replaceAll(/\s+/g, ' ').trim()
+}
+
 describe('Decision number formatting', () => {
   it.each(LOCALES)(
     'formats percentages, scores and coordinates for $language',
@@ -156,7 +166,7 @@ describe('Decision number formatting', () => {
       />
     )
 
-    expect(screen.getByText('0.6 / 2')).toBeInTheDocument()
+    expect(scoreText()).toBe('0.6 / 2')
     expect(screen.getByText(/^Confidence/)).toHaveTextContent('29.5%')
     expect(
       screen.getByText('0.100 · 0.250 → 0.600 · 0.750')
@@ -164,7 +174,7 @@ describe('Decision number formatting', () => {
 
     await setInterfaceLanguage('fr')
 
-    expect(screen.getByText('0,6 / 2')).toBeInTheDocument()
+    expect(scoreText()).toBe('0,6 / 2')
     expect(screen.getByText(/^Confidence/)).toHaveTextContent(/29,5\s%/)
     expect(
       screen.getByText('0,100 · 0,250 → 0,600 · 0,750')
@@ -172,7 +182,7 @@ describe('Decision number formatting', () => {
 
     await setInterfaceLanguage('en')
 
-    expect(screen.getByText('0.6 / 2')).toBeInTheDocument()
+    expect(scoreText()).toBe('0.6 / 2')
     expect(screen.getByText(/^Confidence/)).toHaveTextContent('29.5%')
   })
 })

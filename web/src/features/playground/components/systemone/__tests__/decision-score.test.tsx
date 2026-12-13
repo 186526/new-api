@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { DecisionResult } from '../decision-result'
 import { answered, entry, type DecisionAnswerEntry } from './decision-fixtures'
@@ -58,11 +58,12 @@ function scoreEntry(
 }
 
 function scoreEntryWithoutRange(
-  confidence: number | null
+  confidence: number | null,
+  score = 0.6
 ): DecisionAnswerEntry {
   return entry('quality', {
     type: 'score',
-    score: 0.6,
+    score,
     confidence,
     legend: LEGEND,
     probabilities: LEVEL_PROBABILITIES,
@@ -104,7 +105,10 @@ describe('Score decision answer', () => {
   it('writes the score and its submitted range once and marks its place on the scale', () => {
     const { container } = show(0.9)
 
-    expect(screen.getAllByText('0.6 / 2')).toHaveLength(1)
+    const value = container.querySelector(
+      '[data-slot="systemone-score-value"]'
+    ) as HTMLElement
+    expect(value.textContent).toBe('0.6 / 2')
     const markers = container.querySelectorAll(
       '[data-slot="systemone-score-marker"]'
     )
@@ -475,4 +479,153 @@ describe('Score decision answer', () => {
       expect(inlineInsets(levelRow)).toEqual(trackInsets)
     }
   )
+
+  // jsdom has no layout engine: `clientWidth` stays 0 and `Range` reports no
+  // geometry, so the component would keep its 22px first paint and never
+  // scale. These cases stub the two measurements the component reads — the
+  // container width and the painted width of the string at the 22px cap — and
+  // write the expected size out for every form. A driver that stops following
+  // the measured width (a fixed size, or the old fixed container factor of
+  // 5.4cqw, which would read 5.4px for the 100px card) fails here.
+  const MEASURED_EM_PER_CHARACTER = 0.65
+  let containerWidth = 0
+
+  function restoreProperty(
+    target: object,
+    key: string,
+    descriptor: PropertyDescriptor | undefined
+  ): void {
+    if (descriptor === undefined) {
+      Reflect.deleteProperty(target, key)
+      return
+    }
+    Object.defineProperty(target, key, descriptor)
+  }
+
+  function stubLayout(): () => void {
+    const widthDescriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'clientWidth'
+    )
+    const rectDescriptor = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getBoundingClientRect'
+    )
+
+    Object.defineProperty(Element.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: Element) {
+        return this.classList.contains('@container/systemone-score')
+          ? containerWidth
+          : 0
+      },
+    })
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value(this: Range) {
+        const painted = this.toString().length * 22 * MEASURED_EM_PER_CHARACTER
+        return new DOMRect(0, 0, painted, 26)
+      },
+    })
+
+    return () => {
+      restoreProperty(Element.prototype, 'clientWidth', widthDescriptor)
+      restoreProperty(Range.prototype, 'getBoundingClientRect', rectDescriptor)
+    }
+  }
+
+  describe('sizes the score from its measured width', () => {
+    let restoreLayout = () => undefined as void
+
+    beforeEach(() => {
+      restoreLayout = stubLayout()
+    })
+
+    afterEach(() => {
+      restoreLayout()
+      containerWidth = 0
+    })
+
+    it.each([
+      {
+        form: 'a short score in a wide card',
+        chars: 3,
+        score: 0.6,
+        range: false,
+        width: 222,
+        size: '22px',
+      },
+      {
+        form: 'a short score in a narrow card',
+        chars: 7,
+        score: 0.6,
+        range: true,
+        width: 100,
+        size: '21.31px',
+      },
+      {
+        form: 'the longest 22-character fraction',
+        chars: 22,
+        score: 0.6153846153846154,
+        range: true,
+        width: 200,
+        size: '13.56px',
+      },
+      {
+        form: 'a 29-character magnitude the old factor overflowed',
+        chars: 29,
+        score: 1e24,
+        range: true,
+        width: 200,
+        size: '10.29px',
+      },
+      {
+        form: 'the 313-character largest double, floored',
+        chars: 313,
+        score: Number.MAX_VALUE,
+        range: true,
+        width: 420,
+        size: '3px',
+      },
+    ])('sets $size for $form', ({ chars, score, range, width, size }) => {
+      containerWidth = width
+      const rendered = render(
+        <DecisionResult
+          answered={answered(
+            range
+              ? scoreEntry(0.9, 3, { score })
+              : scoreEntryWithoutRange(0.9, score)
+          )}
+        />
+      )
+
+      const value = rendered.container.querySelector(
+        '[data-slot="systemone-score-value"]'
+      ) as HTMLElement
+      const section = rendered.container.querySelector(
+        '[class~="@container/systemone-score"]'
+      )
+      expect(section).not.toBeNull()
+      expect(section?.contains(value)).toBe(true)
+
+      expect(value.textContent).toHaveLength(chars)
+      // The size is the element's own inline declaration, not a class: the
+      // measured ratio cannot be expressed as a utility.
+      expect(value.style.fontSize).toBe(size)
+      expect(value.className).not.toContain('text-[')
+      expect(value).toHaveClass('whitespace-nowrap', 'tabular-nums')
+
+      const units = [...value.querySelectorAll('span')]
+      if (range) {
+        expect(units).toHaveLength(2)
+        expect(units[1].textContent).toBe(' / 2')
+      } else {
+        expect(units).toHaveLength(1)
+        expect(value.textContent).not.toContain('/')
+      }
+      for (const unit of units) {
+        expect(unit).toHaveClass('whitespace-nowrap')
+      }
+    })
+  })
 })

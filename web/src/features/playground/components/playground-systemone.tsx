@@ -619,11 +619,9 @@ export function PlaygroundSystemOne(props: { userId: number; group?: string }) {
             formatted={
               answered ? (
                 <DecisionResult
-                  {...{
-                    answered,
-                    image,
-                    images: imagesByQuestion,
-                  }}
+                  answered={answered}
+                  image={image}
+                  images={imagesByQuestion}
                 />
               ) : undefined
             }
