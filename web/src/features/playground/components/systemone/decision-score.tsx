@@ -234,10 +234,18 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
  * reaches: at the 155px card the score container is 89px, where the
  * 35-character form of the widest face needs 3.72px, so a higher floor would
  * push that form past the card edge. `Number.MAX_VALUE` prints 309 digits and
- * would need 0.40px there; at the 3px floor it is 649px wide, so it overflows
- * the card by design. That overflow is the stated behaviour for such a value:
- * the string is never clipped, broken or hidden, and
- * `@container/systemone-score` keeps it from widening the response pane.
+ * would need 0.40px there, so at the 3px floor it is several times wider than
+ * the card and cannot be shown whole. The score container clips that overflow
+ * at its own edge (`overflow-x-clip`): the string is cut at the card edge and
+ * never widens the response pane, its ancestors' scroll width or the document.
+ * A container query on its own establishes an inline-size containing block and
+ * does not clip, which is why the clipping is written as an overflow rule.
+ *
+ * The size is refitted when the card width changes, when a face finishes
+ * loading, and when the body's font axis changes. The last signal matters
+ * because both fontsource faces are usually already cached, so swapping
+ * `data-theme-font` changes every glyph width without raising `loadingdone`
+ * and without touching the container width.
  *
  * `whitespace-nowrap` on each unit keeps a break from landing inside the
  * amount or between the amount and its `/ max` range, which would leave a
@@ -331,10 +339,21 @@ function ScoreScaleBody(props: {
     // `display: none` subtree requests no faces.
     document.fonts?.addEventListener('loadingdone', fit)
     document.fonts?.ready.then(fit, () => undefined)
+    // Switching the body font rewrites the axis attributes on <body> and never
+    // resizes the card. Both fontsource faces are normally already cached by
+    // then, so the swap raises no `loadingdone` and nothing else here refits;
+    // without this observer the number keeps the size of the face it was
+    // measured in and paints past the card.
+    const axis = new MutationObserver(fit)
+    axis.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-theme-font', 'data-theme-preset'],
+    })
 
     return () => {
       stopped = true
       observer.disconnect()
+      axis.disconnect()
       document.fonts?.removeEventListener('loadingdone', fit)
     }
   }, [valueText])
@@ -342,7 +361,7 @@ function ScoreScaleBody(props: {
   return (
     <div
       ref={containerRef}
-      className='@container/systemone-score flex flex-col gap-2'
+      className='@container/systemone-score flex flex-col gap-2 overflow-x-clip'
     >
       {range === null ? (
         <span

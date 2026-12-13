@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DecisionResult } from '../decision-result'
 import { answered, entry, type DecisionAnswerEntry } from './decision-fixtures'
@@ -488,6 +488,7 @@ describe('Score decision answer', () => {
   // the measured width (a fixed size, or the old fixed container factor of
   // 5.4cqw, which would read 5.4px for the 100px card) fails here.
   const MEASURED_EM_PER_CHARACTER = 0.65
+  let emPerCharacter = MEASURED_EM_PER_CHARACTER
   let containerWidth = 0
 
   function restoreProperty(
@@ -523,7 +524,7 @@ describe('Score decision answer', () => {
     Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
       configurable: true,
       value(this: Range) {
-        const painted = this.toString().length * 22 * MEASURED_EM_PER_CHARACTER
+        const painted = this.toString().length * 22 * emPerCharacter
         return new DOMRect(0, 0, painted, 26)
       },
     })
@@ -544,6 +545,8 @@ describe('Score decision answer', () => {
     afterEach(() => {
       restoreLayout()
       containerWidth = 0
+      emPerCharacter = MEASURED_EM_PER_CHARACTER
+      document.body.removeAttribute('data-theme-font')
     })
 
     it.each([
@@ -626,6 +629,74 @@ describe('Score decision answer', () => {
       for (const unit of units) {
         expect(unit).toHaveClass('whitespace-nowrap')
       }
+    })
+
+    it('refits when the font axis changes without a container or text change', async () => {
+      containerWidth = 420
+      render(
+        <DecisionResult
+          answered={answered(scoreEntry(0.9, 3, { score: 1e30 }))}
+        />
+      )
+      const value = () =>
+        document.querySelector(
+          '[data-slot="systemone-score-value"]'
+        ) as HTMLElement
+
+      // The 35-character form at 0.65em per character in the 420px card.
+      expect(value().style.fontSize).toBe('17.9px')
+
+      // The wider face: same container, same text, no resize and no
+      // `loadingdone`. Only the body's font axis changes, and that alone must
+      // refit the number. Without the observer the size above is kept and the
+      // string paints past the card.
+      emPerCharacter = 0.8
+      document.body.setAttribute('data-theme-font', 'sans')
+      await waitFor(() => expect(value().style.fontSize).toBe('14.55px'))
+    })
+
+    it('watches the font axis on the body while the card is mounted and stops after', () => {
+      const observe = vi.spyOn(MutationObserver.prototype, 'observe')
+      const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect')
+
+      const rendered = render(
+        <DecisionResult
+          answered={answered(scoreEntry(0.9, 3, { score: 1e30 }))}
+        />
+      )
+
+      const axisCall = observe.mock.calls.find(
+        ([target]) => target === document.body
+      )
+      expect(axisCall).toBeDefined()
+      expect(axisCall?.[1]).toMatchObject({
+        attributes: true,
+        attributeFilter: ['data-theme-font', 'data-theme-preset'],
+      })
+      expect(disconnect).not.toHaveBeenCalled()
+
+      rendered.unmount()
+      expect(disconnect).toHaveBeenCalled()
+    })
+
+    it('clips the score at the card edge so an unfittable value cannot widen an ancestor', () => {
+      containerWidth = 288
+      render(
+        <DecisionResult
+          answered={answered(scoreEntry(0.9, 3, { score: Number.MAX_VALUE }))}
+        />
+      )
+      const section = document.querySelector(
+        '[class~="@container/systemone-score"]'
+      ) as HTMLElement
+
+      expect(section).toHaveClass('overflow-x-clip')
+      // 313 characters at the 3px floor are far wider than the card, so the
+      // only thing keeping the string inside it is the overflow rule.
+      const value = section.querySelector(
+        '[data-slot="systemone-score-value"]'
+      ) as HTMLElement
+      expect(value.style.fontSize).toBe('3px')
     })
   })
 })
