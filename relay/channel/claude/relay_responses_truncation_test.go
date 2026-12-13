@@ -9,6 +9,7 @@ import (
 
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -87,12 +88,26 @@ func TestClaudeResponsesBridgeSettlesATruncatedStreamForWhatItProduced(t *testin
 	}
 }
 
+// settledClaudeUsage is the usage the request is priced from. Settlement reads
+// service.effectiveBillingUsage, which prefers usage.BillingUsage's canonical
+// shape over the top-level counters, so a test that reads usage.TotalTokens
+// alone can pass while a different number is charged.
+func settledClaudeUsage(t *testing.T, usage *dto.Usage) *dto.Usage {
+	t.Helper()
+	require.NotNil(t, usage)
+	require.NotNil(t, usage.BillingUsage, "settlement prices the canonical billing usage")
+	settled, ok := usage.BillingUsage.CanonicalUsage()
+	require.True(t, ok, "the billing usage names a canonical shape")
+	return settled
+}
+
 // TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced covers the other
 // closure of this lane: an upstream error event, which already writes
 // response.failed inside the scan and returns before the final response runs.
-// The usage is completed only when the stream produced an answer, because a
-// stream the upstream refused before any output must settle at zero rather than
-// at the prompt estimate.
+// The usage is completed only when the stream produced an answer. A stream the
+// upstream refused without stating any usage settles at zero; one refused after
+// its start event settles at the counters that event reported, which is what
+// master charges for the same stream.
 func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -109,24 +124,31 @@ func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T)
 	for _, tc := range []struct {
 		name                string
 		stream              string
+		wantBillingUsage    bool
+		wantPrompt          int
+		wantCompletion      int
+		wantTotal           int
 		wantCompletionAbove int
-		wantNothingCharged  bool
 	}{
 		{
+			// No event stated usage, so there is no billing usage and the
+			// zero top-level counters are what settles.
 			name: "error event only", stream: errorOnly,
-			wantNothingCharged: true,
 		},
 		{
+			// The start event stated 10/1. The guard adds nothing, and the
+			// canonical shape still charges 11: the top-level total is 0, which
+			// is why it must not be read as the settlement.
 			name: "start usage then error", stream: startUsageThenError,
-			wantNothingCharged: true,
+			wantBillingUsage: true, wantPrompt: 10, wantCompletion: 1, wantTotal: 11,
 		},
 		{
 			name: "start event reports one output token", stream: withStartUsage,
-			wantCompletionAbove: 1,
+			wantBillingUsage: true, wantPrompt: 10, wantCompletionAbove: 1,
 		},
 		{
 			name: "content without any start usage", stream: contentOnly,
-			wantCompletionAbove: 0,
+			wantBillingUsage: true, wantPrompt: 10, wantCompletionAbove: 0,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,15 +159,27 @@ func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T)
 			require.NotNil(t, info.StreamStatus)
 			assert.Contains(t, recorder.Body.String(), responsesFailedFrame, "the client is told the answer stopped early")
 			assert.True(t, info.StreamStatus.ResponseFailed())
-			if tc.wantNothingCharged {
-				assert.Zero(t, usage.TotalTokens,
-					"a request the upstream refused before any answer is not charged the prompt estimate")
+
+			if !tc.wantBillingUsage {
+				assert.Nil(t, usage.BillingUsage, "the upstream refused before it stated any usage")
+				assert.Zero(t, usage.TotalTokens, "nothing was stated, so nothing is charged")
 				return
 			}
-			assert.Greater(t, usage.CompletionTokens, tc.wantCompletionAbove,
+
+			settled := settledClaudeUsage(t, usage)
+			assert.Equal(t, tc.wantPrompt, settled.PromptTokens)
+			if tc.wantTotal > 0 {
+				assert.Equal(t, tc.wantCompletion, settled.CompletionTokens,
+					"the start event's counter is what the refused stream settles at")
+				assert.Equal(t, tc.wantTotal, settled.TotalTokens)
+				assert.Zero(t, usage.TotalTokens,
+					"the top-level total is the reported number, not the settlement")
+				return
+			}
+			assert.Greater(t, settled.CompletionTokens, tc.wantCompletionAbove,
 				"the answer the client read is priced, not the start event's counter")
-			assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
-			assert.Positive(t, usage.PromptTokens, "the prompt estimate is kept")
+			assert.Equal(t, settled.PromptTokens+settled.CompletionTokens, settled.TotalTokens)
+			assert.True(t, usage.BillingUsage.Estimated, "the completion was estimated from the answer")
 		})
 	}
 }

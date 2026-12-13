@@ -194,9 +194,15 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		//
 		// A stream the upstream refused before it produced anything is the
 		// other shape: completing its usage would fill in the prompt estimate
-		// and charge a request that was never served. The absence of an answer
-		// is what separates the two, and it leaves the usage as the upstream
-		// reported it, which settles at zero like master.
+		// and charge a request that was never served. The guard therefore keeps
+		// the usage the upstream reported rather than adding to it, and what
+		// that leaves depends on whether the upstream reported anything at all.
+		// A stream refused before any event stated usage carries no billing
+		// usage, so it settles at zero. A stream refused after its start event
+		// keeps the counters that event reported and settles at them, which is
+		// what master charges for the same stream. The guard only stops the
+		// estimate from being filled in; it never zeroes a usage that was
+		// stated.
 		if claudeInfo.ResponseText.Len() > 0 {
 			completeClaudeStreamUsage(c, info, claudeInfo)
 		}
