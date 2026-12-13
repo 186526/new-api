@@ -19,6 +19,10 @@ type readCloser struct {
 	closeFn func() error
 }
 
+// keyDeclaredContentLength holds the Content-Length the client sent, recorded
+// before DecompressRequestMiddleware decodes the body and clears it.
+const keyDeclaredContentLength = "key_declared_content_length"
+
 func (rc *readCloser) Close() error {
 	if rc.closeFn != nil {
 		return rc.closeFn()
@@ -48,16 +52,21 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		}
 		systemOne := relayconstant.IsSystemOnePath(c.Request.URL.Path)
 		limit := requestBodyCeiling(systemOne)
+		// http.Request.ContentLength stops describing the request once the body is
+		// decoded. The size the client declared is kept here, before anything
+		// rewrites it, so the checks that still need it can read it.
+		c.Set(keyDeclaredContentLength, c.Request.ContentLength)
 
 		origBody := c.Request.Body
-		// The contract applies its ceiling to the arriving body as well as the
-		// decoded one, so the bytes a decoder may pull are bounded too. A chunked
-		// body is therefore cut off while it arrives; a declared length beyond the
-		// field limit is settled by SystemOneBodyLimit after authentication.
-		arrivingBody := origBody
-		if systemOne {
-			arrivingBody = http.MaxBytesReader(c.Writer, origBody, limit)
-		}
+		// Every route bounds the bytes a decoder may pull as well as the bytes it
+		// produces: the arriving body is cut at the same ceiling, so a chunked
+		// body is stopped while it arrives and a decoder never reads past what the
+		// decoded body is allowed to weigh. On the contract paths a declared length
+		// beyond the ceiling is settled by SystemOneBodyLimit before a byte is
+		// read; on every other route SystemOneBodyLimit passes the request through,
+		// so the arriving-body ceiling below is what stops a body that declares
+		// more than the ceiling, and it stops it as the bytes arrive.
+		arrivingBody := http.MaxBytesReader(c.Writer, origBody, limit)
 		wrapMaxBytes := func(body io.ReadCloser) io.ReadCloser {
 			return http.MaxBytesReader(c.Writer, body, limit)
 		}
@@ -86,7 +95,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		switch firstCoding(codings) {
 		case "":
 			// Even for uncompressed bodies, enforce a max size to avoid huge request allocations.
-			c.Request.Body = wrapMaxBytes(origBody)
+			c.Request.Body = arrivingBody
 		case "gzip":
 			gzipReader, err := gzip.NewReader(arrivingBody)
 			if err != nil {
@@ -119,16 +128,18 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			})
 			decompressed = true
 		case "zstd":
-			// The decoder's own default window is 512 MiB and would let a small
-			// frame reserve that much, so the contract path bounds it. Its stream
-			// decoder also runs one reader plus two decoder goroutines unless the
-			// concurrency is one, and a contract body is small enough that
-			// decoding it in the calling goroutine costs nothing measurable.
-			options := []zstd.DOption{}
-			if systemOne {
-				options = append(options, zstd.WithDecoderMaxWindow(systemone.MaxZstdWindowBytes), zstd.WithDecoderConcurrency(1))
-			}
-			reader, err := zstd.NewReader(arrivingBody, options...)
+			// A frame declares its window in a header of a few bytes, and the
+			// decoder's own default lets it be 512 MiB, so one small body could
+			// make the decoder reserve that much. The window is bounded on every
+			// route for that reason, not only on the contract's. The decoder's
+			// stream path also runs one reader plus two decoder goroutines unless
+			// the concurrency is one; decoding in the calling goroutine keeps one
+			// request at one reader, and a request body is small enough that the
+			// lost parallelism costs nothing measurable.
+			reader, err := zstd.NewReader(arrivingBody,
+				zstd.WithDecoderMaxWindow(systemone.MaxZstdWindowBytes),
+				zstd.WithDecoderConcurrency(1),
+			)
 			if err != nil {
 				abortDecompressionWithStatus(c, systemOne, http.StatusBadRequest, "Invalid zstd request body")
 				return
@@ -158,6 +169,16 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		}
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
+			// The declaration described the bytes that arrived, and the body is
+			// no longer those bytes, so the request stops claiming that size. A
+			// reader of ContentLength would otherwise reason about the compressed
+			// length as if it were the payload's: common/gin.go passes it to
+			// CreateBodyStorageFromReader as the storage hint, and
+			// middleware/task_plugin.go reads it to decide whether a body exists.
+			// The declaration stays under keyDeclaredContentLength for the checks
+			// that still need it.
+			c.Request.ContentLength = -1
+			c.Request.Header.Del("Content-Length")
 		}
 
 		// Continue processing the request

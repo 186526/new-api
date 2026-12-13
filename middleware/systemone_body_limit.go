@@ -50,7 +50,7 @@ func SystemOneBodyLimit() gin.HandlerFunc {
 			return
 		}
 		limit := requestBodyCeiling(true)
-		if c.Request.ContentLength > limit {
+		if declaredContentLength(c) > limit {
 			common.WriteTypeSafeError(c, http.StatusRequestEntityTooLarge, systemOneBodyTooLargeMessage())
 			c.Abort()
 			return
@@ -60,4 +60,22 @@ func SystemOneBodyLimit() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// declaredContentLength answers the size the client declared for the body that
+// arrives. DecompressRequestMiddleware resets ContentLength to -1 once it has
+// decoded the body, because the declaration describes the compressed bytes, so
+// the declaration it saved before decoding is the one that still answers this
+// question. A body whose size was never declared has no declaration to read and
+// keeps relying on the reader ceiling.
+func declaredContentLength(c *gin.Context) int64 {
+	if c.Request.ContentLength > 0 {
+		return c.Request.ContentLength
+	}
+	if saved, exists := c.Get(keyDeclaredContentLength); exists {
+		if declared, ok := saved.(int64); ok {
+			return declared
+		}
+	}
+	return 0
 }
