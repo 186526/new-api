@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -32,6 +33,14 @@ func newClaudeStrictStreamContext(t *testing.T, format types.RelayFormat, stream
 // event of its own.
 func runClaudeStrictStream(t *testing.T, format types.RelayFormat, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
+	recorder, info, _, apiErr := runClaudeStrictStreamWithUsage(t, format, stream)
+	return recorder, info, apiErr
+}
+
+// runClaudeStrictStreamWithUsage is runClaudeStrictStream with the usage the
+// handler returned, which is what the request settles with.
+func runClaudeStrictStreamWithUsage(t *testing.T, format types.RelayFormat, stream string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *dto.Usage, *types.NewAPIError) {
+	t.Helper()
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
@@ -51,13 +60,14 @@ func runClaudeStrictStream(t *testing.T, format types.RelayFormat, stream string
 		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
 	}
 	info.SetEstimatePromptTokens(10)
+	var usage *dto.Usage
 	var apiErr *types.NewAPIError
 	if format == types.RelayFormatOpenAIResponses {
-		_, apiErr = ClaudeResponsesStreamHandler(c, resp, info)
+		usage, apiErr = ClaudeResponsesStreamHandler(c, resp, info)
 	} else {
-		_, apiErr = ClaudeStreamHandler(c, resp, info)
+		usage, apiErr = ClaudeStreamHandler(c, resp, info)
 	}
-	return recorder, info, apiErr
+	return recorder, info, usage, apiErr
 }
 
 // TestClaudeStreamHandlerStrictTerminalOutcomes covers the Anthropic adaptor

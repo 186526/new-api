@@ -156,7 +156,10 @@ func writeResponsesTruncationFrame(c *gin.Context, status *relaycommon.StreamSta
 // writes are already failing has no way to carry another frame, so neither is
 // closed with one.
 func responsesStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
-	if c.Request.Context().Err() != nil || status.EndReason() == relaycommon.StreamEndReasonClientGone {
+	// The client's context is the one fact that says it left: the scanner
+	// records client_gone from that same context being done, so the end reason
+	// adds nothing here.
+	if c.Request.Context().Err() != nil {
 		return false
 	}
 	if status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {

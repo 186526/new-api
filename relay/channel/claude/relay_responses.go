@@ -198,6 +198,12 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	// upstream announced is already closed above, a client that left reads no
 	// frame, and a stream whose writes are failing cannot carry one.
 	if claudeResponsesStreamTruncated(c, info.StreamStatus) {
+		// The usage the upstream reported when it opened the stream is not the
+		// usage of the answer it sent before it stopped. The completion this
+		// step fills in is what the stream is settled with, so skipping it
+		// would bill a truncated answer at its start event's tokens or at zero,
+		// and a zero settles as a refund of the whole reservation.
+		completeClaudeStreamUsage(c, info, claudeInfo)
 		failResponsesStream(errors.New(claudeTruncatedStreamMessage))
 		return claudeInfo.Usage, nil
 	}
@@ -233,7 +239,10 @@ func claudeResponsesStreamTruncated(c *gin.Context, status *relaycommon.StreamSt
 	if status == nil || !status.MissingTerminal() {
 		return false
 	}
-	if c.Request.Context().Err() != nil || status.EndReason() == relaycommon.StreamEndReasonClientGone {
+	// The client's context is the one fact that says it left: the scanner
+	// records client_gone from that same context being done, so the end reason
+	// adds nothing here.
+	if c.Request.Context().Err() != nil {
 		return false
 	}
 	if status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
@@ -42,6 +43,50 @@ func TestClaudeResponsesBridgeClosesATruncatedStream(t *testing.T) {
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 }
 
+// TestClaudeResponsesBridgeSettlesATruncatedStreamForWhatItProduced pins the
+// usage a truncated stream settles with. The bridge closes the stream itself,
+// so it also has to complete the usage it returns: the tokens its start event
+// carried are the numbers the upstream printed before it sent any answer, and a
+// stream that never sent one carries zeros. Either way a zero settles as a
+// refund of the whole reservation.
+func TestClaudeResponsesBridgeSettlesATruncatedStreamForWhatItProduced(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	answer := strings.Repeat("the mirrored answer continues ", 100)
+	withStartUsage := claudeEvent("message_start",
+		`{"type":"message_start","message":{"id":"msg-test","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}`) +
+		claudeTextChunk(answer) + claudeEvent("done", "[DONE]")
+	contentOnly := claudeTextChunk(answer) + claudeEvent("done", "[DONE]")
+
+	for _, tc := range []struct {
+		name                string
+		stream              string
+		wantCompletionAbove int
+	}{
+		{
+			name: "start event reports one output token", stream: withStartUsage,
+			wantCompletionAbove: 1,
+		},
+		{
+			name: "content without any start usage", stream: contentOnly,
+			wantCompletionAbove: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, info, usage, apiErr := runClaudeStrictStreamWithUsage(t, types.RelayFormatOpenAIResponses, tc.stream)
+
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			require.NotNil(t, info.StreamStatus)
+			assert.True(t, info.StreamStatus.ResponseFailed(), "the stream is still closed as a failure")
+			assert.Greater(t, usage.CompletionTokens, tc.wantCompletionAbove,
+				"the answer the client read is priced, not the start event's counter")
+			assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+			assert.Positive(t, usage.PromptTokens, "the prompt estimate is kept")
+		})
+	}
+}
+
 // TestClaudeResponsesBridgeTruncationPredicateExcludesADepartedClient pins the
 // one shape a truncation is not closed for: the client is gone, so no frame can
 // reach it.
@@ -53,9 +98,11 @@ func TestClaudeResponsesBridgeTruncationPredicateExcludesADepartedClient(t *test
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
 
+	// The scanner records client_gone only from this same cancelled context, so
+	// the predicate reads the context alone.
 	status := relaycommon.NewStreamStatus()
 	status.RequireProtocolTerminal()
-	status.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+	status.SetEndReason(relaycommon.StreamEndReasonClientGone, ctx.Err())
 
 	assert.True(t, status.MissingTerminal())
 	assert.False(t, claudeResponsesStreamTruncated(c, status))
