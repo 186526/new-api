@@ -150,10 +150,13 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	// this conversion cannot hold, and that error is the refusal itself.
 	refusal := ImageCeilingRefusalFor(claudeStreamRelayFormat(info), data)
 	if refusal != nil {
-		// The refusal is not recorded as a protocol failure: the relay answers
-		// it as the one error event of the relay, and the stream is closed the
-		// way a stream that ended on its own is (see ClaudeStreamHandler), so a
-		// refusal the client can act on is not counted as a broken stream.
+		// The refusal is answered as the one error event of the relay. It is an
+		// error object the upstream sent in place of the rest of the stream, so
+		// it is recorded as the protocol terminal: a strict stream that ended on
+		// one is not also reported as missing its terminal. The 400 it carries
+		// keeps it out of the channel health samples; the request itself still
+		// ended in an error and is logged as one.
+		info.StreamStatus.MarkProtocolFailure(string(refusal.GetErrorCode()), refusal.ToOpenAIError().Type, refusal.StatusCode)
 		return refusal
 	}
 	var claudeResponse dto.ClaudeResponse
@@ -505,8 +508,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		// Every other error is a fault and is recorded.
 		err = frameErr
 		sr.Stop(frameErr)
-	})
-	info.StreamStatus.RequireTerminal()
+	}, helper.WithProtocolTerminalRequired())
 	if err != nil {
 		return nil, err
 	}

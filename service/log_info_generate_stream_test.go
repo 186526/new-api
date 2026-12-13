@@ -63,6 +63,21 @@ func TestAppendStreamStatus_LooseTerminalKeepsDoneOK(t *testing.T) {
 	assert.NotContains(t, logged, "missing_terminal")
 }
 
+// TestAppendStreamStatus_LooseTerminalBareEOFIsAnError is the chat lane's other
+// end: the lane declared the loose expectation, the upstream never said it was
+// over, and the classifier reads that as failed. The log must not call the same
+// stream ok while the performance sample is a failure.
+func TestAppendStreamStatus_LooseTerminalBareEOFIsAnError(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.RequireTerminal()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+
+	logged := streamStatusFromLog(t, status)
+	assert.Equal(t, "error", logged["status"])
+	assert.NotContains(t, logged, "missing_terminal", "the loose expectation has no protocol terminal to miss")
+	assert.NotContains(t, logged, "terminal_required")
+}
+
 func TestAppendStreamStatus_ObservationFields(t *testing.T) {
 	status := relaycommon.NewStreamStatus()
 	status.MarkCompleted()

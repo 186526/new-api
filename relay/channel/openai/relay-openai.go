@@ -204,16 +204,24 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithTerminalExpected())
 
-	info.StreamStatus.RequireTerminal()
+	// The chat protocol has no typed terminal frame, so the requirement is the
+	// looser one: the upstream is expected to end the stream ([DONE], or a
+	// chunk carrying finish_reason), and a bare EOF is the cut the classifier
+	// reads. Requiring a protocol terminal here would report every stream that
+	// ended on [DONE] alone as cut short. It is declared as a scanner option
+	// above, before the first frame, because the scanner replaces the status
+	// and writes its own end log from it.
+
 	if refusal != nil {
 		// The refusal is read after the chunk before it was written, so the
 		// client already holds every chunk of the answer, in its own format.
-		// The end of the stream is still recorded the way a stream that ended
-		// on its own records it, so the refusal the client can act on is not
-		// counted as a broken stream. Nothing else is written: the relay's one
-		// error event follows, which is the last frame the client reads.
+		// Nothing else is written: the relay's one error event follows, which
+		// is the last frame the client reads. The status was recorded before
+		// this branch ran — the failure by the callback's stop, the end reason
+		// by that stop or the scanner's own EOF — and the end reason is
+		// first-wins, so the call below cannot change it.
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 		return nil, refusal
 	}

@@ -21,11 +21,12 @@ import (
 // be logged at INFO here, or one request leaves two contradictory records.
 func TestStreamScannerHandlerEndLineUsesTheSharedPredicate(t *testing.T) {
 	cases := []struct {
-		name    string
-		body    string
-		handler func(data string, sr *StreamResult)
-		strict  bool
-		wantErr bool
+		name           string
+		body           string
+		handler        func(data string, sr *StreamResult)
+		strict         bool
+		expectTerminal bool
+		wantErr        bool
 	}{
 		{
 			name:    "a delivered protocol terminal",
@@ -48,10 +49,27 @@ func TestStreamScannerHandlerEndLineUsesTheSharedPredicate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			// A handler stop on a write failure.
 			name:    "a handler stop on a write failure",
 			body:    "data: {\"type\":\"message_start\"}\n",
 			handler: func(_ string, sr *StreamResult) { sr.Stop(errors.New("write failed")) },
 			wantErr: true,
+		},
+		{
+			// The loose chat lane: the upstream is expected to end the stream,
+			// and a bare EOF without [DONE] or finish_reason is the cut the
+			// consume log calls an error. The scanner's own line has to agree.
+			name:           "a loose stream cut short without [DONE]",
+			body:           "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n",
+			handler:        func(_ string, _ *StreamResult) {},
+			expectTerminal: true,
+			wantErr:        true,
+		},
+		{
+			name:           "a loose stream that ended on [DONE]",
+			body:           "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n",
+			handler:        func(_ string, _ *StreamResult) {},
+			expectTerminal: true,
 		},
 	}
 
@@ -73,6 +91,9 @@ func TestStreamScannerHandlerEndLineUsesTheSharedPredicate(t *testing.T) {
 			options := []StreamScannerOption{}
 			if tc.strict {
 				options = append(options, WithProtocolTerminalRequired())
+			}
+			if tc.expectTerminal {
+				options = append(options, WithTerminalExpected())
 			}
 			StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))}, info, func(data string, sr *StreamResult) {
 				if strings.Contains(data, "response.completed") {

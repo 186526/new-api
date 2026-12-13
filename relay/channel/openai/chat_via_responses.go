@@ -93,8 +93,11 @@ func readBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo, re
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
+	// This reader owns its scanner instead of going through
+	// StreamScannerHandler, so it declares the strict terminal on the status it
+	// creates, before the first frame is read.
 	info.StreamStatus = relaycommon.NewStreamStatus()
-	info.StreamStatus.RequireTerminal()
+	info.StreamStatus.RequireProtocolTerminal()
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
 	billing := &ResponsesBillingCollector{}
 	var finalResponse *dto.OpenAIResponsesResponse
@@ -303,6 +306,11 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
+		// The terminal events of the Responses protocol are recorded on the
+		// status the scanner declared before its first frame, so a strict
+		// stream that ended on one is not reported as missing its terminal.
+		// The buffered bridge above records them the same way.
+		service.ObserveResponsesOutcome(info, &streamResp)
 		billing.Observe(&streamResp, common.StringToByteSlice(data))
 		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
 			upstreamFailed = true
@@ -331,7 +339,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	})
+	}, helper.WithProtocolTerminalRequired())
 
 	if streamErr != nil {
 		if !upstreamFailed || state.UsageText() == "" {
