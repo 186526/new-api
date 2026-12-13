@@ -57,6 +57,46 @@ func TestRequestShapeDoesNotSurviveARetry(t *testing.T) {
 	require.NotContains(t, second.JSONString(), "request_shape")
 }
 
+// TestRequestConversionChainDoesNotSurviveARetry drives one RelayInfo through
+// two attempts of one request, published the way the consume log is built. The
+// first attempt's handler converted the request twice and recorded both hops;
+// the second stands for a rejection that runs before any handler, so its chain
+// must be the inbound seed alone instead of the previous attempt's hops. The
+// first attempt still publishes its chain, so the test cannot pass by publishing
+// nothing at all.
+func TestRequestConversionChainDoesNotSurviveARetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		OriginModelName: imageLimitTestModel,
+		RelayFormat:     types.RelayFormatOpenAI,
+		// The first attempt's handler attached the channel it was routed to;
+		// the consume log reads that meta, so the retry starts with it too.
+		ChannelMeta: &relaycommon.ChannelMeta{},
+	}
+	info.InitRequestConversionChain()
+
+	relaycommon.AppendRequestConversionFromRequest(info, &dto.ClaudeRequest{})
+	relaycommon.AppendRequestConversionFromRequest(info, &dto.OpenAIResponsesRequest{})
+	first := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+	require.Equal(t, []string{"OpenAI Compatible", "Claude Messages", "OpenAI Responses"}, first["request_conversion"],
+		"the attempt that converted the request publishes its chain")
+
+	ResetRequestAttemptObservations(info)
+
+	second := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+	require.Equal(t, []string{"OpenAI Compatible"}, second["request_conversion"],
+		"a retry rejected before its handler publishes the inbound format, not the previous attempt's hops")
+
+	// The retry that does reach a handler appends its own hops on top of the
+	// seed instead of repeating the inbound format the previous attempt's chain
+	// already carried.
+	relaycommon.AppendRequestConversionFromRequest(info, &dto.ClaudeRequest{})
+	third := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+	require.Equal(t, []string{"OpenAI Compatible", "Claude Messages"}, third["request_conversion"],
+		"a handler that runs after the reset still reports the conversion it made")
+}
+
 func TestImagePreprocessingSurvivesRetryToPassthrough(t *testing.T) {
 	work := &relaycommon.ImageCompressionWork{Processed: 1, SavedBytes: 456}
 	info := &relaycommon.RelayInfo{
