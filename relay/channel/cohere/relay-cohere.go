@@ -83,6 +83,11 @@ func stopReasonCohere2OpenAI(reason string) string {
 }
 
 func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	// Closing the body here covers every exit, including the canceled-write path
+	// where streamWriteError reports no error: the reader is released below, but
+	// it may be blocked inside a read of the upstream body, and closing that body
+	// ends the read and releases the idle connection.
+	defer service.CloseResponseBodyGracefully(resp)
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
 	usage := &dto.Usage{}
@@ -184,12 +189,6 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 	})
 	close(done)
-	if writeErr != nil {
-		// The reader is released above, but it may be blocked inside a read of
-		// the upstream body; closing that body ends the read. Nothing else
-		// closes it once the stream stops early.
-		service.CloseResponseBodyGracefully(resp)
-	}
 	if usage.PromptTokens == 0 {
 		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	}
