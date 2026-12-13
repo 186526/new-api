@@ -335,6 +335,64 @@ func TestGeminiChatStreamHandlerEndsWithoutDoneOnEOF(t *testing.T) {
 	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
 }
 
+// TestGeminiChatStreamHandlerDoneOnlyStreamKeepsTheEmptyAnswer covers an
+// upstream that answered with the chat end marker alone. This stream carries no
+// frame to cut short: the upstream said the answer was over before writing any
+// content. The handler must close it the way it closes an answer that carried
+// content, with one chunk carrying finish_reason and the [DONE] marker, and must
+// record it as completed rather than incomplete. A truncated stream keeps the
+// stricter shape its own tests pin.
+func TestGeminiChatStreamHandlerDoneOnlyStreamKeepsTheEmptyAnswer(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	usage, apiErr := GeminiChatStreamHandler(c, info, &http.Response{
+		Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+	})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	body := recorder.Body.String()
+	t.Logf("bodyLen=%d body=%q", len(body), body)
+	frames := geminiChatStreamFrames(t, body)
+	require.Len(t, frames, 1, "frames: %v", frames)
+	finished := geminiChatFinishedFrames(frames)
+	require.Len(t, finished, 1, "the empty answer must end with one chunk carrying finish_reason: %v", frames)
+	assert.Equal(t, types.FinishReasonStop, gjson.Get(finished[0], "choices.0.finish_reason").String())
+	assert.Equal(t, 1, strings.Count(body, "[DONE]"))
+	assert.True(t, strings.HasSuffix(body, "data: [DONE]\n\n"), "the end marker must close the stream: %q", body)
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.Zero(t, info.StreamStatus.TotalErrorCount())
+	assert.True(t, info.StreamStatus.Complete())
+}
+
+// TestGeminiChatStreamHandlerContentThenDoneWithoutFinishReasonStaysTruncated
+// pins the boundary of the exception above: an upstream that wrote a frame and
+// then stopped on the end marker without a finish reason delivered an answer
+// that was cut short. It keeps the strict shape, so the exception can never
+// widen into "any stream that ends on [DONE]".
+func TestGeminiChatStreamHandlerContentThenDoneWithoutFinishReasonStaysTruncated(t *testing.T) {
+	c, info, recorder := newGeminiChatStreamCase(t, types.RelayFormatOpenAI)
+	_, apiErr := GeminiChatStreamHandler(c, info, geminiChatStreamBody(
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial answer"}]}}]}`,
+	))
+	require.Nil(t, apiErr)
+
+	body := recorder.Body.String()
+	t.Logf("bodyLen=%d body=%q", len(body), body)
+	frames := geminiChatStreamFrames(t, body)
+	assert.Empty(t, geminiChatFinishedFrames(frames), "a stream cut short must not carry finish_reason: %v", frames)
+	assert.NotContains(t, body, "[DONE]")
+
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s outcome=%s errors=%d", info.StreamStatus.EndReason(), info.StreamStatus.ResponseOutcome(), info.StreamStatus.TotalErrorCount())
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason())
+	assert.Equal(t, string(relaycommon.ResponseOutcomeIncomplete), info.StreamStatus.ResponseOutcome())
+	assert.NotZero(t, info.StreamStatus.TotalErrorCount())
+}
+
 // TestGeminiChatStreamHandlerKeepsAssistantText guards the truncation path from
 // replacing the answer: the refusal text the upstream sent must still reach the
 // client.

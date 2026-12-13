@@ -457,6 +457,20 @@ func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
 // metrics classify it as a failure instead of a delivered answer.
 const geminiTruncatedStreamError = "gemini stream ended without an upstream finish reason"
 
+// answeredOnlyWithTheDoneMarker reports whether the upstream ended the stream
+// on the chat end marker without writing a frame before it. Nothing was cut
+// short in that stream, because it carried no frame at all, so the chat lane
+// closes it with its own terminal chunk exactly as it closes an answer that did
+// carry content. A stream that received frames and then ended on the marker was
+// cut short and keeps the strict shape; SendResponseCount is reset per attempt,
+// so a retry does not carry a count from the previous one.
+func answeredOnlyWithTheDoneMarker(info *relaycommon.RelayInfo, status *relaycommon.StreamStatus) bool {
+	return info.SendResponseCount == 0 &&
+		status.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown) &&
+		!status.ResponseFailed() && !status.HasErrors() &&
+		status.EndReason() == relaycommon.StreamEndReasonDone
+}
+
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
@@ -587,12 +601,17 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	// a completed turn: no terminal chunk, [DONE] or final usage frame is
 	// written for any format, Claude included. An error already recorded keeps
 	// its own entry and MarkFailed keeps the failed outcome over MarkIncomplete.
+	// The one exception is an upstream that wrote the end marker alone: no frame
+	// was cut short, because it never sent one.
 	status := info.StreamStatus
 	if status == nil || isGeminiDownstreamStop(c, info) {
 		return usage, nil
 	}
 	truncated := status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) ||
 		status.ResponseFailed() || status.HasErrors() || !status.IsNormalEnd()
+	if truncated && answeredOnlyWithTheDoneMarker(info, status) {
+		truncated = false
+	}
 	if truncated && delivered {
 		// The transport broke after the answer was delivered. Nothing the
 		// client still needed was lost, so the stream records no new failure;
