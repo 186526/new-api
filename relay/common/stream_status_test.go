@@ -457,3 +457,41 @@ func TestStreamStatus_CompleteMatchesOutcomeClassifier(t *testing.T) {
 	completed.SetEndReason(StreamEndReasonEOF, nil)
 	assert.True(t, completed.Complete(), "a protocol completion ends the stream whatever the transport did")
 }
+
+// TestStreamStatus_ClosingFrameDeliveredSeparatesRepairFromCompletion pins the
+// one difference between the two predicates: a repair chunk the client read
+// ends the answer without completing it, so only the refund decision sees it.
+func TestStreamStatus_ClosingFrameDeliveredSeparatesRepairFromCompletion(t *testing.T) {
+	t.Parallel()
+
+	var nilStatus *StreamStatus
+	assert.False(t, nilStatus.ClosingFrameDelivered(), "a nil status delivered no frame")
+	assert.False(t, nilStatus.RepairFrameDelivered())
+
+	// An upstream that closed without a finish_reason: the handler wrote one
+	// repair chunk and the client read it.
+	repaired := NewStreamStatus()
+	repaired.RequireTerminal()
+	repaired.SetEndReason(StreamEndReasonEOF, nil)
+	repaired.MarkRepairFrameFlushed()
+	assert.True(t, repaired.ClosingFrameDelivered(), "the client read the frame that ended the answer")
+	assert.True(t, repaired.RepairFrameDelivered())
+	assert.False(t, repaired.DeliveredTerminal(), "a repair chunk is not a protocol completion")
+	assert.False(t, repaired.Complete(), "the upstream never said it finished")
+	assert.Equal(t, "", repaired.ResponseOutcome(), "repair never sets an outcome")
+	assert.True(t, repaired.IncompleteEnd(), "a repaired bare EOF is still the cut")
+
+	// The delivery mark alone is not repair: a protocol completion records its
+	// own fact, and that one is DeliveredTerminal's.
+	completed := NewStreamStatus()
+	completed.MarkCompleted()
+	completed.MarkDownstreamTerminalFlushed()
+	assert.True(t, completed.ClosingFrameDelivered())
+	assert.False(t, completed.RepairFrameDelivered())
+
+	// A repair record alone never reaches DeliveredTerminal's requirement of a
+	// recorded protocol terminal.
+	flushOnly := NewStreamStatus()
+	flushOnly.MarkRepairFrameFlushed()
+	assert.False(t, flushOnly.DeliveredTerminal())
+}

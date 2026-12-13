@@ -156,10 +156,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// longer read cannot receive the rest of the stream, so the handler stops
 	// reading the upstream instead of spending it on a connection that is gone.
 	var streamWriteErr *types.NewAPIError
+	// downstreamGone reports that a write into this client failed, so the frames
+	// still owed it are skipped. It is set where the refusal is seen, inside the
+	// callback, because a write that fails after the terminal frame reached the
+	// client leaves streamWriteErr nil: that answer is a delivered success, and
+	// the error is not returned. Reading only streamWriteErr there would keep the
+	// handler writing lastStreamData, the usage frame and [DONE] into a
+	// connection that just refused a write.
+	downstreamGone := false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				downstreamGone = true
 				if info.StreamStatus.DeliveredTerminal() {
 					// The chunk that ended the answer already reached the client.
 					// The failed write carried nothing it needed, so the stream
@@ -234,7 +243,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// A write failure after the delivered terminal frame is not the end of the
 	// request: the client read the answer and left, so the frames still owed it
 	// are skipped and what the upstream sent is settled below.
-	downstreamGone := streamWriteErr != nil
 
 	// 处理最后的响应
 	shouldSendLastResp := true

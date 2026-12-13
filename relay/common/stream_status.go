@@ -333,6 +333,7 @@ type StreamStatus struct {
 	requiresProtocolTerminal bool
 	terminalSeen             bool
 	handlingFailed           bool
+	repairFrameFlushed       bool
 	observation              StreamObservation
 }
 
@@ -638,6 +639,49 @@ func (s *StreamStatus) MarkDownstreamTerminalFlushed() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.observation.DownstreamTerminalFlushed = true
+}
+
+// MarkRepairFrameFlushed records that the chunk this relay wrote in place of a
+// missing terminal reached the client. It is not a protocol completion: the
+// upstream never said it finished, so terminalSeen and the outcome stay as they
+// were and a bare EOF still reads as the cut through IncompleteEnd. It records
+// one fact only, that the client read a frame ending the answer, which is what
+// ClosingFrameDelivered reports.
+func (s *StreamStatus) MarkRepairFrameFlushed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repairFrameFlushed = true
+}
+
+// ClosingFrameDelivered reports whether the client read a frame that ends the
+// answer: the delivered protocol completion DeliveredTerminal reports, or the
+// repair chunk this relay wrote in its place. Only the decision about a failed
+// write of a closing frame reads the repair half (finalFrameFailure in
+// relay/channel/openai/helper.go), because such a frame carried nothing the
+// client still needed and must not refund the request. The outcome predicates
+// keep to DeliveredTerminal, so a repaired bare EOF is still a truncation.
+func (s *StreamStatus) ClosingFrameDelivered() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deliveredTerminal() || s.repairFrameFlushed
+}
+
+// RepairFrameDelivered reports whether the frame the client read was the repair
+// chunk this relay wrote, not a protocol completion. It says nothing about the
+// outcome: the upstream never finished, so Complete() stays false.
+func (s *StreamStatus) RepairFrameDelivered() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.repairFrameFlushed
 }
 
 // SetCancelSource records why the stream ended before its protocol terminal.
