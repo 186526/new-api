@@ -87,6 +87,50 @@ func TestClaudeResponsesBridgeSettlesATruncatedStreamForWhatItProduced(t *testin
 	}
 }
 
+// TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced covers the other
+// closure of this lane: an upstream error event after content, which already
+// writes response.failed inside the scan and returns before the final response
+// runs. Its usage is the same partial number a truncated stream carries, so it
+// has to be completed the same way.
+func TestClaudeResponsesBridgeSettlesAnErrorEventForWhatItProduced(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	answer := strings.Repeat("the mirrored answer continues ", 100)
+	withStartUsage := claudeEvent("message_start",
+		`{"type":"message_start","message":{"id":"msg-test","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}`) +
+		claudeTextChunk(answer) + claudeErrorEvent("api_error", "boom")
+	contentOnly := claudeTextChunk(answer) + claudeErrorEvent("api_error", "boom")
+
+	for _, tc := range []struct {
+		name                string
+		stream              string
+		wantCompletionAbove int
+	}{
+		{
+			name: "start event reports one output token", stream: withStartUsage,
+			wantCompletionAbove: 1,
+		},
+		{
+			name: "content without any start usage", stream: contentOnly,
+			wantCompletionAbove: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder, info, usage, apiErr := runClaudeStrictStreamWithUsage(t, types.RelayFormatOpenAIResponses, tc.stream)
+
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			require.NotNil(t, info.StreamStatus)
+			assert.Contains(t, recorder.Body.String(), responsesFailedFrame, "the client is told the answer stopped early")
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			assert.Greater(t, usage.CompletionTokens, tc.wantCompletionAbove,
+				"the answer the client read is priced, not the start event's counter")
+			assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+			assert.Positive(t, usage.PromptTokens, "the prompt estimate is kept")
+		})
+	}
+}
+
 // TestClaudeResponsesBridgeTruncationPredicateExcludesADepartedClient pins the
 // one shape a truncation is not closed for: the client is gone, so no frame can
 // reach it.

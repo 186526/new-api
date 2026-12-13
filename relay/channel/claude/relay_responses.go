@@ -187,6 +187,11 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, streamErr
 	}
 	if streamFailed {
+		// The upstream's error event ends the answer just as a truncation does,
+		// and the usage it carries is the same partial number. Completing it
+		// here is what keeps an error after content from settling at its start
+		// event's tokens or at zero, which would refund the reservation.
+		completeClaudeStreamUsage(c, info, claudeInfo)
 		return claudeInfo.Usage, nil
 	}
 
