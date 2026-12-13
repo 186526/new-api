@@ -190,7 +190,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithProtocolTerminalRequired())
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
 	if streamErr != nil {
 		return nil, streamErr
@@ -218,10 +218,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	// into the still-open stream, and still settles the usage it received.
 	if !sawFinishReason && chatStreamTruncated(c, info.StreamStatus) {
 		failResponsesStream(errors.New(chatToResponsesTruncatedStreamMessage))
-		// The frame is this lane's protocol terminal, so the status records the
-		// failure the client was told about. Without it the consume log, the
-		// request policy and the health sample would read the clean end the
-		// replaced response.completed described.
+		// The failure is recorded whether or not the frame could still be
+		// written: a failed write already left the stream failed, and a stream
+		// the relay itself cut short must not read as clean. MarkFailed is not a
+		// delivery claim here — DeliveredTerminal stays false for a failed
+		// outcome, and this lane declares no protocol terminal of its own.
 		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
 		return usage, nil
 	}
@@ -279,10 +280,11 @@ func chatStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool 
 	return true
 }
 
-// recordBridgedTerminal records the terminal the bridge wrote on the stream
-// status. The scanner observes the chat frames, which carry no Responses
-// terminal, so without this record a strict stream would report its own
-// terminal as missing after the client already read it.
+// recordBridgedTerminal records on the stream status the outcome of the terminal
+// the bridge wrote. The scanner observes the chat frames, which carry no
+// Responses terminal, so this is the only place the status learns whether the
+// answer completed or was capped; the frame's delivery is recorded by the write
+// helper that sends it.
 func recordBridgedTerminal(info *relaycommon.RelayInfo, event relayconvert.ChatToResponsesStreamEvent) {
 	if info == nil || info.StreamStatus == nil {
 		return

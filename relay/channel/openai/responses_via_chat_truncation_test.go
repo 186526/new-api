@@ -1,13 +1,17 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -29,6 +33,15 @@ type chatToResponsesTruncationResult struct {
 // lane tells a client that is still reading.
 func newChatToResponsesTruncationCase(t *testing.T, body string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, chatToResponsesTruncationResult) {
 	t.Helper()
+	recorder, info, result, _ := runChatToResponsesTruncationCase(t, strings.NewReader(body))
+	return recorder, info, result
+}
+
+// runChatToResponsesTruncationCase is the same run with the upstream body
+// supplied by the caller, so a case can keep the body open while it acts on the
+// response. The returned context is the request the lane wrote to.
+func runChatToResponsesTruncationCase(t *testing.T, body io.Reader) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, chatToResponsesTruncationResult, *gin.Context) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -37,10 +50,11 @@ func newChatToResponsesTruncationCase(t *testing.T, body string) (*httptest.Resp
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(common.RequestIdKey, "responses-test")
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
+		Body:       io.NopCloser(body),
 	}
 	info := &relaycommon.RelayInfo{
 		RelayFormat:        types.RelayFormatOpenAIResponses,
@@ -52,12 +66,25 @@ func newChatToResponsesTruncationCase(t *testing.T, body string) (*httptest.Resp
 	info.SetEstimatePromptTokens(10)
 
 	usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
-	return recorder, info, chatToResponsesTruncationResult{usage: usage, err: apiErr}
+	return recorder, info, chatToResponsesTruncationResult{usage: usage, err: apiErr}, c
 }
 
 // chatChunk builds one Chat Completions SSE frame.
 func chatChunk(fields string) string {
 	return `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test",` + fields + "}\n\n"
+}
+
+// captureEndLogs redirects the two writers the relay logs to, so a test can tell
+// the scanner's end line at INFO from the same line at ERR.
+func captureEndLogs(t *testing.T) (infoLog, errorLog *bytes.Buffer) {
+	t.Helper()
+	infoLog, errorLog = &bytes.Buffer{}, &bytes.Buffer{}
+	previousInfo, previousError := gin.DefaultWriter, gin.DefaultErrorWriter
+	gin.DefaultWriter, gin.DefaultErrorWriter = infoLog, errorLog
+	t.Cleanup(func() {
+		gin.DefaultWriter, gin.DefaultErrorWriter = previousInfo, previousError
+	})
+	return infoLog, errorLog
 }
 
 // TestChatToResponsesTruncatedStreamIsNotACompletion pins the answer a chat
@@ -73,7 +100,8 @@ func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
 
 	require.Nil(t, result.err, "a stream that already reached the client settles instead of failing the request")
 	require.NotNil(t, result.usage, "the usage the upstream produced is still settled")
-	assert.Equal(t, 10, result.usage.PromptTokens)
+	assert.Equal(t, 10, result.usage.PromptTokens, "the request settles for the prompt it cost")
+	assert.Equal(t, 1, result.usage.CompletionTokens, "and the partial answer it produced")
 
 	got := recorder.Body.String()
 	assert.Contains(t, got, "event: response.created")
@@ -84,66 +112,25 @@ func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
 		"a stream the upstream never finished is not reported as complete")
 
 	require.NotNil(t, info.StreamStatus)
-	assert.True(t, info.StreamStatus.OutcomeSnapshot().TerminalRequired,
-		"the lane declares the strict terminal before the first frame")
+	assert.False(t, info.StreamStatus.OutcomeSnapshot().TerminalRequired,
+		"this lane synthesizes its terminal after the scan, so it declares no protocol terminal")
 	assert.Equal(t, string(relaycommon.ResponseOutcomeFailed), info.StreamStatus.ResponseOutcome())
-	assert.False(t, info.StreamStatus.MissingTerminal(),
-		"the lane wrote the failure terminal itself")
 	assert.True(t, info.StreamStatus.IncompleteEnd())
 	assert.False(t, info.StreamStatus.Complete())
 	assert.False(t, info.StreamStatus.DeliveredTerminal(), "a failed stream is not a delivered answer")
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 }
 
-// TestChatToResponsesTruncationPredicateExcludesADepartedClient pins the one
-// shape the truncation is not closed for on the writer side. A client that left
-// read no frame, and relay/channel/api_request.go has already marked the request
-// as canceled, so the billing rule charges it rather than refunding it.
-func TestChatToResponsesTruncationPredicateExcludesADepartedClient(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
-
-	status := relaycommon.NewStreamStatus()
-	status.RequireProtocolTerminal()
-	status.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
-
-	assert.False(t, chatStreamTruncated(c, status))
-}
-
-// TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures pins that
-// a stream whose writes already failed closes no further frame: the frame would
-// fail the same way and cannot reach the client.
-func TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-
-	writeFailed := relaycommon.NewStreamStatus()
-	writeFailed.RequireProtocolTerminal()
-	writeFailed.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
-	writeFailed.SetCancelSource(relaycommon.StreamCancelSourceWriteError)
-
-	assert.False(t, chatStreamTruncated(c, writeFailed))
-
-	intact := relaycommon.NewStreamStatus()
-	intact.RequireProtocolTerminal()
-	intact.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
-
-	assert.True(t, chatStreamTruncated(c, intact))
-}
-
-// TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal pins the two paths
-// the fix must not change: a chat stream that did name an ending keeps the
-// event the bridge already chose for it.
+// TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal pins the paths the
+// fix must not change: a chat stream that did name an ending keeps the event
+// the bridge already chose for it, with or without the [DONE] marker after it.
+// The scanner's own end line must agree with the three readers that classify the
+// same stream, so each healthy case is asserted at INFO, not at ERR.
 func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		finishReason string
+		done         bool
 		wantEvent    string
 		wantReason   string
 		wantComplete bool
@@ -152,6 +139,17 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 		{
 			name:         "stop completes",
 			finishReason: "stop",
+			done:         true,
+			wantEvent:    "event: response.completed",
+			wantComplete: true,
+			wantOutcome:  perfmetrics.OutcomeSuccess,
+		},
+		{
+			name:         "stop completes without the done marker",
+			finishReason: "stop",
+			// A chat upstream that named its ending and then closed is a
+			// legitimate completion; the marker is an extra frame, not the fact.
+			done:         false,
 			wantEvent:    "event: response.completed",
 			wantComplete: true,
 			wantOutcome:  perfmetrics.OutcomeSuccess,
@@ -159,6 +157,7 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 		{
 			name:         "length is incomplete on max tokens",
 			finishReason: "length",
+			done:         true,
 			wantEvent:    "event: response.incomplete",
 			wantReason:   `"reason":"max_output_tokens"`,
 			// An incomplete the caller asked for by capping the answer is
@@ -168,9 +167,13 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			infoLog, errorLog := captureEndLogs(t)
+
 			body := chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
-				chatChunk(`"choices":[{"index":0,"delta":{},"finish_reason":"`+tc.finishReason+`"}]`) +
-				"data: [DONE]\n\n"
+				chatChunk(`"choices":[{"index":0,"delta":{},"finish_reason":"`+tc.finishReason+`"}]`)
+			if tc.done {
+				body += "data: [DONE]\n\n"
+			}
 
 			recorder, info, result := newChatToResponsesTruncationCase(t, body)
 
@@ -189,6 +192,16 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 				assert.Contains(t, got, tc.wantReason)
 			}
 
+			// The lane declares no protocol terminal, so a healthy stream must
+			// not be reported as one that never ended: that report is the ERR
+			// line, and this lane cannot satisfy it during the scan.
+			assert.False(t, info.StreamStatus.OutcomeSnapshot().TerminalRequired)
+			assert.False(t, info.StreamStatus.MissingTerminal())
+			assert.Contains(t, infoLog.String(), "stream ended:",
+				"a healthy bridged stream is logged at INFO")
+			assert.NotContains(t, errorLog.String(), "stream ended:",
+				"the scanner's end line must agree with the three readers")
+
 			require.NotNil(t, info.StreamStatus)
 			assert.Equal(t, tc.wantComplete, info.StreamStatus.Complete())
 			assert.Equal(t, tc.wantComplete, !info.StreamStatus.IncompleteEnd(),
@@ -196,4 +209,125 @@ func TestChatToResponsesStreamWithFinishReasonKeepsItsTerminal(t *testing.T) {
 			assert.Equal(t, tc.wantOutcome, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
 		})
 	}
+}
+
+// TestChatToResponsesDepartedClientIsStillCharged pins the one shape the
+// truncation is not closed for. A client that leaves mid-answer reads no more
+// frames, and the billing rule charges the request rather than refunding it:
+// the lane returns the usage it observed with no error, which is exactly the
+// shape RefundFailedRequestBilling reads as "nothing to refund".
+func TestChatToResponsesDepartedClientIsStillCharged(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer writer.Close()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+	signal := &firstWriteWriter{ResponseWriter: c.Writer, wrote: make(chan struct{})}
+	c.Writer = signal
+
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAIResponses,
+		IsStream:           true,
+		DisablePing:        true,
+		ShouldIncludeUsage: true,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+	}
+	info.SetEstimatePromptTokens(10)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       reader,
+	}
+
+	go func() {
+		_, _ = io.WriteString(writer, chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`))
+	}()
+
+	// Leave once the first frame reached the client, so the departure happens
+	// mid-answer with no finish_reason.
+	go func() {
+		select {
+		case <-signal.wrote:
+			cancel()
+		case <-time.After(5 * time.Second):
+			cancel()
+		}
+	}()
+
+	usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr, "a client that left is charged, not refunded")
+	require.NotNil(t, usage)
+	assert.Equal(t, 10, usage.PromptTokens)
+
+	got := recorder.Body.String()
+	assert.NotContains(t, got, "event: response.failed",
+		"no frame is written into a connection the client abandoned")
+	assert.NotContains(t, got, "event: response.completed",
+		"and the lane does not claim the answer finished")
+
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason())
+	assert.False(t, info.StreamStatus.Complete())
+	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil),
+		"a client departure is not a health sample of the channel")
+}
+
+// firstWriteWriter reports the first write of the response, which is the moment
+// a frame reached the client.
+type firstWriteWriter struct {
+	gin.ResponseWriter
+	once  sync.Once
+	wrote chan struct{}
+}
+
+func (w *firstWriteWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.once.Do(func() { close(w.wrote) })
+	return n, err
+}
+
+// TestChatToResponsesTruncationPredicateExcludesADepartedClient pins the
+// predicate half of the shape above without the timing a live departure needs.
+func TestChatToResponsesTruncationPredicateExcludesADepartedClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+
+	assert.False(t, chatStreamTruncated(c, status))
+}
+
+// TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures pins that
+// a stream whose writes already failed closes no further frame: the frame would
+// fail the same way and cannot reach the client.
+func TestChatToResponsesTruncationPredicateExcludesRecordedWriteFailures(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	writeFailed := relaycommon.NewStreamStatus()
+	writeFailed.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
+	writeFailed.SetCancelSource(relaycommon.StreamCancelSourceWriteError)
+
+	assert.False(t, chatStreamTruncated(c, writeFailed))
+
+	intact := relaycommon.NewStreamStatus()
+	intact.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+
+	assert.True(t, chatStreamTruncated(c, intact))
 }
