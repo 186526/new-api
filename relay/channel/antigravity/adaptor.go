@@ -214,13 +214,23 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if apiErr != nil {
 			return usage, apiErr
 		}
+		// Every goroutine has joined. A failure the reader kept from after it
+		// forwarded the frame concluding the answer cannot change what the
+		// client read: the answer is the upstream's own conclusion, and an
+		// error frame after it would claim a failure the client never saw. The
+		// break is logged and the request settles for what was delivered,
+		// leaving the outcome the handler recorded for the conclusion alone.
+		if concluded := unwrapped.concludedFailure(); concluded != nil {
+			common.SysLog(common.LogText("antigravity stream ended after the answer concluded: %s", concluded.Error()))
+			return usage, nil
+		}
 		// The reader refused a frame the upstream wrote, or an error envelope,
-		// after the answer had already been delivered. What the client read is
-		// billed and not refunded, so the answer settles for what it delivered;
-		// the failure itself is one frame of the stream the client already
-		// reads. The shared Gemini handler has already skipped its own closing
-		// frames because the reader marked the stream failed, so the error frame
-		// written here is the last frame of the answer.
+		// before the answer concluded. What the client read is billed and not
+		// refunded, so the answer settles for what it delivered; the failure
+		// itself is one frame of the stream the client already reads. The shared
+		// Gemini handler has already skipped its own closing frames because the
+		// reader marked the stream failed, so the error frame written here is the
+		// last frame of the answer.
 		if failure := unwrapped.failure(); failure != nil {
 			if unwrapped.parsedFrames() == 0 {
 				return nil, types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)

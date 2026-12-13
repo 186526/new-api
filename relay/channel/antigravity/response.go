@@ -344,6 +344,15 @@ func (c *candidateState) absorb(raw map[string]json.RawMessage) error {
 			if err := common.Unmarshal(value, &reason); err != nil {
 				return invalidFrame(key, err)
 			}
+			// A trailing frame that restates the conclusion as null, as a blank
+			// string or as FINISH_REASON_UNSPECIFIED states no conclusion of its
+			// own. It must not replace the reason an earlier frame recorded: the
+			// merged answer would end without a usable finishReason, and the
+			// non-stream lane would report a 502 for an answer the upstream
+			// concluded.
+			if !isPresentJSON(value) || strings.TrimSpace(reason) == "" || reason == "FINISH_REASON_UNSPECIFIED" {
+				continue
+			}
 			c.members[key] = value
 		default:
 			if isPresentJSON(value) {
@@ -382,6 +391,14 @@ func (c *candidateState) absorbContent(content map[string]json.RawMessage) error
 			var parts []map[string]any
 			if err := common.Unmarshal(value, &parts); err != nil {
 				return invalidFrame(key, err)
+			}
+			// A frame that restates the content with an empty or null parts list
+			// delivers no part of its own. Its span is already empty, so a
+			// citation it carries stays as written; the part kinds and positions
+			// of the frame before it stay in place, because the next frame
+			// continues that frame's text instead of starting a part of its own.
+			if len(parts) == 0 {
+				continue
 			}
 			c.frameSpan = len(parts)
 			kinds := make([]partKind, len(parts))
@@ -1042,11 +1059,18 @@ type unwrapReader struct {
 	// reads it to tell a stream that broke after part of the answer was readable
 	// from one that broke before anything arrived.
 	frames int
-	// info is the request the stream belongs to. The reader records the
-	// failure on it at the moment a frame is refused, so the shared Gemini
-	// handler reads the verdict before it closes the stream. It holds the
-	// request rather than the status because the stream scanner installs a
-	// fresh StreamStatus once it starts, after this reader was built.
+	// concluded records that a frame carrying a candidate's conclusion was
+	// already handed to the consumer. It is the reader's own fact, set when the
+	// frame is written to out, so it never depends on whether the handler has
+	// written anything yet: the frame is still queued when the reader meets the
+	// break that follows it.
+	concluded bool
+	// info is the request the stream belongs to. The reader records a failure
+	// that arrives before the conclusion on it, so the shared Gemini handler
+	// reads the verdict before it closes the stream and skips the closing
+	// frames a broken answer must not get. It holds the request rather than the
+	// status because the stream scanner installs a fresh StreamStatus once it
+	// starts, after this reader was built.
 	info *relaycommon.RelayInfo
 	// errMu guards err and the failure record on info. The reader is read on
 	// the scanner goroutine while the handler that owns info runs on another,
@@ -1065,6 +1089,11 @@ type unwrapReader struct {
 	// it once as the only error frame the client reads, and marks the stream
 	// failed before the request settles.
 	err error
+	// errAfterConclusion records that err arrived after the reader forwarded the
+	// frame that concludes the answer. Such a failure cannot change what the
+	// client reads, so DoResponse reports no error frame for it and the request
+	// settles for the answer that was delivered.
+	errAfterConclusion bool
 }
 
 func newUnwrapReader(source io.ReadCloser, info *relaycommon.RelayInfo) *unwrapReader {
@@ -1078,21 +1107,48 @@ func (r *unwrapReader) parsedFrames() int {
 	return r.frames
 }
 
-// failure reports the failure recorded so far, or nil while the stream is still
-// good.
+// failure reports the failure the client still owes a frame for, or nil. A
+// failure that arrived after the reader forwarded the frame concluding the
+// answer is not one of them: the client reads that conclusion, so nothing may
+// follow it, and DoResponse settles the request for what was delivered. Read
+// consults this to decide whether a [DONE] or a clean end still closes the
+// answer, and DoResponse to decide whether it writes an error frame.
 func (r *unwrapReader) failure() error {
 	r.errMu.Lock()
 	defer r.errMu.Unlock()
+	if r.errAfterConclusion {
+		return nil
+	}
 	return r.err
 }
 
-// recordFailure keeps the first failure this reader saw and marks the request
-// stream failed in the same breath. The shared Gemini handler reads the marked
-// status before it writes the closing frames of the client's format, so the
-// mark must happen here: one written after the handler returned would be too
-// late for the frames it already wrote. A later corruption does not replace the
-// reason the stream broke, and a stream that refused two frames records one
-// failure.
+// concludedFailure reports the failure kept after the answer had already
+// concluded, or nil. It exists for the log: the failure explains why the
+// connection ended, even though it changes nothing the client reads.
+func (r *unwrapReader) concludedFailure() error {
+	r.errMu.Lock()
+	defer r.errMu.Unlock()
+	if !r.errAfterConclusion {
+		return nil
+	}
+	return r.err
+}
+
+// recordFailure keeps the first failure this reader saw and, when it arrives
+// before the answer concluded, marks the request stream failed in the same
+// breath. The shared Gemini handler reads the marked status before it writes the
+// closing frames of the client's format, so the mark must happen here: one
+// written after the handler returned would be too late for the frames it already
+// wrote. A later corruption does not replace the reason the stream broke, and a
+// stream that refused two frames records one failure.
+//
+// A failure that arrives after the reader forwarded the frame carrying the
+// answer's conclusion is kept for DoResponse alone: it cannot change what the
+// client reads, so it records no error entry and no outcome here. Marking the
+// status would turn an answer the handler is about to complete into a failed
+// one, because the handler marks completion after this reader, when the frame
+// leaves the queue. The same split covers a refused frame and a broken
+// transport. DoResponse makes the final call after every goroutine joined.
 func (r *unwrapReader) recordFailure(err error) {
 	r.errMu.Lock()
 	defer r.errMu.Unlock()
@@ -1100,13 +1156,20 @@ func (r *unwrapReader) recordFailure(err error) {
 		return
 	}
 	r.err = err
+	if r.concluded {
+		r.errAfterConclusion = true
+		return
+	}
 	if r.marked || r.info == nil || r.info.StreamStatus == nil {
 		return
 	}
 	r.marked = true
 	apiError := types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	r.info.StreamStatus.RecordError(err.Error())
-	r.info.StreamStatus.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	// MarkProtocolFailure never overwrites a terminal another path already
+	// recorded, unlike MarkFailed. A refusal that reaches a status already
+	// completed therefore leaves the completion in place.
+	r.info.StreamStatus.MarkProtocolFailure(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
 }
 
 func (r *unwrapReader) Read(p []byte) (int, error) {
@@ -1117,15 +1180,14 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 		if !r.scanner.Scan() {
 			r.done = true
 			if err := r.scanner.Err(); err != nil {
-				// A transport break is a failure of this answer unless the client
-				// already read the frame that ends it: a stream that delivered its
-				// terminal before the connection broke is complete, and recording
-				// the break would rewrite that outcome and add an error frame after
-				// an answer the client already has. DoResponse reads the recorded
-				// failure to write the one error frame of Chat and Claude streams.
-				if r.info == nil || r.info.StreamStatus == nil || !r.info.StreamStatus.DeliveredTerminal() {
-					r.recordFailure(err)
-				}
+				// A transport break is a failure of this answer unless the reader
+				// already forwarded the frame that ends it: a stream whose
+				// conclusion the client will read is complete, and recording the
+				// break would rewrite that outcome. recordFailure keeps the error
+				// either way and decides where it may still mark the status;
+				// DoResponse settles whether the client still owes a frame for
+				// it.
+				r.recordFailure(err)
 				return 0, err
 			}
 			// A stream that simply closed ends on the error it already recorded,
@@ -1172,8 +1234,38 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 		r.out.Write(frame)
 		r.out.WriteString("\n\n")
 		r.frames++
+		// The frame is the reader's own fact now, independent of the handler:
+		// a conclusion that left the queue later is still a conclusion the
+		// client reads, so a break or a refused frame after it describes a
+		// finished answer rather than a cut one.
+		if frameConcludes(frame) {
+			r.concluded = true
+		}
 	}
 	return r.out.Read(p)
+}
+
+// frameConcludes reports whether a Gemini frame carries a candidate's
+// conclusion: a finishReason that states one rather than being absent, blank or
+// the unspecified placeholder. The shared handler marks a stream completed on
+// the same reason, so the reader and the handler agree on which frame ends the
+// answer.
+func frameConcludes(frame []byte) bool {
+	var response map[string]json.RawMessage
+	if err := common.Unmarshal(frame, &response); err != nil {
+		return false
+	}
+	var candidates []map[string]json.RawMessage
+	if err := common.Unmarshal(response["candidates"], &candidates); err != nil {
+		return false
+	}
+	for _, candidate := range candidates {
+		reason := strings.TrimSpace(finishReasonOf(candidate))
+		if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *unwrapReader) Close() error {
