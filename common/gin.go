@@ -24,6 +24,12 @@ import (
 
 const KeyRequestBody = "key_request_body"
 const KeyBodyStorage = "key_body_storage"
+
+// KeyRawBodyStorage anchors the body read from the client. KeyBodyStorage is
+// replaced whenever a preprocessing pass installs the body it will send, so it
+// cannot be used to find the client's own bytes again.
+const KeyRawBodyStorage = "key_raw_body_storage"
+
 const KeyRequestBodyBytes = "key_request_body_bytes"
 const keyBodyReadError = "key_body_read_error"
 
@@ -67,6 +73,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 				return nil, err
 			}
 			c.Set(KeyBodyStorage, bs)
+			c.Set(KeyRawBodyStorage, bs)
 			return bs, nil
 		}
 	}
@@ -99,6 +106,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 
 	// 缓存存储对象
 	c.Set(KeyBodyStorage, storage)
+	c.Set(KeyRawBodyStorage, storage)
 	c.Set(KeyRequestBodyBytes, storage.Size())
 
 	return storage, nil
@@ -136,6 +144,34 @@ func CleanupBodyStorage(c *gin.Context) {
 		if bs, ok := storage.(BodyStorage); ok {
 			bs.Close()
 		}
+		c.Set(KeyBodyStorage, nil)
+	}
+}
+
+// ReleaseRequestBodyStorage closes the body this request read from the client
+// once the attempt holding it can no longer be retried or replayed. The byte
+// count stays readable through KeyRequestBodyBytes, so request-size metrics and
+// logs are unaffected. It acts only on the client body, never on an outbound
+// body that a preprocessing pass installed under KeyBodyStorage.
+//
+// c.Request.Body is left alone: the transport closes or replaces the body it
+// was given, and a preprocessing pass installs its own reader there for the
+// duration of the attempt, which it restores afterwards.
+func ReleaseRequestBodyStorage(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	raw, exists := c.Get(KeyRawBodyStorage)
+	if !exists || raw == nil {
+		return
+	}
+	storage, ok := raw.(BodyStorage)
+	if !ok {
+		return
+	}
+	_ = storage.Close()
+	c.Set(KeyRawBodyStorage, nil)
+	if current, ok := c.Get(KeyBodyStorage); ok && current == raw {
 		c.Set(KeyBodyStorage, nil)
 	}
 }

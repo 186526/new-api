@@ -15,6 +15,7 @@ import (
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -50,10 +51,13 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 	}
 }
 
-// StartRelayStreamKeepAlive commits the stream response headers and keeps the
-// connection alive until the relay writes its first byte. Callers invoke it
-// only after the upstream accepted the request, so an attempt that fails
-// before that point still reaches the client as its real status code.
+// StartRelayStreamKeepAlive publishes the stream response headers and, when the
+// heartbeat is enabled and this request allows it, commits the response with
+// the first heartbeat so a slow prefill never leaves the connection silent.
+// With the heartbeat off only the headers are set and the response stays
+// uncommitted until the first data frame. Callers invoke it only after the
+// upstream accepted the request, so an attempt that fails before that point
+// still reaches the client as its real status code.
 func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	helper.SetEventStreamHeaders(c)
 	generalSettings := operation_setting.GetGeneralSetting()
@@ -62,6 +66,45 @@ func StartRelayStreamKeepAlive(c *gin.Context, info *common.RelayInfo) {
 	}
 	pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
 	helper.StartStreamKeepAlive(c, pingInterval)
+}
+
+// streamErrorsSkipRetry reports whether this lane can raise only errors the
+// retry loop stops on after a stream is accepted. Every error read after the
+// headers were committed still reaches the client inside the answer it already
+// reads, so a retry would write a second answer into that stream.
+//
+// That is a property of the error shape alone, not a promise the retry loop
+// keeps: an in-stream error frame whose code starts with "channel:" is ranked as
+// a channel error by types.IsChannelError, and DecideRelayRetry retries it
+// before it reads the frame's skip-retry option. So this predicate narrows the
+// lanes the release may look at, and the release itself also requires a
+// committed response, which is what actually excludes a retry.
+//
+// Only the OpenAI chat lane qualifies: openai.OaiStreamHandler raises its
+// in-stream errors with ErrOptionWithSkipRetry or ErrorCodeBadResponseBody.
+// Every other lane can still retry after the stream started:
+//
+//   - the Claude handlers turn an error envelope inside a 2xx stream into a
+//     500 (relay-claude.go, relay_responses.go), which the retry policy
+//     matches;
+//   - the Responses lane's buffered and streaming converters raise
+//     ErrorCodeBadResponse with a 500 for a failed or unsupported event
+//     (chat_via_responses.go, gemini/relay_responses.go);
+//   - the image lane's stream handler does the same for an unreadable frame.
+//
+// RelayMode is checked as well as ApiType because the OpenAI adaptor serves
+// several modes whose 2xx answer is not a chat stream, and because the
+// chat-to-Responses upgrade and the server-search rounds rewrite the mode
+// before the send.
+func streamErrorsSkipRetry(info *common.RelayInfo) bool {
+	if info == nil || info.ApiType != appconstant.APITypeOpenAI {
+		return false
+	}
+	switch info.RelayMode {
+	case constant.RelayModeChatCompletions, constant.RelayModeCompletions:
+		return true
+	}
+	return false
 }
 
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
@@ -491,6 +534,16 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 }
 
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	// A handler may rewrite info.IsStream from the answer's media type once this
+	// call returns (chat_completions_via_responses, gemini_handler, image_handler),
+	// so the release decision below is taken on the flag the request was sent with.
+	clientWantsStream := info.IsStream
+	// The release below needs a response the client already reads: until a byte
+	// reached it, the attempt can still fail into a retry that re-reads the body.
+	// Written() is sampled here because the writer chain is replaced by the
+	// keepalive and by the protocol bridge during this attempt, and only this
+	// sample separates "committed by this attempt" from "committed earlier".
+	committedBefore := c.Writer.Written()
 	client, err := service.GetHttpClientWithProxySettingsAttempt(info.ChannelSetting.Proxy, info.ChannelSetting, info.RetryIndex)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
@@ -533,6 +586,47 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// is read, so a slow prefill cannot leave the connection silent.
 	if info.IsStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		StartRelayStreamKeepAlive(c, info)
+		// The release is narrower than the keepalive. A non-200 2xx goes through
+		// RelayErrorHandler (compatible_handler.go:176 accepts only 200 as a
+		// stream) and may be mapped to a retryable code by status_code_mapping,
+		// which needs the body again. And the response can arrive while the
+		// transport is still writing a large body, so client.Do alone does not
+		// prove the body was sent; the trace's WroteRequest is the only signal
+		// that the transport stopped reading the original reader.
+		//
+		// A committed response is required as well. A 200 event stream can carry
+		// an error frame whose code starts with "channel:", which
+		// types.IsChannelError ranks above the frame's own skip-retry option, so
+		// DecideRelayRetry retries it unless the response is committed; M18's
+		// DownstreamCommitted is what turns that retry into a stop. Written() is
+		// sampled once, right here, and never again: the heartbeat's own write is
+		// the only thing that can commit the response before this line. With the
+		// heartbeat off (ping_interval_enabled defaults to false)
+		// StartRelayStreamKeepAlive writes no byte, the condition below is false,
+		// and the body is kept for the request's lifetime.
+		//
+		// The lane check does not exclude a bridged attempt by itself. The bridge
+		// rewrites RelayMode to the channel's native one (nativeRelayMode), and a
+		// channel whose native format is OpenAI lands on RelayModeChatCompletions
+		// with ApiType APITypeOpenAI, so streamErrorsSkipRetry holds there although
+		// the client reads Responses events. ProtocolBridgeApplied is recorded
+		// while the bridge converts the body and stays set through DoRequest, so
+		// the empty check below keeps every bridged lane out of this block
+		// whatever mode it was rewritten to.
+		//
+		// The rewritten body a preprocessing pass installed is not touched; it
+		// belongs to that pass.
+		if resp.StatusCode == http.StatusOK &&
+			clientWantsStream &&
+			info.RelayMode != constant.RelayModeRealtime &&
+			streamErrorsSkipRetry(info) &&
+			info.ProtocolBridgeApplied == "" &&
+			upstreamRequestBodyWritten(req) &&
+			!committedBefore &&
+			c.Writer.Written() {
+			common2.ReleaseRequestBodyStorage(c)
+			releaseBillingRequestBody(info)
+		}
 	}
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)
@@ -551,6 +645,30 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()
 	return resp, nil
+}
+
+// releaseBillingRequestBody drops the tiered_expr billing snapshot's alias of
+// the client payload, which otherwise keeps the bytes alive until settlement.
+// settlement re-runs the frozen expression through TryTieredSettle, so the body
+// is only dropped when the expression never reads it: `param` and `header` are
+// the two probes that read RequestInput fields, and a paid tier can depend on
+// either. When the expression does call one of them the alias is left in place
+// and the release saves only the storage's own copy.
+//
+// UsedVarsByHash returns nil when the expression is empty, fails to compile, or
+// is missing from the cache, and reading a nil map yields false. A nil result
+// means the probes could not be enumerated, not that they are absent, so only a
+// non-nil set that names neither is proof the payload can go.
+func releaseBillingRequestBody(info *common.RelayInfo) {
+	if info == nil || info.TieredBillingSnapshot == nil || info.BillingRequestInput == nil {
+		return
+	}
+	snapshot := info.TieredBillingSnapshot
+	usedVars := billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash)
+	if usedVars == nil || usedVars["param"] || usedVars["header"] {
+		return
+	}
+	info.BillingRequestInput.Body = nil
 }
 
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {

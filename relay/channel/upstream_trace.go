@@ -56,8 +56,8 @@ func attachUpstreamTrace(req *http.Request) *http.Request {
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
 			trace.markTLSDone(err)
 		},
-		WroteRequest: func(httptrace.WroteRequestInfo) {
-			trace.markBodyWritten()
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			trace.markBodyWritten(info.Err)
 		},
 		GotFirstResponseByte: func() {
 			trace.markFirstByte()
@@ -141,12 +141,42 @@ func (t *upstreamTrace) markTLSDone(err error) {
 	}
 }
 
-func (t *upstreamTrace) markBodyWritten() {
+// markBodyWritten records a completed write. WroteRequest also fires when the
+// write failed, and a failed write never finished reading the reader either.
+func (t *upstreamTrace) markBodyWritten(err error) {
+	if err != nil {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.bodyWritten.IsZero() {
 		t.bodyWritten = time.Now()
 	}
+}
+
+// requestBodyWritten reports whether the transport finished its write of the
+// request body for this attempt. WroteRequest(nil) means the write operation
+// ended and the transport will not read the original reader again; it is not
+// proof the upstream received the bytes: the callback runs before the write
+// buffer is flushed, and an upstream that answers early can leave the whole
+// body unread while the callback still reports success. Releasing the storage
+// after this callback is safe because nothing reads it any more, not because
+// the body was delivered.
+func (t *upstreamTrace) requestBodyWritten() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.bodyWritten.IsZero()
+}
+
+// upstreamRequestBodyWritten reports whether the attempt that produced this
+// request already ended its write, so the transport no longer reads the
+// original reader. A request without a trace never qualifies.
+func upstreamRequestBodyWritten(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	trace, _ := req.Context().Value(upstreamTraceContextKey{}).(*upstreamTrace)
+	return trace != nil && trace.requestBodyWritten()
 }
 
 func (t *upstreamTrace) markFirstByte() {

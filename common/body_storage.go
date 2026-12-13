@@ -82,6 +82,11 @@ func (m *memoryStorage) Close() error {
 	defer m.mu.Unlock()
 	if atomic.CompareAndSwapInt32(&m.closed, 0, 1) {
 		DecrementMemoryBuffers(m.size)
+		// Closing is what releases the body for a stream that no longer needs
+		// it, so the backing array goes with the accounting. size survives: it
+		// is the request's byte count, which logging and metrics still read.
+		m.data = nil
+		m.reader = nil
 	}
 	return nil
 }

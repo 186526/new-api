@@ -321,6 +321,11 @@ func (processing *RequestPreprocessing) fail(err error) {
 
 func (processing *RequestPreprocessing) install(c *gin.Context, info *relaycommon.RelayInfo) func() {
 	baseline, _ := c.Get(common.KeyBodyStorage)
+	// The client body stays reachable while this rewritten one is installed:
+	// GetRequestBody may never have run, so the release anchor is kept here too.
+	if baseline != nil {
+		c.Set(common.KeyRawBodyStorage, baseline)
+	}
 	legacy, _ := c.Get(common.KeyRequestBody)
 	body, length, getBody := c.Request.Body, c.Request.ContentLength, c.Request.GetBody
 	headers := c.Request.Header
