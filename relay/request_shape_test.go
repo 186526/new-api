@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -166,11 +167,16 @@ func sameReasons(got, want []RequestShapeReason) bool {
 	return true
 }
 
-// TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite pins the
-// plan ordering for every fact combination. Plans run from the most general to
-// the cheapest, so a value above RequestShapeLocalRewrite would name a plan
-// cheaper than a local rewrite. A serialized lane builds the body it sends
-// itself, so it must never classify below a local rewrite.
+// TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite sweeps the
+// facts it enumerates and pins a one-sided bound on the plan they produce.
+// Plans run from the most general to the cheapest, so a value above
+// RequestShapeLocalRewrite names a plan cheaper than a local rewrite, and a
+// serialized lane builds the body it sends itself, so it must never classify
+// below a local rewrite. The bound is one-sided: it catches a plan that is too
+// cheap and says nothing about one that is too expensive, which the lane table
+// in TestClassifyRequestShape catches. The reflection guard below keeps the
+// enumeration complete, so a fact added to the struct without a matching entry
+// fails here instead of escaping the sweep.
 func TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite(t *testing.T) {
 	var facts RequestShapeFacts
 	// Serialized stays set in every case; the rest are swept.
@@ -188,6 +194,18 @@ func TestClassifyRequestShapeSerializedNeverCheaperThanLocalRewrite(t *testing.T
 		&facts.StreamOptions,
 		&facts.SystemPrompt,
 		&facts.AdaptorBytes,
+	}
+	// Serialized is the one fact outside the slice, so the struct must hold
+	// exactly one bool more than the sweep covers.
+	boolFields := 0
+	structType := reflect.TypeOf(RequestShapeFacts{})
+	for index := 0; index < structType.NumField(); index++ {
+		if structType.Field(index).Type.Kind() == reflect.Bool {
+			boolFields++
+		}
+	}
+	if boolFields != len(fields)+1 {
+		t.Fatalf("RequestShapeFacts holds %d bool fields, the sweep covers %d plus Serialized", boolFields, len(fields))
 	}
 	for bits := 0; bits < 1<<len(fields); bits++ {
 		facts.Serialized = true
