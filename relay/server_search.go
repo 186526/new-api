@@ -435,6 +435,11 @@ func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.G
 	defer restore()
 	info.IsStream = false
 	info.ResponsesUsageInfo = nil
+	// Cleared at the start of each round so the fold of a previous round does
+	// not leak into the next one. It is deliberately not cleared after the
+	// loop: a final round that reached the Chat-to-Responses upgrade and read
+	// an event stream leaves the status describing how that upstream ended,
+	// and appendStreamStatus publishes it when quota.Post settles the request.
 	info.StreamStatus = nil
 	info.SendResponseCount = 0
 	info.VendorToolUsage = nil

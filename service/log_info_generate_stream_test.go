@@ -197,3 +197,36 @@ func TestAppendStreamStatus_NamesAFailureAfterDelivery(t *testing.T) {
 	assert.NotContains(t, logged, "handling_failed", "the failure is not part of the result")
 	assert.Equal(t, true, logged["handling_failed_after_delivery"])
 }
+
+// TestAppendStreamStatusPublishesWhenOnlyTheUpstreamStreamed pins the gate moved
+// off RelayInfo.IsStream. Both callers of the folded Responses stream run with
+// IsStream false because the client reads one JSON body, yet the upstream was an
+// event stream this relay read to its end.
+func TestAppendStreamStatusPublishesWhenOnlyTheUpstreamStreamed(t *testing.T) {
+	status := relaycommon.NewStreamStatus()
+	status.RequireProtocolTerminal()
+	status.MarkCompleted()
+	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+
+	other := model.NewLogOther()
+	appendStreamStatus(nil, &relaycommon.RelayInfo{IsStream: false, StreamStatus: status}, other)
+	value, ok := other.Snapshot()["stream_status"]
+	require.True(t, ok, "the upstream ended a stream this relay consumed, so the log must say how")
+	logged := value.(map[string]any)
+	assert.Equal(t, "ok", logged["status"])
+	assert.Equal(t, string(relaycommon.StreamEndReasonDone), logged["end_reason"])
+}
+
+// TestAppendStreamStatusSkipsALaneWithoutAStatus is the other half of the gate:
+// a request that never read an upstream stream builds no StreamStatus, and the
+// consume-log payload must stay as it was. Matching on the status alone is what
+// keeps the field off every non-stream lane in the fleet.
+func TestAppendStreamStatusSkipsALaneWithoutAStatus(t *testing.T) {
+	other := model.NewLogOther()
+	other.SetPublic("model_ratio", 1.0)
+	appendStreamStatus(nil, &relaycommon.RelayInfo{IsStream: false}, other)
+
+	_, ok := other.Snapshot()["stream_status"]
+	assert.False(t, ok, "a lane that never built a status must publish no stream_status")
+	assert.Equal(t, 1.0, other.Snapshot()["model_ratio"], "the rest of the payload is untouched")
+}
