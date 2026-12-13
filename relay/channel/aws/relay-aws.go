@@ -288,8 +288,11 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	//
 	// Bedrock Claude events always end with the typed message_stop, so a stream
 	// that saw none was cut short. The end reason alone cannot say that: a
-	// closed stream and a truncated one both record eof.
-	info.StreamStatus.RequireTerminal()
+	// closed stream and a truncated one both record eof. The requirement is the
+	// strict one because this lane also writes the chat [DONE] marker for an
+	// OpenAI client: seeing only that marker says nothing about message_stop,
+	// which is the event the Claude protocol and the Bedrock stream end on.
+	info.StreamStatus.RequireProtocolTerminal()
 	// Publish the status before the first frame so the write helpers can record
 	// a failed downstream write and a flushed terminal on it.
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
@@ -376,7 +379,18 @@ streamLoop:
 
 	recordAwsStreamEnd(ctx, requestContext, stream, info.StreamStatus)
 	_ = stream.Close()
-	claude.HandleStreamFinalResponse(c, info, claudeInfo)
+	// The closing frame is the answer's only terminal for an OpenAI client, so a
+	// write that fails before it reached the client must reach the controller as
+	// a failed request instead of a charged one. A stream the client left is the
+	// one exception: nothing can reach a closed connection, and the cancellation
+	// is already the result of this request.
+	if finalErr := claude.HandleStreamFinalResponse(c, info, claudeInfo); finalErr != nil {
+		if info.StreamStatus.EndReason() == relaycommon.StreamEndReasonClientGone {
+			common.SysLog(common.LogText("failed to write the closing frame of a stream the client left: %s", finalErr.Error()))
+			return nil, claudeInfo.Usage
+		}
+		return finalErr, nil
+	}
 	return nil, claudeInfo.Usage
 }
 

@@ -323,6 +323,16 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, containStreamUsage)
 }
 
+// upstreamConcluded reports whether the upstream itself ended the answer. It is
+// the fact a lane that has not yet written the client's terminal frame can act
+// on: ResponseOutcome is recorded from the upstream's own finish reason, while
+// DeliveredTerminal also requires the frame the client reads to have been
+// flushed, and a lane that writes that frame after this handler returns has no
+// delivery to read yet.
+func upstreamConcluded(status *relaycommon.StreamStatus) bool {
+	return status != nil && status.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted)
+}
+
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var inlineOutput geminiInlineOutput
@@ -336,13 +346,13 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		var geminiResponse dto.GeminiChatResponse
 		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
 			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
-			if info.StreamStatus.DeliveredTerminal() {
-				// The client already read the frame that ended the answer, so a
-				// later frame it cannot parse lost nothing it still needed. It
-				// is not an error of this request: the stream stops without one,
-				// which keeps the error count and the consume log clean, and the
-				// lane decides below whether to report the failure at all.
-				logger.LogDebug(c, "Gemini stream frame after the delivered terminal did not parse: %s", err.Error())
+			if upstreamConcluded(info.StreamStatus) {
+				// The upstream already ended the answer, so a later frame it
+				// cannot parse lost nothing the client still needed. It is not
+				// an error of this request: the stream stops without one, which
+				// keeps the error count and the consume log clean, and the lane
+				// decides below whether the answer still reaches the client.
+				logger.LogDebug(c, "Gemini stream frame after the upstream conclusion did not parse: %s", err.Error())
 				sr.Stop(nil)
 				return
 			}
@@ -426,12 +436,12 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		//
 		// The status is marked failed before the error leaves, so a completion
 		// already recorded by an earlier frame cannot describe this stream —
-		// unless that frame reached the client, which DeliveredTerminal reports.
-		// MarkFailed overwrites the completed outcome unconditionally, and a
-		// delivered answer rewritten that way reaches the health sample, the
-		// request policy event and the consume log as a failure while the lane
-		// that wrote the terminal frame keeps the request charged.
-		if !info.StreamStatus.DeliveredTerminal() {
+		// unless that frame reached the client, or the upstream had already
+		// ended the answer and the lane still owed the client its terminal
+		// frame. DeliveredTerminal and upstreamConcluded are the two facts a
+		// lane can act on, and the lane decides what an unfinished delivery
+		// means for the request.
+		if !info.StreamStatus.DeliveredTerminal() && !upstreamConcluded(info.StreamStatus) {
 			info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), string(types.ErrorTypeNewAPIError), http.StatusInternalServerError)
 		}
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
