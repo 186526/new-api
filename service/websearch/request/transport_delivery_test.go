@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +35,7 @@ func oversizedAnswer(t *testing.T, size int) []byte {
 // never cached, so the same key asks the upstream again.
 func TestForwardRefusesAnOversizedUpstreamResponse(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		_, _ = writer.Write(oversizedAnswer(t, forwardResponseLimit+1))
 	}))
@@ -67,7 +66,7 @@ func TestForwardRefusesAnOversizedUpstreamResponse(t *testing.T) {
 func TestForwardAcceptsABodyAtTheLimit(t *testing.T) {
 	answer := oversizedAnswer(t, forwardResponseLimit)
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		_, _ = writer.Write(answer)
 	}))
@@ -101,7 +100,7 @@ func TestForwardAcceptsABodyAtTheLimit(t *testing.T) {
 // still be tried.
 func TestForwardNeverFallsBackToADirectClientWhenTheProxyIsInvalid(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		_, _ = writer.Write([]byte(`{"results":[]}`))
 	}))
@@ -150,7 +149,7 @@ func TestForwardTreatsADialFailureAsUnsent(t *testing.T) {
 // merged attempt still carries the total timeout and the caller's values even
 // though it no longer inherits the caller's cancellation.
 func TestForwardKeepsTheHeaderWaitAndCallerValuesInTheSharedAttempt(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write([]byte(`{"results":[]}`))
 	}))
 	defer server.Close()
@@ -205,7 +204,7 @@ func TestForwardSharesOneUpstreamAttemptAcrossConcurrentCallers(t *testing.T) {
 		calls  atomic.Int32
 		builds atomic.Int32
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		time.Sleep(150 * time.Millisecond)
 		_, _ = writer.Write([]byte(`{"results":[{"url":"https://example.com"}]}`))
@@ -272,7 +271,7 @@ func TestForwardCancelsTheSharedAttemptOnlyWhenTheLastWaiterLeaves(t *testing.T)
 		arrived      = make(chan struct{}, 1)
 		release      = make(chan struct{})
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		_, _ = io.ReadAll(req.Body)
 		if calls.Add(1) == 1 {
 			arrived <- struct{}{}
@@ -338,7 +337,7 @@ func TestForwardCanceledWaiterDoesNotRestartTheAttempt(t *testing.T) {
 		start  = make(chan struct{}, 1)
 		failed error
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		_, _ = io.ReadAll(req.Body)
 		calls.Add(1)
 		start <- struct{}{}
@@ -381,7 +380,7 @@ func TestForwardCanceledWaiterDoesNotRestartTheAttempt(t *testing.T) {
 // configured header wait instead of running forever.
 func TestForwardAppliesTheHeaderWaitToTheSharedAttempt(t *testing.T) {
 	blocked := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		<-blocked
 	}))
 	defer server.Close()
@@ -409,7 +408,7 @@ func TestForwardAppliesTheHeaderWaitToTheSharedAttempt(t *testing.T) {
 func TestForwardSendsTheCapturedBodyVerbatim(t *testing.T) {
 	const payload = `{"query":"birds","count":3}`
 	var seen atomic.Value
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		seen.Store(string(body) + "\x00" + req.Method + "\x00" + req.Header.Get("X-Signature") + "\x00" + req.URL.Path)
 		_, _ = writer.Write([]byte(`{"results":[]}`))
@@ -550,7 +549,7 @@ func (r *countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) 
 // runs after the request ended.
 func TestForwardBuildsTheRequestOnce(t *testing.T) {
 	var builds atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write([]byte(`{"results":[]}`))
 	}))
 	defer server.Close()

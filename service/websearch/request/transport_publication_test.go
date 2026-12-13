@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,12 +23,12 @@ import (
 // the walk must stop; both upstreams count their calls.
 func TestForwardStopsTheWalkAfterASentRequestFailsWithoutTrustedEvidence(t *testing.T) {
 	var firstHits, secondHits atomic.Int32
-	first := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	first := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		firstHits.Add(1)
 		_, _ = fmt.Fprint(writer, `{"results":[]}`)
 	}))
 	defer first.Close()
-	second := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	second := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		secondHits.Add(1)
 		_, _ = fmt.Fprint(writer, `{"results":[]}`)
 	}))
@@ -75,7 +74,7 @@ func TestForwardStopsTheWalkAfterASentRequestFailsWithoutTrustedEvidence(t *test
 // carries no transport of its own.
 func TestForwardJudgesTheDefaultTransportItActuallyUses(t *testing.T) {
 	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 	}))
 	defer server.Close()
@@ -113,7 +112,7 @@ func TestForwardJudgesTheDefaultTransportItActuallyUses(t *testing.T) {
 func TestForwardStillAllowsAFallbackAfterARealRefusedDial(t *testing.T) {
 	refused := refusalTarget(t)
 	var fallbackHits atomic.Int32
-	fallback := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	fallback := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		fallbackHits.Add(1)
 		_, _ = fmt.Fprint(writer, `{"results":[]}`)
 	}))

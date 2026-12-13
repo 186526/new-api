@@ -3,7 +3,6 @@ package request
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +15,7 @@ import (
 
 func TestForwardProtectedRequestsDoNotReuseSharedCache(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		_, _ = writer.Write([]byte(`{"results":[]}`))
 	}))
@@ -49,7 +48,7 @@ func TestForwardProtectedRequestsDoNotReuseSharedCache(t *testing.T) {
 
 func TestForwardCacheSeparatesTenantsAndBodies(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		_, _ = writer.Write([]byte(`{"results":[]}`))
 	}))
@@ -81,7 +80,7 @@ func TestForwardCacheSeparatesTenantsAndBodies(t *testing.T) {
 
 func TestForwardDoesNotRetryAnIncompleteUpstreamResponse(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Length", "10")
 		_, _ = w.Write([]byte("short"))
@@ -98,7 +97,7 @@ func TestForwardDoesNotRetryAnIncompleteUpstreamResponse(t *testing.T) {
 
 func TestForwardDoesNotRetryWhenTheUpstreamClosesBeforeHeaders(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -126,7 +125,7 @@ func TestForwardDoesNotRetryAnUpstreamRefusal(t *testing.T) {
 	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if calls.Add(1) > 1 || req.URL.Path != "/initial" {
 					_, _ = w.Write([]byte(`{"results":[]}`))
 					return

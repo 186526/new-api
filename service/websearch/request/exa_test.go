@@ -27,7 +27,7 @@ type exaStub struct {
 func newExaStub(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, call int32)) *exaStub {
 	t.Helper()
 	stub := &exaStub{}
-	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stub.server = newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := stub.calls.Add(1)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

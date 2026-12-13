@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,7 +33,7 @@ func fetchLocalPage(t *testing.T, page string) string {
 // own headers, which is what a compressed or non-UTF-8 page needs.
 func fetchLocalPageFrom(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
-	server := httptest.NewServer(handler)
+	server := newStubServer(t, handler)
 	t.Cleanup(server.Close)
 
 	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
@@ -357,7 +356,7 @@ func TestLocalFetchKeepsAFragmentLinkInsideTheContents(t *testing.T) {
 // A target that answered with its own status keeps it, so a caller tells a
 // mistyped URL from a host that could not be reached.
 func TestLocalFetchReportsTheStatusTheTargetAnswered(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(server.Close)
@@ -378,7 +377,7 @@ func TestLocalFetchReportsTheStatusTheTargetAnswered(t *testing.T) {
 // A host that cannot be reached answers no status of its own, so the failure
 // stays a gateway error rather than borrowing one.
 func TestLocalFetchReportsNoStatusForAnUnreachableHost(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	server.Close()
 
 	_, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
@@ -1868,7 +1867,7 @@ func TestLocalFetchReportsTheDocumentTitle(t *testing.T) {
 	page := `<html><head><title>A post &amp; its notes</title></head><body><article>
 <h1>A post &amp; its notes</h1><p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(page))
 	}))
@@ -1889,7 +1888,7 @@ func TestLocalFetchReportsTheDocumentTitle(t *testing.T) {
 // A page without a <title> reports no title, and its body is unchanged by the
 // title work.
 func TestLocalFetchWithoutATitleReportsNone(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<html><body><article><p>` +
 			strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`))
@@ -1956,7 +1955,7 @@ func TestLocalFetchIgnoresAnInlineSVGTitle(t *testing.T) {
 <button><svg><title>Close icon</title><path d="M0 0"/></svg></button>
 <p>` + strings.Repeat("This is the body of the page. ", 40) + `</p></article></body></html>`
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(page))
 	}))
