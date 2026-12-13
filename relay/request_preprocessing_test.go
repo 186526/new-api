@@ -87,6 +87,14 @@ func TestRequestConversionChainDoesNotSurviveARetry(t *testing.T) {
 	second := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
 	require.Equal(t, []string{"OpenAI Compatible"}, second["request_conversion"],
 		"a retry rejected before its handler publishes the inbound format, not the previous attempt's hops")
+
+	// The retry that does reach a handler appends its own hops on top of the
+	// seed instead of repeating the inbound format the previous attempt's chain
+	// already carried.
+	relaycommon.AppendRequestConversionFromRequest(info, &dto.ClaudeRequest{})
+	third := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()
+	require.Equal(t, []string{"OpenAI Compatible", "Claude Messages"}, third["request_conversion"],
+		"a handler that runs after the reset still reports the conversion it made")
 }
 
 func TestImagePreprocessingSurvivesRetryToPassthrough(t *testing.T) {
