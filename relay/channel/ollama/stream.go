@@ -211,7 +211,13 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 		}
 		// send [DONE]
-		_ = helper.Done(c)
+		if err := helper.Done(c); err != nil {
+			// This lane scans the body itself, so no stream status is published
+			// for recordWriteFailure to reach. A refused [DONE] ends the stream
+			// with that failure instead of reporting a success it never closed.
+			logger.LogError(c, common.LogText("ollama stream [DONE] write failed: %s", err.Error()))
+			return usage, helper.WriteError(err)
+		}
 		break
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {

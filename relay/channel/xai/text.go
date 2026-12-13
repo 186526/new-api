@@ -74,7 +74,12 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.CompletionTokens += toolCount * 7
 	}
 
-	_ = helper.Done(c)
+	// StreamScannerHandler published the status, so a refused [DONE] was recorded
+	// by recordWriteFailure. The chunks the client already read are delivered, so
+	// the refusal is logged here instead of returned as a refund.
+	if err := helper.Done(c); err != nil {
+		common.SysLog(common.LogText("error_writing_stream_done: %s", err.Error()))
+	}
 	service.CloseResponseBodyGracefully(resp)
 	return usage, nil
 }

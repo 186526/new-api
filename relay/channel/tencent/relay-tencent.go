@@ -127,7 +127,14 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		common.SysLog(common.LogText("error reading stream: %s", err.Error()))
 	}
 
-	_ = helper.Done(c)
+	// This lane scans the body itself, so no stream status is published for
+	// recordWriteFailure to reach. A refused [DONE] means the terminal frame
+	// never reached the client, so it is reported instead of a success.
+	if err := helper.Done(c); err != nil {
+		common.SysLog(common.LogText("error writing stream done: %s", err.Error()))
+		service.CloseResponseBodyGracefully(resp)
+		return service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), helper.WriteError(err)
+	}
 
 	service.CloseResponseBodyGracefully(resp)
 

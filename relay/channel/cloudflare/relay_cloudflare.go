@@ -86,7 +86,11 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 			logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
 		}
 	}
-	_ = helper.Done(c)
+	if err := helper.Done(c); err != nil {
+		logger.LogError(c, common.LogText("error_writing_stream_done: %s", err.Error()))
+		service.CloseResponseBodyGracefully(resp)
+		return helper.WriteError(err), usage
+	}
 
 	service.CloseResponseBodyGracefully(resp)
 
@@ -219,7 +223,11 @@ func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, res
 		}); err != nil {
 			logger.LogError(c, common.LogText("error_rendering_final_usage_response: %s", err.Error()))
 		}
-		_ = helper.Done(c)
+		// StreamScannerHandler published the status, so a refused [DONE] was
+		// recorded by recordWriteFailure; the delivered answer stays a success.
+		if err := helper.Done(c); err != nil {
+			logger.LogError(c, common.LogText("error_writing_stream_done: %s", err.Error()))
+		}
 	}
 	return nil, usage
 }
