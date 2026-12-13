@@ -1,9 +1,11 @@
 package openai
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -82,6 +84,10 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	// upstreamFailure is the upstream or conversion failure the client was
 	// told about with response.failed.
 	var upstreamFailure *types.NewAPIError
+	// sawFinishReason records that the chat upstream ended its answer. Without
+	// one the stream closed mid-answer, and finalizing would report a
+	// completion the upstream never sent.
+	sawFinishReason := false
 
 	sendEvent := func(event relayconvert.ChatToResponsesStreamEvent) bool {
 		data, err := common.Marshal(event.Payload)
@@ -156,6 +162,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 
 		info.ObserveResponseModel(chunk.Model)
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
+				sawFinishReason = true
+			}
+		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {
@@ -179,7 +190,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithProtocolTerminalRequired())
 
 	if streamErr != nil {
 		return nil, streamErr
@@ -197,6 +208,21 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		state.SetUsage(usage)
 	}
 	if info.StreamStatus.EndReason() == relaycommon.StreamEndReasonClientGone {
+		return usage, nil
+	}
+
+	// A chat stream that closed without a finish_reason was cut mid-answer: the
+	// converted state still reads completed, so finalizing would tell the client
+	// the answer ended normally. The lane closes it the way the native Responses
+	// lane closes a stream missing its terminal, with response.failed written
+	// into the still-open stream, and still settles the usage it received.
+	if !sawFinishReason && chatStreamTruncated(c, info.StreamStatus) {
+		failResponsesStream(errors.New(chatToResponsesTruncatedStreamMessage))
+		// The frame is this lane's protocol terminal, so the status records the
+		// failure the client was told about. Without it the consume log, the
+		// request policy and the health sample would read the clean end the
+		// replaced response.completed described.
+		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
 		return usage, nil
 	}
 
@@ -218,6 +244,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 			return usage, nil
 		}
+		recordBridgedTerminal(info, event)
 	}
 
 	return usage, nil
@@ -233,4 +260,41 @@ func stopStream(sr *helper.StreamResult, streamErr *types.NewAPIError) {
 		return
 	}
 	sr.Stop(streamErr)
+}
+
+// chatToResponsesTruncatedStreamMessage names a chat stream that closed before
+// any chunk carried a finish_reason.
+const chatToResponsesTruncatedStreamMessage = "chat stream ended without a finish reason"
+
+// chatStreamTruncated reports whether the bridged stream stopped before the
+// chat upstream named an ending. A client that left reads no frame, and a
+// stream whose own writes already failed cannot carry another one.
+func chatStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
+	if c.Request.Context().Err() != nil {
+		return false
+	}
+	if status != nil && status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {
+		return false
+	}
+	return true
+}
+
+// recordBridgedTerminal records the terminal the bridge wrote on the stream
+// status. The scanner observes the chat frames, which carry no Responses
+// terminal, so without this record a strict stream would report its own
+// terminal as missing after the client already read it.
+func recordBridgedTerminal(info *relaycommon.RelayInfo, event relayconvert.ChatToResponsesStreamEvent) {
+	if info == nil || info.StreamStatus == nil {
+		return
+	}
+	switch event.Type {
+	case "response.completed":
+		info.StreamStatus.MarkCompleted()
+	case "response.incomplete":
+		reason := ""
+		if event.Payload.Response != nil && event.Payload.Response.IncompleteDetails != nil {
+			reason = event.Payload.Response.IncompleteDetails.Reason
+		}
+		info.StreamStatus.MarkIncomplete(reason)
+	}
 }
