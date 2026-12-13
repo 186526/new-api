@@ -366,12 +366,12 @@ func TestDecompressRequestMiddlewareKeepsTheLengthOfAPlainBody(t *testing.T) {
 	assert.Equal(t, strconv.Itoa(len(payload)), observedHeader)
 }
 
-// TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold pins
-// the property the length reset must not cost: a body compressed to a few
-// kilobytes that decodes past the disk threshold still ends up on disk rather
-// than living only in the heap. It is a regression guard rather than a check on
-// the reset itself, because the body storage spills a buffered payload of that
-// size anyway.
+// TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold is a
+// regression guard, not a check on the length reset: it passes with and without
+// the reset, because CreateBodyStorageFromReader buffers a body of either
+// declared length and CreateBodyStorage spills that buffer to disk anyway. It
+// pins only that a body compressed to a few kilobytes that decodes past the disk
+// threshold still ends up on disk.
 func TestDecompressRequestMiddlewareSpillsADecodedBodyBeyondTheDiskThreshold(t *testing.T) {
 	previous := common.GetDiskCacheConfig()
 	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })

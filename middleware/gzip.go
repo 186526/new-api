@@ -166,11 +166,14 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		}
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
-			// The body is no longer the bytes the declaration described, so the
-			// request must stop claiming that size: the body storage picks its
-			// path from ContentLength, and a consumer that read it would size a
-			// payload it never received. The declaration stays under
-			// keyDeclaredContentLength for the checks that still need it.
+			// The declaration described the bytes that arrived, and the body is
+			// no longer those bytes, so the request stops claiming that size. A
+			// reader of ContentLength would otherwise reason about the compressed
+			// length as if it were the payload's: common/gin.go passes it to
+			// CreateBodyStorageFromReader as the storage hint, and
+			// middleware/task_plugin.go reads it to decide whether a body exists.
+			// The declaration stays under keyDeclaredContentLength for the checks
+			// that still need it.
 			c.Request.ContentLength = -1
 			c.Request.Header.Del("Content-Length")
 		}
