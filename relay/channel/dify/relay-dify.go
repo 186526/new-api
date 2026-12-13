@@ -153,7 +153,12 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			sr.Error(err)
 		}
 	})
-	_ = helper.Done(c)
+	// StreamScannerHandler published the status, so a refused [DONE] was recorded
+	// by recordWriteFailure. The deltas the client already read are delivered, so
+	// the refusal is logged here instead of returned as a refund.
+	if err := helper.Done(c); err != nil {
+		common.SysLog(common.LogText("error_writing_stream_done: %s", err.Error()))
+	}
 	if usage.TotalTokens == 0 {
 		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	}
