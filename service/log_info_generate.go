@@ -82,6 +82,7 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		if relayInfo.ConversionDiagnosticsTruncated() {
 			other.SetAdmin("conversion_diagnostics_truncated", true)
 		}
+		appendRequestShapeAdminInfo(relayInfo, other)
 	}
 	if common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey) {
 		other.SetAdmin("is_multi_key", true)
@@ -96,6 +97,29 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
 		other.SetAdmin("request_policy", events)
 	}
+}
+
+// appendRequestShapeAdminInfo publishes the shape probe the handlers recorded
+// for this attempt. The zero RequestShape means no handler classified the
+// attempt, so nothing is published and every lane that never calls
+// RecordRequestShape keeps its log unchanged. The reason set is a closed
+// bitmask, so the list cannot grow without a code change.
+func appendRequestShapeAdminInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	if relayInfo == nil || other == nil {
+		return
+	}
+	reasons := relayInfo.RequestShape.ReasonList()
+	if len(reasons) == 0 {
+		return
+	}
+	names := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		names = append(names, reason.String())
+	}
+	other.SetAdmin("request_shape", map[string]any{
+		"plan":    relayInfo.RequestShape.Plan.String(),
+		"reasons": names,
+	})
 }
 
 // appendUpstreamWireAdminInfo records the connection phases of the successful
