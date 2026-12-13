@@ -395,6 +395,19 @@ type bridgeResponseWriter struct {
 
 	streamState *relayconvert.ResponseStreamState
 	streamEnded bool
+
+	// nativeConcluded records that the upstream announced the answer was over:
+	// a finish_reason on the choice carrying the answer, a Claude stop_reason or
+	// message_stop, a Gemini finishReason, or a Responses terminal event. It is
+	// the evidence finalizeStream requires before it lets the converter write the
+	// inbound terminal, so a bare EOF cannot read as a completed answer.
+	nativeConcluded bool
+	// answerChoice is the chat choice that carried the answer, the only one
+	// whose finish_reason concludes the stream: on a multi-choice request the
+	// other choices finish on their own schedule, and the answer is over when
+	// the choice whose text the client read reaches its end.
+	answerChoice     int
+	answerChoiceSeen bool
 }
 
 var _ gin.ResponseWriter = (*bridgeResponseWriter)(nil)
@@ -580,9 +593,18 @@ func (w *bridgeResponseWriter) finish() error {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 	if w.committed && w.buffer.Len() == 0 {
-		// Nothing is left to convert, so no terminal frame may be written here:
-		// an upstream that stopped short must not read as a completed answer. A
-		// flush an earlier Flush or AcceptUpstream refused is still reported.
+		// Nothing is left to convert, but the stream may still owe its terminal:
+		// a Claude or Gemini stream that announced its end and carried no [DONE]
+		// reaches this branch with the buffer already drained, and the converter
+		// has not been finalized yet. finalizeStream decides from the chunks it
+		// saw, so a stream that stopped short still writes nothing.
+		if w.streaming || w.isEventStream() {
+			w.streaming = true
+			if err := w.finalizeStream(); err != nil {
+				return w.firstFailure(err)
+			}
+		}
+		// A flush an earlier Flush or AcceptUpstream refused is still reported.
 		if err := w.flushDelivery(); err != nil {
 			return w.firstFailure(err)
 		}
@@ -847,6 +869,7 @@ func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
 			}
 			continue
 		}
+		w.observeNativeChunk(chunks[index])
 		if err := w.convertStreamChunk(chunks[index]); err != nil && writeErr == nil {
 			writeErr = err
 		}
@@ -928,32 +951,252 @@ func decodeNativeStreamChunk(native types.RelayFormat, payload string) (any, boo
 	return nil, false
 }
 
-// finalizeStream closes the converted stream once. The converter supplies the
-// terminal event the target protocol needs, and the OpenAI protocol also gets
-// its [DONE] marker.
+// finalizeStream closes the converted stream once, and only when the upstream
+// announced the answer was over. The converter's terminal event is a statement
+// about the upstream's answer, so writing it for a stream that merely stopped
+// arriving told the client the answer completed when the upstream never said
+// so. A stream cut short instead gets the inbound protocol's failure frame, or
+// nothing at all when the client is already gone.
 func (w *bridgeResponseWriter) finalizeStream() error {
 	if w.streamEnded {
 		return nil
 	}
 	w.streamEnded = true
-	var writeErr error
-	if w.streamState != nil {
-		results, err := service.FinalizeStreamResponse(w.c, w.info, w.streamState)
-		if err != nil {
-			logger.LogError(w.c, common.LogText("protocol bridge: finalize %s to %s stream: %s", w.native, w.inbound, err.Error()))
-		}
-		for _, result := range results {
-			if err := w.writeStreamValue(result.Value); err != nil && writeErr == nil {
-				writeErr = err
-			}
-		}
+	if w.streamState == nil {
+		// Nothing was converted, so there is no stream to close and no terminal
+		// to withhold: a bare [DONE] would announce an answer that never started.
+		return nil
 	}
-	if w.inbound == types.RelayFormatOpenAI {
-		if err := w.writeRawFrame([]byte("data: [DONE]")); err != nil && writeErr == nil {
+	if !w.nativeStreamConcluded() {
+		return w.failTruncatedStream()
+	}
+	results, err := service.FinalizeStreamResponse(w.c, w.info, w.streamState)
+	if err != nil {
+		logger.LogError(w.c, common.LogText("protocol bridge: finalize %s to %s stream: %s", w.native, w.inbound, err.Error()))
+		return w.failTruncatedStream()
+	}
+	var writeErr error
+	for _, result := range results {
+		if err := w.writeStreamValue(result.Value); err != nil && writeErr == nil {
 			writeErr = err
 		}
 	}
-	return writeErr
+	if writeErr != nil {
+		return writeErr
+	}
+	if w.inbound == types.RelayFormatOpenAIResponses {
+		w.recordTerminalOutcome(results)
+	}
+	if w.inbound == types.RelayFormatOpenAI {
+		if err := w.writeRawFrame([]byte("data: [DONE]")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeNativeChunk records whether a decoded native chunk announces the end
+// of the answer. The chat lane is read per choice, because a multi-choice
+// request finishes each choice on its own and only the choice carrying the
+// answer decides this bridge's stream. Every other native format states the end
+// once for the whole stream.
+func (w *bridgeResponseWriter) observeNativeChunk(chunk any) {
+	switch typed := chunk.(type) {
+	case *dto.ChatCompletionsStreamResponse:
+		w.observeChatChunk(typed)
+	case *dto.ClaudeResponse:
+		if typed.Type == "message_stop" || strings.TrimSpace(typed.StopReason) != "" {
+			w.nativeConcluded = true
+		} else if typed.Delta != nil && typed.Delta.StopReason != nil && strings.TrimSpace(*typed.Delta.StopReason) != "" {
+			w.nativeConcluded = true
+		}
+	case *dto.GeminiChatResponse:
+		for _, candidate := range typed.Candidates {
+			if candidate.FinishReason == nil {
+				continue
+			}
+			reason := strings.TrimSpace(*candidate.FinishReason)
+			if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+				w.nativeConcluded = true
+			}
+		}
+	case *dto.ResponsesStreamResponse:
+		if relaycommon.IsProtocolTerminalEvent(typed.Type) {
+			w.nativeConcluded = true
+		}
+	}
+}
+
+// observeChatChunk applies the per-choice rule: the first choice that carries
+// answer text, reasoning or a tool call is the one this bridge reports, and only
+// its finish_reason concludes the stream. A chunk may carry both, so the answer
+// is recognised before the finish_reason of the same chunk is read.
+func (w *bridgeResponseWriter) observeChatChunk(chunk *dto.ChatCompletionsStreamResponse) {
+	if w.nativeConcluded {
+		return
+	}
+	for _, choice := range chunk.Choices {
+		if !w.answerChoiceSeen && chatChoiceCarriesAnswer(choice) {
+			w.answerChoice = choice.Index
+			w.answerChoiceSeen = true
+		}
+		if !w.answerChoiceSeen || choice.Index != w.answerChoice {
+			continue
+		}
+		if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
+			w.nativeConcluded = true
+			return
+		}
+	}
+}
+
+func chatChoiceCarriesAnswer(choice dto.ChatCompletionsStreamResponseChoice) bool {
+	return choice.Delta.GetContentString() != "" ||
+		choice.Delta.GetReasoningContent() != "" ||
+		len(choice.Delta.ToolCalls) > 0
+}
+
+// nativeStreamConcluded reports whether the upstream announced the end of the
+// answer. A stream the channel's own handler repaired with a finish_reason
+// chunk is not one: the repair says the relay ended the stream, not that the
+// upstream did, so the frame must not be read as a conclusion.
+func (w *bridgeResponseWriter) nativeStreamConcluded() bool {
+	return w.nativeConcluded && !w.repairedUpstream()
+}
+
+// repairedUpstream reports whether the native handler wrote a terminal frame of
+// its own in place of one the upstream never sent. RelayInfo.StreamStatus is
+// shared with the adaptor, which is the only writer of that record.
+func (w *bridgeResponseWriter) repairedUpstream() bool {
+	return w.info != nil && w.info.StreamStatus != nil && w.info.StreamStatus.RepairFrameDelivered()
+}
+
+// bridgeTruncatedStreamMessage is what the client reads in place of the
+// terminal event the upstream never sent.
+const bridgeTruncatedStreamMessage = "upstream stream ended without announcing a conclusion"
+
+// failTruncatedStream answers a stream that stopped before its upstream
+// announced the end. A client that left, a connection that already refused a
+// write, and an answer already delivered all get nothing: a frame cannot reach
+// any of them, and the existing outcome is the right one. Everyone else gets
+// the failure frame their protocol defines, and the stream is recorded as a
+// local failure with no protocol terminal.
+func (w *bridgeResponseWriter) failTruncatedStream() error {
+	logger.LogError(w.c, common.LogText("protocol bridge: %s to %s stream ended without a conclusion", w.native, w.inbound))
+	if w.clientLeft() || w.writeFailed() || w.deliveredTerminal() {
+		return nil
+	}
+	status := w.streamStatus()
+	switch w.inbound {
+	case types.RelayFormatOpenAIResponses:
+		// The failure envelope the relay writes for a Responses stream that fails
+		// after its first byte (controller/relay.go writeRelayStreamError). The
+		// converter's own Fail would also close the text and the item, which
+		// claims the answer finished; this stream's answer was cut short.
+		if err := w.writeEventJSON("error", gin.H{
+			"type":    "error",
+			"code":    "server_error",
+			"message": bridgeTruncatedStreamMessage,
+		}); err != nil {
+			return err
+		}
+		if err := w.writeEventJSON("response.failed", gin.H{
+			"type": "response.failed",
+			"response": gin.H{
+				"status": "failed",
+				"error":  gin.H{"code": "server_error", "message": bridgeTruncatedStreamMessage},
+			},
+		}); err != nil {
+			return err
+		}
+		status.MarkLocalFailure(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
+	case types.RelayFormatClaude:
+		if err := w.writeEventJSON("error", dto.ClaudeResponse{
+			Type:  "error",
+			Error: types.ClaudeError{Type: "api_error", Message: bridgeTruncatedStreamMessage},
+		}); err != nil {
+			return err
+		}
+		status.MarkLocalFailure(string(types.ErrorCodeBadResponseBody), "api_error", http.StatusInternalServerError)
+	case types.RelayFormatGemini:
+		// Gemini's stream has no failure frame: a candidate carries an error
+		// object instead of content, and a client that already read candidates
+		// cannot be told the answer stopped. The stream is recorded as a local
+		// failure and the terminal is withheld.
+		status.MarkLocalFailure(string(types.ErrorCodeBadResponseBody), "api_error", http.StatusInternalServerError)
+	case types.RelayFormatOpenAI:
+		if err := w.writeDataJSON(gin.H{"error": gin.H{"message": bridgeTruncatedStreamMessage, "type": "server_error"}}); err != nil {
+			return err
+		}
+		status.MarkLocalFailure(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
+	}
+	return nil
+}
+
+// recordTerminalOutcome marks the stream completed or incomplete from the
+// terminal event the converter wrote, and records that the client read it. The
+// converter's own status is not read: this writer wrote the frames, so it is
+// the one that knows they reached the client.
+func (w *bridgeResponseWriter) recordTerminalOutcome(results []relayconvert.ResponseResult) {
+	status := w.streamStatus()
+	for _, result := range results {
+		eventType := ""
+		var response *dto.OpenAIResponsesResponse
+		switch event := result.Value.(type) {
+		case relayconvert.ChatToResponsesStreamEvent:
+			eventType = event.Type
+			response = event.Payload.Response
+		case *relayconvert.ChatToResponsesStreamEvent:
+			eventType = event.Type
+			response = event.Payload.Response
+		case *dto.ResponsesStreamResponse:
+			eventType = event.Type
+			response = event.Response
+		}
+		switch eventType {
+		case "response.completed":
+			status.MarkCompleted()
+		case "response.incomplete":
+			status.MarkIncomplete(incompleteReasonOf(response))
+		default:
+			continue
+		}
+		status.MarkDownstreamTerminalFlushed()
+		return
+	}
+}
+
+// incompleteReasonOf is the reason the converter recorded on the incomplete
+// terminal, so the stream settles with the reason the upstream gave.
+func incompleteReasonOf(response *dto.OpenAIResponsesResponse) string {
+	if response == nil || response.IncompleteDetails == nil {
+		return ""
+	}
+	return response.IncompleteDetails.Reason
+}
+
+func (w *bridgeResponseWriter) streamStatus() *relaycommon.StreamStatus {
+	if w.info == nil {
+		return nil
+	}
+	return w.info.StreamStatus
+}
+
+func (w *bridgeResponseWriter) clientLeft() bool {
+	return w.c != nil && w.c.Request != nil && w.c.Request.Context().Err() != nil
+}
+
+func (w *bridgeResponseWriter) writeFailed() bool {
+	if w.deliveryErr != nil {
+		return true
+	}
+	status := w.streamStatus()
+	return status != nil && status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError
+}
+
+func (w *bridgeResponseWriter) deliveredTerminal() bool {
+	status := w.streamStatus()
+	return status != nil && status.DeliveredTerminal()
 }
 
 func (w *bridgeResponseWriter) writeStreamValue(value any) error {

@@ -149,6 +149,177 @@ func TestProtocolBridgeCompletesAStreamOnceWhenTheUpstreamFinished(t *testing.T)
 // relay info in the attempt's native shape, so settlement reads the same
 // RelayMode and RequestURLPath it read before the bridge reported delivery.
 // Restore then puts the inbound protocol back for the caller.
+// nativeClaudeStream is a Messages event stream that announces its end the way
+// Anthropic does: a message_delta carrying stop_reason and a message_stop. It
+// has no [DONE] marker, because that marker is a chat-completions thing.
+const nativeClaudeStream = `event: message_start` + "\n" +
+	`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-5-sonnet","usage":{"input_tokens":3,"output_tokens":1}}}` + "\n\n" +
+	`event: content_block_start` + "\n" +
+	`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+	`event: content_block_delta` + "\n" +
+	`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}` + "\n\n" +
+	`event: content_block_stop` + "\n" +
+	`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+	`event: message_delta` + "\n" +
+	`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}` + "\n\n" +
+	`event: message_stop` + "\n" +
+	`data: {"type":"message_stop"}` + "\n\n"
+
+// nativeGeminiStream is a generateContent stream that ends on the candidate's
+// finishReason.
+const nativeGeminiStream = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"index":0}]}` + "\n\n" +
+	`data: {"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}` + "\n\n"
+
+// TestProtocolBridgeFailsAChatStreamTheUpstreamCutShort drives the real OpenAI
+// adaptor with a stream it cut short. The adaptor repairs the stream with its
+// own finish_reason chunk and [DONE], which used to make the bridge read those
+// frames as the upstream's conclusion and write response.completed for an
+// answer that never finished. RepairFrameDelivered is the signal that tells the
+// two apart, so the client must read the failure terminal instead.
+func TestProtocolBridgeFailsAChatStreamTheUpstreamCutShort(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	writeNativeChatAnswer(t, c, info, nativeChatStreamTruncated, true)
+	require.True(t, info.StreamStatus.RepairFrameDelivered(),
+		"the adaptor must have repaired the stream it was handed")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, "event: response.completed",
+		"the upstream never announced the end, so the answer must not read as completed")
+	assert.Contains(t, body, "event: response.failed",
+		"the client must be told the answer stopped short")
+	require.NotNil(t, info.StreamStatus)
+	assert.True(t, info.StreamStatus.ResponseFailed(),
+		"the stream must settle as failed instead of as a delivered answer")
+}
+
+// TestProtocolBridgeFailsAStreamWhoseOtherChoiceFinished pins the per-choice
+// conclusion: a multi-choice request finishes each choice on its own schedule,
+// and a finish_reason on a choice that carried no answer says nothing about the
+// choice the client read.
+func TestProtocolBridgeFailsAStreamWhoseOtherChoiceFinished(t *testing.T) {
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	stream := `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"ok"}}]}` + "\n\n" +
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":1,"delta":{},"finish_reason":"stop"}]}` + "\n\n"
+	_, err := c.Writer.Write([]byte(stream))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, "event: response.completed",
+		"the choice carrying the answer never finished, so the answer must not read as completed")
+	assert.Contains(t, body, "event: response.failed",
+		"the client must be told the answer stopped short")
+}
+
+// TestProtocolBridgeSuppressesTheTerminalWhenFinalizeFails covers the converter
+// refusing to close the stream: a Gemini answer that left a function call open
+// cannot be finalized, and the bridge must not fall back to a terminal event
+// for it.
+func TestProtocolBridgeSuppressesTheTerminalWhenFinalizeFails(t *testing.T) {
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeVertexAi, types.RelayFormatOpenAIResponses, "gemini-2.5-flash")
+	info.StreamStatus = relaycommon.NewStreamStatus()
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	stream := `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{},"willContinue":true,"partialArgs":[{"jsonPath":"$.city","stringValue":"Taipei"}]}}]},"index":0}]}` + "\n\n" +
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}]}` + "\n\n"
+	_, err := c.Writer.Write([]byte(stream))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, "event: response.completed",
+		"the converter refused to close the stream, so no terminal may be written")
+	assert.NotContains(t, body, "data: [DONE]",
+		"a stream that could not be finalized must not end on the chat marker either")
+}
+
+// TestProtocolBridgeKeepsTheTerminalForAConcludedStream is the positive control
+// for the two failure tests above: each native format that states the end of
+// the answer still reaches the client with exactly one terminal event. The
+// Claude and Gemini lanes are the ones finish() used to drop: their last frame
+// leaves nothing buffered, so the early return skipped the converter's
+// finalization entirely.
+func TestProtocolBridgeKeepsTheTerminalForAConcludedStream(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		channelType int
+		model       string
+		stream      string
+	}{
+		{name: "chat finish_reason", channelType: constant.ChannelTypeSiliconFlow, model: bridgeModel, stream: nativeChatStream},
+		{name: "claude message_stop", channelType: constant.ChannelTypeAws, model: bridgeModel, stream: nativeClaudeStream},
+		{name: "gemini finishReason", channelType: constant.ChannelTypeVertexAi, model: "gemini-2.5-flash", stream: nativeGeminiStream},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info, recorder := bridgeTestContext(t, tc.channelType, types.RelayFormatOpenAIResponses, tc.model)
+			info.StreamStatus = relaycommon.NewStreamStatus()
+
+			relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+			require.NotNil(t, relayBridge)
+
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			_, err := c.Writer.Write([]byte(tc.stream))
+			require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+			require.Nil(t, relayBridge.Restore())
+
+			body := recorder.Body.String()
+			assert.Equal(t, 1, strings.Count(body, "event: response.completed"),
+				"a stream whose upstream announced its end must emit the terminal exactly once")
+			assert.NotContains(t, body, "event: response.failed")
+		})
+	}
+}
+
+// TestProtocolBridgeWritesNoFailureForAClientThatLeft pins the suppressed lane
+// of the failure path: a client that cancelled its request reads nothing more,
+// so the bridge must not spend a write on a frame no one will receive.
+func TestProtocolBridgeWritesNoFailureForAClientThatLeft(t *testing.T) {
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	requestContext, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(requestContext)
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	before := recorder.Body.Len()
+	_, err := c.Writer.Write([]byte(nativeChatStreamTruncated))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+	require.Nil(t, relayBridge.Restore())
+
+	tail := recorder.Body.String()[before:]
+	assert.NotContains(t, tail, "response.failed",
+		"a client that left must not receive a failure frame")
+	assert.NotContains(t, tail, "response.completed",
+		"a stream the upstream cut short must not read as completed either")
+}
+
 func TestProtocolBridgeRestoreKeepsTheInboundFormatUntilSettlement(t *testing.T) {
 	c, info, _ := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
 	originalWriter := c.Writer
