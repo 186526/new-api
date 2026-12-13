@@ -128,6 +128,7 @@ type StreamScannerOption func(*streamScannerConfig)
 type streamScannerConfig struct {
 	isFirstResponse         func(data string) bool
 	requireProtocolTerminal bool
+	expectTerminal          bool
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -147,6 +148,17 @@ func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption
 func WithProtocolTerminalRequired() StreamScannerOption {
 	return func(cfg *streamScannerConfig) {
 		cfg.requireProtocolTerminal = true
+	}
+}
+
+// WithTerminalExpected declares, before the stream starts, the loose chat
+// expectation: the upstream is expected to end the stream, with no typed
+// terminal frame required. Setting it on the status the scanner creates keeps
+// the scanner's own end log on the same verdict the consume log, the request
+// policy and the performance metrics take.
+func WithTerminalExpected() StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.expectTerminal = true
 	}
 }
 
@@ -174,6 +186,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	if cfg.requireProtocolTerminal {
 		info.StreamStatus.RequireProtocolTerminal()
+	}
+	if cfg.expectTerminal {
+		info.StreamStatus.RequireTerminal()
 	}
 	// Publish the status before the first frame so the write helpers reach it
 	// through the context, and so a controller that reads it after a failure

@@ -204,15 +204,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithTerminalExpected())
 
 	// The chat protocol has no typed terminal frame, so the requirement is the
 	// looser one: the upstream is expected to end the stream ([DONE], or a
 	// chunk carrying finish_reason), and a bare EOF is the cut the classifier
 	// reads. Requiring a protocol terminal here would report every stream that
-	// ended on [DONE] alone as cut short. The scanner creates the status it
-	// fills in, so the declaration is made on the instance it returned.
-	info.StreamStatus.RequireTerminal()
+	// ended on [DONE] alone as cut short. It is declared as a scanner option
+	// above, before the first frame, because the scanner replaces the status
+	// and writes its own end log from it.
 
 	if refusal != nil {
 		// The refusal is read after the chunk before it was written, so the
