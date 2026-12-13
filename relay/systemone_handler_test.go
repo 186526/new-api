@@ -1,9 +1,20 @@
 package relay
 
 import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -93,4 +104,166 @@ func TestRewriteSystemOneResponseKeepsModelWhenRequestedNameMissing(t *testing.T
 	var response map[string]any
 	require.NoError(t, common.Unmarshal(rewritten, &response))
 	assert.Equal(t, "jev-1.13-free", response["model"])
+}
+
+// refusingDecisionWriter commits the headers, refuses the decision body the way
+// a client that disconnected does, and accepts anything written after it so a
+// frame appended to the application/json body would be visible.
+type refusingDecisionWriter struct {
+	*httptest.ResponseRecorder
+	writes   int
+	accepted strings.Builder
+}
+
+func (w *refusingDecisionWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return w.accepted.Write(p)
+}
+
+func (w *refusingDecisionWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+
+func (w *refusingDecisionWriter) WriteHeaderNow() {}
+
+func (w *refusingDecisionWriter) Status() int { return w.ResponseRecorder.Code }
+
+func (w *refusingDecisionWriter) Size() int { return w.ResponseRecorder.Body.Len() }
+
+func (w *refusingDecisionWriter) Written() bool { return w.ResponseRecorder.Code != 0 }
+
+func (*refusingDecisionWriter) Flush() {}
+
+func (*refusingDecisionWriter) CloseNotify() <-chan bool { return make(chan bool) }
+
+func (*refusingDecisionWriter) Pusher() http.Pusher { return nil }
+
+func (*refusingDecisionWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return nil, nil, errors.New("hijacking is not supported")
+}
+
+// TestSystemOneHelperReportsNoFailureWhenTheDecisionCannotBeWritten pins the
+// result of a decision the upstream produced and billed but whose bytes never
+// reached the client. The headers are committed before the body write, so
+// returning an error here would make the controller count a healthy channel as
+// a failed sample and append an SSE error frame to an application/json
+// response. Both consequences follow from the nil result: the controller reads
+// it as a success (service.MarkRequestPolicySuccess) and writeRelayErrorFrame
+// only runs for a non-nil error. The frame itself is written by
+// controller/relay.go, which imports this package, so the frame assertion here
+// is that no second write was attempted on the body.
+func TestSystemOneHelperReportsNoFailureWhenTheDecisionCannotBeWritten(t *testing.T) {
+	initSystemOneBillingTest(t)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"model":"jev-upstream","answers":{"q":{"type":"noul","noul":0.9}},`+
+			`"usage":{"input_tokens":11,"output_tokens":2}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	c, info, _ := prepareSystemOneBillingTest(t, upstream.URL, context.Background())
+	body := &refusingDecisionWriter{ResponseRecorder: httptest.NewRecorder()}
+	c.Writer = body
+
+	apiErr := SystemOneHelper(c, info)
+
+	require.Nil(t, apiErr, "a decision that was produced and billed is not a failed request")
+	assert.Equal(t, http.StatusOK, body.ResponseRecorder.Code, "the upstream status was committed before the write")
+	assert.Equal(t, 1, body.writes, "the handler wrote the body again after the write failed")
+	assert.Empty(t, body.accepted.String(), "an SSE error frame was appended to the application/json body")
+	assert.Equal(t, perfmetrics.OutcomeSuccess,
+		perfmetrics.ClassifyRelayOutcome(context.Background(), info, apiErr),
+		"a healthy channel was recorded as a failed sample")
+}
+
+// zstdStreamDecoderGoroutines counts the goroutines a zstd stream decoder
+// started. A decoder with the default concurrency starts one reader and two
+// block decoders, which outlive a read that is still waiting on the upstream.
+func zstdStreamDecoderGoroutines() int {
+	buffer := make([]byte, 1<<20)
+	size := runtime.Stack(buffer, true)
+	return strings.Count(string(buffer[:size]), "startStreamDecoder")
+}
+
+// TestReadSystemOneUpstreamBodyDecodesZstdOnTheCallingGoroutine pins the
+// decoder's concurrency of one. With the default, one response holds three
+// decoder goroutines for as long as the upstream body is still arriving.
+func TestReadSystemOneUpstreamBodyDecodesZstdOnTheCallingGoroutine(t *testing.T) {
+	reader, writer := io.Pipe()
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+	response.Header.Set("Content-Encoding", "zstd")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = readSystemOneUpstreamBody(response)
+	}()
+
+	// The four magic bytes of a zstd frame are consumed before the decoder can
+	// need more, and a decoder with the default concurrency spawns its stream
+	// goroutines before it reads them, so a completed write means they are
+	// running if the option is missing.
+	_, err := writer.Write([]byte{0x28, 0xb5, 0x2f, 0xfd})
+	require.NoError(t, err)
+	assert.Equal(t, 0, zstdStreamDecoderGoroutines(),
+		"the zstd response decoder started stream goroutines")
+
+	_ = writer.CloseWithError(io.ErrClosedPipe)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bounded read did not return after the upstream body ended")
+	}
+}
+
+// countingBody reports how many bytes the reader pulled, so a ceiling on the
+// arriving stream is observable by what it refuses to read rather than by the
+// error alone.
+type countingBody struct {
+	reader io.Reader
+	read   int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.reader.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
+// skippableZstdFrames builds frames the zstd format lets a decoder skip
+// wholesale. They carry no answer bytes, so only the ceiling on the arriving
+// stream bounds how many of them are read; 64 MiB is twice the response
+// ceiling of the contract.
+func skippableZstdFrames(total int) []byte {
+	const framePayload = 8 << 20
+	frame := make([]byte, 8)
+	frame[0], frame[1], frame[2], frame[3] = 0x50, 0x2a, 0x4d, 0x18
+	size := uint32(framePayload)
+	frame[4], frame[5], frame[6], frame[7] = byte(size), byte(size>>8), byte(size>>16), byte(size>>24)
+	payload := make([]byte, framePayload)
+
+	body := make([]byte, 0, (total/framePayload)*(len(frame)+len(payload)))
+	for written := 0; written < total; written += len(frame) + len(payload) {
+		body = append(body, frame...)
+		body = append(body, payload...)
+	}
+	return body
+}
+
+// TestReadSystemOneUpstreamBodyBoundsTheArrivingStream pins the ceiling that
+// applies before decompression. A zstd body can be arbitrarily longer than the
+// answer it decodes to, and a decoder reads all of it before reporting the
+// decoded size, so the arriving stream needs its own bound.
+func TestReadSystemOneUpstreamBodyBoundsTheArrivingStream(t *testing.T) {
+	body := &countingBody{reader: strings.NewReader(string(skippableZstdFrames(64 << 20)))}
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body)}
+	response.Header.Set("Content-Encoding", "zstd")
+
+	_, err := readSystemOneUpstreamBody(response)
+
+	require.Error(t, err, "a body twice the response ceiling was accepted")
+	limit := int64(32<<20) + 64<<10
+	assert.LessOrEqual(t, body.read, limit, "the decoder read past the ceiling on the arriving body")
 }

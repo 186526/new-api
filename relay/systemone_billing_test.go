@@ -169,11 +169,13 @@ func TestSystemOneHelperSettlesTheReservationWhenTheClientCancelsTheRead(t *test
 	assert.False(t, settlement.refunded, "the reservation was refunded after the client canceled")
 }
 
-// TestSystemOneHelperSettlesTheReportedUsageWhenTheResponseCannotBeWritten pins
-// that a decision the upstream produced is billed from its own usage counters
-// even when the bytes cannot be delivered to a client that disconnected. The
+// TestSystemOneHelperSettlesTheReportedUsageWithoutReportingAFailure pins that
+// a decision the upstream produced is billed from its own usage counters even
+// when the bytes cannot be delivered to a client that disconnected, and that
+// the request ends with no error: the headers were committed and the upstream
+// was healthy, so the lost bytes belong to this client connection alone. The
 // later refund path must find the request already settled.
-func TestSystemOneHelperSettlesTheReportedUsageWhenTheResponseCannotBeWritten(t *testing.T) {
+func TestSystemOneHelperSettlesTheReportedUsageWithoutReportingAFailure(t *testing.T) {
 	initSystemOneBillingTest(t)
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -187,9 +189,11 @@ func TestSystemOneHelperSettlesTheReportedUsageWhenTheResponseCannotBeWritten(t 
 	c.Writer = &failingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
 
 	apiErr := SystemOneHelper(c, info)
-	require.NotNil(t, apiErr)
+	require.Nil(t, apiErr, "a decision that was produced and billed is not a failed request")
 
-	RefundFailedRequestBilling(c, info, apiErr)
+	// A nil error leaves the request settled, so the refund path finds nothing
+	// to release; the call is kept to pin exactly that.
+	require.Nil(t, RefundFailedRequestBilling(c, info, apiErr))
 
 	expected := 11 + 2*3 // 11 prompt tokens at ratio 1 and 2 completion tokens at ratio 3
 	assert.Equal(t, []int{expected}, settlement.settled, "the decision was not billed once from the reported usage")

@@ -143,8 +143,20 @@ func SystemOneHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		// is charged even though the bytes did not reach a client that
 		// disconnected. Settling here leaves the later refund path nothing to
 		// undo: a settled session never refunds.
+		//
+		// The lost bytes are this client connection's failure, not the
+		// channel's, and the status and the Content-Type were committed before
+		// the write: the relay reports a nil result so the health sample stays
+		// a success, no channel failure is recorded for a healthy upstream, and
+		// no error frame is appended to the application/json body. The write
+		// failure itself is logged here, which is the only place that sees it.
+		// The rule that a non-streaming write failure is returned rather than
+		// swallowed applies to the handlers that deliver before they settle;
+		// this one settles first, so returning the error could only add the
+		// side effects above, never change what was charged.
+		logger.LogWarn(c.Request.Context(), "systemone: writing the decision failed: %v", err)
 		service.PostTextConsumeQuota(c, info, usage, nil)
-		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+		return nil
 	}
 
 	service.PostTextConsumeQuota(c, info, usage, nil)
@@ -162,7 +174,39 @@ func readSystemOneSuccessBody(response *http.Response) ([]byte, error) {
 	return payload, nil
 }
 
+// errSystemOneResponseTooLarge is the answer to a body, encoded or decoded,
+// that is over the 32 MiB ceiling of the contract.
+var errSystemOneResponseTooLarge = errors.New("System One upstream response exceeds 32 MiB")
+
+// cappedReader bounds what a decoder may pull from the upstream. The ceiling
+// applies to the arriving body as well as to the answer it decodes to, because
+// a stream can spend all of it on bytes that carry no answer — skippable
+// frames, or a frame whose blocks decode to very little — and a decoder reads
+// every one of them before it can report a body larger than the ceiling.
+type cappedReader struct {
+	reader    io.Reader
+	remaining int64
+}
+
+func (r *cappedReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, errSystemOneResponseTooLarge
+	}
+	// The budget is one byte over the ceiling, so a body of exactly the ceiling
+	// still ends on the upstream's own EOF and only a larger one runs out here.
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.reader.Read(p)
+	r.remaining -= int64(n)
+	if r.remaining <= 0 && err == nil {
+		return n, errSystemOneResponseTooLarge
+	}
+	return n, err
+}
+
 func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
+	const maxResponseBytes = systemone.MaxRequestBodyBytes
 	codings := systemone.ContentCodings(response.Header.Values("Content-Encoding"))
 	if len(codings) > 1 {
 		return nil, errors.New("unsupported System One upstream response encoding")
@@ -171,7 +215,7 @@ func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
 	if len(codings) == 1 {
 		coding = systemone.CanonicalCoding(codings[0])
 	}
-	var body io.Reader = response.Body
+	var body io.Reader = &cappedReader{reader: response.Body, remaining: maxResponseBytes + 1}
 	switch coding {
 	case "":
 	case "identity":
@@ -186,8 +230,16 @@ func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
 		// The upstream compresses large answers with zstd, the same coding its
 		// clients use. The window is bounded by the response ceiling: a decoder
 		// otherwise reserves whatever the frame declares, while no answer of at
-		// most 32 MiB can gain from a wider window.
-		decoded, err := zstd.NewReader(body, zstd.WithDecoderMaxWindow(systemone.MaxRequestBodyBytes))
+		// most 32 MiB can gain from a wider window. Concurrency one decodes the
+		// frame in the calling goroutine, so one response holds one decoder
+		// goroutine instead of the reader plus two block decoders the default
+		// starts, and the answer is small enough that the parallelism never paid
+		// for them.
+		decoded, err := zstd.NewReader(
+			body,
+			zstd.WithDecoderMaxWindow(systemone.MaxRequestBodyBytes),
+			zstd.WithDecoderConcurrency(1),
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -196,13 +248,12 @@ func readSystemOneUpstreamBody(response *http.Response) ([]byte, error) {
 	default:
 		return nil, errors.New("unsupported System One upstream response encoding")
 	}
-	const maxResponseBytes = systemone.MaxRequestBodyBytes
 	payload, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(payload) > maxResponseBytes {
-		return nil, errors.New("System One upstream response exceeds 32 MiB")
+		return nil, errSystemOneResponseTooLarge
 	}
 	return payload, nil
 }
