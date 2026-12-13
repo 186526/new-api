@@ -381,16 +381,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			// One pass over the frame feeds both observations: the event name and
 			// whether the upstream billed usage. Parsing twice would scan a large
 			// frame twice.
-			facts := relaycommon.InspectStreamFrame(data)
-			if facts.EventKnown {
-				status.ObserveEvent(facts.Event)
-				if relaycommon.IsProtocolTerminalEvent(facts.Event) {
-					status.MarkUpstreamTerminal(facts.Event)
-				}
-			}
-			if facts.CarriesUsage {
-				status.MarkUpstreamUsage()
-			}
+			status.ObserveFrame(data)
 			if data != "[DONE]" {
 				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
 					info.SetFirstResponseTime()

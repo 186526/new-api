@@ -330,6 +330,12 @@ streamLoop:
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 				info.SetFirstResponseTime()
+				// Observe the frame the same way helper.StreamScannerHandler
+				// does for the lanes it reads, so a lane that reads its own
+				// stream still records the bytes it received, the last event
+				// and the terminal and usage the upstream reported.
+				info.StreamStatus.ObserveReceivedBytes(int64(len(v.Value.Bytes)))
+				info.StreamStatus.ObserveFrame(string(v.Value.Bytes))
 				// An invocation stream answers no HTTP status of its own, so an
 				// error event it carries is raised the way it always was.
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes), nil)
@@ -340,6 +346,14 @@ streamLoop:
 					// error ends a stream this handler could not carry on.
 					if !types.IsSkipRetryError(respErr) {
 						info.StreamStatus.MarkHandlingFailed()
+						// An error event after the client already read the
+						// answer changes nothing it received, the same way the
+						// Claude scanner lane decides it: record the failure but
+						// end the stream as the delivery it already was, so the
+						// controller does not refund a delivered answer.
+						if info.StreamStatus.DeliveredTerminal() {
+							break streamLoop
+						}
 					}
 					return respErr, nil
 				}

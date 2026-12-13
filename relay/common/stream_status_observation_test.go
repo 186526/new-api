@@ -523,3 +523,31 @@ func BenchmarkStreamEventNameLargeFrame(b *testing.B) {
 		StreamEventName(payload)
 	}
 }
+
+// TestStreamStatus_ObserveFrame records the facts both lanes that read a stream
+// need from one frame: the trusted event name, the protocol terminal and
+// whether the frame reported usage. It is the shared path the scanner and the
+// Bedrock lane call, so the two lanes observe the same facts.
+func TestStreamStatus_ObserveFrame(t *testing.T) {
+	t.Parallel()
+
+	s := NewStreamStatus()
+	s.ObserveFrame(`{"type":"message_start","message":{"usage":{"input_tokens":9}}}`)
+	s.ObserveFrame(`{"type":"message_delta","usage":{"output_tokens":4}}`)
+	s.ObserveFrame(`{"type":"message_stop"}`)
+	s.ObserveFrame(`{"type":"not_a_whitelisted_event"}`)
+	s.ObserveFrame(StreamEventDone)
+
+	observation := s.Observation()
+	assert.Equal(t, StreamEventDone, observation.LastEvent,
+		"the chat end marker is a trusted event name")
+	assert.Equal(t, "message_stop", observation.UpstreamTerminal)
+	assert.True(t, observation.UpstreamUsage)
+
+	// The chat end marker is not a protocol terminal, so it is not recorded as
+	// the upstream's typed terminal even though it ends the stream.
+	assert.False(t, IsProtocolTerminalEvent(StreamEventDone))
+
+	var nilStatus *StreamStatus
+	nilStatus.ObserveFrame(`{"type":"message_stop"}`)
+}

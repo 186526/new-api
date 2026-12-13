@@ -247,6 +247,27 @@ func StreamEventName(data string) (string, bool) {
 	return facts.Event, facts.EventKnown
 }
 
+// ObserveFrame records what one upstream frame tells the observation: the
+// trusted event name, the protocol terminal it carried and whether it reported
+// token counts. It is the one place both lanes that read a stream call, so a
+// frame is parsed once and the two lanes observe the same facts. Names outside
+// the whitelist are dropped, so no frame content is retained.
+func (s *StreamStatus) ObserveFrame(data string) {
+	if s == nil {
+		return
+	}
+	facts := InspectStreamFrame(data)
+	if facts.EventKnown {
+		s.ObserveEvent(facts.Event)
+		if IsProtocolTerminalEvent(facts.Event) {
+			s.MarkUpstreamTerminal(facts.Event)
+		}
+	}
+	if facts.CarriesUsage {
+		s.MarkUpstreamUsage()
+	}
+}
+
 type StreamErrorEntry struct {
 	Message   string
 	Timestamp time.Time
