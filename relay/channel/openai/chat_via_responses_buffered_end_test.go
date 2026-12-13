@@ -195,6 +195,16 @@ func TestBufferedResponsesStreamRecordsItsEndReason(t *testing.T) {
 			wantLogStatus: "error",
 			wantClassify:  perfmetrics.OutcomeFailure,
 		},
+		{
+			// The upstream did name a reason, and it is one this tree does not
+			// accept as an explanation, so the two readers must still agree:
+			// the sample calls it a failure and the log must say error.
+			name:          "incomplete on an unlisted reason",
+			body:          io.NopCloser(strings.NewReader(deltaFrame + `data: {"type":"response.incomplete","response":{"model":"gpt-test","status":"incomplete","incomplete_details":{"reason":"server_error"}}}` + "\n\n")),
+			wantEnd:       relaycommon.StreamEndReasonEOF,
+			wantLogStatus: "error",
+			wantClassify:  perfmetrics.OutcomeFailure,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, resp, info := newBufferedResponsesTestContext(t, tc.body)
@@ -396,6 +406,7 @@ func TestBufferedResponsesIncompletePredicateAgreesWithTheHealthSample(t *testin
 		{name: "at the output limit", reason: "max_output_tokens", wantLogError: false, wantOutcome: perfmetrics.OutcomeSuccess},
 		{name: "on a content filter", reason: "content_filter", wantLogError: false, wantOutcome: perfmetrics.OutcomeIgnored},
 		{name: "with no reason", reason: "", wantLogError: true, wantOutcome: perfmetrics.OutcomeFailure},
+		{name: "on an unlisted reason", reason: "server_error", wantLogError: true, wantOutcome: perfmetrics.OutcomeFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := relaycommon.NewStreamStatus()

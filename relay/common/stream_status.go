@@ -47,6 +47,36 @@ const (
 	ResponseOutcomeCancelled  ResponseOutcome = "cancelled"
 )
 
+// IncompleteReasonClass groups the reason an upstream gave for stopping an
+// answer short. One list serves both readers: the consume log and the health
+// sample must not disagree about the same frame.
+type IncompleteReasonClass string
+
+const (
+	// IncompleteReasonOutputLimit is a truncation the caller asked for by
+	// capping the answer, so the request is billed and the sample is healthy.
+	IncompleteReasonOutputLimit IncompleteReasonClass = "output_limit"
+	// IncompleteReasonPolicyFiltered is the upstream refusing content, which is
+	// neither a healthy answer nor this relay's failure.
+	IncompleteReasonPolicyFiltered IncompleteReasonClass = "policy_filtered"
+	// IncompleteReasonUnrecognized covers a reason this tree does not know and
+	// the empty reason: saying nothing is not an explanation.
+	IncompleteReasonUnrecognized IncompleteReasonClass = "unrecognized"
+)
+
+// ClassifyIncompleteReason maps an upstream's incomplete reason onto the class
+// both readers act on. An empty reason is unrecognized, not absent.
+func ClassifyIncompleteReason(reason string) IncompleteReasonClass {
+	switch reason {
+	case "max_output_tokens", "max_tokens":
+		return IncompleteReasonOutputLimit
+	case "content_filter", "safety", "content_policy_violation":
+		return IncompleteReasonPolicyFiltered
+	default:
+		return IncompleteReasonUnrecognized
+	}
+}
+
 const maxStreamErrorEntries = 20
 
 // StreamObservation is a bounded, content-free record of one stream. Event
@@ -490,18 +520,20 @@ func (s *StreamStatus) IncompleteEnd() bool {
 func (s *StreamStatus) incompleteEnd() bool {
 	if !isNormalEndReason(s.endReason) || s.ErrorCount > 0 || s.handlingFailedResult() ||
 		s.response == ResponseOutcomeFailed || s.response == ResponseOutcomeCancelled ||
-		s.incompleteWithoutReason() ||
+		s.unexplainableIncomplete() ||
 		(s.requiresProtocolTerminal && !s.terminalSeen) {
 		return true
 	}
 	return s.expectsTerminal && s.response == ResponseOutcomeUnknown && s.endReason != StreamEndReasonDone
 }
 
-// incompleteWithoutReason reports an incomplete outcome the upstream never
-// explained. It is read by IncompleteEnd so the log agrees with the health
-// sample, which counts that shape as a failure. Callers hold mu.
-func (s *StreamStatus) incompleteWithoutReason() bool {
-	return s.response == ResponseOutcomeIncomplete && s.incompleteReason == ""
+// unexplainableIncomplete reports an incomplete outcome the upstream never
+// explained: it stopped the answer short and named no reason this tree accepts
+// as one. It is read by IncompleteEnd so the log agrees with the health sample,
+// which counts that shape as a failure. Callers hold mu.
+func (s *StreamStatus) unexplainableIncomplete() bool {
+	return s.response == ResponseOutcomeIncomplete &&
+		ClassifyIncompleteReason(s.incompleteReason) == IncompleteReasonUnrecognized
 }
 
 // DeliveredTerminal reports whether the client received the frame that ends

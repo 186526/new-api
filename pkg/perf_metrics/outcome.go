@@ -69,10 +69,10 @@ func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiE
 		return OutcomeFailure
 	}
 	if stream.Response == relaycommon.ResponseOutcomeIncomplete {
-		switch stream.IncompleteReason {
-		case "max_output_tokens", "max_tokens":
+		switch relaycommon.ClassifyIncompleteReason(stream.IncompleteReason) {
+		case relaycommon.IncompleteReasonOutputLimit:
 			return OutcomeSuccess
-		case "content_filter", "safety", "content_policy_violation":
+		case relaycommon.IncompleteReasonPolicyFiltered:
 			return OutcomeIgnored
 		default:
 			return OutcomeFailure
