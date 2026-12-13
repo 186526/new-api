@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -569,6 +570,120 @@ func TestCreateBodyStorageFromReaderDoesNotOvercommitTheDiskBudget(t *testing.T)
 	stored, err := storage.Bytes()
 	require.NoError(t, err, "the body must still be delivered, from memory if not from disk")
 	assert.Equal(t, payload, stored, "the bytes written before the spill was cut short must be recovered")
+}
+
+// A body the branch refuses must not be counted as a memory-cache hit: the
+// counter feeds a Prometheus counter and the performance panel, and master
+// incremented it only after the body was accepted.
+func TestCreateBodyStorageFromReaderDoesNotCountARefusedBodyAsAMemoryHit(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: false, ThresholdMB: 4, MaxSizeMB: 64, Path: t.TempDir()})
+
+	t.Run("body past maxBytes", func(t *testing.T) {
+		before := GetDiskCacheStats()
+		payload := bytes.Repeat([]byte("r"), 2<<20)
+
+		_, err := CreateBodyStorageFromReader(bytes.NewReader(payload), -1, 1<<20)
+
+		require.ErrorIs(t, err, ErrRequestBodyTooLarge)
+		after := GetDiskCacheStats()
+		assert.Equal(t, before.MemoryCacheHits, after.MemoryCacheHits, "a refused body is not a memory hit")
+		assert.Equal(t, before.ActiveMemoryBuffers, after.ActiveMemoryBuffers, "a refused body holds no buffer")
+		assert.Equal(t, before.CurrentMemoryUsageBytes, after.CurrentMemoryUsageBytes)
+	})
+
+	t.Run("source fails while reading", func(t *testing.T) {
+		before := GetDiskCacheStats()
+		reader := &failingBodyReader{payload: bytes.Repeat([]byte("f"), 2<<20), failAfter: 512 << 10}
+
+		_, err := CreateBodyStorageFromReader(reader, -1, 8<<20)
+
+		require.ErrorIs(t, err, errBodySourceFailed)
+		after := GetDiskCacheStats()
+		assert.Equal(t, before.MemoryCacheHits, after.MemoryCacheHits, "a failed read is not a memory hit")
+		assert.Equal(t, before.ActiveMemoryBuffers, after.ActiveMemoryBuffers)
+	})
+
+	t.Run("accepted body", func(t *testing.T) {
+		before := GetDiskCacheStats()
+
+		storage, err := CreateBodyStorageFromReader(bytes.NewReader([]byte(`{"model":"test-model"}`)), -1, 8<<20)
+		require.NoError(t, err)
+		t.Cleanup(func() { storage.Close() })
+
+		assert.Equal(t, before.MemoryCacheHits+1, GetDiskCacheStats().MemoryCacheHits,
+			"an accepted body is one memory hit")
+	})
+}
+
+var errBodySourceFailed = errors.New("body source failed")
+
+// failingBodyReader yields payload up to failAfter bytes, then fails.
+type failingBodyReader struct {
+	payload   []byte
+	failAfter int
+	read      int
+}
+
+func (r *failingBodyReader) Read(p []byte) (int, error) {
+	if r.read >= r.failAfter {
+		return 0, errBodySourceFailed
+	}
+	limit := len(p)
+	if limit > len(r.payload)-r.read {
+		limit = len(r.payload) - r.read
+	}
+	if limit > r.failAfter-r.read {
+		limit = r.failAfter - r.read
+	}
+	copy(p[:limit], r.payload[r.read:r.read+limit])
+	r.read += limit
+	return limit, nil
+}
+
+// The budget is checked per chunk against the bytes about to be written, not the
+// bytes already written. These two cases straddle MaxSizeMB by a single byte,
+// which is the narrowest margin the check can get wrong: a body one byte under
+// fits entirely, a body one byte over must not commit the byte that would pass
+// the budget.
+func TestCreateBodyStorageFromReaderStopsAtTheBudgetToTheByte(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 4)
+	budget := GetDiskCacheMaxSizeBytes()
+
+	t.Run("one byte under the budget", func(t *testing.T) {
+		baseline := GetDiskCacheStats()
+		payload := bytes.Repeat([]byte("b"), int(budget)-1)
+
+		storage, err := CreateBodyStorageFromReader(bytes.NewReader(payload), -1, budget*2)
+		require.NoError(t, err)
+		t.Cleanup(func() { storage.Close() })
+
+		usage := GetDiskCacheStats().CurrentDiskUsageBytes - baseline.CurrentDiskUsageBytes
+		assert.LessOrEqual(t, usage, budget, "a body that fits must not exceed the budget")
+		assert.EqualValues(t, len(payload), usage, "the whole body fits, so all of it is on disk")
+		require.True(t, storage.IsDisk())
+		stored, err := storage.Bytes()
+		require.NoError(t, err)
+		assert.Equal(t, payload, stored)
+	})
+
+	t.Run("one byte over the budget", func(t *testing.T) {
+		baseline := GetDiskCacheStats()
+		payload := bytes.Repeat([]byte("b"), int(budget)+1)
+
+		storage, err := CreateBodyStorageFromReader(bytes.NewReader(payload), -1, budget*2)
+		require.NoError(t, err, "the body must still be delivered")
+		t.Cleanup(func() { storage.Close() })
+
+		usage := GetDiskCacheStats().CurrentDiskUsageBytes - baseline.CurrentDiskUsageBytes
+		assert.LessOrEqual(t, usage, budget, "the byte that would pass the budget must not be committed")
+		assert.False(t, storage.IsDisk(), "the spill was cut short, so the body finished in memory")
+		stored, err := storage.Bytes()
+		require.NoError(t, err)
+		assert.Equal(t, payload, stored)
+	})
 }
 
 // Every storage the spill path creates releases its accounting on Close, so the
