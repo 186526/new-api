@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -209,27 +209,75 @@ function LevelProbabilities(props: { answer: ScoreAnswer }) {
 }
 
 /**
- * The score itself: a long fraction keeps every digit the contract reported.
- * The type is capped at 22px and follows the named container below that, so a
- * narrow card shrinks the number instead of breaking it. The payload parser
- * accepts any finite double and the formatter prints up to 20 fraction digits
- * without grouping, so the widest reachable form is 27 characters: a negative
- * 19-digit amount plus its ` / max` range. Measured against this card in
- * headless Chromium, that form spans 16.5em at 22px under Public Sans, the
- * widest body face the font axis offers. Chrome rounds each glyph's advance to
- * a whole pixel, and the rounding is a larger share of the em the smaller the
- * type gets, so the same form grows to 18.0em around the 8-9px a narrow card
- * reaches. 100/18.0 = 5.56cqw would fit with no slack, so the factor is
- * 5.4cqw: a 1px sweep of the real card from 160 to 420px, in the default
- * fallback, Public Sans and Lora, with 22- to 27-character forms, with and
- * without a range, keeps one line and at least 5px of free space on the right
- * (Public Sans; 7px under Lora, 41px under the fallback). `whitespace-nowrap`
- * on each unit keeps a break from ever landing inside the amount or between
- * the amount and its `/ max` range, which would leave a second line that reads
- * as its own number.
+ * The score itself: a long fraction keeps every digit the contract reported,
+ * and the type shrinks to fit the card instead of breaking the number.
+ *
+ * A fixed factor cannot do that. The payload parser accepts any finite double
+ * and `decision-format.ts` prints it with `maximumFractionDigits: 20` and no
+ * grouping, so the strings do not share one width per character. Measured in
+ * headless Chromium under Public Sans, the widest body face the font axis
+ * offers, the 22-, 26- and 27-character forms span 13.737em, 16.537em and
+ * 16.915em — 0.6244, 0.6360 and 0.6265 em per character — while `1e24` with
+ * its ` / 2` range is 29 characters at 19.037em, 0.656 em per character,
+ * because zero is wider than the digits those shorter forms are built from.
+ * A per-character bound taken from the first three therefore lets the fourth
+ * fit on paper while it still overflows the card.
+ *
+ * So the size comes from the string's own width. `fitScoreFont` measures the
+ * rendered text at the 22px cap through a Range, divides the container width
+ * by that measurement and keeps 3% of the result as slack. Width is linear in
+ * font size — the 27-character form measures 16.915em at 22px and 11px and
+ * 16.917em at 9px — so scaling by the measured ratio holds.
+ *
+ * The result is floored at 3px so a degenerate value degrades to small text
+ * instead of vanishing. The floor is set from the narrowest card the workbench
+ * reaches: at the 155px card the score container is 89px, where the
+ * 35-character form of the widest face needs 3.72px, so a higher floor would
+ * push that form past the card edge. `Number.MAX_VALUE` prints 309 digits and
+ * would need 0.40px there; at the 3px floor it is 649px wide, so it overflows
+ * the card by design. That overflow is the stated behaviour for such a value:
+ * the string is never clipped, broken or hidden, and
+ * `@container/systemone-score` keeps it from widening the response pane.
+ *
+ * `whitespace-nowrap` on each unit keeps a break from landing inside the
+ * amount or between the amount and its `/ max` range, which would leave a
+ * second line that reads as its own number.
  */
-const SCORE_VALUE_CLASSES =
-  'tabular-nums whitespace-nowrap text-[min(22px,5.4cqw)]'
+const SCORE_VALUE_CLASSES = 'tabular-nums whitespace-nowrap'
+
+/** Where the score type stops growing, in pixels. */
+const SCORE_FONT_CAP = 22
+
+/** The smallest size the score is scaled to, in pixels. */
+const SCORE_FONT_MIN = 3
+
+/** Share of the container width the amount may take, leaving the rest as slack. */
+const SCORE_FONT_FIT = 0.97
+
+/**
+ * The size, in pixels, that fits `value` inside `container`, or null when the
+ * page offers no layout to measure (jsdom, a hidden card). The string is
+ * always measured at the cap, so a face that swaps in after the first paint or
+ * a card that resizes later is sized from its full width and not from the size
+ * already applied.
+ */
+function fitScoreFont(
+  container: HTMLElement,
+  value: HTMLElement
+): number | null {
+  const applied = value.style.fontSize
+  value.style.fontSize = `${SCORE_FONT_CAP}px`
+  const range = document.createRange()
+  range.selectNodeContents(value)
+  const natural = range.getBoundingClientRect().width
+  value.style.fontSize = applied
+  const available = container.clientWidth
+  if (natural <= 0 || available <= 0) return null
+
+  const scaled = (SCORE_FONT_CAP * available * SCORE_FONT_FIT) / natural
+  const fitted = Math.floor(scaled * 100) / 100
+  return Math.min(SCORE_FONT_CAP, Math.max(SCORE_FONT_MIN, fitted))
+}
 
 function ScoreScaleBody(props: {
   answer: ScoreAnswer
@@ -244,27 +292,83 @@ function ScoreScaleBody(props: {
     props.answer.confidence !== null && props.answer.confidence < 0.3
   const [open, setOpen] = useState(defaultOpen)
   const hasProbabilities = props.answer.probabilities.length > 0
+  const scoreText = format.score(props.answer.score)
+  const range = max === null ? null : { max, text: format.score(max) }
+  const valueText = range === null ? scoreText : `${scoreText} / ${range.text}`
+  const [fontSize, setFontSize] = useState(SCORE_FONT_CAP)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const valueRef = useRef<HTMLSpanElement>(null)
+  const style = { fontSize: `${fontSize}px` }
+
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    const value = valueRef.current
+    if (container === null || value === null) return
+
+    let stopped = false
+    let measured = -1
+    const fit = () => {
+      if (stopped) return
+      const fitted = fitScoreFont(container, value)
+      if (fitted !== null) setFontSize(fitted)
+    }
+    const apply = () => {
+      if (stopped) return
+      // The observer reports the height too, and the size itself changes the
+      // height, so only a width change can change the fitted size. Skipping the
+      // rest keeps a size change from feeding back into another measurement.
+      if (container.clientWidth === measured) return
+      measured = container.clientWidth
+      fit()
+    }
+    apply()
+
+    const observer = new ResizeObserver(apply)
+    observer.observe(container)
+    // A face that arrives after the first paint changes the width of the same
+    // string without changing the container. That happens on a cold cache and
+    // whenever the card was hidden while the page loaded the fonts, because a
+    // `display: none` subtree requests no faces.
+    document.fonts?.addEventListener('loadingdone', fit)
+    document.fonts?.ready.then(fit, () => undefined)
+
+    return () => {
+      stopped = true
+      observer.disconnect()
+      document.fonts?.removeEventListener('loadingdone', fit)
+    }
+  }, [valueText])
 
   return (
-    <div className='@container/systemone-score flex flex-col gap-2'>
-      {max === null ? (
-        <span data-slot='systemone-score-value' className={SCORE_VALUE_CLASSES}>
-          <span className='whitespace-nowrap'>
-            {format.score(props.answer.score)}
-          </span>
+    <div
+      ref={containerRef}
+      className='@container/systemone-score flex flex-col gap-2'
+    >
+      {range === null ? (
+        <span
+          data-slot='systemone-score-value'
+          ref={valueRef}
+          className={SCORE_VALUE_CLASSES}
+          style={style}
+        >
+          <span className='whitespace-nowrap'>{scoreText}</span>
         </span>
       ) : (
         <div className='flex flex-col gap-1'>
           <span
             data-slot='systemone-score-value'
+            ref={valueRef}
             className={SCORE_VALUE_CLASSES}
+            style={style}
           >
-            <span className='whitespace-nowrap'>
-              {format.score(props.answer.score)}
-            </span>
-            <span className='whitespace-nowrap'> / {format.score(max)}</span>
+            <span className='whitespace-nowrap'>{scoreText}</span>
+            <span className='whitespace-nowrap'> / {range.text}</span>
           </span>
-          <ScoreScale score={props.answer.score} max={max} format={format} />
+          <ScoreScale
+            score={props.answer.score}
+            max={range.max}
+            format={format}
+          />
         </div>
       )}
       {hasProbabilities && (
