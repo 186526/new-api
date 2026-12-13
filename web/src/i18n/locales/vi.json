@@ -8194,6 +8194,27 @@
     "Selected": "Đã chọn",
     "Show probabilities": "Hiện xác suất",
     "Hide probabilities": "Ẩn xác suất",
-    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "Mức độ tự tin cho biết mức độ tập trung của các xác suất, không phải khả năng câu trả lời đúng."
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "Mức độ tự tin cho biết mức độ tập trung của các xác suất, không phải khả năng câu trả lời đúng.",
+    "Request shape": "Hình thái yêu cầu",
+    "Full conversion": "Chuyển đổi toàn phần",
+    "Local rewrite": "Sửa cục bộ",
+    "Reasons": "Lý do",
+    "Original body forwarded": "Chuyển tiếp nguyên body gốc",
+    "Converted to the channel protocol": "Đã chuyển sang giao thức kênh",
+    "A protocol hop rewrote the body": "Bước chuyển giao thức đã viết lại body",
+    "Model name changed": "Đã đổi tên mô hình",
+    "Reasoning intent written": "Đã ghi ý định suy luận",
+    "Parameter override applied": "Đã áp dụng ghi đè tham số",
+    "Disabled fields removed": "Đã xóa trường bị vô hiệu",
+    "Adaptor rewrote the body": "Bộ chuyển tiếp đã viết lại body",
+    "Body preprocessed": "Body đã được tiền xử lý",
+    "Server search rebuilt the body": "Tìm kiếm máy chủ đã dựng lại body",
+    "Stream options rewritten": "Đã viết lại tùy chọn luồng",
+    "System prompt inserted": "Đã chèn lời nhắc hệ thống",
+    "Converter produced the body": "Bộ chuyển đổi tạo ra body",
+    "Request serialized": "Yêu cầu đã được tuần tự hóa",
+    "Build plan": "Cách dựng body",
+    "Rebuilt and re-serialized before sending.": "Dựng lại và tuần tự hóa trước khi gửi.",
+    "Sent as written, with small field edits.": "Gửi gần như nguyên bản, chỉ sửa vài trường."
   }
 }

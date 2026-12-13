@@ -8208,6 +8208,27 @@
     "Selected": "Выбрано",
     "Show probabilities": "Показать вероятности",
     "Hide probabilities": "Скрыть вероятности",
-    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "Уверенность показывает, насколько сконцентрированы вероятности, а не вероятность правильного ответа."
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "Уверенность показывает, насколько сконцентрированы вероятности, а не вероятность правильного ответа.",
+    "Request shape": "Форма запроса",
+    "Full conversion": "Полная конвертация",
+    "Local rewrite": "Локальная перезапись",
+    "Reasons": "Причины",
+    "Original body forwarded": "Исходное тело передано как есть",
+    "Converted to the channel protocol": "Приведено к протоколу канала",
+    "A protocol hop rewrote the body": "Переход протокола переписал тело",
+    "Model name changed": "Имя модели изменено",
+    "Reasoning intent written": "Записан смысл рассуждения",
+    "Parameter override applied": "Применён переопределённый параметр",
+    "Disabled fields removed": "Отключённые поля удалены",
+    "Adaptor rewrote the body": "Адаптер переписал тело",
+    "Body preprocessed": "Тело предварительно обработано",
+    "Server search rebuilt the body": "Серверный поиск пересобрал тело",
+    "Stream options rewritten": "Параметры потока переписаны",
+    "System prompt inserted": "Вставлено системное приглашение",
+    "Converter produced the body": "Конвертер сформировал тело",
+    "Request serialized": "Запрос сериализован",
+    "Build plan": "Способ сборки",
+    "Rebuilt and re-serialized before sending.": "Пересобрано и сериализовано заново перед отправкой.",
+    "Sent as written, with small field edits.": "Отправлено как есть, с мелкими правками полей."
   }
 }

@@ -95,6 +95,7 @@ import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'
 import { RequestObservationDetails } from './request-observation-details'
+import { RequestShapeDetails } from './request-shape-details'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -842,6 +843,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         <RequestObservationDetails other={other} isAdmin={props.isAdmin} />
+        <RequestShapeDetails other={other} isAdmin={props.isAdmin} />
 
         {/* Quota saturation marker (admin only) */}
         {props.isAdmin && adminInfo?.request_policy?.length ? (

@@ -8194,6 +8194,27 @@
     "Selected": "選択済み",
     "Show probabilities": "確率を表示",
     "Hide probabilities": "確率を非表示",
-    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "信頼度は確率の集中度を表すもので、回答が正しい可能性を示すものではありません。"
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "信頼度は確率の集中度を表すもので、回答が正しい可能性を示すものではありません。",
+    "Request shape": "リクエスト形態",
+    "Full conversion": "完全変換",
+    "Local rewrite": "ローカル書き換え",
+    "Reasons": "理由",
+    "Original body forwarded": "元の本文をそのまま転送",
+    "Converted to the channel protocol": "チャネルのプロトコルに変換",
+    "A protocol hop rewrote the body": "プロトコル変換で本文を書き換え",
+    "Model name changed": "モデル名を変更",
+    "Reasoning intent written": "推論の意図を書き込み",
+    "Parameter override applied": "パラメータ上書きを適用",
+    "Disabled fields removed": "無効なフィールドを削除",
+    "Adaptor rewrote the body": "アダプターが本文を書き換え",
+    "Body preprocessed": "本文を前処理",
+    "Server search rebuilt the body": "サーバー検索が本文を再構築",
+    "Stream options rewritten": "ストリームオプションを書き換え",
+    "System prompt inserted": "システムプロンプトを挿入",
+    "Converter produced the body": "コンバーターが本文を生成",
+    "Request serialized": "リクエストをシリアライズ",
+    "Build plan": "構築方式",
+    "Rebuilt and re-serialized before sending.": "送信前に再構築して再シリアライズ。",
+    "Sent as written, with small field edits.": "ほぼそのまま送信し、一部のフィールドのみ変更。"
   }
 }

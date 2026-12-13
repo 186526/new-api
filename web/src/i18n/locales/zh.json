@@ -8194,6 +8194,27 @@
     "Selected": "已选中",
     "Show probabilities": "显示概率",
     "Hide probabilities": "隐藏概率",
-    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "置信度衡量概率的集中程度，并不代表答案正确的可能性。"
+    "Confidence measures how concentrated the probabilities are, not the chance of being correct.": "置信度衡量概率的集中程度，并不代表答案正确的可能性。",
+    "Request shape": "请求形态",
+    "Full conversion": "完整转换",
+    "Local rewrite": "本地改写",
+    "Reasons": "原因",
+    "Original body forwarded": "原始请求体直接转发",
+    "Converted to the channel protocol": "已转换为渠道协议",
+    "A protocol hop rewrote the body": "协议转换重写了请求体",
+    "Model name changed": "模型名称已变更",
+    "Reasoning intent written": "已写入推理意图",
+    "Parameter override applied": "已应用参数覆盖",
+    "Disabled fields removed": "已移除禁用字段",
+    "Adaptor rewrote the body": "适配器重写了请求体",
+    "Body preprocessed": "请求体已预处理",
+    "Server search rebuilt the body": "服务端搜索重建了请求体",
+    "Stream options rewritten": "流式选项已改写",
+    "System prompt inserted": "已插入系统提示词",
+    "Converter produced the body": "转换器直接生成请求体",
+    "Request serialized": "请求体重序列化",
+    "Build plan": "构建方式",
+    "Rebuilt and re-serialized before sending.": "发送前重建并重新序列化。",
+    "Sent as written, with small field edits.": "基本按原样发送，仅改动少量字段。"
   }
 }
