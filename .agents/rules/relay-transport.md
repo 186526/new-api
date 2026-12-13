@@ -64,7 +64,7 @@ Files: `relay/helper/common.go`, `controller/relay.go`, `relay/channel/*/`.
 - What a handler does with the error depends on whether the answer was already delivered. After `DeliveredTerminal()` the only correct move is to keep the charge and not fail: returning `helper.WriteError` would refund an answer the client already read, which is why those sites log the error and return nil instead.
 - `helper.WriteError(err)` is the constructor for the other case: it wraps the raw error into a `bad_response` `NewAPIError` with `ErrOptionWithSkipRetry`, so a broken write surfaces as a failure without re-sending the request.
 - A raw `c.Writer.Write` or a discarded `Flush` in the final frame of a non-streaming path has the same consequence with nothing to fall back on: the client received no body at all. Those sites capture the error, log it with the channel name and return it.
-- `writeRelayStreamError` in `controller/relay.go` already reports each of its three frame writes, including its `helper.Done`: a failed write of the last frame of a failed request is logged and the client's 200 stays empty rather than being reported as sent.
+- `writeRelayStreamError` in `controller/relay.go` already reports every frame it writes, including its `helper.Done`: a failed write of the last frame of a failed request is logged, so the empty 200 the client is left with is not reported as sent.
 
 ## The folded lane builds the same status as a streaming one
 
