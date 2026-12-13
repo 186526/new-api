@@ -237,7 +237,7 @@ func TestProtocolBridgeConvertsTheNativeAnswerIntoTheInboundProtocol(t *testing.
 
 	writeNativeChatAnswer(t, c, info, nativeChatResponse, false)
 	// The bridge buffers a whole document and converts it when the caller
-	// restores the writer, which is what a handler's deferred restore does.
+	// delivers the answer, which is what a handler does before it settles.
 	relayBridge.Restore()
 
 	require.Equal(t, http.StatusOK, recorder.Code)
@@ -880,8 +880,9 @@ func bridgedHandlerContext(t *testing.T, channelType int, path, model, baseURL s
 // refused, or the whole connection is gone.
 //
 // A bridge buffers what the adaptor writes and sends it from finish(), so these
-// failures reach no adaptor: the handler's deferred restore is the only place
-// that sees them, and it used to discard them.
+// failures reach no adaptor: the handle's Deliver, called by the handler before
+// it settles (and by the deferred Restore otherwise), is the only place that
+// sees them, and it used to discard them.
 
 // bridgeDeadConnectionWriter refuses every body write, the way a closed
 // connection answers a write.
@@ -1244,11 +1245,11 @@ func setupBridgeBillingDB(t *testing.T) *gorm.DB {
 	return database
 }
 
-// bridgedDeliveringHandlers are the three handlers whose bridged attempt writes
-// a buffered answer from the deferred restore: Gemini bridged onto a chat
+// TestBridgedHandlersReportTheAnswerTheClientNeverRead drives the three handlers
+// whose bridged attempt writes a buffered answer: Gemini bridged onto a chat
 // adaptor, Responses bridged onto a chat adaptor, and Claude bridged onto one.
-// The fourth, Responses on AWS, is covered at the closure level because its
-// adaptor is replaced by a fixture in this package.
+// The fourth caller, the bridged chat round, is covered by
+// TestTextHelperBridgedRoundReportsTheAnswerTheClientNeverRead.
 func TestBridgedHandlersReportTheAnswerTheClientNeverRead(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
