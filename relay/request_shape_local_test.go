@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
 // legacyResponsesBody is the body PrepareResponsesRequest built before the
@@ -264,78 +265,134 @@ func TestStripDisabledResponsesFieldsDoesNotMutateTheClientRequest(t *testing.T)
 	}
 }
 
-// TestPrepareResponsesStreamOptionsMatchesLegacy runs the production entry
-// point and compares the bytes it now sends against the body the whole-body
-// filter built before the typed rewrite. The cases are the ones where the two
-// paths could diverge: an empty stream_options object beside a member the
-// filter removes, and the same object with the filter allowed to touch it.
-func TestPrepareResponsesStreamOptionsMatchesLegacy(t *testing.T) {
-	cases := []struct {
-		name     string
-		body     string
-		other    dto.ChannelOtherSettings
-		keepsKey bool
+// responsesBodyWithMembers builds a Responses request with the given members.
+// An empty member string is skipped.
+func responsesBodyWithMembers(members ...string) []byte {
+	body := `{"model":"gpt-4o","stream":true,"input":"hi"`
+	for _, member := range members {
+		if member != "" {
+			body += "," + member
+		}
+	}
+	return []byte(body + "}")
+}
+
+// TestPrepareResponsesMatchesLegacyFilter is the acceptance matrix for the
+// typed rewrite: every member the channel filter can delete, at every value
+// the DTO can represent, against every switch that decides whether it is
+// deleted, run through the production entry point and compared with the body
+// the pre-M22 path built. That path serialized the typed request and then ran
+// RemoveDisabledFields over those bytes, so the typed decode's loss of an
+// explicit zero is shared by both sides.
+func TestPrepareResponsesMatchesLegacyFilter(t *testing.T) {
+	members := []struct {
+		name   string
+		values []string
 	}{
-		{
-			name: "an empty object alone survives",
-			body: `{"model":"gpt-4o","stream_options":{},"input":"hi"}`,
-			// The filter would never run, so the object reaches the upstream.
-			keepsKey: true,
-		},
-		{
-			name: "an empty object beside a removed service_tier is dropped",
-			body: `{"model":"gpt-4o","service_tier":"auto","stream_options":{},"input":"hi"}`,
-		},
-		{
-			name: "include_obfuscation false beside a removed service_tier is dropped",
-			body: `{"model":"gpt-4o","service_tier":"auto","stream_options":{"include_obfuscation":false},"input":"hi"}`,
-		},
-		{
-			name: "an include_usage false object beside a removed service_tier is dropped",
-			body: `{"model":"gpt-4o","stream":true,"service_tier":"auto","stream_options":{"include_usage":false},"input":"hi"}`,
-		},
-		{
-			name:  "an empty object beside a disabled store is dropped",
-			body:  `{"model":"gpt-4o","store":true,"stream_options":{},"input":"hi"}`,
-			other: dto.ChannelOtherSettings{DisableStore: true},
-		},
-		{
-			name:  "an allowed object survives beside a removed service_tier",
-			body:  `{"model":"gpt-4o","service_tier":"auto","stream_options":{},"input":"hi"}`,
-			other: dto.ChannelOtherSettings{AllowIncludeObfuscation: true},
-			// The filter's stream_options branch is off, so the key stays even
-			// though service_tier is removed.
-			keepsKey: true,
-		},
+		{"store", []string{"", `"store":{}`, `"store":false`, `"store":true`}},
+		{"safety_identifier", []string{"", `"safety_identifier":""`, `"safety_identifier":"u1"`}},
+		{"service_tier", []string{"", `"service_tier":""`, `"service_tier":"auto"`}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			c, req, info := newShapeContext(t, []byte(tc.body))
-			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, tc.other)
-			_, replay, closer, apiErr := PrepareResponsesRequest(c, info, req)
-			if apiErr != nil {
-				t.Fatalf("prepare: %v", apiErr)
+	streamOptions := []string{
+		"",
+		`"stream_options":{}`,
+		`"stream_options":{"include_obfuscation":true}`,
+		`"stream_options":{"include_obfuscation":false}`,
+		`"stream_options":{"include_usage":true}`,
+		`"stream_options":{"include_usage":true,"include_obfuscation":true}`,
+	}
+	settings := []struct {
+		name  string
+		other dto.ChannelOtherSettings
+	}{
+		{"default", dto.ChannelOtherSettings{}},
+		{"allow_service_tier", dto.ChannelOtherSettings{AllowServiceTier: true}},
+		{"allow_safety_identifier", dto.ChannelOtherSettings{AllowSafetyIdentifier: true}},
+		{"allow_include_obfuscation", dto.ChannelOtherSettings{AllowIncludeObfuscation: true}},
+		{"disable_store", dto.ChannelOtherSettings{DisableStore: true}},
+		{"allow_all", dto.ChannelOtherSettings{AllowServiceTier: true, AllowSafetyIdentifier: true, AllowIncludeObfuscation: true, AllowInferenceGeo: true, AllowSpeed: true}},
+	}
+
+	for _, store := range members[0].values {
+		for _, safety := range members[1].values {
+			for _, tier := range members[2].values {
+				for _, streamOptionsMember := range streamOptions {
+					for _, setting := range settings {
+						body := responsesBodyWithMembers(store, safety, tier, streamOptionsMember)
+						c, req, info := newShapeContext(t, body)
+						common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, setting.other)
+						_, replay, closer, apiErr := PrepareResponsesRequest(c, info, req)
+						if apiErr != nil {
+							t.Fatalf("%s: prepare: %v", body, apiErr)
+						}
+						got, err := io.ReadAll(replay)
+						if err != nil {
+							t.Fatalf("%s: read body: %v", body, err)
+						}
+						_ = closer.Close()
+						common.CleanupBodyStorage(c)
+
+						want, err := legacyResponsesBody(*req, info)
+						if err != nil {
+							t.Fatalf("%s: legacy: %v", body, err)
+						}
+						if !sameJSONDocument(t, got, want) {
+							t.Fatalf("documents differ for %s with %s:\n got = %s\nwant = %s", body, setting.name, got, want)
+						}
+
+						// The recorded facts must match the work the path did.
+						typed, err := common.Marshal(*req)
+						if err != nil {
+							t.Fatalf("%s: marshal typed: %v", body, err)
+						}
+						filtered := !sameJSONDocument(t, typed, want)
+						shape := info.RequestShape
+						if shape.Plan != RequestShapeLocalRewrite || !shape.Has(relaycommon.ShapeReasonSerialized) {
+							t.Fatalf("%s with %s: shape = %s %v, want a serialized local rewrite", body, setting.name, shape.Plan, shape.ReasonList())
+						}
+						if shape.Has(relaycommon.ShapeReasonDisabledFields) != filtered {
+							t.Fatalf("%s with %s: disabled-fields recorded = %t, filter changed the body = %t", body, setting.name, shape.Has(relaycommon.ShapeReasonDisabledFields), filtered)
+						}
+					}
+				}
 			}
-			t.Cleanup(func() {
-				_ = closer.Close()
-				common.CleanupBodyStorage(c)
-			})
-			got, err := io.ReadAll(replay)
-			if err != nil {
-				t.Fatalf("read body: %v", err)
-			}
-			// The reference is the body the old path built from the same typed
-			// request: serialize, then filter the bytes.
-			want, err := legacyResponsesBody(*req, info)
-			if err != nil {
-				t.Fatalf("legacy: %v", err)
-			}
-			if !sameJSONDocument(t, got, want) {
-				t.Fatalf("documents differ:\n got = %s\nwant = %s", got, want)
-			}
-			if has := bytes.Contains(got, []byte(`"stream_options"`)); has != tc.keepsKey {
-				t.Fatalf("stream_options present = %t, want %t: %s", has, tc.keepsKey, got)
-			}
+		}
+	}
+}
+
+// TestPrepareResponsesPassThroughForwardsClientBytes pins the other branch the
+// matrix cannot share: a pass-through channel keeps the client's own bytes, so
+// no serialization or filter applies however many disabled members the body
+// carries. The global switch and the channel switch take the same branch.
+func TestPrepareResponsesPassThroughForwardsClientBytes(t *testing.T) {
+	globalSettings := model_setting.GetGlobalSettings()
+	test := func(t *testing.T, global, channel bool) {
+		previous := globalSettings.PassThroughRequestEnabled
+		t.Cleanup(func() { globalSettings.PassThroughRequestEnabled = previous })
+		globalSettings.PassThroughRequestEnabled = global
+		body := []byte(`{"model":"gpt-4o","stream":true,"store":{},"safety_identifier":"","service_tier":"","stream_options":{}}`)
+		c, req, info := newShapeContext(t, body)
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: channel})
+		_, replay, closer, apiErr := PrepareResponsesRequest(c, info, req)
+		if apiErr != nil {
+			t.Fatalf("prepare: %v", apiErr)
+		}
+		t.Cleanup(func() {
+			_ = closer.Close()
+			common.CleanupBodyStorage(c)
 		})
+		got, err := io.ReadAll(replay)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		if !bytes.Equal(got, body) {
+			t.Fatalf("pass-through body = %s, want the client's %s", got, body)
+		}
+		shape := info.RequestShape
+		if shape.Plan != RequestShapeFullConversion || !shape.Has(relaycommon.ShapeReasonPassThrough) || shape.Has(relaycommon.ShapeReasonSerialized) {
+			t.Fatalf("shape = %s %v, want a pass-through decision", shape.Plan, shape.ReasonList())
+		}
 	}
+	t.Run("global switch", func(t *testing.T) { test(t, true, false) })
+	t.Run("channel switch", func(t *testing.T) { test(t, false, true) })
 }
