@@ -411,7 +411,13 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		_ = helper.Done(c)
+		// The answer was already written, so a refused [DONE] is recorded by
+		// the helper on the status the scanner published and is not returned:
+		// the delivered answer must not be refunded for a frame the client no
+		// longer reads.
+		if err := helper.Done(c); err != nil {
+			logger.LogError(c, common.LogText("chat stream [DONE] write failed: %s", err.Error()))
+		}
 	}
 	return usage, nil
 }

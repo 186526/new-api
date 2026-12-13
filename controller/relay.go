@@ -344,6 +344,11 @@ func writeRelayErrorFrame(c *gin.Context, ws *websocket.Conn, format types.Relay
 // writeRelayStreamError sends the error as one more frame of a body the client
 // already started reading. The frame follows the format the client asked for,
 // and nothing here touches a header: the first byte settled them.
+//
+// A write that fails is only logged. The error frame is the relay's answer to a
+// request that already failed, and the failure that produced it is the result
+// the request settles with; turning a lost frame into another return value
+// would let a client that hung up change how the request bills.
 func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
 	// 心跳提交响应头后，最终错误继续通过同一个流返回。
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
@@ -355,13 +360,21 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 	upstreamURLs := common.UpstreamAddresses(c)
 	switch format {
 	case types.RelayFormatClaude:
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		if err := helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)}); err != nil {
+			logger.LogError(c, common.LogText("error writing the final error frame: %s", err.Error()))
+		}
 	case types.RelayFormatOpenAIResponses:
 		// A Responses stream ends on response.failed with its own envelope.
-		_ = helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}})
+		if err := helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}}); err != nil {
+			logger.LogError(c, common.LogText("error writing the final error frame: %s", err.Error()))
+		}
 	default:
-		_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-		_ = helper.Done(c)
+		if err := helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}); err != nil {
+			logger.LogError(c, common.LogText("error writing the final error frame: %s", err.Error()))
+		}
+		if err := helper.Done(c); err != nil {
+			logger.LogError(c, common.LogText("error writing the final error frame: %s", err.Error()))
+		}
 	}
 }
 

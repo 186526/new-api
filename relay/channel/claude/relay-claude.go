@@ -179,10 +179,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
 	}
-	// carriesConclusion marks the event that ends the answer in every format:
-	// the typed message_stop, or the event naming a stop reason. A frame that
-	// carried one and was written is what tells a later failed write that the
-	// client already read the answer.
+	// carriesConclusion names the event that ends the answer in every format:
+	// the typed message_stop, or the event naming a stop reason. It is recorded
+	// only after the frame carrying it was written, because a client that never
+	// read the frame did not receive the answer.
 	carriesConclusion := claudeResponse.Type == "message_stop" || claudeResponse.StopReason != "" ||
 		(claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil && *claudeResponse.Delta.StopReason != "")
 	if claudeInfo != nil && claudeResponse.Delta != nil && claudeResponse.Delta.Type == "thinking_delta" && claudeResponse.Delta.Thinking != nil {
@@ -207,6 +207,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
 			return deliveredFrameFailure(info, err)
 		}
+		markWrittenConclusion(info, carriesConclusion)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
 		if err != nil {
@@ -229,6 +230,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if err := helper.ObjectData(c, response); err != nil {
 			return deliveredFrameFailure(info, err)
 		}
+		markWrittenConclusion(info, carriesConclusion)
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
@@ -243,17 +245,22 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
-			return sendErr
+			return deliveredFrameFailure(info, sendErr)
 		}
-	}
-	if carriesConclusion {
-		// The event that ends the answer reached the client. An event name marks
-		// the typed terminals through the helpers, but a Chat chunk carrying
-		// finish_reason belongs to no event-name table, so the fact is recorded
-		// here for every format that wrote one.
-		info.StreamStatus.MarkDownstreamTerminalFlushed()
+		markWrittenConclusion(info, carriesConclusion)
 	}
 	return nil
+}
+
+// markWrittenConclusion records that the event ending the answer reached the
+// client, called only after the frame carrying it was written. An event name
+// marks the typed terminals through the helpers, but a Chat chunk carrying
+// finish_reason belongs to no event-name table and a Gemini frame names no
+// event at all, so those formats record the fact here.
+func markWrittenConclusion(info *relaycommon.RelayInfo, carriesConclusion bool) {
+	if carriesConclusion {
+		info.StreamStatus.MarkDownstreamTerminalFlushed()
+	}
 }
 
 func claudeToChatStreamState(info *relaycommon.RelayInfo) (*relayconvert.ClaudeToChatStreamState, error) {
@@ -304,8 +311,12 @@ func sendGeminiStreamResults(c *gin.Context, results []relayconvert.ResponseResu
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(data)})
-		_ = helper.FlushWriter(c)
+		// The frame is written through the helper so a refused write is
+		// reported instead of leaving the branch looking delivered. It writes
+		// the same data line and records the write failure on the stream status.
+		if err := helper.StringData(c, string(data)); err != nil {
+			return streamWriteError(err)
+		}
 	}
 	return nil
 }
@@ -465,8 +476,11 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		// frames still owed it are skipped and the stream ends as a success. A
 		// failure here would refund a request whose answer was delivered,
 		// whether the failing frame is a corrupt one or a refusal the upstream
-		// sent after its terminal.
+		// sent after its terminal. The handling failure is still recorded, the
+		// way the Bedrock lane records it, and the shared predicate keeps it
+		// out of the result precisely because the answer was delivered.
 		if info.StreamStatus.DeliveredTerminal() {
+			info.StreamStatus.MarkHandlingFailed()
 			sr.Done()
 			return
 		}

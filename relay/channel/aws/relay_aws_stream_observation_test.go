@@ -5,10 +5,13 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -147,6 +150,65 @@ func TestAwsStreamHandlerDoesNotFailAnErrorEventAfterDelivery(t *testing.T) {
 		"a failure after delivery is not part of the stream's result")
 	assert.True(t, info.StreamStatus.Complete(),
 		"the client received the answer, so the stream is not a failure")
+}
+
+// TestAwsStreamHandlerDoesNotFailARefusalAfterDelivery covers the shape of the
+// two lanes meeting the same input: message_stop reached the client, and the
+// next event is one the relay translates into a refusal, which is raised as a
+// skip-retry error. The refusal changes nothing the client received, so the
+// lane must end as the delivery it was, the same way ClaudeStreamHandler's
+// callback decides it, and the late failure is still recorded as one.
+func TestAwsStreamHandlerDoesNotFailARefusalAfterDelivery(t *testing.T) {
+	originalRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	t.Cleanup(func() {
+		common.RelayTimeout = originalRelayTimeout
+	})
+	realTranslation := claude.SetImageCeilingRefusal(nil)
+	claude.SetImageCeilingRefusal(func(relayFormat relaytypes.RelayFormat, event string) *relaytypes.NewAPIError {
+		if !strings.Contains(event, "maximum allowed") {
+			return nil
+		}
+		return relaytypes.WithOpenAIError(relaytypes.OpenAIError{
+			Message: "the request carries too many images",
+			Type:    "invalid_request_error",
+		}, http.StatusBadRequest, relaytypes.ErrOptionWithSkipRetry())
+	})
+	t.Cleanup(func() { claude.SetImageCeilingRefusal(realTranslation) })
+
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the whole answer"}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`,
+		`{"type":"message_stop"}`,
+		`{"type":"error","error":{"type":"invalid_request_error","message":"Total number of images exceeds the maximum allowed of 8."}}`,
+	}
+	client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+		var body bytes.Buffer
+		for _, event := range events {
+			if err := writeAwsStreamEvent(&body, event); err != nil {
+				return nil, err
+			}
+		}
+		return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+	}))
+	adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+	c := newAwsTestContext(newAwsNotifyingResponseWriter("the whole answer"), context.Background())
+	info := newAwsTestRelayInfo()
+
+	handlerErr, _ := awsStreamHandler(c, info, adaptor)
+
+	require.Nil(t, handlerErr,
+		"a refusal after the delivered answer must not refund the request")
+	assert.True(t, info.StreamStatus.DeliveredTerminal())
+	assert.True(t, info.StreamStatus.Complete(),
+		"the client received the answer, so the stream is not a failure")
+	assert.False(t, info.StreamStatus.HandlingFailed(),
+		"a failure after delivery is not part of the result")
+	assert.True(t, info.StreamStatus.HandlingFailedAfterDelivery(),
+		"the late refusal is still recorded, so the log names it")
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason())
 }
 
 // TestAwsStreamHandlerFailsAnErrorEventBeforeDelivery is the counter-case: the

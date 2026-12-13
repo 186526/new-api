@@ -298,6 +298,10 @@ func TestClaudeStreamHandlerRefusesAfterTheTerminalWithoutRefunding(t *testing.T
 	assert.Nil(t, apiErr, "a delivered answer is not refunded for a refusal that arrived after it")
 	assert.Contains(t, recorder.Body.String(), "the whole answer")
 	require.NotNil(t, info.StreamStatus)
+	// The Bedrock lane records the same late failure, so both lanes leave the
+	// same trace: the answer stays a success and the failure after it is named.
+	assert.True(t, info.StreamStatus.HandlingFailedAfterDelivery(),
+		"a refusal after the delivered answer is recorded without failing the stream")
 	assert.True(t, info.StreamStatus.DeliveredTerminal())
 	assert.Equal(t, string(common.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
 	assert.True(t, info.StreamStatus.Complete())
