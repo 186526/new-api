@@ -347,6 +347,9 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
+	// The heartbeat is a property of one attempt: an adaptor that holds it back
+	// for its look-ahead must not leave the next channel's attempt without one.
+	info.DisablePing = true
 	info.StreamStatus = NewStreamStatus()
 	info.StreamStatus.RecordError("attempt 1 soft error")
 	info.RecordConversionDiagnostics(context.Background(), []types.ConversionDiagnostic{{
@@ -362,6 +365,7 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Zero(t, info.SendResponseCount)
 	assert.Nil(t, info.ClaudeToChatStreamState)
 	assert.Nil(t, info.ChatToGeminiStreamState)
+	assert.False(t, info.DisablePing, "the heartbeat of the attempt that ended must not stay disabled")
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.HasErrors())
@@ -393,6 +397,22 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	}, info)
 	require.NotEmpty(t, responses)
 	assert.Equal(t, "message_start", responses[0].Type)
+
+	// A retry to another channel is the case the reset exists for: the attempt
+	// that ended held the heartbeat back for its own look-ahead and never got to
+	// release it (the adaptor releases it only after a readable first frame), so
+	// the second attempt starts with it still held. The retry's own Init has to
+	// clear it again, which is what makes the reset per attempt and not a
+	// one-time reset of a fresh RelayInfo.
+	info.DisablePing = true
+	info.InitChannelMeta(ctx)
+	assert.False(t, info.DisablePing, "a retry starts with its own heartbeat, not the held-back one of the attempt it replaces")
+
+	// And the second attempt holds it back for its own look-ahead in turn,
+	// without the third attempt inheriting that either.
+	info.DisablePing = true
+	info.InitChannelMeta(ctx)
+	assert.False(t, info.DisablePing, "the hold of every attempt stays with that attempt")
 }
 
 func ptr[T any](value T) *T {

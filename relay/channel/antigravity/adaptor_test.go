@@ -8,6 +8,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBuildRequestBodySplitsCascadeAndTrajectory(t *testing.T) {
@@ -164,6 +166,26 @@ func TestCascadeDerivationIsStableAndScoped(t *testing.T) {
 	}
 }
 
+// A stream attempt holds the heartbeat back for its look-ahead, and the next
+// attempt must not inherit that hold. The adaptor's own Init is what sets it,
+// so the test drives a real Init and then the per-attempt reset the retry path
+// calls (relay/common/relay_info.go:343).
+func TestInitHoldsTheHeartbeatPerAttemptOnly(t *testing.T) {
+	_, c, _, info, _ := newStreamResponse(t, io.NopCloser(strings.NewReader("data: [DONE]\n\n")))
+
+	(&Adaptor{}).Init(info)
+	require.True(t, info.IsStream)
+	require.True(t, info.DisablePing, "the adaptor holds the heartbeat back for the look-ahead")
+
+	info.InitChannelMeta(c)
+	assert.False(t, info.DisablePing, "the next attempt starts with its own heartbeat")
+
+	(&Adaptor{}).Init(info)
+	require.True(t, info.DisablePing, "the next attempt holds it back for its own look-ahead")
+	info.InitChannelMeta(c)
+	assert.False(t, info.DisablePing, "and that hold stays with that attempt too")
+}
+
 func TestInboundStepCountFloorsAtZero(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -280,7 +302,7 @@ func TestUnwrapResponseBodyReportsUpstreamError(t *testing.T) {
 
 func TestUnwrapReaderRewritesEnvelope(t *testing.T) {
 	body := io.NopCloser(strings.NewReader(streamFixture + "data: [DONE]\n\n"))
-	reader := newUnwrapReader(body)
+	reader := newUnwrapReader(body, nil)
 
 	output, err := io.ReadAll(reader)
 	if err != nil {

@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -34,6 +36,14 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	info.ChannelSetting.HTTP2ConnectionShards = 1
 	if info.ChannelSetting.ResponseHeaderTimeoutSeconds == 0 {
 		info.ChannelSetting.ResponseHeaderTimeoutSeconds = dto.MaxResponseHeaderTimeoutSeconds
+	}
+	// The keepalive that api_request.go starts on an accepted attempt writes the
+	// first heartbeat immediately, which commits the 200 before DoResponse has
+	// read the first frame. Antigravity reads that frame ahead to answer a
+	// whole-answer error with a real status, so the heartbeat waits until the
+	// frame is known good; DoResponse turns it back on for the scanner.
+	if info.IsStream {
+		info.DisablePing = true
 	}
 }
 
@@ -191,12 +201,50 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			resp.Body.Close()
 			return nil, types.NewOpenAIError(firstErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		unwrapped := newUnwrapReader(resp.Body)
+		// The first frame is readable, so the headers are still uncommitted: the
+		// scanner may keep the connection alive before its first token from here
+		// on. Init held the heartbeat back for the look-ahead above.
+		info.DisablePing = false
+		// The reader records a refused frame on info.StreamStatus the moment it
+		// refuses it, so the shared Gemini handler sees the failure before it
+		// writes the closing frames of the client's format and skips them.
+		unwrapped := newUnwrapReader(resp.Body, info)
 		resp.Body = unwrapped
-		if usage, apiErr := a.streamResponse(c, resp, info); apiErr != nil || unwrapped.err == nil {
+		usage, apiErr := a.streamResponse(c, resp, info)
+		if apiErr != nil {
 			return usage, apiErr
 		}
-		return nil, types.NewOpenAIError(unwrapped.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		// The reader refused a frame the upstream wrote, or an error envelope,
+		// after the answer had already been delivered. What the client read is
+		// billed and not refunded, so the answer settles for what it delivered;
+		// the failure itself is one frame of the stream the client already
+		// reads. The shared Gemini handler has already skipped its own closing
+		// frames because the reader marked the stream failed, so the error frame
+		// written here is the last frame of the answer.
+		if failure := unwrapped.failure(); failure != nil {
+			if unwrapped.parsedFrames() == 0 {
+				return nil, types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			}
+			if info.RelayFormat == types.RelayFormatOpenAIResponses {
+				// The Responses handler reports an abnormal end itself, as the
+				// protocol's failure event, once the scanner ends on the refused
+				// frame. That event is already the last frame the client reads;
+				// writing a second one here would leave two response.failed
+				// frames and no single failure a client can bind to.
+				return usage, nil
+			}
+			if writeErr := writeStreamErrorFrame(c, info, failure); writeErr != nil {
+				// The frame that ends the stream never reached the client, so the
+				// connection is gone. The helper recorded the write failure on the
+				// stream status; raising it here ends the request the way every
+				// other failed write does, instead of settling an answer whose
+				// error frame was lost.
+				common.SysLog(common.LogText("antigravity stream error frame was not written: %s", writeErr.Error()))
+				return usage, helper.WriteError(writeErr)
+			}
+			return usage, nil
+		}
+		return usage, nil
 	}
 
 	raw, err := io.ReadAll(resp.Body)
@@ -214,6 +262,35 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	resp.Header.Set("Content-Type", "application/json")
 	resp.Header.Del("Content-Disposition")
 	return a.handleResponse(c, resp, info)
+}
+
+// writeStreamErrorFrame sends the failure this lane recorded as one frame of the
+// stream the client is already reading. The frame follows the client's own
+// format, so it is the same shape the controller writes for a failed stream: the
+// format decides, the header is never consulted, and the status of the response
+// is already settled. The reader marked the stream failed the moment it refused
+// the frame, which is what kept the shared Gemini handler from closing the
+// answer, so the frame written here is the last frame of the stream. A failed
+// write is returned rather than discarded: it means the frame that ends the
+// stream never reached the client, and the caller decides what that failure
+// refunds.
+func writeStreamErrorFrame(c *gin.Context, info *relaycommon.RelayInfo, failure error) error {
+	if info.StreamStatus != nil {
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	}
+	apiError := types.NewOpenAIError(failure, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	upstreamURLs := common.UpstreamAddresses(c)
+	switch info.RelayFormat {
+	case types.RelayFormatClaude:
+		return helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+	case types.RelayFormatOpenAIResponses:
+		return helper.ObjectData(c, gin.H{"type": "response.failed", "response": gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}})
+	default:
+		if err := helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)}); err != nil {
+			return err
+		}
+		return helper.Done(c)
+	}
 }
 
 // streamResponse dispatches a streaming response to the handler the mode needs.

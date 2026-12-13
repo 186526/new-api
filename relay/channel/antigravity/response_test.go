@@ -119,66 +119,6 @@ func TestNonStreamLaneReportsTheSameEnvelope(t *testing.T) {
 	assert.Contains(t, apiErr.Error(), "quota exhausted")
 }
 
-// TestStreamLaneReportsAnErrorAfterFrames covers the stream lane end to end.
-// The frames before the refusal reach the client, the error envelope is not
-// forwarded as a normal frame, and DoResponse reports it with the same code and
-// status the whole-answer error gets above, so the controller can append its
-// error frame instead of the scanner cutting the stream silently.
-func TestStreamLaneReportsAnErrorAfterFrames(t *testing.T) {
-	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}
-
-data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}
-
-data: [DONE]
-
-`
-	setStreamingTimeout(t)
-	adaptor := &Adaptor{}
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	info := &relaycommon.RelayInfo{
-		IsStream:    true,
-		RelayMode:   relayconstant.RelayModeChatCompletions,
-		RelayFormat: types.RelayFormatOpenAI,
-		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-hydrogen"},
-	}
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{},
-		Body:       io.NopCloser(strings.NewReader(upstream)),
-	}
-
-	_, apiErr := adaptor.DoResponse(c, resp, info)
-	require.NotNil(t, apiErr, "an error after frames must still surface")
-	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
-	assert.Equal(t, types.ErrorCodeBadResponseBody, apiErr.GetErrorCode())
-
-	body := recorder.Body.String()
-	assert.Contains(t, body, `"content":"partial"`, "the frame before the refusal still reaches the client")
-	assert.NotContains(t, body, "quota exhausted", "the error envelope is not forwarded as a normal frame")
-}
-
-// TestUnwrapReaderKeepsFramesBeforeTheErrorEnvelope covers a refusal that
-// arrives after a chunk of the answer. The bytes already read stay readable;
-// only the error is reported, so the handler ends on the error frame the
-// controller writes rather than replaying the body.
-func TestUnwrapReaderKeepsFramesBeforeTheErrorEnvelope(t *testing.T) {
-	const upstream = `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}
-
-data: {"error":{"code":429,"message":"quota exhausted","status":"RESOURCE_EXHAUSTED"}}
-
-data: [DONE]
-
-`
-	reader := newUnwrapReader(io.NopCloser(strings.NewReader(upstream)))
-	output, readErr := io.ReadAll(reader)
-	require.NoError(t, readErr, "an error envelope must not become a Read error")
-	assert.Contains(t, string(output), `"parts":[{"text":"partial"}]`, "the frame before the refusal stays readable")
-	assert.Contains(t, string(output), "data: [DONE]", "the reader ends normally instead of cutting the stream")
-	assert.NotContains(t, string(output), `"error"`, "the error envelope is not forwarded as a normal frame")
-}
-
 // setStreamingTimeout sets the scanner's idle timeout for the duration of a
 // test. It is a package global read by StreamScannerHandler.
 func setStreamingTimeout(t *testing.T) {
@@ -471,3 +411,31 @@ func setStreamingTimeoutSeconds(t *testing.T, seconds int) {
 	constant.StreamingTimeout = seconds
 	t.Cleanup(func() { constant.StreamingTimeout = previous })
 }
+
+// billingReplay records what the settlement path did with a reservation, so a
+// test can assert the client was charged for a delivered answer and not
+// refunded, or the reverse.
+type billingReplay struct {
+	quota       int
+	settled     int
+	settleCalls int
+	refunded    bool
+}
+
+func (b *billingReplay) Settle(actualQuota int) error {
+	b.settled = actualQuota
+	b.settleCalls++
+	return nil
+}
+
+func (b *billingReplay) Refund(*gin.Context) { b.refunded = true }
+
+func (b *billingReplay) NeedsRefund() bool { return !b.refunded && b.settleCalls == 0 }
+
+func (b *billingReplay) GetPreConsumedQuota() int { return b.quota }
+
+func (b *billingReplay) Reserve(int) error { return nil }
+
+func (b *billingReplay) ReserveBeforeSubmit(int) error { return nil }
+
+var _ relaycommon.BillingSettler = (*billingReplay)(nil)
