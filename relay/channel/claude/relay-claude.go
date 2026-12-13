@@ -417,10 +417,10 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
 			if err := helper.ObjectData(c, response); err != nil {
-				return claudeFinalFrameFailure(info, err)
+				return claudeFinalFrameFailure(c, info, err)
 			}
 		}
-		return claudeFinalFrameFailure(info, helper.Done(c))
+		return claudeFinalFrameFailure(c, info, helper.Done(c))
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
@@ -433,7 +433,7 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			return nil
 		}
 		if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
-			return claudeFinalFrameFailure(info, sendErr)
+			return claudeFinalFrameFailure(c, info, sendErr)
 		}
 	}
 	return nil
@@ -442,15 +442,30 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 // claudeFinalFrameFailure decides what a failed write of a closing frame means.
 // A client that already received the event ending the answer needs nothing the
 // failed frame carried, so the stream stays a success; anywhere else the write
-// failure is what it always was.
-func claudeFinalFrameFailure(info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+// failure is what it always was. A client that left is the other case that
+// settles: nothing the write could carry would reach it, so the request settles
+// at the usage the upstream produced.
+//
+// The departure is read from the request context, never from the end reason:
+// the stream records eof before a closing frame is written and SetEndReason is
+// first-wins, so a client that hangs up exactly at that frame leaves the reason
+// at eof and an end reason cannot say it left.
+func claudeFinalFrameFailure(c *gin.Context, info *relaycommon.RelayInfo, err error) *types.NewAPIError {
 	if err == nil {
 		return nil
 	}
-	if info.StreamStatus.DeliveredTerminal() {
+	if info.StreamStatus.DeliveredTerminal() || claudeClientLeft(c) {
 		return nil
 	}
 	return streamWriteError(err)
+}
+
+// claudeClientLeft reports whether the client is gone. It is the one fact that
+// keeps a failed closing-frame write from failing the request: a connection
+// that closed cannot receive the frame, so the write lost nothing the client
+// still needed.
+func claudeClientLeft(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {

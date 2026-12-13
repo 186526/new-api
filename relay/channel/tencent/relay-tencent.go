@@ -129,10 +129,16 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 
 	// This lane scans the body itself, so no stream status is published for
 	// recordWriteFailure to reach. A refused [DONE] means the terminal frame
-	// never reached the client, so it is reported instead of a success.
+	// never reached the client, so it is reported instead of a success. A
+	// client that is gone is the one exception: nothing written could reach it,
+	// so the reservation settles at the usage the upstream produced.
 	if err := helper.Done(c); err != nil {
 		common.SysLog(common.LogText("error writing stream done: %s", err.Error()))
 		service.CloseResponseBodyGracefully(resp)
+		if c.Request != nil && c.Request.Context().Err() != nil {
+			recordClientGoneStream(c, info)
+			return service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), nil
+		}
 		return service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), helper.WriteError(err)
 	}
 
@@ -252,4 +258,20 @@ func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL, contentType s
 		signedHeaders,
 		signature)
 	return authorization
+}
+
+// recordClientGoneStream records the departure of a client that refused the
+// [DONE] of a stream this handler scanned itself. No status is published for
+// such a lane while the stream runs, and a nil one is read as a clean end by
+// the request policy and the health sample; building it here keeps the log,
+// the policy and the sample reading the same departure instead.
+func recordClientGoneStream(c *gin.Context, info *relaycommon.RelayInfo) {
+	if info == nil {
+		return
+	}
+	if info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+	}
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+	info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
 }

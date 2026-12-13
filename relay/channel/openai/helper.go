@@ -469,7 +469,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		if streamLacksTerminalChunk(info) {
 			if err := helper.ObjectData(c, streamTerminalChunk(responseId, createAt, model, systemFingerprint)); err != nil {
 				common.SysLog(common.LogText("send terminal chunk failed: %s", err.Error()))
-				return finalFrameFailure(info, err)
+				return finalFrameFailure(c, info, err)
 			}
 			// The fallback chunk is the frame that ends the answer, and it
 			// reached the client. It is repair, not a protocol completion: the
@@ -484,10 +484,10 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
 			response.SetSystemFingerprint(systemFingerprint)
 			if err := helper.ObjectData(c, response); err != nil {
-				return finalFrameFailure(info, err)
+				return finalFrameFailure(c, info, err)
 			}
 		}
-		return finalFrameFailure(info, helper.Done(c))
+		return finalFrameFailure(c, info, helper.Done(c))
 
 	case types.RelayFormatClaude:
 		var streamResponse dto.ChatCompletionsStreamResponse
@@ -510,7 +510,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		for _, resp := range claudeResponses {
 			if err := helper.ClaudeData(c, *resp); err != nil {
-				return finalFrameFailure(info, err)
+				return finalFrameFailure(c, info, err)
 			}
 			// This branch can emit the message_delta carrying the stop_reason
 			// when the conversion had not written one yet, so the delivery mark
@@ -543,7 +543,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		if err := sendGeminiStreamResults(c, info, results); err != nil {
 			common.SysLog(common.LogText("error sending final Gemini stream response: %s", err.Error()))
-			return finalFrameFailure(info, err)
+			return finalFrameFailure(c, info, err)
 		}
 
 		results, err = service.FinalizeStreamResponse(c, info, state)
@@ -553,7 +553,7 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		if err := sendGeminiStreamResults(c, info, results); err != nil {
 			common.SysLog(common.LogText("error sending finalized Gemini stream response: %s", err.Error()))
-			return finalFrameFailure(info, err)
+			return finalFrameFailure(c, info, err)
 		}
 		return nil
 	}
@@ -566,14 +566,29 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 // as a failure would refund a request the client read to the end. The frame that
 // ended it is either the protocol completion DeliveredTerminal reports or the
 // repair chunk written when the upstream sent none, which ClosingFrameDelivered
-// unions without changing the outcome. Anywhere else the write failure is what
-// it always was.
-func finalFrameFailure(info *relaycommon.RelayInfo, err error) error {
+// unions without changing the outcome. A client that left is the other case
+// that settles: nothing the write could carry would reach it, so the request
+// settles at the usage the upstream produced. Anywhere else the write failure
+// is what it always was.
+//
+// The departure is read from the request context, never from the end reason:
+// the stream records eof before a closing frame is written and SetEndReason is
+// first-wins, so a client that hangs up exactly at that frame leaves the reason
+// at eof and an end reason cannot say it left.
+func finalFrameFailure(c *gin.Context, info *relaycommon.RelayInfo, err error) error {
 	if err == nil {
 		return nil
 	}
-	if info.StreamStatus.ClosingFrameDelivered() {
+	if info.StreamStatus.ClosingFrameDelivered() || clientLeftRequest(c) {
 		return nil
 	}
 	return err
+}
+
+// clientLeftRequest reports whether the client is gone. It is the one fact that
+// keeps a failed write from failing the request: a connection that closed
+// cannot receive the frame, so the write did not lose anything the client still
+// needed.
+func clientLeftRequest(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }

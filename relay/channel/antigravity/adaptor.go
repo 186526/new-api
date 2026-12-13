@@ -248,8 +248,13 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 				// connection is gone. The helper recorded the write failure on the
 				// stream status; raising it here ends the request the way every
 				// other failed write does, instead of settling an answer whose
-				// error frame was lost.
+				// error frame was lost. A client that left is the exception: the
+				// frame could not reach it in any case, and the departure is
+				// already the result of this request.
 				common.SysLog(common.LogText("antigravity stream error frame was not written: %s", writeErr.Error()))
+				if c.Request != nil && c.Request.Context().Err() != nil {
+					return usage, nil
+				}
 				return usage, helper.WriteError(writeErr)
 			}
 			return usage, nil
