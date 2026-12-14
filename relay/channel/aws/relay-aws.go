@@ -379,19 +379,14 @@ streamLoop:
 
 	recordAwsStreamEnd(ctx, requestContext, stream, info.StreamStatus)
 	_ = stream.Close()
-	// The closing frame is the answer's only terminal for an OpenAI client, so a
-	// write that fails before it reached the client must reach the controller as
-	// a failed request instead of a charged one. A stream the client left is the
-	// one exception: nothing can reach a closed connection, and the cancellation
-	// is already the result of this request. The request context says that, not
-	// the end reason: recordAwsStreamEnd records eof before this frame is
-	// written and SetEndReason is first-wins, so a client that hangs up exactly
-	// here leaves the reason at eof and an end-reason guard never fires.
+	// HandleStreamFinalResponse decides a closing frame this handler could not
+	// write: a client that left on a frame which only ends the answer settles at
+	// the usage the upstream produced, while a frame that carried answer content
+	// fails the request, because that content reached no one. The decision needs
+	// the frame, which only the writer of it knows, so the error is returned
+	// unchanged; repeating the client-left guard here would score every refused
+	// frame as delivered and charge an answer the client never read.
 	if finalErr := claude.HandleStreamFinalResponse(c, info, claudeInfo); finalErr != nil {
-		if c.Request != nil && c.Request.Context().Err() != nil {
-			common.SysLog(common.LogText("failed to write the closing frame of a stream the client left: %s", finalErr.Error()))
-			return nil, claudeInfo.Usage
-		}
 		return finalErr, nil
 	}
 	return nil, claudeInfo.Usage
