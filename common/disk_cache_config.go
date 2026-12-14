@@ -262,10 +262,11 @@ func ResetDiskCacheStats() {
 
 // ResetDiskCacheUsage 重置磁盘缓存使用量统计（用于清理缓存后）
 //
-// 已经落盘的字节随文件一起清掉，因此用量归零；仍在写入的预占要保留，否则它们会
-// 在 Close 时把账本扣成负数，并发请求也会拿到已经被别人预占的空间。
+// 用量按磁盘上的实际文件重建：清理之后目录里还剩多少文件，账本就是多少。仍在
+// 写入的预占由 SyncDiskCacheStats 单独加回，否则它们会在 Close 时把账本扣成
+// 负数，并发请求也会拿到已经被别人预占的空间。
 func ResetDiskCacheUsage() {
-	syncDiskCacheLedger(0, 0)
+	SyncDiskCacheStats()
 }
 
 // SyncDiskCacheStats 从实际磁盘状态同步统计信息
