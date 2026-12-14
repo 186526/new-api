@@ -1,0 +1,10 @@
+{
+  "url": "https://www.jxnews.com.cn/",
+  "final_url": "https://www.jxnews.com.cn/",
+  "status": 200,
+  "content_type": "text/html",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "Jiangxi news portal",
+  "note": "A GB2312 news portal: the HTTP header names no charset, so the page's meta tag decides."
+}

@@ -1,0 +1,10 @@
+{
+  "url": "https://cn.vuejs.org/guide/introduction.html",
+  "final_url": "https://cn.vuejs.org/guide/introduction",
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "br",
+  "captured_at": "2026-12-15",
+  "source": "Vue.js Chinese documentation",
+  "note": "A CJK documentation page; the capture followed a 308 to the extensionless path."
+}

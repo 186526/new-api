@@ -1,0 +1,23 @@
+{
+  "kind": "content",
+  "title": "HTTP caching - HTTP | MDN",
+  "must_contain": [
+    "The HTTP cache stores a response associated with a request",
+    "Cache-Control: private",
+    "A private cache is a cache tied to a specific client",
+    "Validation",
+    "Heuristic caching"
+  ],
+  "must_not_contain": [
+    "Skip to main content",
+    "MDN Plus",
+    "Web APIs: Programming interfaces",
+    "File system API"
+  ],
+  "structure": {
+    "headings": 20,
+    "fences": 20,
+    "table_rows": 8,
+    "links": 30
+  }
+}

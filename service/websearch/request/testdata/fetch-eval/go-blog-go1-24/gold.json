@@ -1,0 +1,20 @@
+{
+  "kind": "content",
+  "title": "Go 1.24 is released! - The Go Programming Language",
+  "must_contain": [
+    "Junyang Shao, on behalf of the Go team",
+    "Go 1.24 comes with many improvements",
+    "generic type aliases",
+    "Swiss Tables",
+    "FIPS 140-3 compliance"
+  ],
+  "must_not_contain": [
+    "Skip to Main Content",
+    "arrow_drop_down",
+    "Press Enter to activate/deactivate dropdown"
+  ],
+  "structure": {
+    "headings": 5,
+    "links": 20
+  }
+}

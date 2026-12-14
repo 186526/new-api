@@ -73,6 +73,7 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `web/src/features/api-docs/`, `web/src/routes/docs/` | the `/docs` API reference page: one section per protocol the relay serves, each with its `base_url`, authentication, endpoint table and a runnable curl and Python example. The base address and model list come from `/api/status` and `/api/pricing` rather than being written into the page |
 | `web/src/i18n/locales/*.json` | source-link keys, balance source labels and Antigravity copy |
 | `docs/mistral-vibe-quota.md` | how a Mistral channel's monthly allowance is read from the channel key alone, published, and shown in the usage dialog |
+| `docs/fetch-eval.md` | the offline fetch corpus: pages recorded under `service/websearch/request/testdata/fetch-eval/` and replayed under `-tags fetch_eval` through the real `readLocalBody` → `decodeLocalHTML` → `extractLocalHTML` path, each scored on recall, noise, structure and title; `known_gap` records a defect at its desired value and expires when the fetch meets it or stops matching the record |
 | `README.md` | describes the site customization |
 | `.github/workflows/site-image.yml`, `scripts/check-site-frontend.mjs` | frontend checks for the sign-in gate; the workflow still targets the removed `site/login-required` branch |
 | `.github/workflows/master-image.yml` | builds the `linux/amd64` image from every push to `master` and publishes it as `ghcr.io/186526/new-api:sha-<commit>` |
