@@ -207,6 +207,9 @@ func loadFromURL(c *gin.Context, url string, reason ...string) (*types.CachedFil
 				common.DecrementDiskFiles(size)
 			}
 			common.IncrementDiskFiles(base64Size)
+			// The write kept the file held until the ledger took its bytes, so the
+			// sweep could not unlink it before this charge.
+			common.MarkDiskCacheFileCharged(diskPath)
 			if common.DebugEnabled {
 				logger.LogDebug(c, "File cached to disk: %s, size: %d bytes", diskPath, base64Size)
 			}
@@ -364,6 +367,7 @@ func loadFromBase64(base64String string, providedMimeType string) (*types.Cached
 				common.DecrementDiskFiles(size)
 			}
 			common.IncrementDiskFiles(base64Size)
+			common.MarkDiskCacheFileCharged(diskPath)
 		}
 	} else {
 		cachedData = types.NewMemoryCachedData(cleanBase64, mimeType, int64(len(decodedData)))

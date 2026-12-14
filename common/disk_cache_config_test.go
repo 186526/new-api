@@ -180,6 +180,7 @@ func TestCleanupOldDiskCacheFilesChargesACountedFileOnce(t *testing.T) {
 	filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, string(bytes.Repeat([]byte("c"), int(size))))
 	require.NoError(t, err)
 	IncrementDiskFiles(size)
+	MarkDiskCacheFileCharged(filePath)
 	t.Cleanup(func() {
 		if _, err := os.Stat(filePath); err == nil {
 			os.Remove(filePath)
@@ -222,6 +223,7 @@ func TestTakeDiskCacheFileForRemovalForgetsTheEntryBeforeTheUnlink(t *testing.T)
 	filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, string(bytes.Repeat([]byte("r"), int(size))))
 	require.NoError(t, err)
 	IncrementDiskFiles(size)
+	MarkDiskCacheFileCharged(filePath)
 	t.Cleanup(func() {
 		if _, err := os.Stat(filePath); err == nil {
 			os.Remove(filePath)
@@ -279,6 +281,7 @@ func TestCleanupOldDiskCacheFilesKeepsTheChargeWhenAPruneRunsDuringTheSweep(t *t
 		filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, payload)
 		require.NoError(t, err)
 		IncrementDiskFiles(fileSize)
+		MarkDiskCacheFileCharged(filePath)
 		seeded = append(seeded, filePath)
 	}
 	ageCacheFiles(t, cacheRoot)
@@ -346,9 +349,10 @@ func TestConcurrentCleanupOldDiskCacheFilesChargesEveryFileOnce(t *testing.T) {
 
 	for round := 0; round < rounds; round++ {
 		for i := 0; i < filesPerRound; i++ {
-			_, err := WriteDiskCacheFileString(DiskCacheTypeFile, payload)
+			filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, payload)
 			require.NoError(t, err)
 			IncrementDiskFiles(fileSize)
+			MarkDiskCacheFileCharged(filePath)
 		}
 		ageCacheFiles(t, cacheRoot)
 
@@ -540,4 +544,189 @@ func TestResetDiskCacheUsageKeepsAConcurrentReservation(t *testing.T) {
 		"the claims this test made must leave nothing in pending")
 	assert.GreaterOrEqual(t, atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes),
 		atomic.LoadInt64(&pendingDiskCacheBytes))
+}
+
+// registerDiskCacheRegistryEntry puts an entry into the registry directly, so a
+// test can describe a state — a counted file that is already gone, a held path —
+// without driving the whole write path to produce it.
+func registerDiskCacheRegistryEntry(t *testing.T, filePath string, entry *diskCacheRegistryEntry) {
+	t.Helper()
+	diskCacheRegistry.mu.Lock()
+	diskCacheRegistry.files[filePath] = entry
+	diskCacheRegistry.mu.Unlock()
+	t.Cleanup(func() { forgetDiskCacheFile(filePath) })
+}
+
+// registryEntriesSeen reports which of paths the registry still holds.
+func registryEntriesSeen(t *testing.T, paths ...string) map[string]bool {
+	t.Helper()
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	seen := make(map[string]bool, len(paths))
+	for _, filePath := range paths {
+		_, seen[filePath] = diskCacheRegistry.files[filePath]
+	}
+	return seen
+}
+
+// The registry trim decides a delete from a stat that runs without the registry
+// lock, so the map can change under it. Three outcomes pin the decision: an
+// entry whose file exists survives, an entry whose file is gone is dropped, and
+// an entry a writer registered while the stat pass was unlocked survives even
+// when the path was a delete candidate. The rewrite this test guards is what
+// keeps the lock out of the stat pass; the last case is the one the unlocked
+// window adds.
+func TestPruneDiskCacheRegistryDropsOnlyGoneUnheldEntries(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	dir := filepath.Join(cacheRoot, diskCacheDir)
+	require.NoError(t, os.MkdirAll(dir, 0755))
+
+	present := filepath.Join(dir, "present.tmp")
+	require.NoError(t, os.WriteFile(present, []byte("present"), 0600))
+	registerDiskCacheRegistryEntry(t, present, &diskCacheRegistryEntry{counted: true})
+
+	absent := filepath.Join(dir, "absent.tmp")
+	registerDiskCacheRegistryEntry(t, absent, &diskCacheRegistryEntry{counted: true})
+
+	heldGone := filepath.Join(dir, "held-gone.tmp")
+	registerDiskCacheRegistryEntry(t, heldGone, &diskCacheRegistryEntry{held: true, counted: true})
+
+	pruneDiskCacheRegistry()
+
+	seen := registryEntriesSeen(t, present, absent, heldGone)
+	assert.True(t, seen[present], "an entry whose file exists must survive the trim")
+	assert.False(t, seen[absent], "an entry whose file is gone must be dropped")
+	assert.True(t, seen[heldGone], "a held entry is not the trim's to drop, even with no file on disk")
+
+	// The unlocked window: the entry is a delete candidate when the snapshot and
+	// the stat run, and a writer registers a new held entry for the same path
+	// before the deletes are applied. The stale candidate must not take the new
+	// entry with it.
+	raced := filepath.Join(dir, "raced.tmp")
+	original := &diskCacheRegistryEntry{counted: true}
+	registerDiskCacheRegistryEntry(t, raced, original)
+
+	candidates := snapshotUnheldDiskCacheFiles()
+	gone := diskCacheFilesGone(candidates)
+	require.Contains(t, gone, prunableDiskCacheFile{filePath: raced, entry: original},
+		"the missing file must reach the delete phase as a candidate")
+
+	require.NoError(t, os.WriteFile(raced, []byte("written while the stat pass ran"), 0600))
+	replacement := &diskCacheRegistryEntry{held: true}
+	registerDiskCacheRegistryEntry(t, raced, replacement)
+
+	forgetPrunedDiskCacheFiles(gone)
+
+	assert.True(t, registryEntriesSeen(t, raced)[raced],
+		"an entry registered during the stat pass must survive the stale delete")
+	diskCacheRegistry.mu.Lock()
+	current := diskCacheRegistry.files[raced]
+	diskCacheRegistry.mu.Unlock()
+	assert.Same(t, replacement, current,
+		"the delete must only apply to the very entry that was stat'ed")
+}
+
+// WriteDiskCacheFile hands its file to a caller that charges the ledger only
+// after the write returns. Until that charge the file must be untouchable: a
+// sweep with maxAge == 0 — which makes every file old enough — must skip it, so
+// the caller cannot charge bytes for a file the sweep already unlinked. After
+// the caller charges through IncrementDiskFiles and drops the hold with
+// MarkDiskCacheFileCharged, a sweep past every file's age deletes it and hands
+// the ledger back exactly once.
+func TestWriteDiskCacheFileKeepsTheFileUntilTheCallerChargesIt(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 64)
+	holdADiskBodyForTheLedger(t)
+
+	size := int64(1 << 20)
+	filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, string(bytes.Repeat([]byte("h"), int(size))))
+	require.NoError(t, err)
+
+	before := GetDiskCacheStats()
+	require.NoError(t, CleanupOldDiskCacheFiles(0))
+	_, err = os.Stat(filePath)
+	require.NoError(t, err, "a file written but not yet charged must survive a sweep with maxAge 0")
+	uncharged := GetDiskCacheStats()
+	assert.Equal(t, before.ActiveDiskFiles, uncharged.ActiveDiskFiles,
+		"a skipped uncharged file must not be uncounted")
+	assert.Equal(t, before.CurrentDiskUsageBytes, uncharged.CurrentDiskUsageBytes,
+		"a skipped uncharged file must not hand bytes back")
+
+	// The file-service handoff: charge the ledger, then hand the hold back.
+	IncrementDiskFiles(size)
+	MarkDiskCacheFileCharged(filePath)
+	charged := GetDiskCacheStats()
+	assert.Equal(t, before.ActiveDiskFiles+1, charged.ActiveDiskFiles)
+	assert.Equal(t, before.CurrentDiskUsageBytes+size, charged.CurrentDiskUsageBytes)
+
+	// An age in the past makes every file old enough, so the charged file is the
+	// sweep's to take — while the held fixture body is skipped.
+	require.NoError(t, CleanupOldDiskCacheFiles(-time.Second))
+	_, err = os.Stat(filePath)
+	assert.True(t, os.IsNotExist(err), "a charged file past its age must be swept")
+
+	after := GetDiskCacheStats()
+	assert.Equal(t, before.ActiveDiskFiles, after.ActiveDiskFiles,
+		"a swept charged file must be uncounted exactly once")
+	assert.Equal(t, before.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes,
+		"a swept charged file must hand its bytes back exactly once")
+}
+
+// markDiskCacheFileCounted used to run the registry trim inside its own critical
+// section, holding the registry lock across a full-map os.Stat. The trim now
+// runs after the unlock, but every diskCacheRegistryPruneEvery-th mark must
+// still reach it. The counter is reset under the lock so the boundary is
+// observed exactly once, at the mark the constant names.
+func TestMarkDiskCacheFileCountedTrimsEveryPrunePeriodMarks(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	dir := filepath.Join(cacheRoot, diskCacheDir)
+
+	gone := filepath.Join(dir, "gone.tmp")
+	registerDiskCacheRegistryEntry(t, gone, &diskCacheRegistryEntry{counted: true})
+
+	diskCacheRegistry.mu.Lock()
+	diskCacheRegistry.marked = 0
+	diskCacheRegistry.mu.Unlock()
+
+	marked := func(i int) string {
+		return filepath.Join(dir, fmt.Sprintf("marked-%d.tmp", i))
+	}
+	for i := 0; i < diskCacheRegistryPruneEvery-1; i++ {
+		markDiskCacheFileCounted(marked(i))
+	}
+	assert.True(t, registryEntriesSeen(t, gone)[gone],
+		"no trim may run before the prune period is reached")
+
+	markDiskCacheFileCounted(marked(diskCacheRegistryPruneEvery - 1))
+
+	assert.False(t, registryEntriesSeen(t, gone)[gone],
+		"the mark that completes the prune period must run the trim")
+	for i := 0; i < diskCacheRegistryPruneEvery; i++ {
+		forgetDiskCacheFile(marked(i))
+	}
+}
+
+// ResetDiskCacheUsage runs after the dashboard's clear-cache action and must
+// rebuild the ledger from what is still on disk, not mask the usage to zero: the
+// held body's file and bytes are still there, so the ledger has to keep them.
+func TestResetDiskCacheUsageRebuildsFromTheFilesOnDisk(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	holdADiskBodyForTheLedger(t)
+
+	fileCount, totalSize, err := GetDiskCacheInfo()
+	require.NoError(t, err)
+	require.Equal(t, 1, fileCount, "the fixture holds exactly one cache file")
+	require.Positive(t, totalSize)
+
+	ResetDiskCacheUsage()
+
+	after := GetDiskCacheStats()
+	assert.EqualValues(t, fileCount, after.ActiveDiskFiles,
+		"a reset must keep the file the held body still owns")
+	assert.Equal(t, totalSize, after.CurrentDiskUsageBytes,
+		"a reset must rebuild the usage from the files on disk")
+	assert.Len(t, cacheFileNames(t, cacheRoot), 1)
 }
