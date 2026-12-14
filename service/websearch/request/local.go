@@ -2843,6 +2843,14 @@ func renderLocalMarkdown(text string) string {
 	// item at that column and keeps its indent; a line at no such column is
 	// ordinary text and is trimmed, or markdown would read it as a code block.
 	contentColumns := []int{}
+	// openColumn closes every item deeper than the line's own column and records
+	// the column the line's item puts its text at.
+	openColumn := func(indent, textColumn int) {
+		for len(contentColumns) > 0 && contentColumns[len(contentColumns)-1] > indent {
+			contentColumns = contentColumns[:len(contentColumns)-1]
+		}
+		contentColumns = append(contentColumns, textColumn)
+	}
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if fence == "" {
@@ -2870,17 +2878,32 @@ func renderLocalMarkdown(text string) string {
 			continue
 		}
 		blanks = 0
-		// A line holding nothing but a marker is text, not an item: the page wrote
-		// "- " as a placeholder for "no value". Its trimmed form drops the marker's
-		// own trailing space, so the marker is not a prefix of it and slicing there
-		// would run off the end.
-		if indent, marker := localListLine(line); marker != "" && strings.HasPrefix(trimmed, marker) {
-			for len(contentColumns) > 0 && contentColumns[len(contentColumns)-1] > indent {
-				contentColumns = contentColumns[:len(contentColumns)-1]
+		// A list line opens the item's text column. A line holding nothing but a
+		// marker still opens it: a list-first item is written with its marker alone
+		// and the text after the sub-list set at that column, and a page's "- " as
+		// the placeholder for "no value" opens a column nothing else uses.
+		if indent, marker := localListLine(line); marker != "" {
+			markerText := strings.TrimSpace(marker)
+			// The trimmed form of a marker-only line lost the space the marker was
+			// written with, so it is compared against the marker without that space.
+			if trimmed == markerText {
+				openColumn(indent, indent+len(marker))
+				out = append(out, line[:indent]+markerText)
+				continue
 			}
-			contentColumns = append(contentColumns, indent+len(marker))
-			out = append(out, line[:indent]+marker+whitespaceRun.ReplaceAllString(trimmed[len(marker):], " "))
-			continue
+			if strings.HasPrefix(trimmed, marker) {
+				rest := trimmed[len(marker):]
+				openColumn(indent, indent+len(marker))
+				out = append(out, line[:indent]+marker+whitespaceRun.ReplaceAllString(rest, " "))
+				// A fence opens on the marker line when the item's first child is a
+				// code sample. Its body keeps the indentation the sample was written
+				// with, and the matching close ends it.
+				if run, _, ok := localFenceLine(rest); ok {
+					fence = run
+					blanks = 0
+				}
+				continue
+			}
 		}
 		if indent := countLeadingSpaces(line); localContentColumn(contentColumns, indent) {
 			out = append(out, line[:indent]+whitespaceRun.ReplaceAllString(trimmed, " "))

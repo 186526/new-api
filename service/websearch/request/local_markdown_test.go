@@ -1095,6 +1095,110 @@ func TestLocalFetchKeepsTextOnBothSidesOfANestedList(t *testing.T) {
 	}
 }
 
+// An item whose first child is a sub-list is written with its marker alone and
+// the sentence after the sub-list set at the item's text column. renderLocalMarkdown
+// recorded a text column only from a line that carried text, so a marker-only
+// line opened none: the sentence after the sub-list was folded back to column
+// zero, where markdown ends the item — and for a numbered parent, the whole
+// <ol>, so the next item's number was read as an ordinary paragraph.
+func TestLocalFetchKeepsASubListFirstItemInItsItem(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list  string
+		lines []string
+	}{
+		"numbered_parent": {
+			list: `<ol><li><ul><li>Debian: apt install x</li></ul>Then run x --init.</li><li>Restart.</li></ol>`,
+			lines: []string{
+				"1.\n",
+				"   - Debian: apt install x",
+				"   Then run x --init.",
+				"2. Restart.",
+			},
+		},
+		"bullet_parent": {
+			list: `<ul><li><ul><li>sub item</li></ul>Outro text.</li></ul>`,
+			lines: []string{
+				"-\n",
+				"  - sub item",
+				"  Outro text.",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			at := 0
+			for _, want := range fixture.lines {
+				index := strings.Index(got[at:], want)
+				if index < 0 {
+					t.Fatalf("%q is out of document order or missing:\n%s", want, got)
+				}
+				at += index + len(want)
+			}
+			for _, escaped := range []string{"\nThen run x --init.", "\nOutro text."} {
+				if strings.Contains(got, escaped) {
+					t.Errorf("%q left the item at column zero:\n%s", escaped, got)
+				}
+			}
+		})
+	}
+}
+
+// A <pre> as an item's first child opens its fence on the marker line. The fence
+// was recorded only from a line holding nothing but the fence, so the sample's
+// body was folded as prose: every line past the first lost the indentation the
+// page gave it, and the rule file requires fenced-code whitespace to survive.
+func TestLocalFetchKeepsAFenceAsAnItemsFirstChild(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list  string
+		lines []string
+	}{
+		"bullet_parent": {
+			list: "<ul><li><pre>line one\n  indented two\n      indented four</pre>Text after.</li></ul>",
+			lines: []string{
+				"- ```",
+				"  line one",
+				"    indented two",
+				"        indented four",
+				"  ```",
+				"  Text after.",
+			},
+		},
+		"numbered_parent": {
+			list: "<ol><li><pre>a\n  b</pre>After.</li></ol>",
+			lines: []string{
+				"1. ```",
+				"   a",
+				"     b",
+				"   ```",
+				"   After.",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			at := 0
+			for _, want := range fixture.lines {
+				index := strings.Index(got[at:], want)
+				if index < 0 {
+					t.Fatalf("%q is out of document order or missing:\n%s", want, got)
+				}
+				at += index + len(want)
+			}
+			for _, escaped := range []string{"\n  indented two", "\n  b"} {
+				if strings.Contains(got, escaped) {
+					t.Errorf("%q lost the sample's indentation:\n%s", escaped, got)
+				}
+			}
+		})
+	}
+}
+
 // A page nested to the parser's own limit costs one pass over its body. The
 // nested-list writer used to render the subtree into a fresh builder and re-indent
 // every line on the way out, at every level, so cost was the product of depth and
