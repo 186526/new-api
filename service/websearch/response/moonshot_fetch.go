@@ -73,8 +73,11 @@ func opensWithLevelOneHeading(content string) bool {
 	lines := strings.Split(content, "\n")
 	var fenceMark byte
 	fenceWidth := 0
-	var rawHTML htmlBlock
+	var rawHTML htmlBlockKind
 	inRawHTML := false
+	// inContainer holds through the paragraph a blockquote or a list item opened,
+	// until a blank line ends it.
+	inContainer := false
 	for index, line := range lines {
 		run, isFence := fenceRun(line)
 		if fenceWidth > 0 {
@@ -98,17 +101,29 @@ func opensWithLevelOneHeading(content string) bool {
 			fenceMark, fenceWidth = run.mark, run.width
 			continue
 		}
-		if block, ok := opensHTMLBlock(line); ok {
+		if kind, ok := opensHTMLBlock(line); ok {
 			// A block can close on the line that opens it, as a one-line
 			// "<!-- ... -->" comment does.
-			rawHTML, inRawHTML = block, !block.closed(line)
+			rawHTML, inRawHTML = kind, !kind.closed(line)
 			continue
 		}
 		if markdownIndented(line) || strings.TrimSpace(line) == "" {
+			inContainer = false
 			continue
 		}
 		if level, ok := atxHeadingLevel(line); ok {
 			return level == 1
+		}
+		// A blockquote or a list opens a paragraph that its later lines continue,
+		// and a setext underline cannot be a lazy continuation of a container:
+		// neither the container line nor the lines that continue it take an
+		// underline, so no heading is read from them.
+		if opensContainer(line) {
+			inContainer = true
+			continue
+		}
+		if inContainer {
+			continue
 		}
 		if index+1 < len(lines) {
 			if level, ok := setextUnderlineLevel(lines[index+1]); ok {
@@ -117,6 +132,34 @@ func opensWithLevelOneHeading(content string) bool {
 		}
 	}
 	return false
+}
+
+// opensContainer reports whether a line opens a blockquote or a list item, whose
+// paragraph the lines below it continue. A blockquote marker is ">"; a list marker
+// is "-", "*", "+" or digits with "." or ")", and it is followed by a space or a
+// tab, so "*emphasis*" stays text.
+func opensContainer(line string) bool {
+	text := strings.TrimLeft(line, " ")
+	if text == "" {
+		return false
+	}
+	if text[0] == '>' {
+		return true
+	}
+	if text[0] == '-' || text[0] == '*' || text[0] == '+' {
+		return len(text) == 1 || text[1] == ' ' || text[1] == '\t'
+	}
+	digits := 0
+	for digits < len(text) && isASCIIDigit(text[digits]) {
+		digits++
+	}
+	if digits == 0 || digits > 9 || digits == len(text) {
+		return false
+	}
+	if text[digits] != '.' && text[digits] != ')' {
+		return false
+	}
+	return digits+1 == len(text) || text[digits+1] == ' ' || text[digits+1] == '\t'
 }
 
 // codeFenceRun is the fenced code block one line writes. Markdown closes a fence
@@ -181,17 +224,6 @@ func markdownIndented(line string) bool {
 	return false
 }
 
-// htmlBlock is a raw HTML block, which markdown passes to the browser as written
-// instead of reading its lines as markdown: a "#" line inside one is the text the
-// element shows. `kind` is the CommonMark block type, because the types end
-// differently: types 1 to 5 close on their own terminator, while types 6 and 7 —
-// a bare block-level tag, or any complete tag alone on its line — run to the next
-// blank line.
-type htmlBlock struct {
-	kind   htmlBlockKind
-	endsOn string
-}
-
 // htmlBlockKind is one of the seven CommonMark raw HTML block types, grouped by
 // what ends the block: a blank line, or a fixed marker.
 type htmlBlockKind int
@@ -199,60 +231,86 @@ type htmlBlockKind int
 const (
 	// htmlBlockToBlankLine is a type 6 or 7 block, which ends at a blank line.
 	htmlBlockToBlankLine htmlBlockKind = iota
-	// htmlBlockToRawText is a type 1 block: <pre>, <script>, <style> or
-	// <textarea>, which ends on its own closing tag.
+	// htmlBlockToRawText is a type 1 block: an opening <pre>, <script>, <style>
+	// or <textarea>, which ends on any closing tag of the four.
 	htmlBlockToRawText
 	// htmlBlockToComment is a type 2 block, which ends on "-->".
 	htmlBlockToComment
-	// htmlBlockToCDATA is a type 5 block, which ends on "]]>".
-	htmlBlockToCDATA
-	// htmlBlockToInstruction is a type 3 block, which ends on ">".
+	// htmlBlockToInstruction is a type 3 block, which ends on "?>".
 	htmlBlockToInstruction
 	// htmlBlockToDeclaration is a type 4 block, "<!" and a letter, which ends on
 	// ">".
 	htmlBlockToDeclaration
+	// htmlBlockToCDATA is a type 5 block, which ends on "]]>".
+	htmlBlockToCDATA
 )
+
+// rawTextEndTags close a type 1 block. CommonMark matches them to the line without
+// regard to case, and any of them closes a block opened by any of the four
+// elements: the end tag need not match the start tag.
+var rawTextEndTags = []string{"</pre>", "</script>", "</style>", "</textarea>"}
 
 // closed reports whether a line is the block's last one. A type 6 or 7 block ends
 // on a blank line; the others end on their marker, wherever on the line it is.
-func (block htmlBlock) closed(line string) bool {
-	if block.kind == htmlBlockToBlankLine {
+func (kind htmlBlockKind) closed(line string) bool {
+	switch kind {
+	case htmlBlockToBlankLine:
 		return strings.TrimSpace(line) == ""
+	case htmlBlockToRawText:
+		lowered := strings.ToLower(line)
+		for _, end := range rawTextEndTags {
+			if strings.Contains(lowered, end) {
+				return true
+			}
+		}
+		return false
+	case htmlBlockToComment:
+		return strings.Contains(line, "-->")
+	case htmlBlockToInstruction:
+		return strings.Contains(line, "?>")
+	case htmlBlockToDeclaration:
+		return strings.Contains(line, ">")
+	case htmlBlockToCDATA:
+		return strings.Contains(line, "]]>")
 	}
-	return strings.Contains(line, block.endsOn)
+	return false
 }
 
 // opensHTMLBlock returns the raw HTML block a line opens, and false when the line
 // opens none. The start conditions are CommonMark's types 1 to 7. A tag indented
 // by four columns is code, and a line carrying text before the tag starts no
 // block, so both are refused here.
-func opensHTMLBlock(line string) (htmlBlock, bool) {
+func opensHTMLBlock(line string) (htmlBlockKind, bool) {
 	if markdownIndented(line) {
-		return htmlBlock{}, false
+		return 0, false
 	}
 	text := strings.TrimLeft(line, " ")
 	switch {
-	case hasRawTextTag(text):
-		return htmlBlock{kind: htmlBlockToRawText, endsOn: "</" + tagName(text) + ">"}, true
+	case opensRawTextTag(text):
+		return htmlBlockToRawText, true
 	case strings.HasPrefix(text, "<!--"):
-		return htmlBlock{kind: htmlBlockToComment, endsOn: "-->"}, true
+		return htmlBlockToComment, true
 	case strings.HasPrefix(text, "<?"):
-		return htmlBlock{kind: htmlBlockToInstruction, endsOn: ">"}, true
+		return htmlBlockToInstruction, true
 	case strings.HasPrefix(text, "<![CDATA["):
-		return htmlBlock{kind: htmlBlockToCDATA, endsOn: "]]>"}, true
+		return htmlBlockToCDATA, true
 	case len(text) > 2 && strings.HasPrefix(text, "<!") && isASCIILetter(text[2]):
-		return htmlBlock{kind: htmlBlockToDeclaration, endsOn: ">"}, true
+		return htmlBlockToDeclaration, true
 	}
-	if htmlBlockTags[strings.ToLower(tagName(text))] || completeTagAlone(text) {
-		return htmlBlock{kind: htmlBlockToBlankLine}, true
+	if htmlBlockTags[tagName(text)] || completeTagAlone(text) {
+		return htmlBlockToBlankLine, true
 	}
-	return htmlBlock{}, false
+	return 0, false
 }
 
-// hasRawTextTag reports whether the text opens one of the four elements whose
-// content markdown never parses: <pre>, <script>, <style> or <textarea>.
-func hasRawTextTag(text string) bool {
-	switch strings.ToLower(tagName(text)) {
+// opensRawTextTag reports whether the text opens one of the four elements whose
+// content markdown never parses: <pre>, <script>, <style> or <textarea>. Only an
+// opening tag starts the block; a closing tag standing alone is type 7.
+func opensRawTextTag(text string) bool {
+	if len(text) < 2 || text[1] == '/' {
+		return false
+	}
+	switch tagName(text) {
 	case "pre", "script", "style", "textarea":
 		return true
 	}
@@ -283,7 +341,7 @@ func completeTagAlone(text string) bool {
 	}
 	inner := strings.TrimSuffix(strings.TrimPrefix(text[1:len(text)-1], "/"), "/")
 	name := tagName("<" + inner)
-	if name == "" || !strings.HasPrefix(inner, name) {
+	if name == "" || !strings.HasPrefix(strings.ToLower(inner), name) {
 		return false
 	}
 	rest := inner[len(name):]

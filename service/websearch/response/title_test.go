@@ -264,6 +264,90 @@ func TestMoonshotFetchDoesNotReadRawHTMLAsAHeading(t *testing.T) {
 	}
 }
 
+// A raw-text element closes on any of its four end tags, in any case, and only an
+// opening tag starts the block, so the heading below the block is read and the
+// title is not repeated. A page that carries no heading of its own is still titled,
+// and a blockquote or a list continues into the lines below it, so an underline
+// there makes no heading.
+func TestMoonshotFetchMatchesCommonMarkOnRawTextAndContainers(t *testing.T) {
+	untitled := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "an uppercase pre block closes and the real heading below it stands",
+			content: "<PRE>\n# cmd\n</PRE>\n\n# Real title",
+		},
+		{
+			name:    "a mixed-case pre block closes and the real heading below it stands",
+			content: "<Pre>\n# cmd\n</Pre>\n\n# Real title",
+		},
+		{
+			name:    "a heading below a blockquote",
+			content: "> quote\n\n# Real",
+		},
+		{
+			name:    "a heading below a list",
+			content: "- item\n\n# Real",
+		},
+	}
+
+	for _, testCase := range untitled {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.content {
+				t.Fatalf("RenderFetch =\n%s\nwant the body unchanged\n%s", body, testCase.content)
+			}
+		})
+	}
+
+	titled := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "a lone closing tag is no opening block",
+			content: "</PRE>\nSetext title\n===",
+		},
+		{
+			name:    "an instruction block ends on its own terminator",
+			content: "<?php\n$user->name = 'a';\n# TODO fix\n?>\n\nprose with no heading",
+		},
+		{
+			name:    "a setext underline inside a blockquote",
+			content: "> quote\nSetext title\n===",
+		},
+		{
+			name:    "a setext underline inside a bullet list",
+			content: "- item\nSetext title\n===",
+		},
+		{
+			name:    "a setext underline inside an ordered list",
+			content: "1. item\nSetext title\n===",
+		},
+	}
+
+	for _, testCase := range titled {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			want := "# Fetch a page\n\n" + testCase.content
+			if string(body) != want {
+				t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, want)
+			}
+		})
+	}
+}
+
 // A native answer is the upstream's own document, and the front matter rule does
 // not change that: the renderer returns the bytes it was handed.
 func TestMoonshotFetchNativeAnswerIsNotTitled(t *testing.T) {
