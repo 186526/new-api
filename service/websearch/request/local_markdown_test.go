@@ -802,3 +802,117 @@ func TestLocalFetchDropsABacktickFromACodeLanguage(t *testing.T) {
 		t.Errorf("the rest of the document was swallowed by an unclosed fence:\n%s", got)
 	}
 }
+
+// A code sample beside a list's items keeps its indentation and its interior
+// blank lines. writeLocalListContinuation wrote every line of a non-item child
+// through strings.TrimSpace and dropped the empty ones, so a sample pasted between
+// two steps lost the columns that are the code's structure and ran its trailing
+// lines together. A paragraph or a div between items went through the same writer.
+//
+// The sample is written by the list's continuation path: a sample inside an <li>
+// takes the branch TestLocalFetchKeepsCodeIndentationInsideAListItem covers.
+func TestLocalFetchKeepsACodeSampleBetweenListItems(t *testing.T) {
+	sample := "func main() {\n    println(\"hi\")\n}\n\nAFTER_BLANK"
+	for name, fixture := range map[string]struct {
+		between string
+		want    []string
+	}{
+		"bare_pre_between_items": {
+			between: `<pre>` + sample + `</pre>`,
+			want: []string{
+				"```\nfunc main() {\n    println(\"hi\")\n}\n\nAFTER_BLANK\n```",
+			},
+		},
+		"div_between_items": {
+			between: `<div><p>P_ONE</p><p>P_TWO</p><pre>` + sample + `</pre></div>`,
+			want: []string{
+				"P_ONE\n\nP_TWO",
+				"```\nfunc main() {\n    println(\"hi\")\n}\n\nAFTER_BLANK\n```",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<ul><li>First item.</li>` + fixture.between + `<li>Second item.</li></ul>
+</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			for _, want := range fixture.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("the block %q was flattened or lost:\n%s", want, got)
+				}
+			}
+			for _, want := range []string{"- First item.", "- Second item."} {
+				if !strings.Contains(got, want) {
+					t.Errorf("the list lost %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+// A table whose grid would hold more cells than localMaxTableGridCells is walked
+// as blocks instead of expanded into a markdown grid.
+//
+// The writer pays one entry per column of the widest row for every row, so the
+// page states the product: one row of 4000 cells above 4000 short rows is a 2 MiB
+// page that asked for 19.6 GiB on the branch, and a merged cell widened every row
+// to pay the product again.
+func TestLocalFetchBoundsTheTableGrid(t *testing.T) {
+	page := func(wide, rows int) string {
+		var b strings.Builder
+		b.WriteString(`<html><body><article><h1>A grid</h1><table><tr>`)
+		b.WriteString(strings.Repeat("<td>x</td>", wide))
+		b.WriteString(`</tr>`)
+		for r := 0; r < rows; r++ {
+			b.WriteString(`<tr><td>y</td></tr>`)
+		}
+		b.WriteString(`</table><p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>`)
+		b.WriteString(`</article></body></html>`)
+		return b.String()
+	}
+	exceeds := func(t *testing.T, fixture string) bool {
+		t.Helper()
+		doc, err := html.Parse(strings.NewReader(fixture))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		table := findFirstLocalNode(doc, "table")
+		if table == nil {
+			t.Fatalf("the fixture lost its table")
+		}
+		return localTableExceedsGrid(table)
+	}
+
+	// The grid is past the budget, so the table is walked as blocks: its text and
+	// its paragraphs survive, and no separator row is written.
+	got := fetchLocalBody(t, page(4000, 4000))
+	if strings.Contains(got, "| --- |") {
+		t.Errorf("a grid past the cell budget was expanded into columns")
+	}
+	if !strings.Contains(got, "x") || !strings.Contains(got, "y") {
+		t.Errorf("the page's own text was dropped with the grid:\n%.400s", got)
+	}
+
+	// A table inside the budget keeps its grid, merged cells included.
+	small := `<html><body><article><h1>A grid</h1>
+<table><tr><th>Flag</th><th colspan="2">Meaning</th></tr>
+<tr><td>-v</td><td>Writes every request.</td><td>Verbose.</td></tr></table>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p></article></body></html>`
+	if got := fetchLocalBody(t, small); !strings.Contains(got, "| Flag | Meaning | |") {
+		t.Errorf("a small table lost its grid:\n%s", got)
+	}
+
+	// The budget bounds the product, not either factor: a real table is wide or
+	// tall, rarely both.
+	if exceeds(t, page(1, 2000)) {
+		t.Errorf("a 2000-row single-column table was read as past the budget")
+	}
+	if exceeds(t, page(2000, 1)) {
+		t.Errorf("a single-row 2000-column table was read as past the budget")
+	}
+	if got := fetchLocalBody(t, page(2000, 1)); !strings.Contains(got, "| --- |") {
+		t.Errorf("a single-row 2000-column table was split as layout")
+	}
+}

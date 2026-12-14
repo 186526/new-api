@@ -378,3 +378,87 @@ func TestLocalFetchServesAVendorYAMLDocument(t *testing.T) {
 		t.Errorf("a +yaml document was not served as text: %q", string(upstream.Body))
 	}
 }
+
+// A body cut at the byte limit in another encoding ends in an incomplete unit,
+// and the charset decoder answers that unit with U+FFFD rather than an error: a
+// UTF-16 body cut to an odd length, and a GBK body cut between the two bytes of a
+// character, both decoded to the page's text followed by a replacement character.
+// The trim runs after the decode, so it drops that character; the page's own text
+// is what reaches the caller.
+func TestLocalFetchCutsAnOddBodyOnAUnitBoundary(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		body    []byte
+		charset string
+		want    string
+	}{
+		"utf16le_odd": {
+			body:    []byte{0xFF, 0xFE, 0x61, 0x00, 0x62},
+			charset: "text/plain; charset=utf-16le",
+			want:    "a",
+		},
+		"utf16be_odd": {
+			body:    []byte{0xFE, 0xFF, 0x00, 0x61, 0x00},
+			charset: "text/plain; charset=utf-16be",
+			want:    "a",
+		},
+		"gbk_half_a_character": {
+			body:    append([]byte{'a'}, 0xB2),
+			charset: "text/plain; charset=gbk",
+			want:    "a",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			decoded := decodeLocalText(fixture.body, fixture.charset)
+			got := string(localTrimCappedBody(decoded, len(fixture.body), int64(len(fixture.body))))
+			if got != fixture.want {
+				t.Errorf("the cut body decoded to %q, want %q", got, fixture.want)
+			}
+		})
+	}
+
+	// A whole character the page wrote is kept, and a body under the limit is not
+	// trimmed at all: the trim only runs on a body the limit stopped.
+	whole := []byte{0xFF, 0xFE, 0x61, 0x00, 0x62, 0x00}
+	if got := string(localTrimCappedBody(decodeLocalText(whole, "text/plain; charset=utf-16le"), len(whole), int64(len(whole)))); got != "ab" {
+		t.Errorf("a whole UTF-16 body decoded to %q, want %q", got, "ab")
+	}
+	short := []byte{0xFF, 0xFE, 0x61, 0x00, 0x62}
+	if got := string(localTrimCappedBody(decodeLocalText(short, "text/plain; charset=utf-16le"), len(short), 64)); got != "a\uFFFD" {
+		t.Errorf("a body under the limit was trimmed to %q", got)
+	}
+	// The replacement character is dropped from the tail only, since the decoder's
+	// answer to a cut unit is a trailer. One the page wrote inside its text is
+	// kept.
+	page := []byte("a\uFFFDb")
+	if got := string(localTrimCappedBody(page, len(page), int64(len(page)))); got != "a\uFFFDb" {
+		t.Errorf("a replacement character inside the text was trimmed: %q", got)
+	}
+}
+
+// The whole path agrees with the unit test: the read, the decode, the trim and
+// the cap together hand back the page's own text, with no replacement character.
+//
+// The read limit is passed directly rather than taken from the settings, because
+// the character cap is smaller than the shipped byte limit in characters: a UTF-16
+// body the 2 MiB limit cut holds far more than localExtractMaxChars runes, so the
+// cap would cut the tail away before the caller saw it and the test would pass
+// with the trim removed.
+func TestLocalFetchReadsACutUTF16BodyThroughTheFetch(t *testing.T) {
+	limit := int64(5)
+	// A BOM, one whole unit and the first byte of the next: the read stops at the
+	// limit's own end while the last character is half written.
+	body := []byte{0xFF, 0xFE, 0x61, 0x00, 0x62}
+	server := newStubServer(t, serveLocalPage(body, "text/plain; charset=utf-16le", nil))
+	t.Cleanup(server.Close)
+
+	page, err := localRequesterFor(server).extract(context.Background(), server.URL, limit)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.ContainsRune(page.Content, utf8.RuneError) {
+		t.Errorf("the cut UTF-16 body arrived with a replacement character: %q", page.Content)
+	}
+	if page.Content != "a" {
+		t.Errorf("the answer is %q, want the one whole character before the cut", page.Content)
+	}
+}

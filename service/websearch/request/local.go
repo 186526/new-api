@@ -965,20 +965,28 @@ func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
 }
 
 // localTrimCappedBody repairs the cut on a decoded body. Only a body the limit
-// actually stopped is cut: a shorter one was read whole, and a decoded body
-// always ends on a character of its own encoding at that point. Trimming before
-// the decode was wrong in the other direction — the last bytes of a GBK body are
-// a whole character, and the trim shortened a body that was not cut at all.
+// actually stopped is cut: a shorter one was read whole and is left alone, which
+// is why the trim runs after the decode rather than before it — the last bytes of
+// a GBK body are a whole character, and trimming the raw bytes shortened a body
+// that was not cut at all.
+//
+// Two cuts are repaired, because the caller reaches here after the body was
+// decoded. A UTF-8 body still holds the bytes the limit stopped on, so the partial
+// rune is dropped. A body in another encoding holds a replacement character where
+// its last, incomplete unit was: the decoder substitutes rather than reports, so
+// an odd-length UTF-16 body and a GBK body cut between "测"'s two bytes both
+// decoded to "a" plus U+FFFD before this ran. That character is the decoder's
+// answer to the cut rather than the page's text, so it is dropped too.
 func localTrimCappedBody(decoded []byte, read int, limit int64) []byte {
 	if int64(read) < limit {
 		return decoded
 	}
-	return localTrimPartialRune(decoded)
+	return localTrimDecodedTail(localTrimPartialRune(decoded))
 }
 
-// localTrimPartialRune drops a trailing byte sequence the byte limit cut in half.
-// It runs on a body already decoded to UTF-8: at that point an incomplete tail is
-// a character the limit split, and nothing else.
+// localTrimPartialRune drops a byte sequence the byte limit cut in half. It runs
+// on a body already decoded to UTF-8, so the incomplete tail is a character the
+// limit split rather than one the page wrote.
 func localTrimPartialRune(body []byte) []byte {
 	for cut := 1; cut <= utf8.UTFMax && cut <= len(body); cut++ {
 		tail := body[len(body)-cut:]
@@ -990,6 +998,17 @@ func localTrimPartialRune(body []byte) []byte {
 		}
 	}
 	return body
+}
+
+// localReplacementRune is U+FFFD in UTF-8, which is what a charset decoder writes
+// for a unit it cannot decode.
+var localReplacementRune = []byte("\uFFFD")
+
+// localTrimDecodedTail drops a trailing replacement character, the decoder's
+// answer to a unit the limit cut. Only the tail is removed: one inside the text is
+// the page's own.
+func localTrimDecodedTail(decoded []byte) []byte {
+	return bytes.TrimSuffix(decoded, localReplacementRune)
 }
 
 // localDecompress wraps a reader with the decoder of one Content-Encoding. An
@@ -2208,11 +2227,33 @@ func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link s
 // writeLocalListContinuation writes what a list element holds beside its items.
 // It is not a numbered item, so it carries no marker; it sits under the list it
 // belongs to, at the same indent an item's own text has.
+//
+// A fenced sample keeps its own columns and its own blank lines: the indentation
+// is the code, and the list's own blank line is what separates the sample from
+// the paragraph after it. Trimming every line to fit the item's column flattened
+// a sample pasted between two steps, and skipping the empty lines ran the code
+// together.
 func writeLocalListContinuation(out *strings.Builder, text, indent string) {
+	fence := ""
 	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			out.WriteString(indent + trimmed + "\n")
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			out.WriteString(indent + line + "\n")
+			if trimmed == fence {
+				fence = ""
+			}
+			continue
 		}
+		if run, _, ok := localFenceLine(trimmed); ok {
+			fence = run
+			out.WriteString(indent + trimmed + "\n")
+			continue
+		}
+		if trimmed == "" {
+			out.WriteString("\n")
+			continue
+		}
+		out.WriteString(indent + trimmed + "\n")
 	}
 }
 
@@ -2330,6 +2371,12 @@ func writeLocalNestedList(out *strings.Builder, node *html.Node, base *url.URL, 
 // count alone made every story a `| --- |` row. A table nesting another table is
 // a layout wrapper too, since the outer one exists to place the inner one.
 func localIsLayoutTable(node *html.Node, base *url.URL) bool {
+	// A grid past localMaxTableGridCells is walked as blocks whatever its cells
+	// hold. The writer pays one cell per column of every row, so expanding such a
+	// table is the page choosing the allocation rather than the table's own shape.
+	if localTableExceedsGrid(node) {
+		return true
+	}
 	// A heading row marks a real grid whatever its cells hold. The nested-table
 	// case cannot be read from the rows collected below, so it is asked of the
 	// subtree: a data table never holds a table of its own.
@@ -2368,6 +2415,54 @@ func localIsLayoutTable(node *html.Node, base *url.URL) bool {
 // density and length threshold in this file is stated in.
 func localRuneLength(text string) int {
 	return utf8.RuneCountInString(strings.TrimSpace(text))
+}
+
+// localMaxTableGridCells bounds how many cells the table writer may expand.
+//
+// The grid is one line per row, each line holding one entry per column of the
+// widest row, so the writer's cost is rows x width and the page states both
+// factors: a 2 MiB page of 4000 one-cell rows under one 4000-cell row measured
+// 19.6 GiB on this branch and 12.2 GiB on master. A merged cell made it worse,
+// because expanding a colspan widens the row and every row then pays the widest
+// one. Real data tables are far below this: kernel.org's release list is 30 rows
+// of five columns, and even a large listing stays in the thousands.
+const localMaxTableGridCells = 1 << 18
+
+// localTableExceedsGrid reports whether expanding a table would ask for more than
+// localMaxTableGridCells entries. It counts the rows and the widest row's columns
+// before the writer allocates anything, so the decision costs no grid.
+func localTableExceedsGrid(node *html.Node) bool {
+	rows, columns := 0, 0
+	var walk func(*html.Node) bool
+	walk = func(current *html.Node) bool {
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			if child.Type != html.ElementNode {
+				continue
+			}
+			switch child.Data {
+			case "tr":
+				rows++
+				width := 0
+				for cell := child.FirstChild; cell != nil; cell = cell.NextSibling {
+					if cell.Type == html.ElementNode && (cell.Data == "td" || cell.Data == "th") {
+						width += localTableSpan(cell, "colspan")
+					}
+				}
+				if width > columns {
+					columns = width
+				}
+				if rows*columns > localMaxTableGridCells {
+					return true
+				}
+			case "thead", "tbody", "tfoot":
+				if walk(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(node)
 }
 
 // localRowIsLayout reports a row whose text sits in one cell while the rest stay
