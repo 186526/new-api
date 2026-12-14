@@ -256,18 +256,21 @@ func TestAwsStreamHandlerKeepsTheChargeWhenTheClientLeftAtTheClosingFrame(t *tes
 }
 
 // TestAwsStreamHandlerReturnsTheFinalFrameWriteFailureForAContentFrame pins the
-// handler's own contract rather than a reachable production path: no dispatch
-// selects RelayFormatGemini for ChannelTypeAws (common/native_format.go puts the
-// channel at RelayFormatClaude, relay/protocol_bridge.go refines only a nova
-// model to RelayFormatOpenAI, and relay/gemini_handler.go rejects or bridges an
-// inbound Gemini request before the aws adaptor is asked). The format is set
-// here directly so the closing-frame writer is exercised in the one shape that
-// keeps an error for a client that left: a Gemini finalize candidate that
-// carries a functionCall beside its STOP. HandleStreamFinalResponse refuses to
-// settle that frame, and the handler must return the error so the controller
-// refunds a call the client never read. The removed context-based swallow made
-// this contract unobservable: it read the departed client and returned a charged
-// success, so this test failed against that code.
+// handler's own contract rather than a reachable production path: pass-through
+// does reach the aws adaptor with RelayFormatGemini, because
+// relay/gemini_handler.go:93 takes that branch before both the endpoint gate and
+// the bridge, but that path panics in GeminiHelper at
+// relay/gemini_handler.go:193, where the nil response the InvokeModel DoRequest
+// returns (relay/channel/aws/relay-aws.go:161) fails its *http.Response
+// assertion, so no content-bearing finalize frame reaches this handler today.
+// The format is set here directly so the closing-frame writer is exercised in
+// the one shape that keeps an error for a client that left: a Gemini finalize
+// candidate that carries a functionCall beside its STOP.
+// HandleStreamFinalResponse refuses to settle that frame, and the handler must
+// return the error so the controller refunds a call the client never read. The
+// removed context-based swallow made this contract unobservable: it read the
+// departed client and returned a charged success, so this test failed against
+// that code.
 func TestAwsStreamHandlerReturnsTheFinalFrameWriteFailureForAContentFrame(t *testing.T) {
 	events := []string{
 		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9,"output_tokens":0}}}`,
