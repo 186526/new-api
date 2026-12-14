@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -252,4 +253,57 @@ func TestAwsStreamHandlerKeepsTheChargeWhenTheClientLeftAtTheClosingFrame(t *tes
 				"the client refused the closing frame")
 		})
 	}
+}
+
+// TestAwsStreamHandlerReturnsTheFinalFrameWriteFailureForAContentFrame pins the
+// handler's own contract rather than a reachable production path: no dispatch
+// selects RelayFormatGemini for ChannelTypeAws (common/native_format.go puts the
+// channel at RelayFormatClaude, relay/protocol_bridge.go refines only a nova
+// model to RelayFormatOpenAI, and relay/gemini_handler.go rejects or bridges an
+// inbound Gemini request before the aws adaptor is asked). The format is set
+// here directly so the closing-frame writer is exercised in the one shape that
+// keeps an error for a client that left: a Gemini finalize candidate that
+// carries a functionCall beside its STOP. HandleStreamFinalResponse refuses to
+// settle that frame, and the handler must return the error so the controller
+// refunds a call the client never read. The removed context-based swallow made
+// this contract unobservable: it read the departed client and returned a charged
+// success, so this test failed against that code.
+func TestAwsStreamHandlerReturnsTheFinalFrameWriteFailureForAContentFrame(t *testing.T) {
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9,"output_tokens":0}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a\"}"}}`,
+		`{"type":"content_block_stop","index":0}`,
+	}
+	client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+		var body bytes.Buffer
+		for _, event := range events {
+			if err := writeAwsStreamEvent(&body, event); err != nil {
+				return nil, err
+			}
+		}
+		return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+	}))
+	adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+
+	requestContext, cancelRequest := context.WithCancel(context.Background())
+	t.Cleanup(cancelRequest)
+	writer := newLeaveAtMarkerWriter(`"functionCall"`, cancelRequest)
+	c := newAwsTestContext(writer, requestContext)
+	info := newAwsTestRelayInfo()
+	info.RelayFormat = relaytypes.RelayFormatGemini
+	info.SetEstimatePromptTokens(10)
+
+	handlerErr, usage := awsStreamHandler(c, info, adaptor)
+
+	require.True(t, writer.left, "the client left at the finalize frame")
+	require.NotNil(t, handlerErr, "a finalize frame that carried the call the client never read is refunded")
+	require.Nil(t, usage, "the failed request carries no usage to settle")
+	require.NotNil(t, info.StreamStatus)
+	t.Logf("end_reason=%s delivered=%t body=%q",
+		info.StreamStatus.EndReason(), info.StreamStatus.DeliveredTerminal(), writer.Body.String())
+
+	assert.NotContains(t, writer.Body.String(), `"functionCall"`,
+		"the frame carrying the call never reached the client")
+	assert.False(t, info.StreamStatus.DeliveredTerminal(), "nothing ending the answer was delivered")
 }
