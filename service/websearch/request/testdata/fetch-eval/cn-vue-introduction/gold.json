@@ -1,0 +1,20 @@
+{
+  "kind": "content",
+  "title": "简介 | Vue.js",
+  "must_contain": [
+    "你正在阅读的是 Vue 3 的文档！",
+    "import { createApp } from 'vue'",
+    "响应性",
+    "声明式渲染",
+    "组件化"
+  ],
+  "must_not_contain": [
+    "搜索",
+    "主导航"
+  ],
+  "structure": {
+    "headings": 6,
+    "fences": 3,
+    "links": 20
+  }
+}

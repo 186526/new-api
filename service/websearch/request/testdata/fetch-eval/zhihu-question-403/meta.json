@@ -1,0 +1,10 @@
+{
+  "url": "https://www.zhihu.com/question/19550225",
+  "final_url": "https://www.zhihu.com/question/19550225",
+  "status": 403,
+  "content_type": "text/html",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "Zhihu question page",
+  "note": "A target that refuses the browser with 403 and a near-empty error body."
+}

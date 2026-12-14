@@ -1,0 +1,56 @@
+[
+  {
+    "name": "go-blog-go1-24",
+    "url": "https://go.dev/blog/go1.24",
+    "note": "A static release announcement: one article, no data grid, prose and links.",
+    "source": "official Go blog"
+  },
+  {
+    "name": "mdn-http-caching",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching",
+    "note": "A documentation page with code fences and a table.",
+    "source": "MDN Web Docs"
+  },
+  {
+    "name": "python-asyncio-tasks",
+    "url": "https://docs.python.org/3/library/asyncio-task.html",
+    "note": "A reference documentation page with code fences and a table, plus a Sphinx sidebar and related-navigation block.",
+    "source": "Python documentation"
+  },
+  {
+    "name": "github-golang-go",
+    "url": "https://github.com/golang/go",
+    "note": "A repository landing page: README in <article>, file listing in a table beside it.",
+    "source": "GitHub repository page"
+  },
+  {
+    "name": "cn-vue-introduction",
+    "url": "https://cn.vuejs.org/guide/introduction.html",
+    "note": "A CJK documentation page; the capture followed a 308 to the extensionless path.",
+    "source": "Vue.js Chinese documentation"
+  },
+  {
+    "name": "k8s-zh-overview",
+    "url": "https://kubernetes.io/zh-cn/docs/concepts/overview/",
+    "note": "A CJK documentation page with a long sidebar the extractor must prune.",
+    "source": "Kubernetes Chinese documentation"
+  },
+  {
+    "name": "jxnews-home",
+    "url": "https://www.jxnews.com.cn/",
+    "note": "A GB2312 news portal: the HTTP header names no charset, so the page's meta tag decides.",
+    "source": "Jiangxi news portal"
+  },
+  {
+    "name": "zhihu-question-403",
+    "url": "https://www.zhihu.com/question/19550225",
+    "note": "A target that refuses the browser with 403 and a near-empty error body.",
+    "source": "Zhihu question page"
+  },
+  {
+    "name": "nowsecure-challenge",
+    "url": "https://nowsecure.nl/",
+    "note": "A Cloudflare Turnstile challenge served as 200: the body is a bot gate, not a document.",
+    "source": "Cloudflare bot-gate test site"
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "kind": "content",
+  "title": "GitHub - golang/go: The Go programming language",
+  "must_contain": [
+    "The Go Programming Language",
+    "Go is an open source programming language",
+    "https://go.dev/dl/",
+    "Last commit message",
+    "| src |"
+  ],
+  "must_not_contain": [
+    "Skip to content",
+    "Navigation Menu",
+    "Latest commit"
+  ],
+  "structure": {
+    "headings": 4,
+    "table_rows": 10,
+    "links": 15
+  }
+}

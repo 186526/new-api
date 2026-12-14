@@ -1,0 +1,18 @@
+{
+  "kind": "content",
+  "title": "大江网",
+  "must_contain": [
+    "一年好景君须记，最是橙黄橘绿时",
+    "时政新闻眼",
+    "江报集团数字平台"
+  ],
+  "must_not_contain": [
+    "赣ICP备",
+    "关于我们"
+  ],
+  "structure": {
+    "headings": 1,
+    "table_rows": 2,
+    "links": 20
+  }
+}
