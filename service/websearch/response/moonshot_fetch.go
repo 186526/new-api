@@ -65,13 +65,16 @@ func titledPageMarkdown(page abstract.Page) string {
 // itself.
 //
 // Both markdown spellings count: an ATX "# Title" line, and a setext title
-// underlined with "===". What markdown renders as code names nothing: a line
-// indented by four columns, and every line inside a fenced code block, where a
-// "#" belongs to the page's own comment.
+// underlined with "===". What markdown renders as code or as HTML names nothing: a
+// line indented by four columns, every line inside a fenced code block, and every
+// line of a raw HTML block, where a "#" is the page's own comment or the text an
+// element shows as it was written.
 func opensWithLevelOneHeading(content string) bool {
 	lines := strings.Split(content, "\n")
 	var fenceMark byte
 	fenceWidth := 0
+	var rawHTML htmlBlock
+	inRawHTML := false
 	for index, line := range lines {
 		run, isFence := fenceRun(line)
 		if fenceWidth > 0 {
@@ -83,8 +86,22 @@ func opensWithLevelOneHeading(content string) bool {
 			}
 			continue
 		}
+		if inRawHTML {
+			// An HTML block runs to its terminator, and a "#" inside it is the
+			// page's own text; the scan resumes below the block.
+			if rawHTML.closed(line) {
+				inRawHTML = false
+			}
+			continue
+		}
 		if isFence && run.opens() {
 			fenceMark, fenceWidth = run.mark, run.width
+			continue
+		}
+		if block, ok := opensHTMLBlock(line); ok {
+			// A block can close on the line that opens it, as a one-line
+			// "<!-- ... -->" comment does.
+			rawHTML, inRawHTML = block, !block.closed(line)
 			continue
 		}
 		if markdownIndented(line) || strings.TrimSpace(line) == "" {
@@ -162,6 +179,151 @@ func markdownIndented(line string) bool {
 		}
 	}
 	return false
+}
+
+// htmlBlock is a raw HTML block, which markdown passes to the browser as written
+// instead of reading its lines as markdown: a "#" line inside one is the text the
+// element shows. `kind` is the CommonMark block type, because the types end
+// differently: types 1 to 5 close on their own terminator, while types 6 and 7 —
+// a bare block-level tag, or any complete tag alone on its line — run to the next
+// blank line.
+type htmlBlock struct {
+	kind   htmlBlockKind
+	endsOn string
+}
+
+// htmlBlockKind is one of the seven CommonMark raw HTML block types, grouped by
+// what ends the block: a blank line, or a fixed marker.
+type htmlBlockKind int
+
+const (
+	// htmlBlockToBlankLine is a type 6 or 7 block, which ends at a blank line.
+	htmlBlockToBlankLine htmlBlockKind = iota
+	// htmlBlockToRawText is a type 1 block: <pre>, <script>, <style> or
+	// <textarea>, which ends on its own closing tag.
+	htmlBlockToRawText
+	// htmlBlockToComment is a type 2 block, which ends on "-->".
+	htmlBlockToComment
+	// htmlBlockToCDATA is a type 5 block, which ends on "]]>".
+	htmlBlockToCDATA
+	// htmlBlockToInstruction is a type 3 block, which ends on ">".
+	htmlBlockToInstruction
+	// htmlBlockToDeclaration is a type 4 block, "<!" and a letter, which ends on
+	// ">".
+	htmlBlockToDeclaration
+)
+
+// closed reports whether a line is the block's last one. A type 6 or 7 block ends
+// on a blank line; the others end on their marker, wherever on the line it is.
+func (block htmlBlock) closed(line string) bool {
+	if block.kind == htmlBlockToBlankLine {
+		return strings.TrimSpace(line) == ""
+	}
+	return strings.Contains(line, block.endsOn)
+}
+
+// opensHTMLBlock returns the raw HTML block a line opens, and false when the line
+// opens none. The start conditions are CommonMark's types 1 to 7. A tag indented
+// by four columns is code, and a line carrying text before the tag starts no
+// block, so both are refused here.
+func opensHTMLBlock(line string) (htmlBlock, bool) {
+	if markdownIndented(line) {
+		return htmlBlock{}, false
+	}
+	text := strings.TrimLeft(line, " ")
+	switch {
+	case hasRawTextTag(text):
+		return htmlBlock{kind: htmlBlockToRawText, endsOn: "</" + tagName(text) + ">"}, true
+	case strings.HasPrefix(text, "<!--"):
+		return htmlBlock{kind: htmlBlockToComment, endsOn: "-->"}, true
+	case strings.HasPrefix(text, "<?"):
+		return htmlBlock{kind: htmlBlockToInstruction, endsOn: ">"}, true
+	case strings.HasPrefix(text, "<![CDATA["):
+		return htmlBlock{kind: htmlBlockToCDATA, endsOn: "]]>"}, true
+	case len(text) > 2 && strings.HasPrefix(text, "<!") && isASCIILetter(text[2]):
+		return htmlBlock{kind: htmlBlockToDeclaration, endsOn: ">"}, true
+	}
+	if htmlBlockTags[strings.ToLower(tagName(text))] || completeTagAlone(text) {
+		return htmlBlock{kind: htmlBlockToBlankLine}, true
+	}
+	return htmlBlock{}, false
+}
+
+// hasRawTextTag reports whether the text opens one of the four elements whose
+// content markdown never parses: <pre>, <script>, <style> or <textarea>.
+func hasRawTextTag(text string) bool {
+	switch strings.ToLower(tagName(text)) {
+	case "pre", "script", "style", "textarea":
+		return true
+	}
+	return false
+}
+
+// tagName returns the element name of a tag the text starts with, in lowercase,
+// or "" when the text starts with no tag name.
+func tagName(text string) string {
+	if len(text) < 2 || text[0] != '<' || !isASCIILetter(text[1]) {
+		return ""
+	}
+	end := 2
+	for end < len(text) && (isASCIILetter(text[end]) || isASCIIDigit(text[end])) {
+		end++
+	}
+	return strings.ToLower(text[1:end])
+}
+
+// completeTagAlone reports whether the line is one complete open, close or self
+// closing tag and nothing else, which is CommonMark's type 7. The line must start
+// with the tag and end with its ">", and hold no second "<", so a line carrying
+// text beside the tag starts no block.
+func completeTagAlone(text string) bool {
+	text = strings.TrimSpace(text)
+	if len(text) < 3 || text[0] != '<' || text[len(text)-1] != '>' {
+		return false
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(text[1:len(text)-1], "/"), "/")
+	name := tagName("<" + inner)
+	if name == "" || !strings.HasPrefix(inner, name) {
+		return false
+	}
+	rest := inner[len(name):]
+	if rest == "" {
+		return true
+	}
+	// What follows the name is an attribute list, which begins with whitespace.
+	if rest[0] != ' ' && rest[0] != '\t' {
+		return false
+	}
+	return !strings.ContainsRune(rest, '<')
+}
+
+// htmlBlockTags are the block-level elements whose bare tag opens a raw HTML
+// block, which is CommonMark's type 6. An inline element such as <span> opens one
+// only through completeTagAlone, when it stands alone on its line.
+var htmlBlockTags = map[string]bool{
+	"address": true, "article": true, "aside": true, "base": true,
+	"basefont": true, "blockquote": true, "body": true, "caption": true,
+	"center": true, "col": true, "colgroup": true, "dd": true, "details": true,
+	"dialog": true, "dir": true, "div": true, "dl": true, "dt": true,
+	"fieldset": true, "figcaption": true, "figure": true, "footer": true,
+	"form": true, "frame": true, "frameset": true, "h1": true, "h2": true,
+	"h3": true, "h4": true, "h5": true, "h6": true, "head": true, "header": true,
+	"hr": true, "html": true, "iframe": true, "legend": true, "li": true,
+	"link": true, "main": true, "menu": true, "menuitem": true, "nav": true,
+	"noframes": true, "ol": true, "optgroup": true, "option": true, "p": true,
+	"param": true, "search": true, "section": true, "summary": true,
+	"table": true, "tbody": true, "td": true, "tfoot": true, "th": true,
+	"thead": true, "title": true, "tr": true, "track": true, "ul": true,
+}
+
+// isASCIILetter reports whether the byte is an ASCII letter.
+func isASCIILetter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+}
+
+// isASCIIDigit reports whether the byte is an ASCII digit.
+func isASCIIDigit(character byte) bool {
+	return character >= '0' && character <= '9'
 }
 
 // atxHeadingLevel returns the level of an ATX heading line ("## Title"), or false

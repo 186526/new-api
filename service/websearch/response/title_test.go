@@ -190,6 +190,80 @@ func TestMoonshotFetchDoesNotReadCodeAsAHeading(t *testing.T) {
 	}
 }
 
+// A raw HTML block is passed to the browser as written, so a "#" line inside one
+// is the page's own text and names nothing: <pre> shows it as code, a comment
+// keeps it out of the document. The scan skips to the block's terminator and
+// resumes below it, so a block that ends at a blank line still lets the heading
+// below it stand in for the title.
+func TestMoonshotFetchDoesNotReadRawHTMLAsAHeading(t *testing.T) {
+	titled := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "a shell comment inside pre",
+			content: "<pre>\n# yum install\n</pre>\n\nprose",
+		},
+		{
+			name:    "a hash line inside a bare div",
+			content: "<div>\n# x\n</div>\n\nprose",
+		},
+		{
+			name:    "a hash line inside an HTML comment",
+			content: "<!--\n# note\n-->\n\nprose",
+		},
+		{
+			name:    "a hash line inside a script element",
+			content: "<script>\n# x\n</script>",
+		},
+	}
+
+	for _, testCase := range titled {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			want := "# Fetch a page\n\n" + testCase.content
+			if string(body) != want {
+				t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, want)
+			}
+		})
+	}
+
+	// A block whose blank line ends it leaves the heading below outside the block,
+	// where it really is a heading.
+	untitled := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "a bare div followed by a blank line and a real heading",
+			content: "<div align=\"center\">\n\n![logo](x.png)\n\n# New API",
+		},
+		{
+			name:    "a one-line comment followed by a real heading",
+			content: "<!-- markdownlint-disable -->\n\n# Real",
+		},
+	}
+
+	for _, testCase := range untitled {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.content {
+				t.Fatalf("RenderFetch =\n%s\nwant the body unchanged\n%s", body, testCase.content)
+			}
+		})
+	}
+}
+
 // A native answer is the upstream's own document, and the front matter rule does
 // not change that: the renderer returns the bytes it was handed.
 func TestMoonshotFetchNativeAnswerIsNotTitled(t *testing.T) {
