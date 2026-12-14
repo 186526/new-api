@@ -8,6 +8,7 @@ import (
 
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -47,4 +48,16 @@ func TestChatStreamSettlesForAClientThatLeftOnDone(t *testing.T) {
 
 	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(ctx, info, apiErr),
 		"the health sample must read the departure, not a failure")
+
+	// The other two readers of the same status must agree with the sample.
+	// The policy is read first: it records its outcome once, so asking it after
+	// the log built its info would read the recorded value instead of deciding.
+	service.MarkRequestPolicySuccess(c, info.StreamStatus)
+	assert.False(t, service.RequestPolicy(c).Successful,
+		"a departure is not a successful request for the request policy")
+
+	logged := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+	require.NotNil(t, logged, "the consume log must carry the stream status")
+	assert.Equal(t, "error", logged.(map[string]any)["status"],
+		"the consume log must read the departure as an error")
 }

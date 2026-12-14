@@ -263,11 +263,32 @@ func FlushWriter(c *gin.Context) (err error) {
 // can no longer receive the rest of the stream, so the observation names the
 // write as the reason it ended and the stream cannot report a flushed terminal.
 func recordWriteFailure(c *gin.Context) {
+	recordFrameWriteFailure(c, false)
+}
+
+// recordClosingWriteFailure is recordWriteFailure for the frame that ends the
+// stream a client reads. A refusal of that frame because the request context is
+// already done is the client having left, not a failure of this relay: every
+// frame the client asked for was flushed before it, and the refused frame
+// carried only the end marker. Whether such a refusal reaches this function at
+// all is otherwise a race — writeStreamError returns before rendering while the
+// context is done, FlushWriter returns after rendering when it becomes done in
+// between — and both sides must read the same verdict. A refusal of any other
+// frame is the failure it always was, because that frame carried answer
+// content the client never received.
+func recordClosingWriteFailure(c *gin.Context) {
+	recordFrameWriteFailure(c, true)
+}
+
+func recordFrameWriteFailure(c *gin.Context, closing bool) {
 	status := responseStreamStatus(c)
 	if status == nil {
 		return
 	}
 	status.SetCancelSource(relaycommon.StreamCancelSourceWriteError)
+	if closing && requestContextDone(c) {
+		return
+	}
 	status.MarkHandlingFailed()
 }
 
@@ -340,22 +361,23 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 		return err
 	}
 
+	fail := frameWriteFailureFor(c, resp.Type)
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		common.SysError(common.LogText("error marshalling stream response: %s", err.Error()))
 		return fmt.Errorf("error marshalling stream response: %w", err)
 	}
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := renderStreamEvent(c, "data: "+string(jsonData)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
@@ -373,16 +395,17 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 		return err
 	}
 
+	fail := frameWriteFailureFor(c, resp.Type)
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
@@ -406,20 +429,32 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 		return err
 	}
 
+	fail := frameWriteFailureFor(c, resp.Type)
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
-		recordWriteFailure(c)
+		fail(c)
 		return err
 	}
 	markDownstreamTerminal(c, resp.Type)
 	return nil
+}
+
+// frameWriteFailureFor picks the failure recorder for a frame the caller names
+// itself. A frame ending the stream takes the closing rule, which excuses a
+// refusal the client's own departure caused; any other frame takes the plain
+// one, because its content reached no one.
+func frameWriteFailureFor(c *gin.Context, event string) func(*gin.Context) {
+	if relaycommon.IsDownstreamTerminalEvent(event) {
+		return recordClosingWriteFailure
+	}
+	return recordWriteFailure
 }
 
 func StringData(c *gin.Context, str string) error {
@@ -430,24 +465,34 @@ func StringData(c *gin.Context, str string) error {
 		return err
 	}
 
-	if err := renderStreamEvent(c, "data: "+str); err != nil {
-		recordWriteFailure(c)
-		return err
-	}
-	if err := FlushWriter(c); err != nil {
-		recordWriteFailure(c)
-		return err
-	}
 	// Only a frame short enough to carry an end marker is read for its name.
 	// A long frame is a content delta (an image or audio chunk of several
 	// megabytes), and scanning it again after the scanner already read it would
 	// cost a second pass over the whole frame for an answer that is always
 	// "not a terminal". Every typed terminal of this helper is written by
-	// ResponseChunkData, which passes its name directly.
+	// ResponseChunkData, which passes its name directly. The name is read before
+	// the write because a refused frame asks whether it was the one ending the
+	// stream.
+	name, terminal := "", false
 	if len(str) <= maxNamedFrameLength {
-		if name, ok := relaycommon.StreamEventName(str); ok {
-			markDownstreamTerminal(c, name)
+		if event, known := relaycommon.StreamEventName(str); known && relaycommon.IsDownstreamTerminalEvent(event) {
+			name, terminal = event, true
 		}
+	}
+	fail := recordWriteFailure
+	if terminal {
+		fail = recordClosingWriteFailure
+	}
+	if err := renderStreamEvent(c, "data: "+str); err != nil {
+		fail(c)
+		return err
+	}
+	if err := FlushWriter(c); err != nil {
+		fail(c)
+		return err
+	}
+	if terminal {
+		markDownstreamTerminal(c, name)
 	}
 	return nil
 }

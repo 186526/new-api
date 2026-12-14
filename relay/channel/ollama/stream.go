@@ -222,7 +222,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				// status would be read as a success by the request policy and
 				// the health sample, so the departure is recorded before the
 				// lane returns.
-				recordClientGoneStream(c, info)
+				helper.RecordClientGoneStream(c, info)
 				return usage, nil
 			}
 			return usage, helper.WriteError(err)
@@ -372,22 +372,4 @@ func contentPtr(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-// recordClientGoneStream records a stream this handler read itself as one the
-// client left. The lane scans the upstream body on its own, so nothing else
-// records how it ended; without this record the status would be nil after a
-// settlement, and the consume log would publish no stream status at all for a
-// stream that did not finish cleanly. The status is built here so the log, the
-// request policy and the health sample read the departure instead of a clean
-// end.
-func recordClientGoneStream(c *gin.Context, info *relaycommon.RelayInfo) {
-	if info == nil {
-		return
-	}
-	if info.StreamStatus == nil {
-		info.StreamStatus = relaycommon.NewStreamStatus()
-	}
-	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
-	info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
 }
