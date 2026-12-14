@@ -193,13 +193,17 @@ func (r *cappedReader) Read(p []byte) (int, error) {
 		return 0, errSystemOneResponseTooLarge
 	}
 	// The budget is one byte over the ceiling, so a body of exactly the ceiling
-	// still ends on the upstream's own EOF and only a larger one runs out here.
+	// never spends it and still ends on the upstream's own EOF, while a larger
+	// one runs out here. The read that spends the last byte can return it
+	// together with io.EOF, so a zeroed budget is too large whatever error
+	// carries that byte: the budget, not how the upstream signalled its end,
+	// separates a body of the ceiling from a larger one.
 	if int64(len(p)) > r.remaining {
 		p = p[:r.remaining]
 	}
 	n, err := r.reader.Read(p)
 	r.remaining -= int64(n)
-	if r.remaining <= 0 && err == nil {
+	if r.remaining <= 0 && (err == nil || err == io.EOF) {
 		return n, errSystemOneResponseTooLarge
 	}
 	return n, err

@@ -2,6 +2,8 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/relaykit/systemone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -250,6 +253,124 @@ func skippableZstdFrames(total int) []byte {
 		body = append(body, payload...)
 	}
 	return body
+}
+
+// tailEOFReader reports io.EOF on the read that delivers the last byte instead
+// of on a following empty read. Both shapes are legal for an io.Reader, and a
+// chunked upstream body or a bufio-wrapped stream can hand back the end
+// together with data, which is the read a ceiling must refuse.
+type tailEOFReader struct{ data []byte }
+
+func (r *tailEOFReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// TestCappedReaderRefusesTheReadThatSpendsTheLastByte pins the reader's answer
+// when the read that spends the one-byte reserve also carries io.EOF. A body of
+// maxResponseBytes+1 bytes ends on exactly that read, and the budget, not the
+// error that marks the end, is what separates it from a body at the ceiling:
+// answering io.EOF here reports the larger body as complete, so a decoder that
+// finishes at the boundary never asks again and the extra byte is admitted.
+func TestCappedReaderRefusesTheReadThatSpendsTheLastByte(t *testing.T) {
+	const maxResponseBytes = systemone.MaxRequestBodyBytes
+	reader := &cappedReader{
+		reader:    &tailEOFReader{data: bytes.Repeat([]byte("x"), maxResponseBytes+1)},
+		remaining: maxResponseBytes + 1,
+	}
+
+	_, err := reader.Read(make([]byte, maxResponseBytes+1))
+
+	assert.ErrorIs(t, err, errSystemOneResponseTooLarge,
+		"the read that spent the last reserve byte was accepted")
+}
+
+// TestCappedReaderEndsABodyAtTheCeilingOnEOF pins that a body of exactly
+// maxResponseBytes still passes: it spends at most maxResponseBytes of the
+// budget, so the reserve is never touched and the upstream's own EOF ends it
+// unchanged.
+func TestCappedReaderEndsABodyAtTheCeilingOnEOF(t *testing.T) {
+	const maxResponseBytes = systemone.MaxRequestBodyBytes
+	reader := &cappedReader{
+		reader:    &tailEOFReader{data: bytes.Repeat([]byte("x"), maxResponseBytes)},
+		remaining: maxResponseBytes + 1,
+	}
+
+	read, err := io.ReadAll(reader)
+
+	require.NoError(t, err, "a body of exactly the ceiling was refused")
+	assert.Len(t, read, maxResponseBytes, "a body of exactly the ceiling lost bytes")
+	assert.Equal(t, int64(1), reader.remaining, "the reserve was spent on a body at the ceiling")
+}
+
+// gzipStoredBody builds a gzip stream of exactly totalSize bytes around one
+// answer. Stored blocks keep the payload verbatim, and the encoded length is
+// measured and corrected rather than derived: the encoder's last block is
+// shorter than a full one, so the length is not a closed formula.
+func gzipStoredBody(t *testing.T, answer []byte, totalSize int) []byte {
+	t.Helper()
+
+	encode := func(decoded int) []byte {
+		var buffer bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&buffer, gzip.NoCompression)
+		require.NoError(t, err)
+		_, err = writer.Write(answer)
+		require.NoError(t, err)
+		padding := bytes.Repeat([]byte(" "), 1<<10)
+		for remaining := decoded - len(answer); remaining > 0; remaining -= min(remaining, len(padding)) {
+			_, err := writer.Write(padding[:min(remaining, len(padding))])
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+		return buffer.Bytes()
+	}
+
+	decoded := totalSize - 25
+	body := encode(decoded)
+	for attempt := 0; attempt < 4 && len(body) != totalSize; attempt++ {
+		decoded += totalSize - len(body)
+		body = encode(decoded)
+	}
+	require.Len(t, body, totalSize, "no payload length makes a gzip body of this size")
+	return body
+}
+
+// TestReadSystemOneUpstreamBodyRefusesOneByteOverTheCeiling pins the arriving
+// ceiling on a compressed body one byte over it. The decoded answer is small,
+// so only the bound on the arriving stream can refuse the body, and a gzip
+// stream can end on the very read that spends the reserve. A body of exactly
+// the ceiling must still pass through the same path.
+func TestReadSystemOneUpstreamBodyRefusesOneByteOverTheCeiling(t *testing.T) {
+	const maxResponseBytes = systemone.MaxRequestBodyBytes
+	answer := []byte(`{"model":"jev-1.13","answers":{"q":{"type":"noul","noul":0.9}}}`)
+
+	readBody := func(body []byte) ([]byte, error) {
+		response := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(&tailEOFReader{data: body}),
+		}
+		response.Header.Set("Content-Encoding", "gzip")
+		return readSystemOneUpstreamBody(response)
+	}
+
+	payload, err := readBody(gzipStoredBody(t, answer, maxResponseBytes+1))
+
+	assert.ErrorIs(t, err, errSystemOneResponseTooLarge, "a compressed body one byte over the ceiling was accepted")
+	assert.Nil(t, payload)
+
+	payload, err = readBody(gzipStoredBody(t, answer, maxResponseBytes))
+
+	require.NoError(t, err, "a compressed body of exactly the ceiling was refused")
+	require.GreaterOrEqual(t, len(payload), len(answer))
+	assert.Equal(t, answer, payload[:len(answer)], "the answer of a body at the ceiling did not decode")
 }
 
 // TestReadSystemOneUpstreamBodyBoundsTheArrivingStream pins the ceiling that
