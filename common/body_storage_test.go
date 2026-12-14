@@ -949,6 +949,10 @@ func TestSyncDiskCacheStatsKeepsTheRoomOfAPendingSpill(t *testing.T) {
 	assert.False(t, IsDiskCacheAvailable(GetDiskCacheMaxSizeBytes()-reserve+1),
 		"the claimed room must still count against the next request")
 
+	// The claim never reached a file, so it leaves both counters: pending first,
+	// then the usage it was part of. Leaving pending behind would follow every
+	// later test in this package.
+	SettleDiskCacheBytes(reserve)
 	ReleaseDiskCacheBytes(reserve)
 	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes,
 		"releasing the claim returns the ledger to where it was")

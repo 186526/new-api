@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,6 +37,171 @@ func EnsureDiskCacheDir() error {
 	return os.MkdirAll(dir, 0755)
 }
 
+// diskCacheRegistry records the cache files a caller still holds and the ones
+// the ledger has already counted.
+//
+// CleanupOldDiskCacheFiles runs from a startup task and from the dashboard's
+// clear-cache action, so it can reach a file a body is still writing or a
+// response still replays. Removing such a file truncates the writer and leaves
+// the owner's Close to charge the ledger a second time, so a held path is never
+// swept. The counted flag is the other half: only a file that went through
+// CountDiskCacheFile has an entry in the ledger, and only such a file may hand
+// its bytes back on removal. A file left behind by a crash is removed without
+// touching the counters.
+//
+// marked counts the files marked counted since the last trim. The cache entries
+// in service/file_service.go unlink their file themselves, so their entries
+// would otherwise stay until the next sweep; a server that runs for months
+// without one would keep one map entry per file it ever wrote. Trimming every
+// diskCacheRegistryPruneEvery marks bounds that.
+var diskCacheRegistry = struct {
+	mu     sync.Mutex
+	files  map[string]*diskCacheRegistryEntry
+	marked int
+}{files: make(map[string]*diskCacheRegistryEntry)}
+
+const diskCacheRegistryPruneEvery = 512
+
+type diskCacheRegistryEntry struct {
+	held    bool
+	counted bool
+}
+
+// holdDiskCacheFile marks a freshly created cache file as held. The creator
+// releases the mark once the file stops being in use, or forgets the entry when
+// it removes the file itself.
+func holdDiskCacheFile(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		entry = &diskCacheRegistryEntry{}
+		diskCacheRegistry.files[filePath] = entry
+	}
+	entry.held = true
+}
+
+// markDiskCacheFileCounted records that CountDiskCacheFile accounted for this
+// file, so a later removal has to pair it with DecrementDiskFiles.
+func markDiskCacheFileCounted(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		entry = &diskCacheRegistryEntry{}
+		diskCacheRegistry.files[filePath] = entry
+	}
+	entry.counted = true
+	diskCacheRegistry.marked++
+	if remainder := diskCacheRegistry.marked % diskCacheRegistryPruneEvery; remainder == 0 {
+		diskCacheRegistry.marked = 0
+		pruneDiskCacheRegistryLocked()
+	}
+}
+
+// releaseDiskCacheFileHold drops the held mark but keeps the counted one, so
+// the file stays accounted for after its creator hands it to a cache entry.
+func releaseDiskCacheFileHold(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		return
+	}
+	entry.held = false
+}
+
+// forgetDiskCacheFile removes the entry for a path its owner has deleted. The
+// ledger is untouched; the owner has already settled it.
+func forgetDiskCacheFile(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	delete(diskCacheRegistry.files, filePath)
+}
+
+// takeDiskCacheFileForRemoval drops the entry of a path the sweep may delete and
+// reports whether the ledger owes that file a DecrementDiskFiles.
+//
+// The entry has to leave the registry before the file leaves the disk. An entry
+// left in place between the unlink and the charge describes a counted file that
+// no longer exists, which is exactly the shape pruneDiskCacheRegistryLocked
+// drops, and a prune landing in that window — the periodic trim from every
+// 512th counted mark, or one a caller runs while this sweep deletes — would take
+// the counted flag with it, leaving the file's bytes and file count charged for
+// the life of the process. The flag is therefore handed to the caller before
+// os.Remove runs. A second sweep cannot open a second window: diskCacheSweepMu
+// lets only one sweep run at a time.
+//
+// removable is false when some caller still holds the file: removing it would
+// truncate the writer and make its owner charge the ledger a second time.
+func takeDiskCacheFileForRemoval(filePath string) (counted, removable bool) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		return false, true
+	}
+	if entry.held {
+		return false, false
+	}
+	delete(diskCacheRegistry.files, filePath)
+	return entry.counted, true
+}
+
+// restoreCountedDiskCacheFile puts the counted mark back after a removal that
+// failed and left the file on disk. Without the mark a later sweep would delete
+// the file as if it had never been counted, and its bytes would stay charged
+// with no file behind them.
+func restoreCountedDiskCacheFile(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		entry = &diskCacheRegistryEntry{}
+		diskCacheRegistry.files[filePath] = entry
+	}
+	entry.counted = true
+}
+
+// diskCacheSweepMu serialises CleanupOldDiskCacheFiles against itself.
+//
+// The dashboard's clear-cache action and the startup sweep call the same
+// function with no coordination, so two sweeps can read the same directory
+// listing. Each delete is a take of the registry entry followed by os.Remove. If
+// two sweeps reached one file, the second would find no entry and treat the
+// counted file as an unregistered leftover: it would unlink it and charge
+// nothing, while the first sweep's failed remove restores a counted mark for a
+// file that is gone. The file would disappear with its count and bytes charged
+// for the life of the process. Holding this mutex for a whole sweep makes the
+// delete sequence single-threaded, so the missing entry really does mean an
+// unregistered leftover. It is separate from diskCacheRegistry.mu, which stays
+// held only for the short registry updates.
+var diskCacheSweepMu sync.Mutex
+
+// pruneDiskCacheRegistry drops entries whose file no longer exists. Cache
+// entries in service/file_service.go remove their file directly, so without
+// this the counted entry would stay for the rest of the process. Existence is
+// re-checked rather than taken from any earlier directory listing, because a
+// file written after that listing is not in it.
+func pruneDiskCacheRegistry() {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	pruneDiskCacheRegistryLocked()
+}
+
+// pruneDiskCacheRegistryLocked is pruneDiskCacheRegistry with the registry lock
+// already held.
+func pruneDiskCacheRegistryLocked() {
+	for filePath, entry := range diskCacheRegistry.files {
+		if entry.held {
+			continue
+		}
+		if _, err := os.Stat(filePath); os.IsNotExist(err) {
+			delete(diskCacheRegistry.files, filePath)
+		}
+	}
+}
+
 // CreateDiskCacheFile 创建磁盘缓存文件
 // cacheType: 缓存类型（body/file）
 // 返回文件路径和文件句柄
@@ -53,6 +219,7 @@ func CreateDiskCacheFile(cacheType DiskCacheType) (string, *os.File, error) {
 		return "", nil, fmt.Errorf("failed to create cache file: %w", err)
 	}
 
+	holdDiskCacheFile(filePath)
 	return filePath, file, nil
 }
 
@@ -68,14 +235,22 @@ func WriteDiskCacheFile(cacheType DiskCacheType, data []byte) (string, error) {
 	if err != nil {
 		file.Close()
 		os.Remove(filePath)
+		forgetDiskCacheFile(filePath)
 		return "", fmt.Errorf("failed to write cache file: %w", err)
 	}
 
 	if err := file.Close(); err != nil {
 		os.Remove(filePath)
+		forgetDiskCacheFile(filePath)
 		return "", fmt.Errorf("failed to close cache file: %w", err)
 	}
 
+	// The file is complete and its size on disk is the size the caller will add
+	// to the ledger through IncrementDiskFiles, so a later sweep may pair its
+	// removal with DecrementDiskFiles. It is no longer held: the handle is
+	// closed, and the cache entry that owns the path is tracked by the caller.
+	markDiskCacheFileCounted(filePath)
+	releaseDiskCacheFileHold(filePath)
 	return filePath, nil
 }
 
@@ -99,14 +274,27 @@ func ReadDiskCacheFileString(filePath string) (string, error) {
 }
 
 // RemoveDiskCacheFile 删除磁盘缓存文件
+//
+// 删除成功的文件同时丢弃登记；删除失败时文件还在，登记必须原样保留，否则下一次
+// 清理会把它当作从未记账的残留文件，只删文件、不扣账。
 func RemoveDiskCacheFile(filePath string) error {
-	return os.Remove(filePath)
+	if err := os.Remove(filePath); err != nil {
+		return err
+	}
+	forgetDiskCacheFile(filePath)
+	return nil
 }
 
 // CleanupOldDiskCacheFiles 清理旧的缓存文件
 // maxAge: 文件最大存活时间
-// 注意：此函数只删除文件，不更新统计（因为无法知道每个文件的原始大小）
+//
+// 只清理真正闲置的文件：仍在写入或仍被持有的路径跳过。删除成功的文件只有在
+// 已经记账（CountDiskCacheFile 或 IncrementDiskFiles）时才扣账，崩溃残留的
+// 未记账文件只删除、不扣账——否则会把其他文件的用量一起扣掉。
 func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
+	diskCacheSweepMu.Lock()
+	defer diskCacheSweepMu.Unlock()
+
 	dir := GetDiskCacheDir()
 
 	entries, err := os.ReadDir(dir)
@@ -122,18 +310,35 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 		if entry.IsDir() {
 			continue
 		}
+		filePath := filepath.Join(dir, entry.Name())
+
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		if now.Sub(info.ModTime()) > maxAge {
-			// 注意：后台清理任务删除文件时，由于无法得知原始 base64Size，
-			// 只能按磁盘文件大小扣减。这在目前 base64 存储模式下是准确的。
-			if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
-				DecrementDiskFiles(info.Size())
+		if now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		// 先取出登记再删除文件：两者之间若被 prune 清掉一条「文件已不存在、counted
+		// 仍为 true」的记录，扣账就会被跳过，文件消失而用量永久留在账本里。
+		counted, removable := takeDiskCacheFileForRemoval(filePath)
+		if !removable {
+			// 写句柄还开着，删除会让写入失败，也会让持有者的 Close 再扣一次账。
+			continue
+		}
+		if err := os.Remove(filePath); err != nil {
+			if counted {
+				restoreCountedDiskCacheFile(filePath)
 			}
+			continue
+		}
+		// 后台清理任务无法得知原始 base64Size，只能按磁盘文件大小扣减。
+		// 在目前 base64 存储模式下文件大小就是记账大小；未被记账的文件不扣。
+		if counted {
+			DecrementDiskFiles(info.Size())
 		}
 	}
+	pruneDiskCacheRegistry()
 	return nil
 }
 

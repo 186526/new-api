@@ -149,6 +149,20 @@ func UncountDiskCacheFile() {
 	}
 }
 
+// diskCacheLedgerMu makes the two-step updates of the ledger atomic with
+// respect to each other: ReserveDiskCacheBytes raises the usage and then adds
+// to pending, while the rebuilds read pending and then write the usage.
+//
+// The CAS loop in Reserve stops two reservers from overwriting each other, but
+// it cannot stop a rebuild from reading pending in the gap between a reserver's
+// two writes: the rebuild would install a total built from the old pending,
+// leaving the new claim recorded only in pending. Between the two steps a
+// reader can also see a usage below pending, which is the one state the ledger
+// must never expose. Holding this lock across both pairs closes that gap.
+// Reserve still retries its CAS, because Settle and Release move the same
+// counters without taking the lock.
+var diskCacheLedgerMu sync.Mutex
+
 // ReserveDiskCacheBytes 原子预占磁盘缓存预算
 //
 // 预占的字节在写入文件之前就计入 CurrentDiskUsageBytes，因此并发请求能互相看到
@@ -164,6 +178,10 @@ func ReserveDiskCacheBytes(size int64) error {
 		return errDiskCacheBudgetExhausted
 	}
 	maxBytes := GetDiskCacheMaxSizeBytes()
+
+	diskCacheLedgerMu.Lock()
+	defer diskCacheLedgerMu.Unlock()
+
 	for {
 		current := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
 		if current+size > maxBytes {
@@ -247,8 +265,7 @@ func ResetDiskCacheStats() {
 // 已经落盘的字节随文件一起清掉，因此用量归零；仍在写入的预占要保留，否则它们会
 // 在 Close 时把账本扣成负数，并发请求也会拿到已经被别人预占的空间。
 func ResetDiskCacheUsage() {
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, atomic.LoadInt64(&pendingDiskCacheBytes))
+	syncDiskCacheLedger(0, 0)
 }
 
 // SyncDiskCacheStats 从实际磁盘状态同步统计信息
@@ -260,8 +277,37 @@ func SyncDiskCacheStats() {
 	if err != nil {
 		return
 	}
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, int64(fileCount))
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, totalSize+atomic.LoadInt64(&pendingDiskCacheBytes))
+	syncDiskCacheLedger(int64(fileCount), totalSize)
+}
+
+// syncDiskCacheLedger rebuilds the usage counters from what the caller found on
+// disk, keeping the bytes a concurrent body has claimed but not yet written.
+//
+// A plain load-then-store would drop a reserve that landed between the two
+// steps: the store would write a total that predates it. The lock closes that
+// gap against ReserveDiskCacheBytes, which takes the same lock across its own
+// two writes, so the pending read here and the usage written below cannot be
+// separated by a reserve. The CAS and the re-check keep the write honest
+// against Settle and Release, which move the counters without the lock.
+func syncDiskCacheLedger(fileCount int64, totalSize int64) {
+	for {
+		diskCacheLedgerMu.Lock()
+		pending := atomic.LoadInt64(&pendingDiskCacheBytes)
+		target := totalSize + pending
+		current := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
+		if current != target && !atomic.CompareAndSwapInt64(&diskCacheStats.CurrentDiskUsageBytes, current, target) {
+			diskCacheLedgerMu.Unlock()
+			continue
+		}
+		unchanged := atomic.LoadInt64(&pendingDiskCacheBytes) == pending
+		if unchanged {
+			atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, fileCount)
+		}
+		diskCacheLedgerMu.Unlock()
+		if unchanged {
+			return
+		}
+	}
 }
 
 // IsDiskCacheAvailable 检查是否可以创建新的磁盘缓存
