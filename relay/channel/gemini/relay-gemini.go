@@ -454,11 +454,19 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 }
 
 func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
+	if geminiClientLeft(c) {
 		return true
 	}
 	return info != nil && info.StreamStatus != nil &&
 		info.StreamStatus.EndReason() == relaycommon.StreamEndReasonClientGone
+}
+
+// geminiClientLeft reports whether the client is gone. The request context is
+// the only fact that says so at a closing-frame write: the scanner records eof
+// before that frame is written and SetEndReason is first-wins, so a hang-up at
+// the frame itself leaves the end reason describing the upstream read.
+func geminiClientLeft(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
 // geminiTruncatedStreamError names a Gemini stream that closed without an
@@ -677,6 +685,16 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	if answeredOnly && info.RelayFormat == types.RelayFormatGemini {
 		terminal := helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
 		if terminalErr := handleStream(c, info, terminal); terminalErr != nil {
+			if geminiClientLeft(c) {
+				// The client left before its conclusion frame. That frame is the
+				// only one this format reads its answer from, and nothing written
+				// after the hang-up can reach it, so the failure is the hang-up's
+				// consequence: the upstream did the work and the reservation
+				// settles at what it produced. The frame is not recorded as
+				// delivered, because the client never received it.
+				logger.LogWarn(c, common.LogText("send Gemini terminal response failed after the client left: %s", terminalErr.Error()))
+				return usage, nil
+			}
 			common.SysLog(common.LogText("send Gemini terminal response failed: %s", terminalErr.Error()))
 			return usage, helper.WriteError(terminalErr)
 		}
@@ -696,6 +714,12 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		// the stream the way it always did.
 		if info.StreamStatus.DeliveredTerminal() {
 			common.SysLog(common.LogText("send final response failed after the delivered terminal frame: %s", handleErr.Error()))
+		} else if geminiClientLeft(c) {
+			// The client left before the closing frame. Whatever the upstream
+			// produced is already billed, and the write failed only because
+			// there is no client left to receive it.
+			logger.LogWarn(c, common.LogText("send final response failed after the client left: %s", handleErr.Error()))
+			return usage, nil
 		} else {
 			return usage, helper.WriteError(handleErr)
 		}
