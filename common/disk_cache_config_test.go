@@ -205,18 +205,17 @@ func TestCleanupOldDiskCacheFilesChargesACountedFileOnce(t *testing.T) {
 	assert.Equal(t, after.CurrentDiskUsageBytes, repeated.CurrentDiskUsageBytes)
 }
 
-// A sweep deletes a counted file and then charges the ledger for it. The prune
-// that runs at the tail of every other sweep, and every 512th counted mark,
-// deletes exactly the entries whose file is gone — so if the sweep left the
-// counted entry in the registry while the file was already unlinked, a prune
-// landing in that window would drop the mark, the charge would be skipped, and
-// the file's bytes would stay in the ledger with no file behind them for the
-// life of the process. The hook places the prune in that exact window: the
-// sweep must have taken the entry before it unlinked the file, so there is
-// nothing left for the prune to take.
-func TestCleanupOldDiskCacheFilesKeepsTheChargeWhenAPruneLandsAfterTheRemove(t *testing.T) {
+// A sweep takes a counted file's registry entry before it unlinks the file. The
+// registry trim drops exactly the entries whose file is gone, and it can run
+// concurrently with a sweep — every 512th counted mark reaches it, and a caller
+// may run it at any time — so an entry left in the map while its file left the
+// disk would let a trim landing in that window drop the counted flag, and the
+// charge that pairs with the removal would be skipped. This pins the ordering:
+// after the take the map already lacks the path, so a trim has nothing to drop,
+// and the counted decision the take returned still settles the ledger.
+func TestTakeDiskCacheFileForRemovalForgetsTheEntryBeforeTheUnlink(t *testing.T) {
 	const thresholdMB = 1
-	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	useBodyStorageCacheConfig(t, thresholdMB, 64)
 	holdADiskBodyForTheLedger(t)
 
 	size := int64(2 << 20)
@@ -232,27 +231,87 @@ func TestCleanupOldDiskCacheFilesKeepsTheChargeWhenAPruneLandsAfterTheRemove(t *
 	})
 
 	before := GetDiskCacheStats()
-	ageCacheFiles(t, cacheRoot)
 
-	pruned := false
-	afterDiskCacheSweepRemove = func(swept string) {
-		pruned = true
-		require.Equal(t, filePath, swept)
-		_, statErr := os.Stat(swept)
-		assert.True(t, os.IsNotExist(statErr), "the hook must run after the file is gone")
-		pruneDiskCacheRegistry()
+	counted, removable := takeDiskCacheFileForRemoval(filePath)
+	require.True(t, counted, "the take must report the charge the ledger owes for the file")
+	require.True(t, removable, "a cache file no one holds is removable")
+
+	pruneDiskCacheRegistry()
+	diskCacheRegistry.mu.Lock()
+	_, stillRegistered := diskCacheRegistry.files[filePath]
+	diskCacheRegistry.mu.Unlock()
+	assert.False(t, stillRegistered, "a prune after the take must find nothing left to drop")
+
+	require.NoError(t, os.Remove(filePath), "the take must not have removed the file itself")
+	if counted {
+		DecrementDiskFiles(size)
 	}
-	t.Cleanup(func() { afterDiskCacheSweepRemove = nil })
-
-	require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
-	require.True(t, pruned, "the sweep must have reached the counted file")
 
 	after := GetDiskCacheStats()
 	assert.Equal(t, before.ActiveDiskFiles-1, after.ActiveDiskFiles,
-		"a prune after the remove must not cost the sweep its file count")
+		"a prune after the take must not cost the sweep its file count")
 	assert.Equal(t, before.CurrentDiskUsageBytes-size, after.CurrentDiskUsageBytes,
-		"a prune after the remove must not cost the sweep its byte charge")
-	assert.NotContains(t, diskCacheRegistry.files, filePath)
+		"a prune after the take must not cost the sweep its byte charge")
+}
+
+// Two sweeps can run at once: the dashboard's clear-cache action is a button an
+// admin can double-click or two sessions can press, and the startup sweep runs
+// on its own. Each delete is a take of the registry entry followed by an unlink,
+// so without serialisation the second sweep reaches a file the first has already
+// taken: it finds no entry, treats the counted file as an unregistered leftover,
+// unlinks it and charges nothing, and the first sweep's failed remove restores a
+// counted mark for a file that is gone. The file disappears while its count and
+// bytes stay in the ledger for the life of the process. Repeated rounds give the
+// two sweeps every chance to overlap on a large batch of aged files; each round
+// must leave the ledger exactly where it started.
+func TestConcurrentCleanupOldDiskCacheFilesChargesEveryFileOnce(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	holdADiskBodyForTheLedger(t)
+
+	const filesPerRound = 40
+	const rounds = 25
+	const fileSize = int64(64 << 10)
+	payload := string(bytes.Repeat([]byte("z"), int(fileSize)))
+	baseline := GetDiskCacheStats()
+	baselineFiles := cacheFileNames(t, cacheRoot)
+
+	for round := 0; round < rounds; round++ {
+		for i := 0; i < filesPerRound; i++ {
+			_, err := WriteDiskCacheFileString(DiskCacheTypeFile, payload)
+			require.NoError(t, err)
+			IncrementDiskFiles(fileSize)
+		}
+		ageCacheFiles(t, cacheRoot)
+
+		sweepErrs := make(chan error, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				sweepErrs <- CleanupOldDiskCacheFiles(time.Hour)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(sweepErrs)
+		for err := range sweepErrs {
+			require.NoError(t, err)
+		}
+
+		after := GetDiskCacheStats()
+		if after.ActiveDiskFiles != baseline.ActiveDiskFiles ||
+			after.CurrentDiskUsageBytes != baseline.CurrentDiskUsageBytes {
+			t.Fatalf("round %d: two sweeps left the ledger at files %d usage %d, want files %d usage %d",
+				round, after.ActiveDiskFiles, after.CurrentDiskUsageBytes,
+				baseline.ActiveDiskFiles, baseline.CurrentDiskUsageBytes)
+		}
+		assert.ElementsMatch(t, baselineFiles, cacheFileNames(t, cacheRoot),
+			"round %d: every aged file must be swept and the held fixture file left alone", round)
+	}
 }
 
 // RemoveDiskCacheFile is the exported removal helper. When the remove fails the

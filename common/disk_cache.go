@@ -125,10 +125,12 @@ func forgetDiskCacheFile(filePath string) {
 // The entry has to leave the registry before the file leaves the disk. An entry
 // left in place between the unlink and the charge describes a counted file that
 // no longer exists, which is exactly the shape pruneDiskCacheRegistryLocked
-// drops, and a prune landing in that window — from the tail of another sweep, or
-// from every 512th counted mark — would take the counted flag with it, leaving
-// the file's bytes and file count charged for the life of the process. The flag
-// is therefore handed to the caller before os.Remove runs.
+// drops, and a prune landing in that window — the periodic trim from every
+// 512th counted mark, or one a caller runs while this sweep deletes — would take
+// the counted flag with it, leaving the file's bytes and file count charged for
+// the life of the process. The flag is therefore handed to the caller before
+// os.Remove runs. A second sweep cannot open a second window: diskCacheSweepMu
+// lets only one sweep run at a time.
 //
 // removable is false when some caller still holds the file: removing it would
 // truncate the writer and make its owner charge the ledger a second time.
@@ -161,10 +163,20 @@ func restoreCountedDiskCacheFile(filePath string) {
 	entry.counted = true
 }
 
-// afterDiskCacheSweepRemove, when set, runs between a sweep's successful removal
-// and the ledger charge that pairs with it. Only a test sets it, to place the
-// concurrent prune where the take-then-remove ordering has to survive it.
-var afterDiskCacheSweepRemove func(filePath string)
+// diskCacheSweepMu serialises CleanupOldDiskCacheFiles against itself.
+//
+// The dashboard's clear-cache action and the startup sweep call the same
+// function with no coordination, so two sweeps can read the same directory
+// listing. Each delete is a take of the registry entry followed by os.Remove. If
+// two sweeps reached one file, the second would find no entry and treat the
+// counted file as an unregistered leftover: it would unlink it and charge
+// nothing, while the first sweep's failed remove restores a counted mark for a
+// file that is gone. The file would disappear with its count and bytes charged
+// for the life of the process. Holding this mutex for a whole sweep makes the
+// delete sequence single-threaded, so the missing entry really does mean an
+// unregistered leftover. It is separate from diskCacheRegistry.mu, which stays
+// held only for the short registry updates.
+var diskCacheSweepMu sync.Mutex
 
 // pruneDiskCacheRegistry drops entries whose file no longer exists. Cache
 // entries in service/file_service.go remove their file directly, so without
@@ -280,6 +292,9 @@ func RemoveDiskCacheFile(filePath string) error {
 // 已经记账（CountDiskCacheFile 或 IncrementDiskFiles）时才扣账，崩溃残留的
 // 未记账文件只删除、不扣账——否则会把其他文件的用量一起扣掉。
 func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
+	diskCacheSweepMu.Lock()
+	defer diskCacheSweepMu.Unlock()
+
 	dir := GetDiskCacheDir()
 
 	entries, err := os.ReadDir(dir)
@@ -316,9 +331,6 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 				restoreCountedDiskCacheFile(filePath)
 			}
 			continue
-		}
-		if hook := afterDiskCacheSweepRemove; hook != nil {
-			hook(filePath)
 		}
 		// 后台清理任务无法得知原始 base64Size，只能按磁盘文件大小扣减。
 		// 在目前 base64 存储模式下文件大小就是记账大小；未被记账的文件不扣。
