@@ -129,10 +129,16 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 
 	// This lane scans the body itself, so no stream status is published for
 	// recordWriteFailure to reach. A refused [DONE] means the terminal frame
-	// never reached the client, so it is reported instead of a success.
+	// never reached the client, so it is reported instead of a success. A
+	// client that is gone is the one exception: nothing written could reach it,
+	// so the reservation settles at the usage the upstream produced.
 	if err := helper.Done(c); err != nil {
 		common.SysLog(common.LogText("error writing stream done: %s", err.Error()))
 		service.CloseResponseBodyGracefully(resp)
+		if c.Request != nil && c.Request.Context().Err() != nil {
+			helper.RecordClientGoneStream(c, info)
+			return service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), nil
+		}
 		return service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), helper.WriteError(err)
 	}
 

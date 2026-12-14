@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -519,4 +520,245 @@ func TestClaudeData_ReturnsMarshalError(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, status.Observation().DownstreamTerminalFlushed,
 		"a payload that failed to serialize never reached the client")
+}
+
+// hangingUpWriter cancels the request context and refuses a write, which is the
+// shape a client hanging up on that very frame produces: the context was not
+// done when the helper checked it and is done by the time the write fails.
+type hangingUpWriter struct {
+	gin.ResponseWriter
+	cancel context.CancelFunc
+}
+
+func (w *hangingUpWriter) Write([]byte) (int, error) {
+	w.cancel()
+	return 0, errors.New("client connection is gone")
+}
+
+func (w *hangingUpWriter) WriteString(string) (int, error) {
+	w.cancel()
+	return 0, errors.New("client connection is gone")
+}
+
+// A closing frame refused because the client is already gone is the client
+// having left, not a failure of this relay. Every content frame the client
+// asked for was flushed before it, and the refused frame carried only the end
+// marker. The refusal can arrive on either side of one race — writeStreamError
+// returns before rendering once the request context is done, and the write
+// itself fails when it becomes done in between — and both sides must leave the
+// consume log reading ok.
+func TestStreamClosingFrameRefusedAfterTheClientLeftReadsOk(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, c *gin.Context)
+	}{
+		{
+			name: "short circuit",
+			write: func(t *testing.T, c *gin.Context) {
+				require.Error(t, Done(c), "a gone client refuses the closing frame")
+			},
+		},
+		{
+			name: "refused after the context became done",
+			write: func(t *testing.T, c *gin.Context) {
+				require.Error(t, Done(c), "the write itself failed")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			status := relaycommon.NewStreamStatus()
+			// The scan finished on its own before the closing frame: the
+			// upstream body reached EOF and every frame it carried flushed.
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+			if tc.name == "short circuit" {
+				cancelRequest()
+				c.Writer = &rejectWriteWriter{ResponseWriter: c.Writer}
+			} else {
+				c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			}
+
+			tc.write(t, c)
+
+			assert.False(t, status.HandlingFailed(),
+				"a write the client's departure refused is not this relay's failure")
+			assert.False(t, status.IncompleteEnd(),
+				"the answer was flushed before the closing frame, so the stream is not cut short")
+
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, StreamStatus: status}
+			logged := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+			require.NotNil(t, logged, "the consume log must carry the stream status")
+			assert.Equal(t, "ok", logged.(map[string]any)["status"],
+				"the log and the health sample must read the same departure")
+		})
+	}
+}
+
+// The excuse above covers the frame that ends the stream and nothing else. A
+// content frame refused for the same reason carried answer text the client
+// never read, so it stays a handling failure however the request context reads.
+// Without that limit a client could drop a delta frame and still be logged ok.
+func TestStreamContentFrameRefusedAfterTheClientLeftIsAFailure(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+	c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	commonSetStatus(c, status)
+
+	require.Error(t, StringData(c, `{"delta":"a frame the client never read"}`))
+
+	assert.True(t, status.HandlingFailed(),
+		"a refused content frame lost answer text, whichever reason the stream ends with")
+	assert.True(t, status.IncompleteEnd(), "the client was left short of the answer")
+}
+
+// The conclusion of the answer can be written in a frame that has no event
+// name: the chat finish_reason chunk, the Gemini candidate frame. A client that
+// hangs up on one of those lost no content, because every chunk before it
+// flushed, so a refusal of it settles like a named closing frame does.
+func TestStreamContentConclusionRefusedAfterTheClientLeftReadsOk(t *testing.T) {
+	for _, frame := range []string{
+		`{"id":"x","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"stop","index":0}]}`,
+		`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP","index":0}]}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+	} {
+		t.Run(frame[:24], func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+
+			require.Error(t, StringData(c, frame))
+
+			assert.False(t, status.HandlingFailed(),
+				"the frame carried the answer's conclusion, and every chunk before it flushed")
+			assert.False(t, status.IncompleteEnd(),
+				"a client that read the answer has nothing left to lose from the closing frame")
+		})
+	}
+}
+
+// A conclusion frame is a closing frame only when it carries no output. A chat
+// tool call and a Gemini functionCall are output the client reads exactly as it
+// reads text, so a frame stating the conclusion and delivering one is a content
+// frame: refusing it loses the call the client never read, and the request is
+// refunded. A delta that only names the speaker is the bookkeeping member: it
+// is not output, so a refusal of that frame still settles.
+func TestStreamStructuredContentConclusionRefusedAfterTheClientLeftIsAFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		frame      string
+		refunded   bool
+		whyRefunds string
+	}{
+		{
+			name:       "chat tool call",
+			frame:      `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}]}`,
+			refunded:   true,
+			whyRefunds: "the tool call is the answer, and the client never read it",
+		},
+		{
+			name:       "gemini function call part",
+			frame:      `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Paris"}}}]},"finishReason":"STOP","index":0}]}`,
+			refunded:   true,
+			whyRefunds: "the function call part is the answer, and the client never read it",
+		},
+		{
+			name:       "gemini empty part object",
+			frame:      `{"candidates":[{"content":{"role":"model","parts":[{}]},"finishReason":"STOP","index":0}]}`,
+			whyRefunds: "an empty part states nothing, so the frame only states the conclusion",
+		},
+		{
+			name:       "chat delta naming only the speaker",
+			frame:      `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}`,
+			whyRefunds: "the role is bookkeeping, so this frame only states the conclusion",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+
+			require.Error(t, StringData(c, tc.frame))
+
+			if tc.refunded {
+				assert.True(t, status.HandlingFailed(), tc.whyRefunds)
+				assert.True(t, status.IncompleteEnd(), "the client was left short of the answer")
+				return
+			}
+			assert.False(t, status.HandlingFailed(), tc.whyRefunds)
+			assert.False(t, status.IncompleteEnd(), "nothing the client still needed was in the frame")
+		})
+	}
+}
+
+// The scan that recognises a conclusion is bounded, so a content delta of
+// megabytes costs nothing: StringData never parses a frame past the bound, and
+// the conclusion predicate is not consulted for it.
+func TestStreamLongContentFrameIsNotScannedForAConclusion(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+	c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	commonSetStatus(c, status)
+
+	long := `{"delta":"` + strings.Repeat("a", 64<<10) + `"}`
+	require.Greater(t, len(long), maxNamedFrameLength, "the frame is past the bound")
+	require.Error(t, StringData(c, long))
+
+	assert.True(t, status.HandlingFailed(), "a long frame is a content delta and keeps the plain rule")
+}
+
+// A departure in the middle of the answer is a different fact, and the rule
+// above must not reach it: the client lost frames it never read. The scanner
+// records client_gone for the abandoned body, which is outside the normal
+// whitelist, so the consume log keeps reading error even after the closing
+// frame is refused for the same gone client.
+func TestStreamMidStreamDepartureStillReadsError(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, DisablePing: true}
+	// The body itself, not a NopCloser around it: cleanup closes it to unblock
+	// the read, and a NopCloser would swallow that Close and never return.
+	resp := &http.Response{Body: newAwaitingBody("data: {\"delta\":\"half an answer\"}\n")}
+
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancelRequest()
+	}()
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		_ = StringData(c, data)
+	})
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason(),
+		"the scanner records the departure it saw")
+	// The lane still writes its closing frame into the connection that left.
+	_ = Done(c)
+
+	assert.True(t, info.StreamStatus.IncompleteEnd(),
+		"a stream the client abandoned mid-answer was cut short")
+	logged := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+	require.NotNil(t, logged, "the consume log must carry the stream status")
+	assert.Equal(t, "error", logged.(map[string]any)["status"])
 }

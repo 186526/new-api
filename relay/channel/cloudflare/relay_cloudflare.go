@@ -102,6 +102,14 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	if err := helper.Done(c); err != nil {
 		logger.LogError(c, common.LogText("error_writing_stream_done: %s", err.Error()))
 		service.CloseResponseBodyGracefully(resp)
+		if c.Request != nil && c.Request.Context().Err() != nil {
+			// The client is gone, so nothing written could reach it and the
+			// reservation settles at the usage the upstream produced. The
+			// request context says it left; the end reason cannot, because
+			// nothing recorded one for this lane's own scan.
+			helper.RecordClientGoneStream(c, info)
+			return nil, usage
+		}
 		return helper.WriteError(err), usage
 	}
 

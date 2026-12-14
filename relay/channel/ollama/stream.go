@@ -216,6 +216,15 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			// for recordWriteFailure to reach. A refused [DONE] ends the stream
 			// with that failure instead of reporting a success it never closed.
 			logger.LogError(c, common.LogText("ollama stream [DONE] write failed: %s", err.Error()))
+			if c.Request != nil && c.Request.Context().Err() != nil {
+				// The client is gone, so nothing written could reach it and the
+				// reservation settles at what the upstream produced. A nil
+				// status would be read as a success by the request policy and
+				// the health sample, so the departure is recorded before the
+				// lane returns.
+				helper.RecordClientGoneStream(c, info)
+				return usage, nil
+			}
 			return usage, helper.WriteError(err)
 		}
 		break

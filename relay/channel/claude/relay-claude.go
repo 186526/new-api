@@ -247,7 +247,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return nil
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
+		if _, sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
 			return deliveredFrameFailure(info, sendErr)
 		}
 		markWrittenConclusion(info, carriesConclusion)
@@ -301,27 +301,33 @@ func claudeToGeminiStreamState(info *relaycommon.RelayInfo) (*relayconvert.Respo
 	return state, nil
 }
 
-func sendGeminiStreamResults(c *gin.Context, results []relayconvert.ResponseResult) *types.NewAPIError {
+// sendGeminiStreamResults writes the frames the conversion produced for a
+// Gemini client. The refusal also reports whether the frame it refused only
+// ended the answer: a conclusion frame can carry the answer's last text or a
+// functionCall in the same candidate, and output the client never read is a
+// loss the lane has to refund, while a frame with no content of its own only
+// closed an answer the client already read.
+func sendGeminiStreamResults(c *gin.Context, results []relayconvert.ResponseResult) (bool, *types.NewAPIError) {
 	for _, result := range results {
 		geminiResponse, ok := result.Value.(*dto.GeminiChatResponse)
 		if !ok {
-			return types.NewError(fmt.Errorf("expected Gemini stream response, got %T", result.Value), types.ErrorCodeBadResponseBody)
+			return false, types.NewError(fmt.Errorf("expected Gemini stream response, got %T", result.Value), types.ErrorCodeBadResponseBody)
 		}
 		if geminiResponse == nil {
 			continue
 		}
 		data, err := common.Marshal(geminiResponse)
 		if err != nil {
-			return types.NewError(err, types.ErrorCodeBadResponseBody)
+			return false, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		// The frame is written through the helper so a refused write is
 		// reported instead of leaving the branch looking delivered. It writes
 		// the same data line and records the write failure on the stream status.
 		if err := helper.StringData(c, string(data)); err != nil {
-			return streamWriteError(err)
+			return helper.ClosingFrame(string(data)), streamWriteError(err)
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func countClaudeStreamBillableTools(info *relaycommon.RelayInfo, claudeResponse *dto.ClaudeResponse) {
@@ -426,10 +432,10 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
 			if err := helper.ObjectData(c, response); err != nil {
-				return claudeFinalFrameFailure(info, err)
+				return claudeFinalFrameFailure(c, info, err, true)
 			}
 		}
-		return claudeFinalFrameFailure(info, helper.Done(c))
+		return claudeFinalFrameFailure(c, info, helper.Done(c), true)
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
@@ -441,8 +447,8 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			common.SysLog(common.LogText("error finalizing Gemini stream response: %s", err.Error()))
 			return nil
 		}
-		if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
-			return claudeFinalFrameFailure(info, sendErr)
+		if closing, sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
+			return claudeFinalFrameFailure(c, info, sendErr, closing)
 		}
 	}
 	return nil
@@ -450,16 +456,35 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 
 // claudeFinalFrameFailure decides what a failed write of a closing frame means.
 // A client that already received the event ending the answer needs nothing the
-// failed frame carried, so the stream stays a success; anywhere else the write
-// failure is what it always was.
-func claudeFinalFrameFailure(info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+// failed frame carried, so the stream stays a success. A client that left is
+// the other case that settles, but only for a frame that carries no answer
+// content of its own: nothing the write could carry would reach a gone client,
+// and a frame that ended the answer without carrying output settles at the
+// usage the upstream produced, while a frame that carried the answer's last
+// text or a functionCall lost output the client never read and is refunded.
+// The two facts are read together, the way finalFrameFailure decides them for
+// the OpenAI lane.
+//
+// The departure is read from the request context, never from the end reason:
+// the stream records eof before a closing frame is written and SetEndReason is
+// first-wins, so a client that hangs up exactly at that frame leaves the reason
+// at eof and an end reason cannot say it left.
+func claudeFinalFrameFailure(c *gin.Context, info *relaycommon.RelayInfo, err error, closing bool) *types.NewAPIError {
 	if err == nil {
 		return nil
 	}
-	if info.StreamStatus.DeliveredTerminal() {
+	if info.StreamStatus.DeliveredTerminal() || (closing && claudeClientLeft(c)) {
 		return nil
 	}
 	return streamWriteError(err)
+}
+
+// claudeClientLeft reports whether the client is gone. It is the one fact that
+// keeps a failed closing-frame write from failing the request: a connection
+// that closed cannot receive the frame, so the write lost nothing the client
+// still needed.
+func claudeClientLeft(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {

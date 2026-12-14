@@ -208,11 +208,38 @@ func TestOaiStreamHandlerRepairsABareEOFIntoAFailure(t *testing.T) {
 		"a bare EOF is still the cut")
 }
 
+// TestOaiStreamHandlerSettlesAConclusionFrameTheClientLeftFor is the case of a
+// client that hangs up on the chunk carrying finish_reason itself. The chunk
+// held no answer text — every text chunk before it flushed — so the refused
+// write lost nothing the client still needed, and the request settles instead
+// of being refunded. The refusal is recorded as a closing one, so the consume
+// log, the request policy and the health sample read the same departure the
+// bank reads. A frame that did carry text keeps the rule below, where the
+// request is refunded.
+func TestOaiStreamHandlerSettlesAConclusionFrameTheClientLeftFor(t *testing.T) {
+	stream := openAITextChunk("the answer the client read") + openAITerminalChunk("stop") + openAIEvent("[DONE]")
+
+	_, info, apiErr, usage := newTerminalDeliveryCase(t, stream, func(w gin.ResponseWriter, cancel context.CancelFunc) gin.ResponseWriter {
+		return &hangupWriter{ResponseWriter: w, cancel: cancel, terminalPayload: `"finish_reason":"stop"`}
+	})
+
+	require.Nil(t, apiErr, "the conclusion frame held no text, so the departure refunds nothing")
+	require.NotNil(t, usage, "an answer the client read to its conclusion settles at the upstream usage")
+	assert.False(t, info.StreamStatus.HandlingFailed(),
+		"a departure the frame's own shape caused is not this relay's failure")
+	assert.False(t, info.StreamStatus.IncompleteEnd(),
+		"every text chunk flushed before the frame the client hung up on")
+}
+
 // TestOaiStreamHandlerFailsWhenTheClientLeavesBeforeTheTerminalFrame is the
-// counter-case of the test above: the connection is gone before the answer
-// finished, so the stream must still report the write failure.
+// counter-case: the connection is gone while answer text is still being
+// written, so the stream must report the write failure and refund. The client
+// leaves after the first text chunk was flushed, which leaves the second text
+// chunk refused — a frame carrying answer content, not a conclusion.
 func TestOaiStreamHandlerFailsWhenTheClientLeavesBeforeTheTerminalFrame(t *testing.T) {
-	stream := openAITextChunk("the answer the client never finished") + openAITerminalChunk("stop") + openAIEvent("[DONE]")
+	stream := openAITextChunk("the answer the client read") +
+		openAITextChunk("the answer the client never finished") +
+		openAITerminalChunk("stop") + openAIEvent("[DONE]")
 
 	_, info, apiErr, _ := newTerminalDeliveryCase(t, stream, func(w gin.ResponseWriter, cancel context.CancelFunc) gin.ResponseWriter {
 		return &hangupWriter{ResponseWriter: w, cancel: cancel, cancelOnFirst: true}
