@@ -2,6 +2,7 @@ package request
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -261,5 +262,59 @@ func TestLocalFetchCapsAStructuredDocument(t *testing.T) {
 	}
 	if !strings.Contains(body, "truncated: the page holds ") {
 		t.Errorf("a capped JSON document carries no truncation marker")
+	}
+}
+
+// A body cut at the byte limit can end in half of a multi-byte character. That
+// half is not a character in any encoding, so the cut is moved back to the last
+// complete one before the charset decode sees it, and the half never reaches the
+// caller's JSON encoder as U+FFFD.
+func TestLocalFetchCutsTheBodyOnACharacterBoundary(t *testing.T) {
+	// The limit lands in the middle of the three bytes of "值".
+	triple := []byte(strings.Repeat("a", 2) + "值")
+	if got := localTrimPartialRune(triple[:3]); string(got) != "aa" {
+		t.Errorf("a cut inside a character kept %q, want %q", string(got), "aa")
+	}
+	if got := localTrimPartialRune(triple); string(got) != string(triple) {
+		t.Errorf("a complete character was cut: %q", string(got))
+	}
+
+	// The same cut through the reader, which is where the limit is applied.
+	body := strings.Repeat("值", 12) // 36 bytes, three bytes per character
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+	read, err := readLocalBody(resp, 35)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !utf8.Valid(read) {
+		t.Errorf("the body was cut inside a character: %q", string(read))
+	}
+	if len(read) != 33 {
+		t.Errorf("the read is %d bytes, want the 33 of eleven whole characters", len(read))
+	}
+
+	// A body under the limit is read whole.
+	resp = &http.Response{Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+	read, err = readLocalBody(resp, 64)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(read) != body {
+		t.Errorf("a body under the limit was shortened: %q", string(read))
+	}
+}
+
+// An API description served as application/openapi+yaml is the document a reader
+// asked for, and the +yaml suffix says so the same way +json and +xml do.
+func TestLocalFetchServesAVendorYAMLDocument(t *testing.T) {
+	server := newStubServer(t, serveLocalPage([]byte("openapi: 3.1.0\ninfo:\n  title: a service\n"), "application/openapi+yaml", nil))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !strings.Contains(string(upstream.Body), "openapi: 3.1.0") {
+		t.Errorf("a +yaml document was not served as text: %q", string(upstream.Body))
 	}
 }

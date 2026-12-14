@@ -3,20 +3,27 @@ package request
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 // Every article that carries an article's worth of text is answered, not only the
 // densest one. A page that marks its entries as articles lost all but one, so a
 // news index answered with a single story.
+//
+// The articles sit directly in the body: a <main> around them holds all three and
+// becomes the one densest container, which leaves the article list below the
+// share test and answers the whole page instead of exercising the choice.
 func TestLocalFetchKeepsEveryQualifyingArticle(t *testing.T) {
 	paragraph := func(seed string) string {
 		return strings.Repeat(seed+" This is the entry's own body text. ", 12)
 	}
-	page := `<html><body><main>
+	page := `<html><body>
 <article><h2>First entry</h2><p>` + paragraph("First") + `</p></article>
 <article><h2>Second entry</h2><p>` + paragraph("Second") + `</p></article>
 <article><h2>Third entry</h2><p>` + paragraph("Third") + `</p></article>
-</main></body></html>`
+</body></html>`
 
 	got := fetchLocalBody(t, page)
 	for _, want := range []string{"First entry", "Second entry", "Third entry"} {
@@ -32,18 +39,76 @@ func TestLocalFetchKeepsEveryQualifyingArticle(t *testing.T) {
 	}
 }
 
+// The fixture above must reach the multi-article path, or the test proves nothing
+// about the choice. This one asks the resolver directly: three articles in the
+// body all qualify, and the returned roots are the three, not their container.
+func TestLocalFetchChoosesEveryQualifyingArticleAsARoot(t *testing.T) {
+	body := strings.Repeat("This is the body of an entry. ", 20)
+	page := `<html><body>
+<article><h2>First entry</h2><p>` + body + `</p></article>
+<article><h2>Second entry</h2><p>` + body + `</p></article>
+<article><h2>Third entry</h2><p>` + body + `</p></article>
+</body></html>`
+
+	doc, err := html.Parse(strings.NewReader(page))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	roots := findLocalContentRoots(doc)
+	if len(roots) != 3 {
+		t.Fatalf("the resolver chose %d roots, want the three articles", len(roots))
+	}
+	for index, root := range roots {
+		if root.Data != "article" {
+			t.Errorf("root %d is <%s>, want an article", index, root.Data)
+		}
+	}
+}
+
+// A data table inside the second article is that article's own, so the walk
+// writes it and the table collector must not write it again. Collecting against
+// only the first root collected it as "beside the body".
+func TestLocalFetchWritesATableInsideTheSecondArticleOnce(t *testing.T) {
+	body := strings.Repeat("This is the body of an entry. ", 20)
+	page := `<html><body>
+<article><h2>First entry</h2><p>` + body + `</p></article>
+<article><h2>Second entry</h2><p>` + body + `</p>
+<table><tr><th>Name</th><th>Value</th></tr>
+<tr><td>alpha</td><td>one</td></tr></table></article>
+</body></html>`
+
+	got := fetchLocalBody(t, page)
+	if count := strings.Count(got, "| alpha | one |"); count != 1 {
+		t.Errorf("the second article's table was written %d times, want once:\n%s", count, got)
+	}
+	if count := strings.Count(got, "| Name | Value |"); count != 1 {
+		t.Errorf("the table header was written %d times, want once:\n%s", count, got)
+	}
+}
+
 // An article nested in another is that article's section rather than a second one,
-// and rendering both writes its text twice.
+// and rendering both writes its text twice. Both articles are large enough to
+// qualify on their own, so the nested one reaches the skip rule: with it removed
+// the section is written twice.
 func TestLocalFetchDoesNotWriteANestedArticleTwice(t *testing.T) {
-	inner := strings.Repeat("This is the nested section's text. ", 12)
+	inner := strings.Repeat("This is the nested section's text. ", 20)
 	page := `<html><body><article><h1>The post</h1>
 <p>` + strings.Repeat("This is the body of the post. ", 20) + `</p>
 <article><h2>A section</h2><p>` + inner + `</p></article>
 </article></body></html>`
 
+	doc, err := html.Parse(strings.NewReader(page))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	roots := findLocalContentRoots(doc)
+	if len(roots) != 1 || roots[0].Data != "article" {
+		t.Fatalf("the resolver chose %d roots, want the outer article once", len(roots))
+	}
+
 	got := fetchLocalBody(t, page)
-	if count := strings.Count(got, "This is the nested section's text."); count != 12 {
-		t.Errorf("the nested section was written %d times, want its 12 sentences once each:\n%s", count, got)
+	if count := strings.Count(got, "This is the nested section's text."); count != 20 {
+		t.Errorf("the nested section was written %d times, want its 20 sentences once each:\n%s", count, got)
 	}
 }
 
@@ -102,24 +167,20 @@ func TestLocalFetchDoesNotKeepALinkWidgetAsACallout(t *testing.T) {
 // the block's own backticks. A hardcoded three-backtick fence closed a sample that
 // held three backticks of its own, and everything after it rendered as prose.
 func TestLocalFetchWritesTheCodeLanguage(t *testing.T) {
-	for name, fixture := range map[string]string{
-		"language_prefix": `<pre class="language-go"><code>x := 1</code></pre>`,
-		"lang_prefix":     `<pre><code class="lang-python">x = 1</code></pre>`,
-		"highlight_prefix": `<div class="highlight-source-rust"><pre>` +
-			`let x = 1;</pre></div>`,
-		"data_lang": `<pre data-lang="sql">SELECT 1;</pre>`,
-		"bare_name": `<pre><code class="javascript">let x = 1;</code></pre>`,
+	for name, fixture := range map[string]struct{ tag, want string }{
+		"language_prefix":  {`<pre class="language-go"><code>x := 1</code></pre>`, "go"},
+		"lang_prefix":      {`<pre><code class="lang-python">x = 1</code></pre>`, "python"},
+		"highlight_prefix": {`<div class="highlight-source-rust"><pre>` + `let x = 1;</pre></div>`, "rust"},
+		"data_lang":        {`<pre data-lang="sql">SELECT 1;</pre>`, "sql"},
+		"bare_name":        {`<pre><code class="javascript">let x = 1;</code></pre>`, "javascript"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			page := `<html><body><article><h1>Code</h1><p>` +
-				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture + `</article></body></html>`
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.tag + `</article></body></html>`
 			got := fetchLocalPage(t, page)
-			for _, language := range []string{"go", "python", "rust", "sql", "javascript"} {
-				if strings.Contains(got, "```"+language) {
-					return
-				}
+			if !strings.Contains(got, "```"+fixture.want+"\n") {
+				t.Errorf("the code block does not open with the fence for %q:\n%s", fixture.want, got)
 			}
-			t.Errorf("the code block names no language:\n%s", got)
 		})
 	}
 }
@@ -370,5 +431,181 @@ func TestLocalFetchDoesNotReadComAsAChromeName(t *testing.T) {
 	got := fetchLocalPage(t, page)
 	if !strings.Contains(got, "This is the body of the page.") {
 		t.Errorf("a block named after a domain was pruned as chrome:\n%s", got)
+	}
+}
+
+// A CJK container is measured in characters rather than bytes. localExtractMinChars
+// is a character count, and a 119-character Chinese block is 357 bytes: counting
+// bytes let a block a third of the stated size clear the floor, so a short menu of
+// Chinese headings could win the page.
+func TestLocalFetchMeasuresACJKContainerInCharacters(t *testing.T) {
+	// 119 characters, 357 bytes: under the 120-character floor, over it in bytes.
+	short := strings.Repeat("这是一个用来测试密度的中文句子句。", 7)
+	if runes, bytes := utf8.RuneCountInString(short), len(short); runes != 119 || bytes < 350 {
+		t.Fatalf("fixture is %d characters and %d bytes, want 119 and over 350", runes, bytes)
+	}
+	doc, err := html.Parse(strings.NewReader(`<html><body><div id="menu"><p>` + short + `</p></div></body></html>`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	menu := findFirstLocalNode(doc, "div")
+	if got := localContentDensity(menu); got != 119 {
+		t.Errorf("the container measured %d, want its 119 characters", got)
+	}
+
+	// The same reading in the link share: half of 119 characters is 59, not half of
+	// the bytes, so a link holding all of it is still the whole block.
+	linked := `<html><body><div id="menu"><p><a href="/a">` + short + `</a></p></div></body></html>`
+	doc, err = html.Parse(strings.NewReader(linked))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	total, inside := localTextAndLinkDensity(findFirstLocalNode(doc, "div"), false)
+	if total != 119 || inside != 119 {
+		t.Errorf("the link share measured %d of %d, want 119 of 119", inside, total)
+	}
+}
+
+// A callout's note is prose, so it stays even when it holds a link. A "read also"
+// strip is a link and a heading per teaser, and it is still a widget.
+//
+// The rule is read on the parsed aside as well as through the page. The chrome
+// prune drops a strip of links before the callout test runs, so a page-level
+// assertion alone stays green with the teaser rule removed.
+func TestLocalFetchTellsACalloutFromATeaserStrip(t *testing.T) {
+	body := `<h1>The post</h1><p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>`
+	teasers := `<aside class="also-read"><p><a href="/one">A RELATED teardown</a></p><p><a href="/two">A RELATED review</a></p></aside>`
+	note := `<aside class="note"><p><strong>Note:</strong> the flag must be set before the first run, as the <a href="/setup">setup guide</a> describes.</p></aside>`
+
+	for name, fixture := range map[string]struct {
+		aside   string
+		callout bool
+	}{
+		"teaser_strip":           {aside: teasers, callout: false},
+		"callout_holding_a_link": {aside: note, callout: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(
+				`<html><body><article>` + body + fixture.aside + `</article></body></html>`))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			aside := findFirstLocalNode(doc, "aside")
+			if aside == nil {
+				t.Fatalf("the fixture lost its aside")
+			}
+			if got := localAsideIsACallout(aside); got != fixture.callout {
+				t.Errorf("the aside read as a callout=%t, want %t", got, fixture.callout)
+			}
+		})
+	}
+
+	page := `<html><body><main><article>` + body + teasers + note + `</article></main></body></html>`
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "A RELATED") {
+		t.Errorf("a related-posts strip was kept as a callout:\n%s", got)
+	}
+	if !strings.Contains(got, "the flag must be set before the first run") {
+		t.Errorf("a callout holding a link was dropped:\n%s", got)
+	}
+}
+
+// A tabular note inside an article is the reader's text too: an aside holding only
+// a table is a spec box rather than a widget beside the post.
+func TestLocalFetchKeepsATableInAnAsideInsideAnArticle(t *testing.T) {
+	page := `<html><body><main><article><h1>The post</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
+<aside><table><tr><th>Flag</th><th>Meaning</th></tr>
+<tr><td>-v</td><td>Writes every request the process makes.</td></tr></table></aside>
+</article></main></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "Writes every request the process makes.") {
+		t.Errorf("a spec table in an aside inside the article was dropped:\n%s", got)
+	}
+}
+
+// A code sample under a numbered step keeps its own indentation. Every line of the
+// item used to be trimmed, which flattened the sample onto the item's column and
+// lost the nesting markdown reads as the code's structure.
+func TestLocalFetchKeepsCodeIndentationInsideAListItem(t *testing.T) {
+	page := `<html><body><article><h1>Steps</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<ol><li>Add this snippet:<pre><code>func main() {
+    println("hi")
+}</code></pre></li><li>Run it.</li></ol>
+</article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "\n       println(\"hi\")\n") {
+		t.Errorf("the sample lost the four spaces that indent its body:\n%s", got)
+	}
+	if !strings.Contains(got, "1. Add this snippet:") || !strings.Contains(got, "2. Run it.") {
+		t.Errorf("the item's own text broke around the sample:\n%s", got)
+	}
+}
+
+// An indented line that is not a list continuation is trimmed like any other.
+// Keeping every two-space indent let an ordinary indented line stay indented, and
+// markdown then read it as a code block.
+//
+// The case is written against the renderer rather than a page: the HTML parser
+// folds the leading spaces of a paragraph's text, so a page fixture never hands
+// the renderer an indented line and cannot see the rule at all.
+func TestLocalFetchTrimsAnIndentThatIsNotAListContinuation(t *testing.T) {
+	for name, fixture := range map[string]struct{ in, want string }{
+		// The item's text starts at column 3, so a line indented by two columns is
+		// not under it.
+		"two_columns_under_a_numbered_marker": {
+			in:   "1. Item\n  two-space line",
+			want: "1. Item\ntwo-space line",
+		},
+		// The same item's text column, and this line does sit under it.
+		"three_columns_under_a_numbered_marker": {
+			in:   "1. Item\n   three-space line",
+			want: "1. Item\n   three-space line",
+		},
+		// A top-level bullet's marker sits at column zero, and its item's text
+		// starts two columns right of it.
+		"top_level_bullet_continuation": {
+			in:   "- Item\n  continuation",
+			want: "- Item\n  continuation",
+		},
+		// A deeper marker keeps its own indent, and the item's text column is read
+		// from the marker rather than from a fixed two columns.
+		"nested_bullet_continuation": {
+			in:   "  - Item\n    continuation",
+			want: "  - Item\n    continuation",
+		},
+		// A two-digit number is one column wider, so a line indented to the width of
+		// a one-digit marker is not its continuation.
+		"two_digit_marker": {
+			in:   "10. Item\n   three-space line",
+			want: "10. Item\nthree-space line",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := renderLocalMarkdown(fixture.in); got != fixture.want {
+				t.Errorf("rendered %q, want %q", got, fixture.want)
+			}
+		})
+	}
+}
+
+// A page controls the class of its own code block, so the language name is taken
+// only as a plain token. A backtick in the name ended the opening fence early and
+// left the rest of the document inside a block that never closed.
+func TestLocalFetchDropsABacktickFromACodeLanguage(t *testing.T) {
+	page := `<html><body><article><h1>Code</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<pre class="language-` + "`go" + `">x := 1</pre>
+<p>A closing paragraph after the sample.</p></article></body></html>`
+
+	got := fetchLocalBody(t, page)
+	if strings.Contains(got, "```"+"`") {
+		t.Errorf("the page's backtick reached the fence line:\n%s", got)
+	}
+	if !strings.Contains(got, "A closing paragraph after the sample.") {
+		t.Errorf("the rest of the document was swallowed by an unclosed fence:\n%s", got)
 	}
 }
