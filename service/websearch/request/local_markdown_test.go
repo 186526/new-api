@@ -916,3 +916,125 @@ func TestLocalFetchBoundsTheTableGrid(t *testing.T) {
 		t.Errorf("a single-row 2000-column table was split as layout")
 	}
 }
+
+// A fenced sample inside a nested item keeps its interior blank line. The nested
+// list is written at its own depth and then shifted to the parent's column, and
+// the shift skipped every blank line: the sample's `return 1` and its next `def`
+// became adjacent lines, which is a different program.
+//
+// The blank line inside a fence differs from a separator blank line only by the
+// open fence, so the shift carries the fence across the line it decides on.
+func TestLocalFetchKeepsACodeSampleInANestedListItem(t *testing.T) {
+	python := "def first():\n    return 1\n\ndef second():\n    return 2"
+	for name, fixture := range map[string]struct {
+		page        string
+		sample      string
+		fenceIndent int
+	}{
+		"bullet_in_bullet": {
+			page:        `<ul><li>Parent.<ul><li>Nested:<pre>` + python + `</pre></li></ul></li><li>Second.</li></ul>`,
+			sample:      python,
+			fenceIndent: 4,
+		},
+		"ordered_in_ordered": {
+			page:        `<ol><li>Parent.<ol><li>Nested:<pre>` + python + `</pre></li></ol></li><li>Second.</li></ol>`,
+			sample:      python,
+			fenceIndent: 6,
+		},
+		"three_levels": {
+			page:        `<ol><li>Outer<ul><li>Mid<ol><li>Deep:<pre>` + "inside()\n    more()\n\ntail()" + `</pre></li></ol></li></ul></li></ol>`,
+			sample:      "inside()\n    more()\n\ntail()",
+			fenceIndent: 8,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `<html><body><article><h1>Lists</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.page + `</article></body></html>`
+
+			blocks := localTestFences(fetchLocalBody(t, body))
+			if len(blocks) != 1 {
+				t.Fatalf("the page answered %d fenced blocks, want one", len(blocks))
+			}
+			if blocks[0].body != fixture.sample {
+				t.Errorf("the nested sample lost a blank line or an indent, want %q got %q", fixture.sample, blocks[0].body)
+			}
+			if blocks[0].indent != fixture.fenceIndent {
+				t.Errorf("the sample's fence is at column %d, want the item's text column %d", blocks[0].indent, fixture.fenceIndent)
+			}
+		})
+	}
+}
+
+// localTestFence is one fenced block of an answered page: the column its opening
+// fence sits at, and its lines with that column removed.
+type localTestFence struct {
+	indent int
+	body   string
+}
+
+// localTestFences reads every fenced block of an answered page, dedented by its
+// opening fence's own indent, so a sample nested in a list compares against the
+// text the page wrote rather than against the indent the list added.
+func localTestFences(body string) []localTestFence {
+	var blocks []localTestFence
+	indent := 0
+	var lines []string
+	open := false
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if open {
+				blocks = append(blocks, localTestFence{indent: indent, body: strings.Join(lines, "\n")})
+				lines = nil
+				open = false
+				continue
+			}
+			open = true
+			indent = countLeadingSpaces(line)
+			continue
+		}
+		if !open {
+			continue
+		}
+		lines = append(lines, strings.TrimPrefix(line, strings.Repeat(" ", indent)))
+	}
+	return blocks
+}
+
+// A paragraph beside a nested list's items is indented to those items' text
+// column. The list's own continuation lines were written at the marker's column,
+// which is two columns left of the item's text: markdown read the paragraph as the
+// end of the nested list and the item after it as a new top-level one.
+//
+// A bullet and a numbered item start their text at different columns, so the
+// indent is read from the item written before the paragraph rather than assumed.
+func TestLocalFetchIndentsABareParagraphInANestedList(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list    string
+		want    string
+		notWant string
+	}{
+		"bullet_in_bullet": {
+			list:    `<ul><li>P<ul><li>N1.</li><p>BARE</p><li>N2.</li></ul></li></ul>`,
+			want:    "\n    BARE\n",
+			notWant: "\nBARE\n",
+		},
+		"ordered_in_ordered": {
+			list:    `<ol start="10"><li>P<ol><li>N1.</li><p>BARE</p><li>N2.</li></ol></li></ol>`,
+			want:    "\n       BARE\n",
+			notWant: "\nBARE\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `<html><body><article><h1>Lists</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, body)
+			if !strings.Contains(got, fixture.want) {
+				t.Errorf("the paragraph beside the nested items was not aligned with their text, want %q:\n%s", fixture.want, got)
+			}
+			if strings.Contains(got, fixture.notWant) {
+				t.Errorf("the paragraph stayed at column zero, where markdown ends the nested list:\n%s", got)
+			}
+		})
+	}
+}

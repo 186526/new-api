@@ -2204,6 +2204,12 @@ func localLinkText(text, target string) string {
 // as the item's list rather than as its siblings'.
 func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth int) {
 	number := 0
+	// lastMarker is the marker of the item a continuation follows. A list with no
+	// item before it falls back to the marker its first item would carry.
+	lastMarker := "- "
+	if node.Data == "ol" {
+		lastMarker = strconv.Itoa(localListStart(node)) + ". "
+	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		if child.Type == html.ElementNode && child.Data == "li" {
 			number++
@@ -2212,15 +2218,25 @@ func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link s
 				marker = strconv.Itoa(localListStart(node)+number-1) + ". "
 			}
 			writeLocalListItem(out, child, base, link, marker, depth)
+			lastMarker = marker
 			continue
 		}
 		// A page puts a paragraph or a div between its items as well as the item
 		// elements, and a script or a template writes nothing. The scratch buffer
 		// is written out rather than dropped: a paragraph inside the list is the
 		// reader's text.
+		//
+		// Inside a nested list the paragraph lines up with the text of the item it
+		// follows, the way an item's own continuation lines do. Written at the
+		// marker's column instead, it sat two columns left of that text and
+		// markdown read it as the end of the nested list.
 		var scratch strings.Builder
 		walkLocalMarkdown(&scratch, child, base, link)
-		writeLocalListContinuation(out, scratch.String(), strings.Repeat("  ", depth))
+		indent := strings.Repeat("  ", depth)
+		if depth > 0 {
+			indent += strings.Repeat(" ", len(lastMarker))
+		}
+		writeLocalListContinuation(out, scratch.String(), indent)
 	}
 }
 
@@ -2342,22 +2358,35 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 //
 // The child is written at its own depth first and then shifted by the difference
 // between the two columns, so the relative indent a continuation line or a fenced
-// sample carries inside the child survives.
+// sample carries inside the child survives. A blank line inside a fenced sample is
+// written out; a blank line between two unsampled lines is only a separator, and
+// the renderer collapses it anyway.
 func writeLocalNestedList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth, column int) {
 	var inner strings.Builder
 	writeLocalList(&inner, node, base, link, depth+1)
 	written := 2 * (depth + 1)
+	shifted := func(line string) string {
+		target := countLeadingSpaces(line) + column - written
+		if target < 0 {
+			target = 0
+		}
+		return strings.Repeat(" ", target) + strings.TrimLeft(line, " ")
+	}
+	fence := ""
 	for _, line := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
-		if strings.TrimSpace(line) == "" {
+		trimmed := strings.TrimSpace(line)
+		if fence == "" && trimmed == "" {
 			continue
 		}
-		switch {
-		case column > written:
-			out.WriteString(strings.Repeat(" ", column-written) + line + "\n")
-		case column < written:
-			out.WriteString(strings.TrimPrefix(line, strings.Repeat(" ", written-column)) + "\n")
-		default:
-			out.WriteString(line + "\n")
+		out.WriteString(shifted(line) + "\n")
+		if fence != "" {
+			if trimmed == fence {
+				fence = ""
+			}
+			continue
+		}
+		if run, _, ok := localFenceLine(trimmed); ok {
+			fence = run
 		}
 	}
 }
