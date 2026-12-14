@@ -1,0 +1,265 @@
+package request
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/service/websearch/abstract"
+)
+
+// localCappedPage builds a page whose article holds enough text to be capped,
+// written so the cut lands inside a multi-byte character when the cut is made by
+// byte: the body is all three-byte runes, and localExtractMaxChars is not a
+// multiple of three.
+func localCappedPage(paragraphs int) string {
+	sentence := "这是一段用来测试截断的中文正文。"
+	return `<html><body><article><h1>A page</h1><p>` +
+		strings.Repeat(sentence, paragraphs) + `</p></article></body></html>`
+}
+
+// A capped page is cut on a rune boundary and says so. The cut used to be made by
+// byte, which split a Chinese character in half and let the caller's JSON
+// encoding write the replacement character; the answer also arrived as a prefix
+// with nothing saying the document went on.
+func TestLocalFetchCutsACappedPageOnARuneBoundary(t *testing.T) {
+	// Roughly twice the cap in characters, so the cut bites.
+	paragraphs := localExtractMaxChars/15 + 100
+	got := fetchLocalPage(t, localCappedPage(paragraphs))
+
+	if !utf8.ValidString(got) {
+		t.Fatalf("the capped page is not valid UTF-8")
+	}
+	if strings.ContainsRune(got, utf8.RuneError) {
+		t.Errorf("the cut left a replacement character in the answer")
+	}
+	if count := utf8.RuneCountInString(got); count > localExtractMaxChars+200 {
+		t.Errorf("the answer holds %d runes, well past the %d cap", count, localExtractMaxChars)
+	}
+	if !strings.Contains(got, "truncated: the page holds ") {
+		t.Errorf("the answer is a prefix with no truncation marker:\n%s", got[len(got)-200:])
+	}
+}
+
+// The marker names the document's own length, so a reader can tell how much of
+// the page is missing rather than only that something is.
+func TestLocalFetchNamesTheTotalLengthOfACappedPage(t *testing.T) {
+	paragraphs := localExtractMaxChars/15 + 200
+	page := localCappedPage(paragraphs)
+	got := fetchLocalPage(t, page)
+
+	marker := "truncated: the page holds "
+	index := strings.Index(got, marker)
+	if index < 0 {
+		t.Fatalf("no truncation marker in a capped answer")
+	}
+	rest := got[index+len(marker):]
+	end := strings.IndexByte(rest, ' ')
+	if end < 0 {
+		t.Fatalf("the marker names no length: %q", rest)
+	}
+	total, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		t.Fatalf("the marker's length %q is not a number: %v", rest[:end], err)
+	}
+	// The whole rendered page, marker excluded, is longer than the cap and shorter
+	// than the cap plus one line of marker: the number is the page's own length.
+	if total <= localExtractMaxChars {
+		t.Errorf("marker says %d characters, which is not longer than the %d cap", total, localExtractMaxChars)
+	}
+}
+
+// The link appendix is part of the bounded answer rather than text added after
+// the bound was applied. A page over the cap used to arrive with the appendix
+// pushed past the limit, which is a page longer than the extractor promises.
+func TestLocalFetchKeepsTheAppendixInsideTheCap(t *testing.T) {
+	body := strings.Repeat("This is the body of the page. ", localExtractMaxChars/30+500)
+	var links strings.Builder
+	for i := 0; i < 30; i++ {
+		links.WriteString(`<a href="/entry/` + strconv.Itoa(i) + `/">Entry ` + strconv.Itoa(i) + `</a>`)
+	}
+	page := `<html><body><article><h1>A page</h1><p>` + body + `</p></article>` +
+		`<aside class="sidebar">` + links.String() + `</aside></body></html>`
+
+	got := fetchLocalPage(t, page)
+	if count := utf8.RuneCountInString(got); count > localExtractMaxChars+200 {
+		t.Errorf("the answer holds %d runes including its appendix, past the %d cap", count, localExtractMaxChars)
+	}
+	if !strings.Contains(got, "truncated: the page holds ") {
+		t.Errorf("a page over the cap carries no truncation marker")
+	}
+}
+
+// A redirect moves the document somewhere else, and its relative links are
+// relative to where it ended up. Resolving them against the address that was
+// asked for pointed every one of them at the wrong directory.
+func TestLocalFetchResolvesLinksAgainstTheFinalURL(t *testing.T) {
+	page := `<html><body><article><h1>A page</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 30) + `</p>
+<p><a href="details">The details</a></p>
+<p><img src="picture.png" alt="A picture"></p>
+</article></body></html>`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/docs/section/", http.StatusFound)
+	})
+	mux.HandleFunc("/docs/section/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	})
+	server := newStubServer(t, mux)
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL + "/moved"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	body := string(upstream.Body)
+	wantLink := server.URL + "/docs/section/details"
+	if !strings.Contains(body, "]("+wantLink+")") {
+		t.Errorf("the relative link is not resolved against the final URL %q:\n%s", wantLink, body)
+	}
+	wantImage := server.URL + "/docs/section/picture.png"
+	if !strings.Contains(body, "]("+wantImage+")") {
+		t.Errorf("the relative image is not resolved against the final URL %q:\n%s", wantImage, body)
+	}
+}
+
+// The document title's site suffix is the final host's. A redirect onto another
+// host left the suffix naming a site the page is not on, so the title was kept
+// whole with its site name attached.
+func TestLocalFetchDropsTheTitleSuffixOfTheFinalHost(t *testing.T) {
+	// The stub listens on 127.0.0.1, so the suffix names that host rather than a
+	// domain the test server cannot serve.
+	page := `<html><head><title>A report - 127.0.0.1</title></head><body><article>
+<h1>A report</h1><p>` + strings.Repeat("This is the body of the page. ", 30) + `</p>
+</article></body></html>`
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/report", http.StatusMovedPermanently)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	})
+	server := newStubServer(t, handler)
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL + "/start"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if upstream.Title != "A report" {
+		t.Errorf("Title = %q, want the page's own name with the site suffix dropped", upstream.Title)
+	}
+}
+
+// A text document served with a declared charset is decoded with it. Reading the
+// bytes as UTF-8 put mojibake in the answer wherever the page was not UTF-8.
+func TestLocalFetchDecodesAPlainTextCharset(t *testing.T) {
+	body := encodeGBK(t, "这是一份纯文本说明。\n第二行。\n")
+	server := newStubServer(t, serveLocalPage(body, "text/plain; charset=gbk", nil))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !strings.Contains(string(upstream.Body), "这是一份纯文本说明。") {
+		t.Errorf("the declared charset was not decoded:\n%s", string(upstream.Body))
+	}
+}
+
+// A markdown document is text too, and its charset is declared the same way.
+func TestLocalFetchDecodesAMarkdownCharset(t *testing.T) {
+	body := encodeGBK(t, "# 标题\n\n这是正文。\n")
+	server := newStubServer(t, serveLocalPage(body, "text/markdown; charset=gbk", nil))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !strings.Contains(string(upstream.Body), "这是正文。") {
+		t.Errorf("the declared charset was not decoded:\n%s", string(upstream.Body))
+	}
+}
+
+// A document served as JSON, XML, a feed or a CSV is the document the caller
+// asked for. Rejecting the type answered that the URL held nothing readable when
+// the whole file was there.
+func TestLocalFetchServesStructuredDocumentsAsText(t *testing.T) {
+	cases := map[string]struct {
+		contentType string
+		body        string
+		want        string
+	}{
+		"json":        {"application/json", `{"name":"a record","count":2}`, `"name":"a record"`},
+		"json_suffix": {"application/problem+json", `{"title":"a problem"}`, `"title":"a problem"`},
+		"xml":         {"application/xml", `<?xml version="1.0"?><root><item>a value</item></root>`, `<item>a value</item>`},
+		"rss":         {"application/rss+xml", `<?xml version="1.0"?><rss><channel><title>A feed</title></channel></rss>`, `<title>A feed</title>`},
+		"atom":        {"application/atom+xml", `<?xml version="1.0"?><feed><title>An atom feed</title></feed>`, `<title>An atom feed</title>`},
+		"csv":         {"text/csv", "name,count\nfirst,1\n", "name,count"},
+		"yaml":        {"application/yaml", "name: a record\ncount: 2\n", "name: a record"},
+		"plain":       {"text/plain", "The plain text of the document.\n", "The plain text of the document."},
+	}
+	for name, fixture := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := newStubServer(t, serveLocalPage([]byte(fixture.body), fixture.contentType, nil))
+			t.Cleanup(server.Close)
+
+			upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+				Query{URL: server.URL})
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if !strings.Contains(string(upstream.Body), fixture.want) {
+				t.Errorf("the %s body was not served as text:\n%s", fixture.contentType, string(upstream.Body))
+			}
+		})
+	}
+}
+
+// A body the extractor cannot read is still refused, so an image or an archive
+// is not written into the answer as bytes.
+func TestLocalFetchRefusesABodyItCannotRead(t *testing.T) {
+	server := newStubServer(t, serveLocalPage([]byte("%PDF-1.7 binary"), "application/pdf", nil))
+	t.Cleanup(server.Close)
+
+	_, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL})
+	if err == nil {
+		t.Fatal("a PDF was served as a page")
+	}
+	if !strings.Contains(err.Error(), abstract.ErrUnsupportedContentType.Error()) {
+		t.Errorf("error = %v, want ErrUnsupportedContentType", err)
+	}
+}
+
+// A JSON document over the cap is capped like any other text, and its cut is on a
+// rune boundary too: the wrapper re-encodes whatever it is handed.
+func TestLocalFetchCapsAStructuredDocument(t *testing.T) {
+	value := strings.Repeat("数值", localExtractMaxChars/2+100)
+	server := newStubServer(t, serveLocalPage([]byte(`{"value":"`+value+`"}`), "application/json", nil))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	body := string(upstream.Body)
+	if !utf8.ValidString(body) || strings.ContainsRune(body, utf8.RuneError) {
+		t.Errorf("a capped JSON document was cut inside a character")
+	}
+	if !strings.Contains(body, "truncated: the page holds ") {
+		t.Errorf("a capped JSON document carries no truncation marker")
+	}
+}

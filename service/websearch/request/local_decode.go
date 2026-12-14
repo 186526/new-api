@@ -27,6 +27,16 @@ var (
 // charset=gbk while its markup says utf-8, and the header is the one the bytes
 // actually follow.
 func decodeLocalHTML(body []byte, contentTypeHeader string) []byte {
+	// A byte order mark is the document's own machine-written statement of its
+	// encoding, and a markup parser would read it as a stray character ahead of the
+	// first tag. It settles UTF-16 the only way UTF-16 can be read: the zeros are
+	// interleaved either way, so nothing else in the body tells the orders apart.
+	if mark, name := localByteOrderMark(body); mark > 0 && name != "" {
+		decoded, ok := localTranscode(body[mark:], name)
+		if ok {
+			return decoded
+		}
+	}
 	name := localCharsetFromHeader(contentTypeHeader)
 	if name == "" {
 		name = localCharsetFromMeta(body)
@@ -68,6 +78,42 @@ func localCharsetFromMeta(body []byte) string {
 		return string(match[1])
 	}
 	return ""
+}
+
+// decodeLocalText returns a plain-text body as UTF-8. A text/plain or
+// text/markdown page has no markup for a meta tag to sit in, so only the
+// Content-Type header and a byte order mark can name its encoding. A body
+// naming neither is read as UTF-8, which is what the caller's context expects.
+func decodeLocalText(body []byte, contentTypeHeader string) []byte {
+	mark, name := localByteOrderMark(body)
+	if mark > 0 {
+		// A UTF-16 mark names the byte order the following bytes use. The mark
+		// itself is not text, so it is left out of the transcode.
+		body = body[mark:]
+	} else {
+		name = localCharsetFromHeader(contentTypeHeader)
+	}
+	decoded, ok := localTranscode(body, name)
+	if !ok {
+		return body
+	}
+	return decoded
+}
+
+// localByteOrderMark reports how many bytes a leading byte order mark takes and
+// which encoding it names. UTF-16 is only ever recognized by its mark: two
+// interleaved zeros read as text in either byte order, so nothing else in the
+// body can tell the two apart.
+func localByteOrderMark(body []byte) (int, string) {
+	switch {
+	case len(body) >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF:
+		return 3, ""
+	case len(body) >= 2 && body[0] == 0xFF && body[1] == 0xFE:
+		return 2, "utf-16le"
+	case len(body) >= 2 && body[0] == 0xFE && body[1] == 0xFF:
+		return 2, "utf-16be"
+	}
+	return 0, ""
 }
 
 // localTranscode converts the body to UTF-8 with the named encoding. An empty

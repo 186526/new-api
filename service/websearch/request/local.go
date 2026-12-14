@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
@@ -92,8 +94,12 @@ var droppedElements = map[string]bool{
 //
 // A part matches only between separators (-, _, space, or the ends of the
 // token), so "ad" matches "ad-slot" and "sidebar-ad" but not "author" or "load".
+//
+// "com" is not a part. It was Readability's own shortening of "comment", which
+// the list already carries, and as a token of its own it named only the top-level
+// domain of a link rather than a block of the page.
 var localChromeNameParts = []string{
-	"ad", "banner", "combx", "comment", "com", "contact", "footer", "gdpr",
+	"ad", "banner", "combx", "comment", "contact", "footer", "gdpr",
 	"masthead", "meta", "outbrain", "promo", "related", "share", "shoutbox",
 	"sidebar", "skyscraper", "sponsor", "shopping", "tags", "widget",
 	"nav", "menu", "breadcrumb", "pagination", "cookie", "consent", "newsletter",
@@ -136,6 +142,11 @@ func localNameTokens(value string) []string {
 
 // localChromeWeight scores a node's class and id the way Readability.js does:
 // -25 for a negative name, +25 for a positive one, summed over both attributes.
+//
+// A token is read against the chrome list first and settles there: the two lists
+// both contain short words, and a positive one that prefix-matched would cancel
+// the chrome name it sits inside. "comment" used to score -25 from the chrome
+// list and +25 from "com", so a comment section counted as the article body.
 func localChromeWeight(node *html.Node) int {
 	weight := 0
 	for _, attr := range node.Attr {
@@ -143,25 +154,40 @@ func localChromeWeight(node *html.Node) int {
 			continue
 		}
 		for _, token := range localNameTokens(attr.Val) {
-			if localChromeExactNames[token] {
+			if localChromeExactNames[token] || localChromeTokenMatch(token) {
 				weight -= 25
 				continue
 			}
-			for _, part := range localChromeNameParts {
-				if token == part {
-					weight -= 25
-					break
-				}
-			}
-			for _, part := range localPositiveNameParts {
-				if token == part || strings.HasPrefix(token, part) {
-					weight += 25
-					break
-				}
+			if localPositiveTokenMatch(token) {
+				weight += 25
 			}
 		}
 	}
 	return weight
+}
+
+// localChromeTokenMatch reports whether a token names a chrome block. The parts
+// are compared whole, so "ad" matches "ad-slot" and "sidebar-ad" but not
+// "author" or "load".
+func localChromeTokenMatch(token string) bool {
+	for _, part := range localChromeNameParts {
+		if token == part {
+			return true
+		}
+	}
+	return false
+}
+
+// localPositiveTokenMatch reports whether a token names an article body. The
+// comparison is whole-token: Readability.js prefix-matches, which lets a part as
+// short as "com" or "body" answer for a longer word and cancel a chrome name.
+func localPositiveTokenMatch(token string) bool {
+	for _, part := range localPositiveNameParts {
+		if token == part {
+			return true
+		}
+	}
+	return false
 }
 
 // localNavNameParts name the navs that are part of the page's own structure: a
@@ -237,10 +263,35 @@ func localDroppedElement(node *html.Node) bool {
 	// page's layout: a related-posts widget holds article snippets in one, and
 	// rendering it appends the teasers to the post body.
 	if node.Data == "aside" && (localHoldsKeptNav(node) ||
-		((localHoldsElement(node, "article") || localHoldsElement(node, "main")) && !localInsideArticle(node))) {
+		((localHoldsElement(node, "article") || localHoldsElement(node, "main")) && !localInsideArticle(node)) ||
+		localAsideIsACallout(node)) {
 		return false
 	}
 	return true
+}
+
+// localAsideIsACallout reports whether an aside inside an article is a callout
+// the reader is meant to read rather than a widget beside the post.
+//
+// Documentation sites put a note, a warning or a tip in an aside in the middle of
+// the body, and dropping every aside inside an article took them out of the page:
+// the sentence that introduced the note then pointed at nothing. The widget beside
+// the post is told apart structurally, by three halves:
+//
+//   - the page must not name it chrome, so an aside whose class says "sidebar",
+//     "related" or "promo" stays a widget whatever it holds;
+//   - it must sit in the article's own flow rather than wrap its own article,
+//     which is what a teaser card does;
+//   - it must carry prose of its own, which a tag cloud or a share bar does not.
+func localAsideIsACallout(node *html.Node) bool {
+	if !localInsideArticle(node) || localChromeNamed(node) {
+		return false
+	}
+	if localHoldsElement(node, "article") || localHoldsElement(node, "nav") {
+		return false
+	}
+	return localHoldsElement(node, "p") || localHoldsElement(node, "blockquote") ||
+		localHoldsElement(node, "code") || localHoldsElement(node, "pre")
 }
 
 // localHoldsKeptNav reports whether a subtree contains a nav the extractor keeps.
@@ -446,7 +497,7 @@ func localTextAndLinkDensity(node *html.Node, inLink bool) (int, int) {
 		}
 		link := linkedNow || current.Data == "a"
 		if current.Type == html.TextNode {
-			length := len(strings.TrimSpace(current.Data))
+			length := localRuneLength(current.Data)
 			total += length
 			if link {
 				linked += length
@@ -750,18 +801,71 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 		return localPage{}, err
 	}
 
-	switch mediaType := common.MediaTypeOf(resp.Header.Get("Content-Type")); {
-	case mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "":
-		return extractLocalHTML(decodeLocalHTML(body, resp.Header.Get("Content-Type")), parsed)
-	case mediaType == "text/plain" || mediaType == "text/markdown":
-		text := capLocalText(string(body))
+	// A redirect moves the document somewhere else, and its own relative links,
+	// images and title suffix are relative to where it ended up rather than to
+	// what was asked for. The client follows redirects and records the address it
+	// finished at, which is the page's own.
+	finalURL := parsed
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL
+	}
+	contentType := resp.Header.Get("Content-Type")
+	switch localMediaKindOf(common.MediaTypeOf(contentType)) {
+	case localMediaHTML:
+		return extractLocalHTML(decodeLocalHTML(body, contentType), finalURL)
+	case localMediaText:
+		text := capLocalText(string(decodeLocalText(body, contentType)))
 		if strings.TrimSpace(text) == "" {
 			return localPage{}, abstract.ErrEmptyContent
 		}
 		return localPage{Content: text}, nil
 	default:
-		return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
+		return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, common.MediaTypeOf(contentType))
 	}
+}
+
+// localMediaKind is how the extractor reads a body: as markup to parse, or as
+// the document's own text.
+type localMediaKind int
+
+const (
+	// localMediaUnknown is a body the extractor cannot read, such as an image or a
+	// PDF.
+	localMediaUnknown localMediaKind = iota
+	localMediaHTML
+	localMediaText
+)
+
+// localTextMediaTypes are the media types whose body is the document's text. A
+// document served as JSON, XML, a feed, a CSV export or a YAML file is the page
+// itself, and answering that the type is unsupported told a reader the URL had no
+// readable content when the whole document was there.
+var localTextMediaTypes = map[string]bool{
+	"text/plain": true, "text/markdown": true, "text/x-markdown": true,
+	"application/json": true, "text/json": true,
+	"application/xml": true, "text/xml": true,
+	"application/rss+xml": true, "application/atom+xml": true,
+	"application/x-yaml": true, "application/yaml": true,
+	"text/yaml": true, "text/x-yaml": true,
+	"text/csv": true, "text/tab-separated-values": true,
+}
+
+// localMediaKindOf reports how a body of the media type is read. An empty type is
+// HTML: a page that names none is served by a server that left the header to Go's
+// sniffing, and every such page is markup.
+func localMediaKindOf(mediaType string) localMediaKind {
+	switch {
+	case mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "":
+		return localMediaHTML
+	case localTextMediaTypes[mediaType]:
+		return localMediaText
+	// The same documents served under a +json, +xml or +yaml suffix are read the
+	// same way; the suffix is the type's own statement that it is a structured
+	// document rather than an image or an archive.
+	case strings.HasSuffix(mediaType, "+json"), strings.HasSuffix(mediaType, "+xml"):
+		return localMediaText
+	}
+	return localMediaUnknown
 }
 
 // localPage is one page the in-process fetcher read: its body rendered as
@@ -840,8 +944,8 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	// pruned: <title> sits in <head>, which is never part of the body.
 	title := localDocumentTitle(doc, pageURL)
 
-	root := findLocalContentRoot(doc)
-	if root == nil {
+	roots := findLocalContentRoots(doc)
+	if len(roots) == 0 {
 		return localPage{}, abstract.ErrEmptyContent
 	}
 	// The page's links are collected before any chrome is pruned: the archive,
@@ -850,23 +954,30 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	pageLinks := collectLocalLinks(doc, pageURL, localMaxScannedLinks)
 	// A page may keep its data in a table beside its article rather than inside
 	// it, and choosing the article leaves the table out of the answer.
-	extraTables := collectLocalTablesBesideTheBody(doc, root)
-	// Chrome is pruned only inside a container the page marked as its article.
-	// The fallback is the whole body, where a listing page's own entries look
-	// like navigation and pruning them would drop the answer.
-	if root.Data != "body" && root.Data != "html" {
-		pruneLocalChrome(root)
-	}
+	extraTables := collectLocalTablesBesideTheBody(doc, roots[0], pageURL)
 
 	var out strings.Builder
-	renderLocalNode(&out, root, pageURL)
-	appendLocalTables(&out, extraTables)
-	content := capLocalText(renderLocalMarkdown(out.String()))
+	for _, root := range roots {
+		// Chrome is pruned only inside a container the page marked as its article.
+		// The fallback is the whole body, where a listing page's own entries look
+		// like navigation and pruning them would drop the answer.
+		if root.Data != "body" && root.Data != "html" {
+			pruneLocalChrome(root)
+		}
+		renderLocalNode(&out, root, pageURL)
+	}
+	appendLocalTables(&out, extraTables, pageURL)
+	// The appendix is decided against the whole rendered body and joined before
+	// the cap. Capping first let the appendix push the answer past the bound, and
+	// a page over the bound then arrived with neither a truncation marker nor its
+	// links kept inside the budget.
+	rendered := renderLocalMarkdown(out.String())
+	if appendix := renderLocalLinkAppendix(pageLinks, rendered); appendix != "" {
+		rendered = strings.TrimSpace(rendered) + "\n\n" + appendix
+	}
+	content := capLocalText(rendered)
 	if content == "" {
 		return localPage{}, abstract.ErrEmptyContent
-	}
-	if appendix := renderLocalLinkAppendix(pageLinks, content); appendix != "" {
-		content = strings.TrimSpace(content) + "\n\n" + appendix
 	}
 	return localPage{Title: title, Content: content}, nil
 }
@@ -1123,6 +1234,51 @@ func localImageSource(src string) bool {
 	return src != "" && !strings.HasPrefix(strings.ToLower(src), "data:")
 }
 
+// localImageAddress resolves the address an image actually loads from.
+//
+// A lazy loader leaves src empty, or parks an inline placeholder there, and
+// keeps the real address in the attribute its own script named: data-src,
+// data-lazy-src, data-original, data-actualsrc, or the first entry of srcset.
+// Reading src alone turned those images into nothing, and a page of them into a
+// page with no pictures.
+//
+// An address with no scheme is resolved against the page; a data: URI is a
+// placeholder wherever it sits and names no file.
+func localImageAddress(node *html.Node, base *url.URL) string {
+	for _, key := range localImageAddressKeys {
+		raw := strings.TrimSpace(localAttrValue(node, key))
+		if localImageSource(raw) {
+			return resolveLocalHref(raw, base)
+		}
+	}
+	if candidate := localSrcsetAddress(localAttrValue(node, "srcset")); candidate != "" {
+		return resolveLocalHref(candidate, base)
+	}
+	return ""
+}
+
+// localImageAddressKeys are the attributes a lazy loader writes the real address
+// into, in the order their loaders are common. src goes first: a page that wrote
+// it holds the address a browser shows before any script runs.
+var localImageAddressKeys = []string{
+	"src", "data-src", "data-lazy-src", "data-original", "data-actualsrc",
+}
+
+// localSrcsetAddress picks the address a srcset offers. The list is
+// "url descriptor, url descriptor"; the first entry is the smallest candidate,
+// and the address is all that is taken from it.
+func localSrcsetAddress(srcset string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(srcset), ",")
+	fields := strings.Fields(first)
+	if len(fields) == 0 {
+		return ""
+	}
+	if !localImageSource(fields[0]) {
+		return ""
+	}
+	return fields[0]
+}
+
 // localImageAlt is the label of an anchor that holds an image and no text.
 func localImageAlt(node *html.Node) string {
 	image := findFirstLocalNode(node, "img")
@@ -1325,7 +1481,7 @@ func localLinkLabelTarget(href string) string {
 // a page layout, and that is not page chrome, is data the page carries
 // separately from the body. The link appendix is no substitute for it: a table
 // row is a name, a message and a date, not a link.
-func collectLocalTablesBesideTheBody(doc, root *html.Node) []*html.Node {
+func collectLocalTablesBesideTheBody(doc, root *html.Node, base *url.URL) []*html.Node {
 	var tables []*html.Node
 	var walk func(*html.Node)
 	walk = func(node *html.Node) {
@@ -1335,7 +1491,7 @@ func collectLocalTablesBesideTheBody(doc, root *html.Node) []*html.Node {
 		if node.Type == html.ElementNode && localNodeHidden(node) {
 			return
 		}
-		if node.Type == html.ElementNode && node.Data == "table" && localKeepsTableBesideTheBody(node, root) {
+		if node.Type == html.ElementNode && node.Data == "table" && localKeepsTableBesideTheBody(node, root, base) {
 			tables = append(tables, node)
 			// A table inside a table is the layout of the outer one.
 			return
@@ -1350,7 +1506,7 @@ func collectLocalTablesBesideTheBody(doc, root *html.Node) []*html.Node {
 
 // localKeepsTableBesideTheBody reports whether a table holds data the chosen
 // container leaves out.
-func localKeepsTableBesideTheBody(table, root *html.Node) bool {
+func localKeepsTableBesideTheBody(table, root *html.Node, base *url.URL) bool {
 	if localInsideNode(table, root) {
 		return false
 	}
@@ -1359,10 +1515,10 @@ func localKeepsTableBesideTheBody(table, root *html.Node) bool {
 	if localInsideDropped(table) || localInsideChromeNamed(table, root) {
 		return false
 	}
-	if localIsLayoutTable(table) {
+	if localIsLayoutTable(table, base) {
 		return false
 	}
-	return len(localTableRows(table)) >= localTableMinRows
+	return len(localTableRows(table, base)) >= localTableMinRows
 }
 
 // localInsideNode reports whether a node is the given node or sits within it.
@@ -1406,14 +1562,14 @@ func localInsideChromeNamed(node, root *html.Node) bool {
 // all of them together at most localMaxAppendedTableBudget. Either ceiling that
 // bites writes how many rows it left out, so a summarised grid never reads as a
 // complete one.
-func appendLocalTables(out *strings.Builder, tables []*html.Node) {
+func appendLocalTables(out *strings.Builder, tables []*html.Node, base *url.URL) {
 	budget := localMaxAppendedTableBudget
 	for _, table := range tables {
 		if budget <= 0 {
 			return
 		}
 		// Collection already applied localTableMinRows, so every table here is data.
-		rows := localTableRows(table)
+		rows := localTableRows(table, base)
 		room := localMaxAppendedTableRows
 		if budget < room {
 			room = budget
@@ -1433,9 +1589,12 @@ func appendLocalTables(out *strings.Builder, tables []*html.Node) {
 	}
 }
 
-// findLocalContentRoot picks the container holding the most text. A page marks
-// several: www.debian.org has six <article> elements, all of them one-line news
-// headings, so taking the first one returns a headline instead of the page.
+// findLocalContentRoots picks the containers that hold the page's text. A page
+// marks several: www.debian.org has six <article> elements, all of them one-line
+// news headings, so taking the first one returns a headline instead of the page
+// and taking the densest one returns the one entry that grew a paragraph. Every
+// article that carries an article's worth of text is answered, in document
+// order, and the chrome inside each is pruned as it would be for one.
 //
 // An <article> that holds a large share of the page wins over the densest
 // container. github.com puts the repository chrome in <main> and the README in
@@ -1445,11 +1604,12 @@ func appendLocalTables(out *strings.Builder, tables []*html.Node) {
 // The body is what a page whose containers all come up short falls back to, so
 // it is never a candidate here: its density always exceeds any child's, and
 // choosing it by density would make the fallback unreachable.
-func findLocalContentRoot(doc *html.Node) *html.Node {
+func findLocalContentRoots(doc *html.Node) []*html.Node {
 	var best *html.Node
 	bestDensity := 0
-	var bestArticle *html.Node
-	articleDensity := 0
+	// articles collects every <article> in document order, with its density. The
+	// chosen ones are read from it after the walk.
+	var articles []localRootCandidate
 	// hidden is the densest candidate sitting inside a dropped wrapper. Some
 	// pages wrap their whole body in one — an ASP.NET <form runat="server">, an
 	// <aside> used as the main column — and the wrapper is all walkLocalMarkdown
@@ -1468,8 +1628,8 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 				if density > bestDensity {
 					best, bestDensity = node, density
 				}
-				if node.Data == "article" && density > articleDensity {
-					bestArticle, articleDensity = node, density
+				if node.Data == "article" {
+					articles = append(articles, localRootCandidate{node: node, density: density})
 				}
 			}
 		}
@@ -1498,22 +1658,62 @@ func findLocalContentRoot(doc *html.Node) *html.Node {
 		}
 		return density >= localExtractMinStandalone || density*10 >= pageDensity*6
 	}
-	if bestArticle != nil && bestDensity > 0 && articleDensity*10 >= bestDensity*4 && enough(articleDensity) {
-		return bestArticle
+	// An article is the page when it carries a real share of the densest container
+	// beside it, which is the rule the single-article case already used: the
+	// densest article wins over the container holding it and its chrome. Read over
+	// every article instead of the one, a page that marks its entries as articles
+	// keeps them all rather than the one that happens to hold the most text.
+	qualifying := make([]*html.Node, 0, len(articles))
+	for _, article := range articles {
+		if !enough(article.density) {
+			continue
+		}
+		if bestDensity > 0 && article.density*10 < bestDensity*4 {
+			continue
+		}
+		// An article nested in another is that article's section rather than a
+		// second one, and rendering both writes its text twice.
+		if localInsideQualifyingRoot(article.node, qualifying) {
+			continue
+		}
+		qualifying = append(qualifying, article.node)
+	}
+	if len(qualifying) > 0 {
+		return qualifying
 	}
 	if best != nil && enough(bestDensity) {
-		return best
+		return []*html.Node{best}
 	}
 	// Nothing outside a dropped wrapper holds the page, which means the wrapper
 	// is the page's layout rather than its chrome. Rendering the body would stop
 	// at the same wrapper and answer with nothing.
 	if hidden != nil && enough(hiddenDensity) {
-		return hidden
+		return []*html.Node{hidden}
 	}
 	if pageBody != nil {
-		return pageBody
+		return []*html.Node{pageBody}
 	}
-	return doc
+	return []*html.Node{doc}
+}
+
+// localRootCandidate is one container the walk found, with the density it was
+// scored by.
+type localRootCandidate struct {
+	node    *html.Node
+	density int
+}
+
+// localInsideQualifyingRoot reports whether a node sits inside one of the roots
+// already chosen.
+func localInsideQualifyingRoot(node *html.Node, roots []*html.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		for _, root := range roots {
+			if parent == root {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // localContentLeafElements are the elements that hold a phrase rather than a
@@ -1575,6 +1775,10 @@ func localContentContainer(node *html.Node) bool {
 // localContentDensity counts the characters a container contributes, ignoring
 // the elements that never carry the body. Link text counts for less because a
 // list of links is what a navigation block looks like.
+//
+// The count is in runes. A page of Chinese holds three bytes a character, so a
+// byte count read a 120-character paragraph as 360 and made every threshold the
+// extractor documents mean three times its stated size there.
 func localContentDensity(node *html.Node) int {
 	density := 0
 	var walk func(*html.Node, bool)
@@ -1587,7 +1791,7 @@ func localContentDensity(node *html.Node) int {
 		}
 		link := inLink || current.Data == "a"
 		if current.Type == html.TextNode {
-			length := len(strings.TrimSpace(current.Data))
+			length := localRuneLength(current.Data)
 			if link {
 				length /= 2
 			}
@@ -1656,10 +1860,10 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		out.WriteString("---")
 		ensureLocalBlankLine(out)
 	case "li":
-		writeLocalListItem(out, node, base, link)
+		writeLocalListItem(out, node, base, link, "- ", 0)
 	case "ul", "ol", "menu":
 		ensureLocalBlankLine(out)
-		writeChildNodes()
+		writeLocalList(out, node, base, link, 0)
 		ensureLocalBlankLine(out)
 	case "blockquote":
 		ensureLocalBlankLine(out)
@@ -1671,13 +1875,41 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		ensureLocalBlankLine(out)
 	case "pre":
 		ensureLocalBlankLine(out)
-		out.WriteString("```\n")
 		// The text is taken verbatim: localNodeText folds whitespace, which put a
 		// REPL transcript's every line on one line. The indentation and the line
 		// breaks are the code.
-		out.WriteString(strings.Trim(localRawText(node), "\n"))
-		out.WriteString("\n```")
+		code := strings.Trim(localRawText(node), "\n")
+		fence := localCodeFence(code)
+		out.WriteString(fence + localCodeLanguage(node) + "\n")
+		out.WriteString(code)
+		out.WriteString("\n" + fence)
 		ensureLocalBlankLine(out)
+	case "code":
+		// A code element inside a pre never reaches this branch: the pre writes
+		// its subtree verbatim. Reaching it means the code is inline, which is what
+		// marks a field name, a flag or a call in a sentence.
+		text := collapseLocalSpace(strings.TrimSpace(localNodeText(node)))
+		if text == "" {
+			return
+		}
+		out.WriteString(localCodeSpan(text))
+	case "strong", "b":
+		writeLocalEmphasis(out, node, base, link, "**")
+	case "em", "i":
+		writeLocalEmphasis(out, node, base, link, "*")
+	case "del", "s", "strike":
+		writeLocalEmphasis(out, node, base, link, "~~")
+	case "sup", "sub":
+		// Markdown has no superscript or subscript, so the element is written as
+		// itself: markdown keeps inline HTML, and dropping the tag lost which half
+		// of an exponent or a footnote marker the text was.
+		var inner strings.Builder
+		writeLocalChildren(&inner, node, base, link)
+		text := strings.TrimSpace(inner.String())
+		if text == "" {
+			return
+		}
+		out.WriteString("<" + node.Data + ">" + text + "</" + node.Data + ">")
 	case "a":
 		href := localAttrValue(node, "href")
 		target := link
@@ -1699,9 +1931,8 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		case label == "":
 			if image := findFirstLocalNode(node, "img"); image != nil && !localNodeHidden(image) {
 				alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(image, "alt")))
-				raw := strings.TrimSpace(localAttrValue(image, "src"))
-				if localImageSource(raw) {
-					out.WriteString(localLinkText("!["+alt+"]("+resolveLocalHref(raw, base)+")", target))
+				if address := localImageAddress(image, base); address != "" {
+					out.WriteString(localLinkText("!["+alt+"]("+address+")", target))
 				}
 			}
 			return
@@ -1717,31 +1948,30 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 			out.WriteString(localLinkText(label, target))
 		}
 	case "img":
-		// A card's only text is its image's alt, and its only target is the
-		// image's src. Writing the alt alone lost the address, so every card on
-		// 186526.xyz produced a label with nothing behind it.
+		// A lazy loader parks an inline placeholder in src and keeps the real
+		// address in data-src or srcset, so the address is resolved from every
+		// attribute a loader writes rather than from src alone.
 		alt := collapseLocalSpace(strings.TrimSpace(localAttrValue(node, "alt")))
-		// The attribute is checked before it is resolved: an empty href resolves
-		// to the page itself, which would turn a placeholder image into a link to
-		// the page it sits on. An inline data: URI is the same placeholder.
-		raw := strings.TrimSpace(localAttrValue(node, "src"))
-		if !localImageSource(raw) {
-			if alt == "" {
-				return
-			}
-			out.WriteString("![" + alt + "]")
+		if address := localImageAddress(node, base); address != "" {
+			out.WriteString("![" + alt + "](" + address + ")")
 			return
 		}
-		out.WriteString("![" + alt + "](" + resolveLocalHref(raw, base) + ")")
+		// A placeholder with no other address has no picture behind it. The alt is
+		// the page's own label for what sits there, so it is written as text: the
+		// image form with an empty address is a broken image, and dropping the
+		// label lost the caption.
+		if alt != "" {
+			out.WriteString(alt)
+		}
 	case "table":
 		ensureLocalBlankLine(out)
 		// A table is a layout device on many pages, not a data grid. Rendering the
 		// whole of news.ycombinator.com as one turned its front page into a single
 		// `| --- |` row holding every story, so a layout table is walked as blocks.
-		if localIsLayoutTable(node) {
+		if localIsLayoutTable(node, base) {
 			writeChildNodes()
 		} else {
-			writeLocalTable(out, node)
+			writeLocalTable(out, node, base)
 		}
 		ensureLocalBlankLine(out)
 	case "thead", "tbody", "tfoot", "caption", "colgroup", "col":
@@ -1856,25 +2086,75 @@ func localLinkText(text, target string) string {
 	return leading + "[" + label + "](" + target + ")" + trailing
 }
 
-// writeLocalListItem writes one list item as a bullet. The content is rendered
-// into a scratch buffer first: a list item commonly wraps its text in a
-// paragraph, and writing "- " before the children let the paragraph's own blank
-// line push the text onto the next one, which markdown reads as an empty bullet
-// followed by a paragraph.
-func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, link string) {
-	var inner strings.Builder
-	writeLocalChildren(&inner, node, base, link)
-	text := strings.TrimSpace(inner.String())
-	if text == "" {
-		return
-	}
-	ensureLocalBlankLine(out)
-	for index, line := range strings.Split(text, "\n") {
-		if index == 0 {
-			out.WriteString("- " + strings.TrimSpace(line) + "\n")
+// writeLocalList writes a list's items. An ordered list numbers them, and a list
+// inside an item indents by one marker's width so markdown reads it as that
+// item's own list rather than as its siblings.
+func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth int) {
+	number := 0
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Data == "li" {
+			number++
+			marker := "- "
+			if node.Data == "ol" {
+				marker = strconv.Itoa(localListStart(node)+number-1) + ". "
+			}
+			writeLocalListItem(out, child, base, link, marker, depth)
 			continue
 		}
-		out.WriteString(strings.TrimRight(line, " \t") + "\n")
+		// A list may hold a script or a template between its items; those write
+		// nothing, and reach walkLocalMarkdown to be dropped there.
+		var scratch strings.Builder
+		walkLocalMarkdown(&scratch, child, base, link)
+	}
+}
+
+// localListStart reads an ordered list's first number. A list the page started
+// at 5 is numbered from 5, and a value it did not write, or wrote badly, starts
+// at 1 as a browser does.
+func localListStart(node *html.Node) int {
+	start, err := strconv.Atoi(strings.TrimSpace(localAttrValue(node, "start")))
+	if err != nil || start < 1 {
+		return 1
+	}
+	return start
+}
+
+// writeLocalListItem writes one list item under its marker. The content is
+// rendered into a scratch buffer first: a list item commonly wraps its text in a
+// paragraph, and writing the marker before the children let the paragraph's own
+// blank line push the text onto the next one, which markdown reads as an empty
+// bullet followed by a paragraph.
+//
+// A list inside the item is written after the item's own text at one level
+// deeper, so it reads as that item's list rather than as its siblings'.
+func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, link, marker string, depth int) {
+	var inner strings.Builder
+	var nested []*html.Node
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && (child.Data == "ul" || child.Data == "ol" || child.Data == "menu") {
+			nested = append(nested, child)
+			continue
+		}
+		walkLocalMarkdown(&inner, child, base, link)
+	}
+	if text := strings.TrimRight(inner.String(), " \t\n"); strings.TrimSpace(text) != "" {
+		indent := strings.Repeat("  ", depth)
+		first := true
+		for _, line := range strings.Split(text, "\n") {
+			body := strings.TrimSpace(line)
+			if body == "" {
+				continue
+			}
+			if first {
+				out.WriteString(indent + marker + body + "\n")
+				first = false
+				continue
+			}
+			out.WriteString(indent + strings.Repeat(" ", len(marker)) + body + "\n")
+		}
+	}
+	for _, list := range nested {
+		writeLocalList(out, list, base, link, depth+1)
 	}
 }
 
@@ -1886,20 +2166,25 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 // cells are a rank digit, an empty vote arrow and the title: judging by column
 // count alone made every story a `| --- |` row. A table nesting another table is
 // a layout wrapper too, since the outer one exists to place the inner one.
-func localIsLayoutTable(node *html.Node) bool {
-	// A table nested in a table is a wrapper placing the inner one, and a heading
-	// row marks a real grid whatever its cells hold.
+func localIsLayoutTable(node *html.Node, base *url.URL) bool {
+	// A heading row marks a real grid whatever its cells hold. The nested-table
+	// case cannot be read from the rows collected below, so it is asked of the
+	// subtree: a data table never holds a table of its own.
 	if localHoldsElement(node, "th") {
 		return false
 	}
-	rows := localTableRows(node)
+	rows := localTableRows(node, base)
 	if len(rows) == 0 {
 		return true
 	}
 	width := 0
 	for _, row := range rows {
-		if len(row) > width {
-			width = len(row)
+		columns := 0
+		for _, cell := range row {
+			columns += cell.Colspan
+		}
+		if columns > width {
+			width = columns
 		}
 	}
 	// One column is never a grid: the table exists to stack blocks, which is how
@@ -1915,29 +2200,46 @@ func localIsLayoutTable(node *html.Node) bool {
 	return false
 }
 
+// localRuneLength reports the characters a text node holds, with the leading and
+// trailing whitespace the source left around it discounted. It is the unit every
+// density and length threshold in this file is stated in.
+func localRuneLength(text string) int {
+	return utf8.RuneCountInString(strings.TrimSpace(text))
+}
+
 // localRowIsLayout reports a row whose text sits in one cell while the rest stay
 // near-empty, which is a column of the page rather than one line of a grid.
-func localRowIsLayout(row []string) bool {
-	if len(row) <= 1 {
+//
+// Two cells that both hold text are a label and a value, which is what a
+// two-column data table without a heading row looks like: a version and a date,
+// a flag and its meaning. Those are data however much longer one side is, so the
+// ratio test needs an empty cell beside the long one before it may read a row as
+// a column of the layout.
+func localRowIsLayout(row []localTableCell) bool {
+	columns := 0
+	for _, cell := range row {
+		columns += cell.Colspan
+	}
+	if columns <= 1 {
 		return false
 	}
-	total, largest := 0, 0
+	total, largest, nonEmpty, empty := 0, 0, 0, 0
 	for _, cell := range row {
-		size := len(strings.TrimSpace(cell))
+		size := localRuneLength(cell.Text)
 		total += size
 		if size > largest {
 			largest = size
 		}
-	}
-	// A row holding one short cell and one long one is a label and a value, which
-	// is still a grid; only a row that empties every cell but one is a layout.
-	nonEmpty := 0
-	for _, cell := range row {
-		if len(strings.TrimSpace(cell)) > 0 {
+		if size > 0 {
 			nonEmpty++
+		} else {
+			empty++
 		}
 	}
-	return nonEmpty <= 1 || largest*10 >= total*8
+	if nonEmpty <= 1 {
+		return true
+	}
+	return empty > 0 && largest*10 >= total*8
 }
 
 // localHoldsElement reports whether a subtree contains an element of the tag.
@@ -1986,26 +2288,35 @@ func localRawText(node *html.Node) string {
 	return out.String()
 }
 
+// localTableCell is one cell of a data table: its content already rendered as
+// markdown, and how many columns and rows it covers.
+type localTableCell struct {
+	Text    string
+	Colspan int
+	Rowspan int
+}
+
 // writeLocalTable renders a table as markdown rows. www.kernel.org puts its
 // whole release list inside one, and the default branch joined every cell into a
 // single line, which lost both the columns and the row boundaries.
-func writeLocalTable(out *strings.Builder, node *html.Node) {
-	writeLocalTableRows(out, localTableRows(node))
+func writeLocalTable(out *strings.Builder, node *html.Node, base *url.URL) {
+	writeLocalTableRows(out, localTableRows(node, base))
 }
 
 // writeLocalTableRows renders rows already collected, which the appendix path
 // needs because it keeps a bounded prefix of them.
-func writeLocalTableRows(out *strings.Builder, rows [][]string) {
-	if len(rows) == 0 {
+func writeLocalTableRows(out *strings.Builder, rows [][]localTableCell) {
+	grid := localTableGrid(rows)
+	if len(grid) == 0 {
 		return
 	}
 	width := 0
-	for _, row := range rows {
+	for _, row := range grid {
 		if len(row) > width {
 			width = len(row)
 		}
 	}
-	for index, row := range rows {
+	for index, row := range grid {
 		out.WriteString("|")
 		for column := 0; column < width; column++ {
 			cell := ""
@@ -2027,10 +2338,59 @@ func writeLocalTableRows(out *strings.Builder, rows [][]string) {
 	}
 }
 
+// localTableGrid places every cell of a table at the column it covers. Markdown
+// has no merged cells, so a cell spanning columns is written once and padded
+// with the empty cells it covers, and the rows a rowspan covers below its own
+// leave those columns empty. Without this a spanned header row held fewer cells
+// than its data rows, and every value under it sat one column to the left.
+func localTableGrid(rows [][]localTableCell) [][]string {
+	grid := make([][]string, 0, len(rows))
+	// covered counts, per column, the rows after this one that a cell started
+	// above still covers.
+	var covered []int
+	for _, row := range rows {
+		line := make([]string, 0, len(row)+len(covered))
+		column := 0
+		// skipCovered writes the empty cells a rowspan from an earlier row holds.
+		skipCovered := func() {
+			for column < len(covered) && covered[column] > 0 {
+				line = append(line, "")
+				column++
+			}
+		}
+		for _, cell := range row {
+			skipCovered()
+			line = append(line, cell.Text)
+			// The columns this cell covers are its own text plus the empty cells
+			// the merge stands for.
+			for span := 1; span < cell.Colspan; span++ {
+				line = append(line, "")
+			}
+			if cell.Rowspan > 1 {
+				if end := column + cell.Colspan; end > len(covered) {
+					covered = append(covered, make([]int, end-len(covered))...)
+				}
+				for offset := 0; offset < cell.Colspan; offset++ {
+					covered[column+offset] = cell.Rowspan
+				}
+			}
+			column += cell.Colspan
+		}
+		skipCovered()
+		for index := range covered {
+			if covered[index] > 0 {
+				covered[index]--
+			}
+		}
+		grid = append(grid, line)
+	}
+	return grid
+}
+
 // localTableRows collects the cells of each row in document order, descending
 // through the grouping elements a table may wrap its rows in.
-func localTableRows(node *html.Node) [][]string {
-	var rows [][]string
+func localTableRows(node *html.Node, base *url.URL) [][]localTableCell {
+	var rows [][]localTableCell
 	var walk func(*html.Node)
 	walk = func(current *html.Node) {
 		for child := current.FirstChild; child != nil; child = child.NextSibling {
@@ -2039,7 +2399,7 @@ func localTableRows(node *html.Node) [][]string {
 			}
 			switch child.Data {
 			case "tr":
-				rows = append(rows, localTableCells(child))
+				rows = append(rows, localTableCells(child, base))
 			case "thead", "tbody", "tfoot":
 				walk(child)
 			}
@@ -2049,15 +2409,42 @@ func localTableRows(node *html.Node) [][]string {
 	return rows
 }
 
-func localTableCells(row *html.Node) []string {
-	var cells []string
+// localTableCells renders each cell of a row as one line of markdown. The cell
+// is rendered as markdown rather than read as text, because a cell holding a
+// version link or a file name in code is the case a data table exists for, and
+// reading the subtree as text dropped both.
+func localTableCells(row *html.Node, base *url.URL) []localTableCell {
+	var cells []localTableCell
 	for child := row.FirstChild; child != nil; child = child.NextSibling {
 		if child.Type != html.ElementNode || (child.Data != "td" && child.Data != "th") {
 			continue
 		}
-		cells = append(cells, strings.ReplaceAll(localNodeText(child), "|", "\\|"))
+		cells = append(cells, localTableCell{
+			Text:    localTableCellText(child, base),
+			Colspan: localTableSpan(child, "colspan"),
+			Rowspan: localTableSpan(child, "rowspan"),
+		})
 	}
 	return cells
+}
+
+// localTableCellText writes one cell as the single line a grid cell is. The
+// escapes keep the cell's pipes from ending it early.
+func localTableCellText(cell *html.Node, base *url.URL) string {
+	var rendered strings.Builder
+	writeLocalChildren(&rendered, cell, base, "")
+	return strings.ReplaceAll(collapseLocalSpace(rendered.String()), "|", "\\|")
+}
+
+// localTableSpan reads a cell's colspan or rowspan. A value the page wrote as
+// something other than a positive count spans one cell, which is what a browser
+// does with it.
+func localTableSpan(cell *html.Node, key string) int {
+	span, err := strconv.Atoi(strings.TrimSpace(localAttrValue(cell, key)))
+	if err != nil || span < 1 {
+		return 1
+	}
+	return span
 }
 
 // ensureLocalBlankLine keeps blocks one blank line apart without stacking
@@ -2159,23 +2546,33 @@ func collapseLocalSpace(text string) string {
 // into a code block at four columns; runs of spaces between two nodes stayed in
 // the line; and an empty block left three or more newlines. Fenced code blocks
 // are passed through untouched, since their indentation is the code.
+//
+// A line a list wrote keeps its indent: that indentation is what makes a nested
+// list sit under its item, so it is folded only past the marker rather than
+// trimmed off. Every other line is trimmed as before.
 func renderLocalMarkdown(text string) string {
 	lines := strings.Split(text, "\n")
 	out := make([]string, 0, len(lines))
-	inFence := false
+	fence := ""
 	blanks := 0
 	for _, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			inFence = !inFence
-			out = append(out, strings.TrimRight(line, " \t"))
-			blanks = 0
-			continue
-		}
-		if inFence {
-			out = append(out, strings.TrimRight(line, " \t"))
-			continue
-		}
 		trimmed := strings.TrimSpace(line)
+		if fence == "" {
+			if run, _, ok := localFenceLine(trimmed); ok {
+				fence = run
+				out = append(out, trimLocalLineEnd(line))
+				blanks = 0
+				continue
+			}
+		} else if trimmed == fence {
+			fence = ""
+			out = append(out, trimLocalLineEnd(line))
+			continue
+		}
+		if fence != "" {
+			out = append(out, strings.TrimRight(line, " \t"))
+			continue
+		}
 		if trimmed == "" {
 			blanks++
 			if blanks > 1 {
@@ -2185,6 +2582,10 @@ func renderLocalMarkdown(text string) string {
 			continue
 		}
 		blanks = 0
+		if indent := localListIndent(line); indent > 0 {
+			out = append(out, line[:indent]+whitespaceRun.ReplaceAllString(trimmed, " "))
+			continue
+		}
 		out = append(out, whitespaceRun.ReplaceAllString(trimmed, " "))
 	}
 	for len(out) > 0 && out[0] == "" {
@@ -2196,13 +2597,269 @@ func renderLocalMarkdown(text string) string {
 	return strings.Join(out, "\n")
 }
 
+// localListIndent reports how many columns a list line's indent takes, or zero
+// when the line is not one. A list line is a marker at two columns per level,
+// which is what writeLocalList writes; a line indented by four columns with no
+// marker is a code block and is trimmed like any other.
+func localListIndent(line string) int {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent == 0 {
+		return 0
+	}
+	rest := line[indent:]
+	if strings.HasPrefix(rest, "- ") || strings.HasPrefix(rest, "* ") {
+		return indent
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits > 0 && strings.HasPrefix(rest[digits:], ". ") {
+		return indent
+	}
+	// A continuation line of a list item carries the marker's own width instead of
+	// a marker, and is still part of the list.
+	if indent == 2 {
+		return indent
+	}
+	return 0
+}
+
+// trimLocalLineEnd removes the trailing whitespace a fence line kept without
+// touching the indentation a nested list needs.
+func trimLocalLineEnd(line string) string {
+	return strings.TrimRight(line, " \t")
+}
+
+// localFenceLine reads a fence line: a run of at least three backticks, and the
+// language written after it. It reports the run as written so the matching close
+// is compared whole, because a fence longer than the run inside the block is what
+// keeps a code sample holding three backticks from ending it.
+func localFenceLine(line string) (run, language string, ok bool) {
+	ticks := 0
+	for ticks < len(line) && line[ticks] == '`' {
+		ticks++
+	}
+	if ticks < 3 {
+		return "", "", false
+	}
+	return line[:ticks], strings.TrimSpace(line[ticks:]), true
+}
+
+// localCodeFence picks the fence a code block is written with: three backticks,
+// or one more than the longest run the code itself holds. A block containing a
+// run of three would close its own fence, and everything after it would render as
+// prose.
+func localCodeFence(code string) string {
+	longest := 0
+	run := 0
+	for _, r := range code {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+			continue
+		}
+		run = 0
+	}
+	if longest < 3 {
+		return "```"
+	}
+	return strings.Repeat("`", longest+1)
+}
+
+// localCodeLanguage reads the language a code block names. A highlighter writes
+// it into the class of the pre or of the code inside it, as language-go,
+// lang-go, highlight-source-go or go (hljs, Prism and Rouge each add their own),
+// and a page may put it in data-lang instead.
+func localCodeLanguage(node *html.Node) string {
+	candidates := []*html.Node{node}
+	if code := findFirstLocalNode(node, "code"); code != nil {
+		candidates = append(candidates, code)
+	}
+	// A highlighter may write the class on a wrapper around the sample instead of
+	// on the pre: Rouge holds its wrapper in language-ruby and GitHub in
+	// highlight-source-ruby, and the pre then carries only the highlighter's own
+	// class.
+	for ancestor, depth := node.Parent, 0; ancestor != nil && depth < 3; ancestor, depth = ancestor.Parent, depth+1 {
+		if ancestor.Type != html.ElementNode || !localLanguageWrapperElement(ancestor.Data) {
+			break
+		}
+		candidates = append(candidates, ancestor)
+	}
+	for _, candidate := range candidates {
+		if language := localLanguageFromName(localAttrValue(candidate, "class")); language != "" {
+			return language
+		}
+		if language := localLanguageFromName(localAttrValue(candidate, "data-lang")); language != "" {
+			return language
+		}
+	}
+	return ""
+}
+
+// localLanguagePrefixes are the class-name prefixes a highlighter writes ahead of
+// the language itself, and the names that are the whole class when a sample has
+// no language.
+var localLanguagePrefixes = []string{
+	"language-", "lang-", "highlight-source-", "highlight-", "brush:", "hljs-",
+}
+
+// localLanguageWrapperElement reports whether an element wraps a code sample
+// rather than holding one of its own, so a highlighter's class on it names the
+// sample's language.
+func localLanguageWrapperElement(name string) bool {
+	switch name {
+	case "div", "figure", "section":
+		return true
+	}
+	return false
+}
+
+// localLanguageClassNames are the classes that only ever mean "this is a code
+// sample", so they name no language and are skipped.
+var localLanguageClassNames = map[string]bool{
+	"highlight": true, "hljs": true, "code": true, "codehilite": true,
+	"prettyprint": true, "linenums": true, "sourcecode": true, "syntax": true,
+	"prism": true, "rouge": true, "language": true, "lang": true,
+}
+
+// localLanguageFromName reads the language out of a class list or a data-lang
+// value. The first field that names one wins, so a sample tagged both
+// "hljs" and "language-go" answers go.
+func localLanguageFromName(value string) string {
+	for _, field := range strings.Fields(value) {
+		lowered := strings.ToLower(field)
+		if localLanguageClassNames[lowered] {
+			continue
+		}
+		for _, prefix := range localLanguagePrefixes {
+			if strings.HasPrefix(lowered, prefix) {
+				if name := strings.TrimSpace(lowered[len(prefix):]); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	// A bare class such as "go" or "python" is the language when nothing else in
+	// the attribute says what it is.
+	for _, field := range strings.Fields(value) {
+		lowered := strings.ToLower(field)
+		if !localLanguageClassNames[lowered] && localKnownLanguage(lowered) {
+			return lowered
+		}
+	}
+	return ""
+}
+
+// localKnownLanguage names the languages a highlighter class may hold bare. The
+// list exists so a layout class ("line-numbers") is not read as the language,
+// because a bare name only counts when it is one a sample is written in.
+var localKnownLanguage = func(name string) bool {
+	switch name {
+	case "go", "golang", "python", "py", "javascript", "js", "typescript", "ts",
+		"jsx", "tsx", "json", "yaml", "yml", "toml", "xml", "html", "css", "scss",
+		"sass", "less", "sql", "bash", "sh", "shell", "zsh", "fish", "powershell",
+		"ps1", "dockerfile", "docker", "makefile", "make", "cmake", "c", "cpp",
+		"c++", "csharp", "c#", "cs", "java", "kotlin", "kt", "swift", "rust", "rs",
+		"ruby", "rb", "php", "perl", "lua", "r", "scala", "elixir", "erlang",
+		"haskell", "ocaml", "clojure", "dart", "julia", "zig", "nim", "v", "nix",
+		"protobuf", "proto", "graphql", "diff", "patch", "ini", "conf", "nginx",
+		"apache", "markdown", "md", "latex", "tex", "plaintext", "text", "console",
+		"terminal", "vim", "emacs":
+		return true
+	}
+	return false
+}
+
+// localCodeSpan writes inline code. A span holding a backtick is wrapped in one
+// more backtick than the longest run inside it, which is the only way markdown
+// keeps the backtick as code rather than as the end of the span.
+func localCodeSpan(text string) string {
+	longest := 0
+	run := 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+			continue
+		}
+		run = 0
+	}
+	if longest == 0 {
+		return "`" + text + "`"
+	}
+	ticks := strings.Repeat("`", longest+1)
+	// CommonMark trims one space from each end only when the span starts and ends
+	// with one, so a span itself beginning or ending with a backtick needs the
+	// spacing to keep that backtick inside the span.
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") {
+		return ticks + " " + text + " " + ticks
+	}
+	return ticks + text + ticks
+}
+
+// writeLocalEmphasis writes a subtree inside a markdown emphasis marker. The
+// marker is trimmed off its own line breaks first, because a block element inside
+// a span writes one and emphasis cannot cross one.
+func writeLocalEmphasis(out *strings.Builder, node *html.Node, base *url.URL, link, marker string) {
+	var inner strings.Builder
+	writeLocalChildren(&inner, node, base, link)
+	text := strings.TrimSpace(collapseLocalSpace(inner.String()))
+	if text == "" {
+		return
+	}
+	// The marker is written around the text only, and the spaces beside the
+	// element stay outside it: markdown does not read "** text**" as emphasis.
+	leading := ""
+	if strings.HasPrefix(inner.String(), " ") {
+		leading = " "
+	}
+	trailing := ""
+	if strings.HasSuffix(inner.String(), " ") {
+		trailing = " "
+	}
+	out.WriteString(leading + marker + text + marker + trailing)
+}
+
 // capLocalText bounds one page so a huge document cannot fill the caller's
 // context.
+//
+// The bound is in runes rather than bytes: a page of Chinese is three bytes a
+// character, so a byte cut kept only a third of the characters and, worse, cut
+// inside a character, which the caller's JSON encoding then wrote as a
+// replacement character. The marker names the page's whole length, so a reader
+// knows the answer is a prefix rather than the document.
 func capLocalText(text string) string {
-	if len(text) <= localExtractMaxChars {
+	if utf8.RuneCountInString(text) <= localExtractMaxChars {
 		return text
 	}
-	return text[:localExtractMaxChars]
+	cut := 0
+	count := 0
+	for index := range text {
+		if count == localExtractMaxChars {
+			cut = index
+			break
+		}
+		count++
+	}
+	if cut == 0 {
+		return text
+	}
+	return strings.TrimRight(text[:cut], "\n") + "\n\n" + localTruncationMarker(utf8.RuneCountInString(text))
+}
+
+// localTruncationMarker is the line a capped page ends with. It names the
+// document's own length, which the cap cannot spend a whole line on without
+// making the wrapper's number disagree with what it read.
+func localTruncationMarker(total int) string {
+	return "… (truncated: the page holds " + strconv.Itoa(total) + " characters)"
 }
 
 // localHoldsHeading reports whether a node holds a heading of its own that says
