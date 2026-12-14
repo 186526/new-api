@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -77,7 +78,12 @@ func newFinalFrameCase(t *testing.T, format types.RelayFormat, includeUsage bool
 
 // consumedLogStatus is the status the consume log publishes for this request.
 func (k *finalFrameCase) consumedLogStatus() string {
-	entry := service.GenerateTextOtherInfo(k.ctx, k.info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+	return consumedLogStatus(k.ctx, k.info)
+}
+
+// consumedLogStatus reads the status the consume log publishes for one request.
+func consumedLogStatus(c *gin.Context, info *relaycommon.RelayInfo) string {
+	entry := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
 	if entry == nil {
 		return "<none>"
 	}
@@ -185,6 +191,61 @@ func TestOaiStreamHandlerRefundsAToolCallFrameTheClientLeftFor(t *testing.T) {
 	assert.True(t, info.StreamStatus.HandlingFailed(),
 		"the refused frame was the answer, so the departure is this relay's loss")
 	assert.False(t, info.StreamStatus.Complete(), "the answer was cut at the call")
+}
+
+// newCompletionsStreamCase runs OaiStreamHandler for the legacy
+// /v1/completions lane, whose chunks state the answer in choices[].text and
+// carry no delta.
+func newCompletionsStreamCase(t *testing.T, stream string, writer func(gin.ResponseWriter, context.CancelFunc) gin.ResponseWriter) (*httptest.ResponseRecorder, *gin.Context, *relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	recorder := httptest.NewRecorder()
+	requestCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/completions", nil).WithContext(requestCtx)
+	c.Writer = writer(c.Writer, cancel)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAI,
+		RelayMode:   relayconstant.RelayModeCompletions,
+		IsStream:    true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "deepseek-v4.1-flash-dedicated"},
+	}
+	info.SetEstimatePromptTokens(10)
+	_, apiErr := OaiStreamHandler(c, info, resp)
+	return recorder, c, info, apiErr
+}
+
+// TestOaiStreamHandlerRefundsACompletionsTextFrameTheClientLeftFor covers the
+// legacy /v1/completions lane. Its chunks state the answer in choices[].text
+// and carry no delta, and the last chunk of that lane holds the final words in
+// the same frame as its finish_reason. A client that hangs up on that frame
+// never read those words, so the refusal is this relay's loss: the request is
+// refunded and the consume log reads the cut.
+func TestOaiStreamHandlerRefundsACompletionsTextFrameTheClientLeftFor(t *testing.T) {
+	stream := openAIEvent(`{"id":"cmpl-1","object":"text_completion","model":"deepseek-v4.1-flash-dedicated","choices":[{"index":0,"text":"the answer the client read"}]}`) +
+		openAIEvent(`{"id":"cmpl-1","object":"text_completion","model":"deepseek-v4.1-flash-dedicated","choices":[{"index":0,"text":"last words","finish_reason":"stop"}]}`) +
+		openAIEvent("[DONE]")
+
+	_, c, info, apiErr := newCompletionsStreamCase(t, stream, func(w gin.ResponseWriter, cancel context.CancelFunc) gin.ResponseWriter {
+		return &refuseCallWriter{ResponseWriter: w, cancel: cancel, payload: `"text":"last words"`}
+	})
+
+	require.NotNil(t, apiErr, "the refused frame carried the last words the client never read")
+	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+	assert.True(t, info.StreamStatus.HandlingFailed(),
+		"the refused frame was answer content, so the departure is this relay's loss")
+	assert.False(t, info.StreamStatus.Complete(), "the answer was cut at its last words")
+	assert.Equal(t, "error", consumedLogStatus(c, info))
 }
 
 // TestGeminiFunctionCallClosingFrameRefundsAndReadsError drives the conversion

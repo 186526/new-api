@@ -287,10 +287,10 @@ func usageObjectCarriesTokens(usage gjson.Result) bool {
 // refusal of it loses output the client never read.
 //
 // Content is any member of a choice's delta other than the bookkeeping role,
-// and any member of a Gemini content part, whatever its shape: a tool call, an
-// executable code block or an inline image is as much output as text is. Only a
-// member that states nothing — null, an empty string, an empty object or an
-// empty array — is read as absence.
+// the text of a legacy completions choice, and any member of a Gemini content
+// part, whatever its shape: a tool call, an executable code block or an inline
+// image is as much output as text is. Only a member that states nothing — null,
+// an empty string, an empty object or an empty array — is read as absence.
 //
 // The conclusion alone is not the test, because the final usage chunk of the
 // chat lane states no conclusion: it is the answer's billing tail, written
@@ -310,6 +310,12 @@ func EndsTheAnswer(data string) bool {
 		for _, choice := range choices.Array() {
 			if choice.Get("finish_reason").String() != "" {
 				concludes = true
+			}
+			// The legacy /v1/completions lane writes choices[].text and no
+			// delta: the text is the answer the client reads, so a frame
+			// carrying it is a content frame like any other.
+			if text := choice.Get("text"); text.Type == gjson.String && text.String() != "" {
+				carriesContent = true
 			}
 			if delta := choice.Get("delta"); delta.IsObject() {
 				delta.ForEach(func(key, member gjson.Result) bool {

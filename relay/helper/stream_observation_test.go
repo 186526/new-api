@@ -675,6 +675,11 @@ func TestStreamStructuredContentConclusionRefusedAfterTheClientLeftIsAFailure(t 
 			whyRefunds: "the function call part is the answer, and the client never read it",
 		},
 		{
+			name:       "gemini empty part object",
+			frame:      `{"candidates":[{"content":{"role":"model","parts":[{}]},"finishReason":"STOP","index":0}]}`,
+			whyRefunds: "an empty part states nothing, so the frame only states the conclusion",
+		},
+		{
 			name:       "chat delta naming only the speaker",
 			frame:      `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}`,
 			whyRefunds: "the role is bookkeeping, so this frame only states the conclusion",
