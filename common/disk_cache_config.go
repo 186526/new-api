@@ -1,9 +1,14 @@
 package common
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 )
+
+// errDiskCacheBudgetExhausted reports that bytes a body asked to place on disk
+// do not fit what the budget has free right now.
+var errDiskCacheBudgetExhausted = errors.New("disk cache budget exhausted")
 
 // DiskCacheConfig 磁盘缓存配置（由 performance_setting 包更新）
 type DiskCacheConfig struct {
@@ -90,6 +95,11 @@ type DiskCacheStats struct {
 
 var diskCacheStats DiskCacheStats
 
+// pendingDiskCacheBytes 是 CurrentDiskUsageBytes 中已经预占、但尚未写入任何缓存
+// 文件的部分。SyncDiskCacheStats 与 ResetDiskCacheUsage 会按磁盘上的实际文件重建
+// 这两项统计，重建时必须把 pending 加回去，否则正在写入的请求会失去它预占的空间。
+var pendingDiskCacheBytes int64
+
 // GetDiskCacheStats 获取缓存统计信息
 func GetDiskCacheStats() DiskCacheStats {
 	stats := DiskCacheStats{
@@ -106,18 +116,101 @@ func GetDiskCacheStats() DiskCacheStats {
 }
 
 // IncrementDiskFiles 增加磁盘文件计数
+//
+// 这是文件缓存使用的「先写后记」形式：字节已经写入文件，才记账。请求体的存储
+// 走的是先预占、再写入的 ReserveDiskCacheBytes，因此正在写入的字节对并发请求
+// 同样可见。
 func IncrementDiskFiles(size int64) {
-	atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, 1)
+	CountDiskCacheFile()
 	atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, size)
 }
 
 // DecrementDiskFiles 减少磁盘文件计数
 func DecrementDiskFiles(size int64) {
-	if atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, -1) < 0 {
-		atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
+	UncountDiskCacheFile()
+	ReleaseDiskCacheBytes(size)
+}
+
+// CountDiskCacheFile 记录一个已经写好的磁盘缓存文件
+func CountDiskCacheFile() {
+	atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, 1)
+}
+
+// UncountDiskCacheFile 减少磁盘文件计数，不会降到负数
+func UncountDiskCacheFile() {
+	for {
+		current := atomic.LoadInt64(&diskCacheStats.ActiveDiskFiles)
+		if current == 0 {
+			return
+		}
+		if atomic.CompareAndSwapInt64(&diskCacheStats.ActiveDiskFiles, current, current-1) {
+			return
+		}
 	}
-	if atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, -size) < 0 {
-		atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
+}
+
+// ReserveDiskCacheBytes 原子预占磁盘缓存预算
+//
+// 预占的字节在写入文件之前就计入 CurrentDiskUsageBytes，因此并发请求能互相看到
+// 对方正在写的字节，磁盘占用不会超过 MaxSizeMB。CAS 循环保证「读当前用量」与
+// 「写入新用量」之间不被其他请求插入。预算不足时返回 errDiskCacheBudgetExhausted，
+// 调用方据此拒绝或退回内存。预占的字节先记入 pending，落盘后由 SettleDiskCacheBytes
+// 移出。
+func ReserveDiskCacheBytes(size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	if !IsDiskCacheEnabled() {
+		return errDiskCacheBudgetExhausted
+	}
+	maxBytes := GetDiskCacheMaxSizeBytes()
+	for {
+		current := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
+		if current+size > maxBytes {
+			return errDiskCacheBudgetExhausted
+		}
+		if atomic.CompareAndSwapInt64(&diskCacheStats.CurrentDiskUsageBytes, current, current+size) {
+			atomic.AddInt64(&pendingDiskCacheBytes, size)
+			return nil
+		}
+	}
+}
+
+// SettleDiskCacheBytes 把已经写入缓存文件的预占字节移出 pending
+//
+// 用量不变：这些字节已经在文件里，由文件本身代表。SyncDiskCacheStats 按文件真实
+// 大小重建用量时，落盘部分由文件计入，未落盘部分由 pending 补回。
+func SettleDiskCacheBytes(size int64) {
+	addClamped(&pendingDiskCacheBytes, -size)
+}
+
+// ReleaseDiskCacheBytes 释放已经落盘的字节
+//
+// Close 结束时调用一次，把整个存储占用的用量扣回。
+func ReleaseDiskCacheBytes(size int64) {
+	addClamped(&diskCacheStats.CurrentDiskUsageBytes, -size)
+}
+
+// DiscardDiskCacheBytes 放弃尚未落盘的预占字节
+//
+// 写入失败、预算不足或文件被删除时，这些字节从未进入文件，因此同时从用量和 pending
+// 中扣除。
+func DiscardDiskCacheBytes(size int64) {
+	addClamped(&diskCacheStats.CurrentDiskUsageBytes, -size)
+	addClamped(&pendingDiskCacheBytes, -size)
+}
+
+// addClamped 原子地把 delta 加到 counter 上，结果不会低于 0
+func addClamped(counter *int64, delta int64) {
+	for {
+		current := atomic.LoadInt64(counter)
+		next := current + delta
+		if next < 0 {
+			next = 0
+		}
+		if atomic.CompareAndSwapInt64(counter, current, next) {
+			return
+		}
 	}
 }
 
@@ -150,20 +243,25 @@ func ResetDiskCacheStats() {
 }
 
 // ResetDiskCacheUsage 重置磁盘缓存使用量统计（用于清理缓存后）
+//
+// 已经落盘的字节随文件一起清掉，因此用量归零；仍在写入的预占要保留，否则它们会
+// 在 Close 时把账本扣成负数，并发请求也会拿到已经被别人预占的空间。
 func ResetDiskCacheUsage() {
 	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
+	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, atomic.LoadInt64(&pendingDiskCacheBytes))
 }
 
 // SyncDiskCacheStats 从实际磁盘状态同步统计信息
 // 用于修正统计与实际不符的情况
+//
+// 文件大小统计的是已经落盘的字节；仍在写入的预占不在文件大小里，要单独加回。
 func SyncDiskCacheStats() {
 	fileCount, totalSize, err := GetDiskCacheInfo()
 	if err != nil {
 		return
 	}
 	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, int64(fileCount))
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, totalSize)
+	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, totalSize+atomic.LoadInt64(&pendingDiskCacheBytes))
 }
 
 // IsDiskCacheAvailable 检查是否可以创建新的磁盘缓存
