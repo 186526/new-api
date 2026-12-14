@@ -279,6 +279,62 @@ func usageObjectCarriesTokens(usage gjson.Result) bool {
 	return carries
 }
 
+// EndsTheAnswer reports whether a frame the client reads is the tail of the
+// answer: it carries the answer's conclusion (a chat choice's finish_reason, a
+// Gemini candidate's finishReason, a Claude stop_reason) or the usage report of
+// a stream that already flushed its content, and it carries no answer content
+// of its own. A frame that carries content is not a tail frame, because a
+// refusal of it loses text the client never read.
+//
+// The conclusion alone is not the test, because the final usage chunk of the
+// chat lane states no conclusion: it is the answer's billing tail, written
+// after every content frame. An empty reason and Gemini's
+// FINISH_REASON_UNSPECIFIED mean the upstream gave no conclusion and are not
+// counted.
+func EndsTheAnswer(data string) bool {
+	if len(data) < 2 || data[0] != '{' {
+		return false
+	}
+	frame := gjson.Parse(data)
+	if !frame.IsObject() {
+		return false
+	}
+	var carriesContent, concludes, reportsUsage bool
+	if choices := frame.Get("choices"); choices.IsArray() {
+		for _, choice := range choices.Array() {
+			if choice.Get("finish_reason").String() != "" {
+				concludes = true
+			}
+			delta := choice.Get("delta")
+			for _, member := range delta.Map() {
+				if member.Type == gjson.String && member.String() != "" {
+					carriesContent = true
+				}
+			}
+		}
+	}
+	if candidates := frame.Get("candidates"); candidates.IsArray() {
+		for _, candidate := range candidates.Array() {
+			reason := candidate.Get("finishReason").String()
+			if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+				concludes = true
+			}
+			for _, part := range candidate.Get("content.parts").Array() {
+				if part.Get("text").String() != "" {
+					carriesContent = true
+				}
+			}
+		}
+	}
+	if frame.Get("delta.stop_reason").String() != "" {
+		concludes = true
+	}
+	if usageObjectCarriesTokens(frame.Get("usage")) || usageObjectCarriesTokens(frame.Get("usageMetadata")) {
+		reportsUsage = true
+	}
+	return !carriesContent && (concludes || reportsUsage)
+}
+
 // StreamEventName reads the event name a JSON frame carries, or the chat end
 // marker, and reports whether the name is trusted. The returned name is always
 // one of the interned constants, never a slice of the frame.

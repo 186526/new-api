@@ -270,12 +270,12 @@ func recordWriteFailure(c *gin.Context) {
 // stream a client reads. A refusal of that frame because the request context is
 // already done is the client having left, not a failure of this relay: every
 // frame the client asked for was flushed before it, and the refused frame
-// carried only the end marker. Whether such a refusal reaches this function at
+// carried nothing it needed. Whether such a refusal reaches this function at
 // all is otherwise a race — writeStreamError returns before rendering while the
 // context is done, FlushWriter returns after rendering when it becomes done in
-// between — and both sides must read the same verdict. A refusal of any other
-// frame is the failure it always was, because that frame carried answer
-// content the client never received.
+// between — and both sides must read the same verdict. Callers reach this
+// recorder only for a frame ClosingFrame accepts, so a frame that carried answer
+// content takes the plain rule even when the client left.
 func recordClosingWriteFailure(c *gin.Context) {
 	recordFrameWriteFailure(c, true)
 }
@@ -457,6 +457,31 @@ func frameWriteFailureFor(c *gin.Context, event string) func(*gin.Context) {
 	return recordWriteFailure
 }
 
+// ClosingFrame reports whether the frame a client reads only ends the answer:
+// it is an end marker or a typed protocol terminal, or a frame that carries the
+// answer's conclusion without carrying answer content. Every lane decides a
+// refused write of such a frame with RefusalOfAClosingFrame, so the
+// classification lives in one place instead of in each caller.
+func ClosingFrame(data string) bool {
+	if len(data) > maxNamedFrameLength {
+		return false
+	}
+	if event, known := relaycommon.StreamEventName(data); known && relaycommon.IsDownstreamTerminalEvent(event) {
+		return true
+	}
+	return relaycommon.EndsTheAnswer(data)
+}
+
+// RefusalOfAClosingFrame reports whether a failed write of the frame leaves the
+// request settled: the frame carried nothing the client still needed and the
+// client is gone, so nothing the write could have carried would reach it. A
+// frame that carried answer content is the other case even for a client that
+// left, because the content it held is lost; the lane reports that write as the
+// failure it is, and the request is refunded.
+func RefusalOfAClosingFrame(c *gin.Context, frame string) bool {
+	return requestContextDone(c) && ClosingFrame(frame)
+}
+
 func StringData(c *gin.Context, str string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
@@ -465,30 +490,26 @@ func StringData(c *gin.Context, str string) error {
 		return err
 	}
 
-	// Only a frame short enough to carry an end marker is read for its name.
-	// A long frame is a content delta (an image or audio chunk of several
-	// megabytes), and scanning it again after the scanner already read it would
-	// cost a second pass over the whole frame for an answer that is always
-	// "not a terminal". Every typed terminal of this helper is written by
-	// ResponseChunkData, which passes its name directly. The name is read before
-	// the write because a refused frame asks whether it was the one ending the
-	// stream.
+	// Only a frame short enough to carry an end marker or a conclusion is read
+	// for one. A long frame is a content delta (an image or audio chunk of
+	// several megabytes), and scanning it again after the scanner already read
+	// it would cost a second pass over the whole frame for an answer that is
+	// always "not a terminal". Every typed terminal of this helper is written by
+	// ResponseChunkData, which passes its name directly. The frame is read
+	// before the write because a refused frame asks whether it was the one
+	// ending the stream.
 	name, terminal := "", false
 	if len(str) <= maxNamedFrameLength {
 		if event, known := relaycommon.StreamEventName(str); known && relaycommon.IsDownstreamTerminalEvent(event) {
 			name, terminal = event, true
 		}
 	}
-	fail := recordWriteFailure
-	if terminal {
-		fail = recordClosingWriteFailure
-	}
 	if err := renderStreamEvent(c, "data: "+str); err != nil {
-		fail(c)
+		recordFrameRefusal(c, str)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
-		fail(c)
+		recordFrameRefusal(c, str)
 		return err
 	}
 	if terminal {
@@ -497,9 +518,21 @@ func StringData(c *gin.Context, str string) error {
 	return nil
 }
 
-// maxNamedFrameLength bounds the frames StringData reads for an event name.
-// The chat end marker and the small typed terminals fit well inside it, while
-// a content delta is orders of magnitude larger.
+// recordFrameRefusal records a refused write of one frame of a client stream.
+// The frame decides the verdict, and the same predicate decides the lane's
+// refund, so the consume log, the request policy event and the health sample
+// can never read a departure one way while the bank reads it the other.
+func recordFrameRefusal(c *gin.Context, frame string) {
+	if RefusalOfAClosingFrame(c, frame) {
+		recordClosingWriteFailure(c)
+		return
+	}
+	recordWriteFailure(c)
+}
+
+// maxNamedFrameLength bounds the frames the helper reads for an event name or a
+// conclusion. The end markers and the small terminal and conclusion frames fit
+// well inside it, while a content delta is orders of magnitude larger.
 const maxNamedFrameLength = 1 << 10
 
 func PingData(c *gin.Context) error {

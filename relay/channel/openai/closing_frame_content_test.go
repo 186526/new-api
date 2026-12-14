@@ -1,0 +1,136 @@
+package openai
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// hangingUpFinalFrameWriter cancels the request context and refuses the write,
+// the way a client that hangs up on that very frame looks to the helper: the
+// context was live when the helper checked it and is done by the time the write
+// fails. That is the race the classification of the frame has to survive.
+type hangingUpFinalFrameWriter struct {
+	gin.ResponseWriter
+	cancel context.CancelFunc
+}
+
+func (w *hangingUpFinalFrameWriter) Write([]byte) (int, error) {
+	w.cancel()
+	return 0, io.ErrClosedPipe
+}
+
+func (w *hangingUpFinalFrameWriter) WriteString(string) (int, error) {
+	w.cancel()
+	return 0, io.ErrClosedPipe
+}
+
+// finalFrameCase drives HandleFinalResponse for a client that hangs up on the
+// frame it writes, with the stream status published in the context the way
+// StreamScannerHandler publishes it.
+type finalFrameCase struct {
+	info   *relaycommon.RelayInfo
+	status *relaycommon.StreamStatus
+	err    error
+	ctx    *gin.Context
+}
+
+func newFinalFrameCase(t *testing.T, format types.RelayFormat, includeUsage bool, last string) *finalFrameCase {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	requestCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+	c.Writer = &hangingUpFinalFrameWriter{ResponseWriter: c.Writer, cancel: cancel}
+
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        format,
+		StreamStatus:       status,
+		ShouldIncludeUsage: includeUsage,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+	}
+	usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
+
+	err := HandleFinalResponse(c, info, last, "chatcmpl-test", 7, "gpt-test", "", usage, false)
+	return &finalFrameCase{info: info, status: status, err: err, ctx: c}
+}
+
+// consumedLogStatus is the status the consume log publishes for this request.
+func (k *finalFrameCase) consumedLogStatus() string {
+	entry := service.GenerateTextOtherInfo(k.ctx, k.info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+	if entry == nil {
+		return "<none>"
+	}
+	return entry.(map[string]any)["status"].(string)
+}
+
+// TestClosingFramesCarryNoAnswerTextReadOk pins the frames the helper writes
+// after the last upstream chunk and cannot name by event: the repair chunk, the
+// final usage chunk and the Gemini candidate frame converted from a chunk with
+// no text. Each one only ends an answer the client already read, so a departure
+// that refuses it is not this relay's failure: the request stays charged, and
+// the consume log, the request policy and the health sample read the departure
+// the way the bank does.
+func TestClosingFramesCarryNoAnswerTextReadOk(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		format types.RelayFormat
+		usage  bool
+		last   string
+	}{
+		{"repair chunk", types.RelayFormatOpenAI, false, ""},
+		{"final usage chunk", types.RelayFormatOpenAI, true, ""},
+		{"gemini candidate without text", types.RelayFormatGemini, false,
+			`{"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newFinalFrameCase(t, tc.format, tc.usage, tc.last)
+
+			require.NoError(t, k.err, "the frame only closed an answer the client already read")
+			assert.False(t, k.status.HandlingFailed(),
+				"a departure the frame's own shape caused is not this relay's failure")
+			assert.False(t, k.status.IncompleteEnd(),
+				"the stream is a settled answer, not a cut")
+			assert.Equal(t, "ok", k.consumedLogStatus(),
+				"the log reads the departure the way the bank does")
+			assert.Equal(t, perfmetrics.OutcomeIgnored,
+				perfmetrics.ClassifyRelayOutcome(k.ctx.Request.Context(), k.info, nil),
+				"a departure the client caused is neither a failure nor a success sample")
+		})
+	}
+}
+
+// TestGeminiCandidateFrameThatCarriesTextRefundsAndReadsError is the other side
+// of the same rule. A Gemini candidate can carry the answer's last text in the
+// same frame as its finishReason, so refusing it loses text the client never
+// read: the request is refunded and the refusal is recorded, which keeps the
+// log and the bank on the same side of the loss.
+func TestGeminiCandidateFrameThatCarriesTextRefundsAndReadsError(t *testing.T) {
+	last := `{"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"the last words"},"finish_reason":"stop"}]}`
+
+	k := newFinalFrameCase(t, types.RelayFormatGemini, false, last)
+
+	require.Error(t, k.err, "the refused frame carried text the client never read")
+	assert.True(t, k.status.HandlingFailed())
+	assert.False(t, k.status.Complete(), "the answer was cut at its last text")
+	assert.Equal(t, "error", k.consumedLogStatus())
+}

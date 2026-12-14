@@ -169,10 +169,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				downstreamGone = true
-				if info.StreamStatus.DeliveredTerminal() {
-					// The chunk that ended the answer already reached the client.
-					// The failed write carried nothing it needed, so the stream
-					// stops here as a delivered success.
+				if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, lastStreamData) {
+					// The chunk that ended the answer already reached the client,
+					// or the refused frame only closed an answer it had already
+					// read and the client is gone. Either way the failed write
+					// carried nothing it needed, so the stream stops here as a
+					// delivered success.
 					sr.Done()
 					return
 				}
@@ -234,10 +236,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 		return nil, refusal
 	}
-	if streamWriteErr != nil && !info.StreamStatus.DeliveredTerminal() {
+	if streamWriteErr != nil && !info.StreamStatus.DeliveredTerminal() &&
+		!helper.RefusalOfAClosingFrame(c, lastStreamData) {
 		// A write failed before the frame that ends the answer reached the
 		// client. The connection is gone, so the stream ends here with the write
-		// failure instead of a success whose answer never arrived.
+		// failure instead of a success whose answer never arrived; the one
+		// exception is a closing frame the client's departure refused, which
+		// carried nothing it still needed.
 		return nil, streamWriteErr
 	}
 	// A write failure after the delivered terminal frame is not the end of the
@@ -304,7 +309,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// The frames still owed to a client that is gone are skipped; the answer it
 	// already read is settled from the usage above.
 	if downstreamGone {
-		if info.StreamStatus.DeliveredTerminal() {
+		if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, lastStreamData) {
 			return usage, nil
 		}
 		return usage, streamWriteErr

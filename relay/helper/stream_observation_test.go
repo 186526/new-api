@@ -619,6 +619,56 @@ func TestStreamContentFrameRefusedAfterTheClientLeftIsAFailure(t *testing.T) {
 	assert.True(t, status.IncompleteEnd(), "the client was left short of the answer")
 }
 
+// The conclusion of the answer can be written in a frame that has no event
+// name: the chat finish_reason chunk, the Gemini candidate frame. A client that
+// hangs up on one of those lost no content, because every chunk before it
+// flushed, so a refusal of it settles like a named closing frame does.
+func TestStreamContentConclusionRefusedAfterTheClientLeftReadsOk(t *testing.T) {
+	for _, frame := range []string{
+		`{"id":"x","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"stop","index":0}]}`,
+		`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP","index":0}]}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+	} {
+		t.Run(frame[:24], func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+
+			require.Error(t, StringData(c, frame))
+
+			assert.False(t, status.HandlingFailed(),
+				"the frame carried the answer's conclusion, and every chunk before it flushed")
+			assert.False(t, status.IncompleteEnd(),
+				"a client that read the answer has nothing left to lose from the closing frame")
+		})
+	}
+}
+
+// The scan that recognises a conclusion is bounded, so a content delta of
+// megabytes costs nothing: StringData never parses a frame past the bound, and
+// the conclusion predicate is not consulted for it.
+func TestStreamLongContentFrameIsNotScannedForAConclusion(t *testing.T) {
+	requestCtx, cancelRequest := contextWithCancel(t)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+	c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+	status := relaycommon.NewStreamStatus()
+	status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	commonSetStatus(c, status)
+
+	long := `{"delta":"` + strings.Repeat("a", 64<<10) + `"}`
+	require.Greater(t, len(long), maxNamedFrameLength, "the frame is past the bound")
+	require.Error(t, StringData(c, long))
+
+	assert.True(t, status.HandlingFailed(), "a long frame is a content delta and keeps the plain rule")
+}
+
 // A departure in the middle of the answer is a different fact, and the rule
 // above must not reach it: the client lost frames it never read. The scanner
 // records client_gone for the abandoned body, which is outside the normal
