@@ -2199,10 +2199,14 @@ func localLinkText(text, target string) string {
 	return leading + "[" + label + "](" + target + ")" + trailing
 }
 
-// writeLocalList writes a list's items. An ordered list numbers them, and a list
-// inside an item is indented to that item's own text column so markdown reads it
-// as the item's list rather than as its siblings'.
-func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth int) {
+// writeLocalList writes a list's items at the column it is given. An ordered list
+// numbers them, and a list inside an item is written at that item's own text
+// column, so markdown reads it as the item's list rather than as its siblings'.
+//
+// Every line is written once, at the column the caller asked for: the nesting is
+// carried down as a column rather than re-indented on the way back out, so a page
+// that nests to the parser's limit costs one pass over its body.
+func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link string, column int) {
 	number := 0
 	// lastMarker is the marker of the item a continuation follows. A list with no
 	// item before it falls back to the marker its first item would carry.
@@ -2217,7 +2221,7 @@ func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link s
 			if node.Data == "ol" {
 				marker = strconv.Itoa(localListStart(node)+number-1) + ". "
 			}
-			writeLocalListItem(out, child, base, link, marker, depth)
+			writeLocalListItem(out, child, base, link, marker, column)
 			lastMarker = marker
 			continue
 		}
@@ -2228,13 +2232,17 @@ func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link s
 		//
 		// Inside a nested list the paragraph lines up with the text of the item it
 		// follows, the way an item's own continuation lines do. Written at the
-		// marker's column instead, it sat two columns left of that text and
-		// markdown read it as the end of the nested list.
+		// marker's column instead, it sat left of that text, and markdown read it as
+		// the end of the nested list.
+		//
+		// A top-level list's continuation stays flush left: that is the column the
+		// page's own text sits at, and indenting it by the marker's width would make
+		// the whole answer depend on which list happened to come first.
 		var scratch strings.Builder
 		walkLocalMarkdown(&scratch, child, base, link)
-		indent := strings.Repeat("  ", depth)
-		if depth > 0 {
-			indent += strings.Repeat(" ", len(lastMarker))
+		indent := ""
+		if column > 0 {
+			indent = strings.Repeat(" ", column+len(lastMarker))
 		}
 		writeLocalListContinuation(out, scratch.String(), indent)
 	}
@@ -2284,37 +2292,41 @@ func localListStart(node *html.Node) int {
 	return start
 }
 
-// writeLocalListItem writes one list item under its marker. The content is
-// rendered into a scratch buffer first: a list item commonly wraps its text in a
-// paragraph, and writing the marker before the children let the paragraph's own
-// blank line push the text onto the next one, which markdown reads as an empty
-// bullet followed by a paragraph.
+// writeLocalListItem writes one list item under its marker, in document order: a
+// list inside the item is written where the page put it, at the item's own text
+// column, and the text on either side of it keeps its place.
 //
-// A list inside the item is written after the item's own text at one level
-// deeper, so it reads as that item's list rather than as its siblings'.
-func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, link, marker string, depth int) {
-	var inner strings.Builder
-	var nested []*html.Node
-	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		if child.Type == html.ElementNode && (child.Data == "ul" || child.Data == "ol" || child.Data == "menu") {
-			nested = append(nested, child)
-			continue
+// The marker belongs to the item's first line of text, so the children are
+// written in runs: a run of children that are not lists is rendered first and
+// then written out, and a list is written between two runs. A fence opened in one
+// run stays open in the next, and the text after a list is set off by a blank
+// line, because markdown would otherwise read it as a continuation of the list's
+// last item.
+func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, link, marker string, column int) {
+	indent := strings.Repeat(" ", column)
+	content := indent + strings.Repeat(" ", len(marker))
+	fence := ""
+	first := true
+	after := false
+	var run strings.Builder
+	writeContinuation := func(line string) {
+		if after {
+			// A blank line ends the nested list, so the text after it reads as the
+			// item's own continuation rather than as the list's last entry.
+			out.WriteString("\n")
+			after = false
 		}
-		walkLocalMarkdown(&inner, child, base, link)
+		out.WriteString(content + line + "\n")
 	}
-	indent := strings.Repeat("  ", depth)
-	// contentColumn is where this item's own text starts, which is where the
-	// item's continuation lines and any list inside it must line up. A numbered
-	// marker is one column wider than a bullet, so it is read from the marker
-	// rather than assumed to be two columns.
-	contentColumn := indent + strings.Repeat(" ", len(marker))
-	if text := strings.TrimRight(inner.String(), " \t\n"); strings.TrimSpace(text) != "" {
+	flush := func() {
+		text := strings.TrimRight(run.String(), " \t\n")
+		run.Reset()
+		if strings.TrimSpace(text) == "" {
+			return
+		}
 		// A fenced code block inside the item is carried through verbatim: its own
 		// indentation is the code, and a snippet pasted under a numbered step keeps
 		// every space the page gave it.
-		content := contentColumn
-		fence := ""
-		first := true
 		for _, line := range strings.Split(text, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if fence != "" {
@@ -2324,14 +2336,14 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 				}
 				continue
 			}
-			if run, _, ok := localFenceLine(trimmed); ok {
-				fence = run
+			if ticks, _, ok := localFenceLine(trimmed); ok {
+				fence = ticks
 				if first {
 					out.WriteString(indent + marker + trimmed + "\n")
 					first = false
 					continue
 				}
-				out.WriteString(content + trimmed + "\n")
+				writeContinuation(trimmed)
 				continue
 			}
 			if trimmed == "" {
@@ -2342,53 +2354,25 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 				first = false
 				continue
 			}
-			out.WriteString(content + trimmed + "\n")
+			writeContinuation(trimmed)
 		}
 	}
-	for _, list := range nested {
-		writeLocalNestedList(out, list, base, link, depth, len(contentColumn))
-	}
-}
-
-// writeLocalNestedList writes a list held inside an item at the parent item's own
-// text column. A numbered item's text starts one column further right than a
-// bullet's, so indenting by a fixed level left its children at column two: a
-// three-column marker owns columns 0 to 2, and markdown read the children as
-// siblings of the parent rather than as its list.
-//
-// The child is written at its own depth first and then shifted by the difference
-// between the two columns, so the relative indent a continuation line or a fenced
-// sample carries inside the child survives. A blank line inside a fenced sample is
-// written out; a blank line between two unsampled lines is only a separator, and
-// the renderer collapses it anyway.
-func writeLocalNestedList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth, column int) {
-	var inner strings.Builder
-	writeLocalList(&inner, node, base, link, depth+1)
-	written := 2 * (depth + 1)
-	shifted := func(line string) string {
-		target := countLeadingSpaces(line) + column - written
-		if target < 0 {
-			target = 0
-		}
-		return strings.Repeat(" ", target) + strings.TrimLeft(line, " ")
-	}
-	fence := ""
-	for _, line := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fence == "" && trimmed == "" {
-			continue
-		}
-		out.WriteString(shifted(line) + "\n")
-		if fence != "" {
-			if trimmed == fence {
-				fence = ""
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && (child.Data == "ul" || child.Data == "ol" || child.Data == "menu") {
+			flush()
+			if first {
+				// An item that starts with a list has no text of its own, so the
+				// marker stands alone and markdown nests the list under it.
+				out.WriteString(indent + marker + "\n")
+				first = false
 			}
+			writeLocalList(out, child, base, link, len(content))
+			after = true
 			continue
 		}
-		if run, _, ok := localFenceLine(trimmed); ok {
-			fence = run
-		}
+		walkLocalMarkdown(&run, child, base, link)
 	}
+	flush()
 }
 
 // localIsLayoutTable reports whether a table lays the page out rather than
@@ -2853,11 +2837,12 @@ func renderLocalMarkdown(text string) string {
 	out := make([]string, 0, len(lines))
 	fence := ""
 	blanks := 0
-	// contentColumn is where the current list item's text starts, which is the
-	// indent its continuation lines carry. Only a line indented to exactly that
-	// column is a continuation: any other indent is ordinary text and is trimmed,
-	// or markdown would read the line as a code block.
-	contentColumn := 0
+	// contentColumns is the stack of text columns the open list items put their
+	// content at, outermost first. A list line at a column closes every deeper item
+	// and opens its own, so a line indented to a column on the stack belongs to the
+	// item at that column and keeps its indent; a line at no such column is
+	// ordinary text and is trimmed, or markdown would read it as a code block.
+	contentColumns := []int{}
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if fence == "" {
@@ -2890,15 +2875,18 @@ func renderLocalMarkdown(text string) string {
 		// own trailing space, so the marker is not a prefix of it and slicing there
 		// would run off the end.
 		if indent, marker := localListLine(line); marker != "" && strings.HasPrefix(trimmed, marker) {
-			contentColumn = indent + len(marker)
+			for len(contentColumns) > 0 && contentColumns[len(contentColumns)-1] > indent {
+				contentColumns = contentColumns[:len(contentColumns)-1]
+			}
+			contentColumns = append(contentColumns, indent+len(marker))
 			out = append(out, line[:indent]+marker+whitespaceRun.ReplaceAllString(trimmed[len(marker):], " "))
 			continue
 		}
-		if contentColumn > 0 && countLeadingSpaces(line) == contentColumn {
-			out = append(out, line[:contentColumn]+whitespaceRun.ReplaceAllString(trimmed, " "))
+		if indent := countLeadingSpaces(line); localContentColumn(contentColumns, indent) {
+			out = append(out, line[:indent]+whitespaceRun.ReplaceAllString(trimmed, " "))
 			continue
 		}
-		contentColumn = 0
+		contentColumns = contentColumns[:0]
 		out = append(out, whitespaceRun.ReplaceAllString(trimmed, " "))
 	}
 	for len(out) > 0 && out[0] == "" {
@@ -2910,10 +2898,22 @@ func renderLocalMarkdown(text string) string {
 	return strings.Join(out, "\n")
 }
 
+// localContentColumn reports whether an indented line continues an open list item.
+// Only a line indented to exactly a column such an item put its text at counts; a
+// deeper indent is a code block and a shallower one is text.
+func localContentColumn(columns []int, indent int) bool {
+	for index := len(columns) - 1; index >= 0; index-- {
+		if columns[index] == indent {
+			return true
+		}
+	}
+	return false
+}
+
 // localListLine reads a list line: how many columns its marker is indented by,
-// and the marker itself. A marker is two columns per level, which is what
-// writeLocalList writes; a line indented with no marker is not a list line and
-// its indent is trimmed like any other.
+// and the marker itself. The marker is indented to the text column of the item
+// that holds it, which is what writeLocalList writes; a line indented with no
+// marker is not a list line and its indent is trimmed like any other.
 //
 // A top-level marker sits at column zero and is still a list line: its item's
 // text starts one marker further right, and that column is what the item's

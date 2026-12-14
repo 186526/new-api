@@ -3,8 +3,10 @@ package request
 import (
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -1037,4 +1039,114 @@ func TestLocalFetchIndentsABareParagraphInANestedList(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Text on both sides of a sub-list keeps document order. writeLocalListItem
+// rendered every non-list child first and appended the nested lists afterwards, so
+// an item's trailing sentence was written above its own sub-list and, where the
+// markup puts no space between the nodes, glued to the word before it:
+// "Install the package:Then run x --init."
+//
+// The order is read from the answer's line indexes rather than as three separate
+// substrings, because a rewrite that keeps every line but moves it is exactly the
+// defect.
+func TestLocalFetchKeepsTextOnBothSidesOfANestedList(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list  string
+		lines []string
+	}{
+		"numbered_parent": {
+			list: `<ol><li>Install the package:<ul><li>Debian: apt install x</li></ul>Then run x --init.</li><li>Restart.</li></ol>`,
+			lines: []string{
+				"1. Install the package:",
+				"   - Debian: apt install x",
+				"   Then run x --init.",
+				"2. Restart.",
+			},
+		},
+		"bullet_parent": {
+			list: `<ul><li>Intro text.<ul><li>sub item</li></ul>Outro text.</li></ul>`,
+			lines: []string{
+				"- Intro text.",
+				"  - sub item",
+				"  Outro text.",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			at := 0
+			for _, want := range fixture.lines {
+				index := strings.Index(got[at:], want)
+				if index < 0 {
+					t.Fatalf("%q is out of document order or missing:\n%s", want, got)
+				}
+				at += index + len(want)
+			}
+			for _, glued := range []string{"package:Then", "text.Outro"} {
+				if strings.Contains(got, glued) {
+					t.Errorf("%q glued two nodes the page kept apart:\n%s", glued, got)
+				}
+			}
+		})
+	}
+}
+
+// A page nested to the parser's own limit costs one pass over its body. The
+// nested-list writer used to render the subtree into a fresh builder and re-indent
+// every line on the way out, at every level, so cost was the product of depth and
+// body: a 2 MiB page 250 levels deep took 40.5 s and 94.9 GB of allocation against
+// master's 1.75 s and 2.88 GB, and localFetchTimeout does not cover it because the
+// extraction runs after the body is read.
+//
+// The ceiling is wall time on a max-size page at depth 200, which is the ordering
+// the reviewer measured. A machine three times slower than this one still finishes
+// far inside localFetchTimeout.
+func TestLocalFetchBoundsTheNestedListDepthCost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and renders a 2 MiB page")
+	}
+	page := localDeepNestedPage(t, 200)
+	start := time.Now()
+	got := fetchLocalBody(t, page)
+	elapsed := time.Since(start)
+
+	// The page's 2 MiB of prose is capped to localExtractMaxChars on the way out,
+	// so the tail of the page is not in the answer. What the test bounds is the
+	// cost of writing the nested list, and the answer holding its own cap is what
+	// says the list was walked rather than skipped.
+	// The page's own 400k-character cap cuts the tail of a 2 MiB answer, so the
+	// innermost item is not in it. What the test bounds is the cost of walking the
+	// nesting, and the deep levels appearing in the answer is what says the walk
+	// happened rather than short-cutting the list.
+	for _, want := range []string{"- level 0", "- level 40", "- level 120"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the nested list stopped before %q:\n%.200s", want, got)
+		}
+	}
+	if elapsed > localFetchTimeout/4 {
+		t.Errorf("a %d-level, %d MiB page took %s, over a quarter of the %s fetch budget",
+			200, len(page)>>20, elapsed, localFetchTimeout)
+	}
+	t.Logf("depth 200, %d MiB page: %s", len(page)>>20, elapsed)
+}
+
+// localDeepNestedPage builds a page of about 2 MiB whose text sits at the bottom
+// of a list nested depth levels deep. The bulk is inside the innermost item, which
+// is what makes the page pay for its nesting: a writer that re-indents the whole
+// subtree once per level copies that bulk once per level.
+func localDeepNestedPage(t *testing.T, depth int) string {
+	t.Helper()
+	var nested strings.Builder
+	for level := 0; level < depth; level++ {
+		nested.WriteString("<ul><li>level ")
+		nested.WriteString(strconv.Itoa(level))
+	}
+	head := `<html><body><article><h1>A deep page</h1>` + nested.String() + `<pre>`
+	tail := `</pre>the innermost item` + strings.Repeat("</li></ul>", depth) + `</article></body></html>`
+	need := (2 << 20) - len(head) - len(tail)
+	return head + strings.Repeat("code line\n", need/10) + tail
 }
