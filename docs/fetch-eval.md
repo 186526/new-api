@@ -34,7 +34,7 @@ Fetch 工具（Local Fetch）把网页正文抽成 Markdown。真实站点的版
 - `http_error`：源站返回非 2xx（例如 403）。抽取必须如实报错并保留状态码 `status`，不能把错误页当正文返回。这一类不看召回率。
 - `refused`：源站返回 200，但正文是机器人校验页（例如 Cloudflare Turnstile）。抽取必须报告读不到内容，不能把校验页当页面返回。
 
-`must_not_contain` 里的每一条都必须真的出现在抓下来的源文件里、且不出现在抽取结果里，否则这条断言起不到作用。加词之前先用 `grep` 在解压后的 `body.raw` 里确认它存在。
+`must_not_contain` 里的每一条都必须真的出现在抓下来的源文件里、且不出现在抽取结果里，否则这条断言起不到作用。加词之前先用 `grep` 在解压后的 `body.raw` 里确认它存在。要钉住剪枝，还得再确认一步：它出现在关掉剪枝后的结果里。满足这三点的短语才受 `pruneLocalChrome` 保护；只满足前两点的短语（标题后缀、页脚备案号等）可以留作通用噪声检查，但不能当作剪枝的回归断言。
 
 `structure` 是下限不是精确值：`headings` 统计标题行数，`fences` 统计代码块数，`table_rows` 统计表格行数，`links` 统计链接数，为 0 的项不检查。阈值写在实测值以下，抽取结果变好不会让测试意外失败，变差会。
 
@@ -54,7 +54,7 @@ Fetch 工具（Local Fetch）把网页正文抽成 Markdown。真实站点的版
 - 顶层写的是**期望的正确行为**，不要为了迁就现状把它改掉。
 - `known_gap.observed` 写的是**当前实际行为**，测试在有这个字段时按它打分，所以测试今天是绿的。
 - 测试日志会同时打印顶层期望「差在哪里」（`desired outcome`），缺陷一直可见，不会被绿测试掩盖。
-- 缺陷修复后，实际行为不再等于 `observed`，该快照立刻失败并提示「不再匹配 known_gap.observed」。这时把顶层期望变成唯一期望、删掉 `known_gap` 字段即可。
+- 缺陷修复后标记会失效，有两条路径，命中任一条该快照立刻失败：实际行为不再等于 `observed`（提示「不再匹配 known_gap.observed」），或者实际行为已经满足顶层期望（提示「defect is gone」）。第二条专门覆盖「只删掉泄漏文字」的修复：这种修复不会改变 `observed` 里的任何 `must_contain`，只让它在 `must_not_contain` 上继续成立，因此只能靠顶层期望发现。失败后把顶层期望变成唯一期望、删掉 `known_gap` 字段即可。
 - `reason` 写清楚缺陷是什么、由哪段代码负责。
 
 ## 打分维度
@@ -66,7 +66,7 @@ mdn-http-caching   content   41337 chars  recall 5/5  noise 2/2  title "HTTP cac
 ```
 
 - **正文召回率**（recall）：`must_contain` 命中的条数。用来发现抽出来的正文缺了段落。
-- **噪声泄漏**（noise）：`must_not_contain` 里出现在结果中的条数，会逐个列出。用来发现导航栏、页脚、菜单被当成正文。
+- **噪声泄漏**（noise）：`must_not_contain` 里出现在结果中的条数，会逐个列出。这些短语必须来自**当前抽取会剪掉的块**：放在原文里存在、正常抽取结果里没有、把 `pruneLocalChrome` 关掉就会出现的文字，才能钉住剪枝这一步。单纯在原文里存在、正常抽取结果里也没有的短语（例如标题后缀、页脚备案号）只能证明某个其它环节没把它带进来，证明不了剪枝在工作。
 - **Markdown 结构**（structure）：标题、代码块、表格行、链接的数量。用来发现代码块的缩进被吃掉、表格被摊平成一段文字、链接丢失。
 - **标题**（title）：`extractLocalHTML` 报出的文档标题与 `gold.json` 的 `title` 逐字相等。站点后缀只有在本站域名匹配时才被去掉，所以 `go.dev` 的页面保留 `- The Go Programming Language`，`kubernetes.io` 的页面只留 `概述`。
 - **诚实失败**：`http_error` 与 `refused` 两类不看上面四项，只看是否如实报错。
@@ -81,7 +81,7 @@ mdn-http-caching   content   41337 chars  recall 5/5  noise 2/2  title "HTTP cac
 GOWORK=off go test -tags fetch_eval ./service/websearch/request/ -run TestFetchEvalCorpus -v
 ```
 
-`TestFetchEvalScorer` 用人工构造的输入检查打分规则本身，确认召回、噪声、标题、诚实失败四类判定不会失效；`TestFetchEvalKnownGap` 检查 `known_gap` 的判定：有它时按 `observed` 打分，没有它时按顶层期望打分，缺陷修好后旧标记必然匹配不上。
+`TestFetchEvalScorer` 用人工构造的输入检查打分规则本身，确认召回、噪声、标题、诚实失败四类判定不会失效；`TestFetchEvalKnownGap` 检查 `known_gap` 的判定：有它时按 `observed` 打分，没有它时按顶层期望打分，缺陷修好后旧标记必然匹配不上，无论修复是改变行为还是只删掉泄漏文字。
 
 ## 扩充语料
 

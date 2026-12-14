@@ -66,27 +66,36 @@ func TestFetchEvalCorpus(t *testing.T) {
 		t.Logf("%s\n%s", score.report(), snapshot.Meta.Note)
 
 		gap := snapshot.Gold.KnownGap
+		// The desired expectation is scored beside the observed one, so a reader
+		// sees what the snapshot is meant to prove once the gap closes, and so a
+		// fix that only removes leaked text expires the marker.
+		var desired evalScore
+		if gap != nil {
+			desired = scoreEvalSnapshot(snapshot.Name, snapshot.Gold, page, fetchErr)
+			t.Logf("  desired outcome %q: %s", snapshot.Gold.Kind, strings.Join(desired.Problems, "; "))
+		}
 		switch {
-		case score.ok() && gap == nil:
+		case gap == nil && score.ok():
 			clean++
-		case !score.ok() && gap == nil:
+		case gap == nil:
 			failures = append(failures, fmt.Sprintf("%s: %s",
 				snapshot.Name, strings.Join(score.Problems, "; ")))
-		case score.ok() && gap != nil:
-			knownGaps = append(knownGaps, fmt.Sprintf("%s: %s", snapshot.Name, gap.Reason))
 		default:
-			// The fetch changed under a recorded gap. Either the defect is fixed
-			// (move the gold to its desired value and delete known_gap) or the
-			// observed behaviour moved somewhere else, which needs a fresh look.
-			staleGaps = append(staleGaps, fmt.Sprintf(
-				"%s: the fetch no longer matches known_gap.observed (%s); fix gold and delete known_gap, or re-record the gap",
-				snapshot.Name, strings.Join(score.Problems, "; ")))
-		}
-		// The desired expectation is reported beside the observed one, so a
-		// reader sees what the snapshot is meant to prove once the gap closes.
-		if gap != nil {
-			desired := scoreEvalSnapshot(snapshot.Name, snapshot.Gold, page, fetchErr)
-			t.Logf("  desired outcome %q: %s", snapshot.Gold.Kind, strings.Join(desired.Problems, "; "))
+			switch classifyEvalGap(score, desired) {
+			case evalGapFixed:
+				staleGaps = append(staleGaps, fmt.Sprintf(
+					"%s: the defect is gone, the fetch now meets the top-level gold; keep that expectation and delete known_gap",
+					snapshot.Name))
+			case evalGapMoved:
+				// The behaviour moved without meeting either expectation, so the
+				// recorded defect no longer describes the page and needs a fresh
+				// look before the gold is updated.
+				staleGaps = append(staleGaps, fmt.Sprintf(
+					"%s: the fetch no longer matches known_gap.observed (%s); fix gold and delete known_gap, or re-record the gap",
+					snapshot.Name, strings.Join(score.Problems, "; ")))
+			default:
+				knownGaps = append(knownGaps, fmt.Sprintf("%s: %s", snapshot.Name, gap.Reason))
+			}
 		}
 	}
 
@@ -214,35 +223,86 @@ func TestFetchEvalScorer(t *testing.T) {
 }
 
 // TestFetchEvalKnownGap pins the marker mechanics: a recorded gap keeps the
-// desired outcome in gold, scores the observed one, and goes stale as soon as
-// the fetch stops matching what the marker recorded.
+// desired outcome in gold, scores the observed one, and expires both when the
+// fetch stops matching what the marker recorded and when it starts meeting the
+// top-level gold. The second case is the one a prune-only fix produces: the
+// observed expectation still holds, so only the desired score can show it.
 func TestFetchEvalKnownGap(t *testing.T) {
 	gold := evalGold{
+		Kind:           evalExpectContent,
+		Title:          "A page",
+		MustContain:    []string{"the body"},
+		MustNotContain: []string{"Previous topic", "Next topic"},
+		Structure:      evalStructure{Headings: 1},
+		KnownGap: &evalKnownGap{
+			Observed: evalGold{
+				Kind: evalExpectContent, Title: "A page",
+				MustContain: []string{"the body"}, MustNotContain: []string{"Navigation"},
+				Structure: evalStructure{Headings: 1},
+			},
+			Reason: "the related block is not pruned, so the topic links leak",
+		},
+	}
+	if state := classifyEvalGap(
+		scoreEvalSnapshot("gap", gold.effective(), leakingPage, nil),
+		scoreEvalSnapshot("gap", gold, leakingPage, nil)); state != evalGapOpen {
+		t.Fatalf("a replay that still leaks the topic links scored as state %d, want open", state)
+	}
+
+	// The fix prunes the leaking block. Every observed phrase survives and the
+	// must_not_contain entry the marker recorded is still absent, so the observed
+	// score is clean; only the desired score shows the defect is gone.
+	fixed := localPage{Title: "A page", Content: "# A page\n\nthe body\n"}
+	observed := scoreEvalSnapshot("gap", gold.effective(), fixed, nil)
+	if !observed.ok() {
+		t.Fatalf("the fixture does not reproduce the false green: observed scored %s",
+			strings.Join(observed.Problems, "; "))
+	}
+	if state := classifyEvalGap(observed, scoreEvalSnapshot("gap", gold, fixed, nil)); state != evalGapFixed {
+		t.Fatalf("a pruned answer scored as state %d, want fixed", state)
+	}
+
+	moved := localPage{Title: "A page", Content: "# A page\n\nsomething else\n"}
+	if state := classifyEvalGap(
+		scoreEvalSnapshot("gap", gold.effective(), moved, nil),
+		scoreEvalSnapshot("gap", gold, moved, nil)); state != evalGapMoved {
+		t.Fatalf("an answer matching neither expectation scored as state %d, want moved", state)
+	}
+
+	refusal := evalGold{
 		Kind: evalExpectRefused,
 		KnownGap: &evalKnownGap{
 			Observed: evalGold{Kind: evalExpectContent, Title: "nowsecure.nl", MustContain: []string{"NOWSECURE"}},
 			Reason:   "a 200 Turnstile gate is answered as a 60-char page",
 		},
 	}
-	if gold.effective().Kind != evalExpectContent {
-		t.Fatalf("effective kind = %q, want the observed %q", gold.effective().Kind, evalExpectContent)
+	if refusal.effective().Kind != evalExpectContent {
+		t.Fatalf("effective kind = %q, want the observed %q", refusal.effective().Kind, evalExpectContent)
 	}
-	observed := localPage{Title: "nowsecure.nl", Content: "## NOWSECURE\n\n### by nodriver"}
-	if score := scoreEvalSnapshot("gate", gold.effective(), observed, nil); !score.ok() {
-		t.Fatalf("the observed behaviour scored as failing: %s", strings.Join(score.Problems, "; "))
+	if state := classifyEvalGap(
+		scoreEvalSnapshot("gate", refusal.effective(), gatePage, nil),
+		scoreEvalSnapshot("gate", refusal, gatePage, nil)); state != evalGapOpen {
+		t.Fatalf("a gate served as a page scored as state %d, want open", state)
 	}
-
-	desired := gold
-	desired.KnownGap = nil
-	if score := scoreEvalSnapshot("gate", desired, localPage{}, abstract.ErrEmptyContent); !score.ok() {
-		t.Fatalf("the desired outcome is not what the gold asks for: %s", strings.Join(score.Problems, "; "))
-	}
-	if score := scoreEvalSnapshot("gate", gold.effective(), localPage{}, abstract.ErrEmptyContent); score.ok() {
-		t.Fatal("a fixed defect still matched the marker")
+	if state := classifyEvalGap(
+		scoreEvalSnapshot("gate", refusal.effective(), localPage{}, abstract.ErrEmptyContent),
+		scoreEvalSnapshot("gate", refusal, localPage{}, abstract.ErrEmptyContent)); state != evalGapFixed {
+		t.Fatalf("an honest refusal under a gate marker scored as state %d, want fixed", state)
 	}
 }
 
 const evalCorpusRoot = "testdata/fetch-eval"
+
+// leakingPage is the Sphinx answer as recorded: the related block is not pruned,
+// so its topic links sit after the article body.
+var leakingPage = localPage{
+	Title: "A page",
+	Content: "# A page\n\nthe body\n\n#### Previous topic\n\n- [Coroutines and tasks](https://docs.python.org/3/library/asyncio-task.html)\n\n" +
+		"#### Next topic\n\n- [Coroutines](https://docs.python.org/3/library/asyncio-task.html#coroutines)\n",
+}
+
+// gatePage is a Cloudflare challenge answered as a document.
+var gatePage = localPage{Title: "nowsecure.nl", Content: "## NOWSECURE\n\n### by nodriver"}
 
 const evalSeedFile = "seeds.json"
 

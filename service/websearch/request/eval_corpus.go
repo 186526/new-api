@@ -72,8 +72,9 @@ type evalGold struct {
 	// KnownGap records a defect the snapshot cannot yet pass for. Kind and the
 	// other expectations above stay at the desired outcome; while KnownGap is
 	// present the test scores the snapshot against Observed instead, so the suite
-	// is green on the defect it documents. The moment the fetch stops matching
-	// Observed, the snapshot fails against its own marker: that failure is the
+	// is green on the defect it documents. The marker expires two ways: the fetch
+	// stops matching Observed, or it starts meeting the top-level gold, which is
+	// what a fix that only prunes the leaked text produces. Either failure is the
 	// signal to fix the expectations and delete the field, so the marker cannot
 	// outlive the defect or hide the next regression.
 	KnownGap *evalKnownGap `json:"known_gap,omitempty"`
@@ -94,6 +95,38 @@ func (g evalGold) effective() evalGold {
 		return g.KnownGap.Observed
 	}
 	return g
+}
+
+// evalGapState says what a replay did to a recorded gap.
+type evalGapState int
+
+const (
+	// evalGapOpen: the fetch still matches known_gap.observed and still misses
+	// the top-level gold, so the defect is there and the marker is current.
+	evalGapOpen evalGapState = iota
+	// evalGapFixed: the fetch meets the top-level gold, so the defect is gone.
+	// A marker that only waited for observed to stop matching would stay green
+	// here whenever the fix removed leaked text; the marker must be deleted.
+	evalGapFixed
+	// evalGapMoved: the fetch matches neither expectation, so the behaviour
+	// moved somewhere new and someone has to look at it.
+	evalGapMoved
+)
+
+// classifyEvalGap decides whether a replay still leaves a recorded gap open.
+//
+// The two outcomes are not enough: a fix that prunes the leaking block keeps
+// every observed phrase and merely drops its must_not_contain entries, so the
+// observed score stays clean while the desired one starts to pass. Only a
+// replay that passes the desired expectation proves the defect gone.
+func classifyEvalGap(observed, desired evalScore) evalGapState {
+	if desired.ok() {
+		return evalGapFixed
+	}
+	if observed.ok() {
+		return evalGapOpen
+	}
+	return evalGapMoved
 }
 
 // evalStructure holds the least markdown structure a correct answer carries. A

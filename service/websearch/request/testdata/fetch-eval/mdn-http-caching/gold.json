@@ -10,7 +10,9 @@
   ],
   "must_not_contain": [
     "Skip to main content",
-    "MDN Plus"
+    "MDN Plus",
+    "Web APIs: Programming interfaces",
+    "File system API"
   ],
   "structure": {
     "headings": 20,
