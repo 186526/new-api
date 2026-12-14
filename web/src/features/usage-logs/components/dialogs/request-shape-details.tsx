@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 
-import type { LogOtherData, RequestShapeInfo } from '../../types'
+import type { LogOtherData } from '../../types'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
 // The two plan names RequestShapePlan.String emits, each with the one-line
@@ -65,10 +65,35 @@ const REASON_LABELS: Record<string, string> = {
   serialized: 'Request serialized',
 }
 
-function planFor(shape: RequestShapeInfo) {
-  const reasons = Array.isArray(shape.reasons) ? shape.reasons : []
+// The payload is JSON written by the backend, so it is read field by field
+// rather than trusted to hold the types RequestShapeInfo declares.
+type ShapePayload = { plan?: unknown; reasons?: unknown }
+
+/** Whether the payload is a JSON object whose fields can be read. */
+function isShapePayload(value: unknown): value is ShapePayload {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The plan as written, or null when the payload carries no non-blank string. */
+function planTextOf(shape: ShapePayload): string | null {
+  if (typeof shape.plan !== 'string') return null
+  const plan = shape.plan.trim()
+  return plan === '' ? null : plan
+}
+
+/** The reason names, with the blank entries a malformed payload may carry. */
+function reasonNamesOf(shape: ShapePayload): string[] {
+  if (!Array.isArray(shape.reasons)) return []
+  return shape.reasons.filter(
+    (reason): reason is string =>
+      typeof reason === 'string' && reason.trim() !== ''
+  )
+}
+
+function planFor(plan: string | null, reasons: string[]) {
   if (reasons.includes('passthrough')) return PASS_THROUGH_PLAN
-  return Object.hasOwn(PLAN_LABELS, shape.plan) ? PLAN_LABELS[shape.plan] : null
+  if (plan === null) return null
+  return Object.hasOwn(PLAN_LABELS, plan) ? PLAN_LABELS[plan] : null
 }
 
 export function RequestShapeDetails(props: {
@@ -76,43 +101,50 @@ export function RequestShapeDetails(props: {
   isAdmin: boolean
 }) {
   const { t } = useTranslation()
-  const shape = props.isAdmin ? props.other?.admin_info?.request_shape : null
-  if (!shape) return null
+  const shape: unknown = props.isAdmin
+    ? props.other?.admin_info?.request_shape
+    : null
+  if (!isShapePayload(shape)) return null
 
-  const plan = planFor(shape)
-  const reasons = (Array.isArray(shape.reasons) ? shape.reasons : [])
-    .filter((reason) => typeof reason === 'string')
-    .map((reason) =>
-      Object.hasOwn(REASON_LABELS, reason) ? t(REASON_LABELS[reason]) : reason
-    )
+  const planText = planTextOf(shape)
+  const reasons = reasonNamesOf(shape)
+  if (planText === null && reasons.length === 0) return null
+
+  const plan = planFor(planText, reasons)
+  const planValue = plan ? t(plan.label) : planText
+  const reasonLabels = reasons.map((reason) =>
+    Object.hasOwn(REASON_LABELS, reason) ? t(REASON_LABELS[reason]) : reason
+  )
 
   return (
     <DetailSection
       icon={<Braces className='size-3.5' aria-hidden='true' />}
       label={t('Request shape')}
     >
-      <DetailRow
-        label={t('Build plan')}
-        value={
-          plan ? (
-            <StatusBadge
-              label={t(plan.label)}
-              variant='neutral'
-              className='font-medium'
-              copyable={false}
-            />
-          ) : (
-            shape.plan
-          )
-        }
-      />
+      {planValue !== null && (
+        <DetailRow
+          label={t('Build plan')}
+          value={
+            plan ? (
+              <StatusBadge
+                label={planValue}
+                variant='neutral'
+                className='font-medium'
+                copyable={false}
+              />
+            ) : (
+              planValue
+            )
+          }
+        />
+      )}
       {plan && (
         <p className='text-muted-foreground text-xs wrap-break-word'>
           {t(plan.explanation)}
         </p>
       )}
-      {reasons.length > 0 && (
-        <DetailRow label={t('Reasons')} value={reasons.join(', ')} />
+      {reasonLabels.length > 0 && (
+        <DetailRow label={t('Reasons')} value={reasonLabels.join(', ')} />
       )}
     </DetailSection>
   )

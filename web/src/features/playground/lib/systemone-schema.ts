@@ -1238,12 +1238,15 @@ function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
  * The level number a probability or legend key names, or null when the key is
  * not written as an integer. `Number('')` and `Number(' ')` are 0, so reading
  * a key through `Number` alone would let an empty key stand in for level 0 and
- * push the real `"0"` entry out of its place.
+ * push the real `"0"` entry out of its place. A key longer than the safe
+ * integer range reads as `Infinity` or collides with its neighbour once
+ * converted, so it names no level either.
  */
 export function levelFromName(name: string): number | null {
   const trimmed = name.trim()
   if (!/^-?\d+$/.test(trimmed)) return null
-  return Number(trimmed)
+  const level = Number(trimmed)
+  return Number.isSafeInteger(level) ? level : null
 }
 
 /** The sort weight of a level key: its number, or after every numbered key. */
@@ -1563,10 +1566,26 @@ function stateValueAt(state: unknown, path: string): unknown {
   return current
 }
 
-/** Whether a character can continue an identifier: an asset name ends here. */
-function isNameCharacter(character: string | undefined): boolean {
-  if (character === undefined) return false
-  return /[A-Za-z0-9_-]/.test(character)
+// A character that can continue an identifier: any letter or digit in any
+// script, plus the two separators an asset name may carry. A surrogate pair is
+// read whole, so an astral letter still counts as a letter.
+const NAME_CHARACTER = /^[\p{L}\p{N}_-]$/u
+
+/** The code point ending just before `at`, or undefined at the string start. */
+function codePointBefore(value: string, at: number): string | undefined {
+  if (at <= 0) return undefined
+  const low = value.charCodeAt(at - 1)
+  if (low >= 0xdc00 && low <= 0xdfff && at >= 2) {
+    const high = value.charCodeAt(at - 2)
+    if (high >= 0xd800 && high <= 0xdbff) return value.slice(at - 2, at)
+  }
+  return value.charAt(at - 1)
+}
+
+/** The code point starting at `at`, or undefined at the string end. */
+function codePointAt(value: string, at: number): string | undefined {
+  const code = value.codePointAt(at)
+  return code === undefined ? undefined : String.fromCodePoint(code)
 }
 
 /**
@@ -1575,11 +1594,19 @@ function isNameCharacter(character: string | undefined): boolean {
  * but not in `bedroom`: the character before it is a letter and the character
  * after it continues the word. The ends of the string count as boundaries, so
  * a name at the very start or end of the value still matches.
+ *
+ * A letter is any letter, not just a Latin one: `猫` does not sit inside
+ * `熊猫`, and `é` does not sit inside `café`.
+ *
+ * Each side is read as one adjacent code point rather than as a slice of the
+ * value: `assetsInString` calls this once per occurrence, and the state a
+ * question points at has no length cap, so this check must stay O(1).
  */
 function nameAt(value: string, at: number, name: string): boolean {
-  const end = at + name.length
-  if (isNameCharacter(value.charAt(at - 1))) return false
-  return !isNameCharacter(value.charAt(end))
+  const before = codePointBefore(value, at)
+  if (before !== undefined && NAME_CHARACTER.test(before)) return false
+  const after = codePointAt(value, at + name.length)
+  return after === undefined || !NAME_CHARACTER.test(after)
 }
 
 /** The assets a string references: the whole value, or names written in it. */
@@ -1592,7 +1619,9 @@ function assetsInString(value: string, names: string[]): string[] {
     let at = value.indexOf(name)
     while (at !== -1) {
       if (nameAt(value, at, name)) hits.push({ at, name })
-      at = value.indexOf(name, at + name.length)
+      // Step one character, not one name: a name can begin inside the span an
+      // earlier rejected attempt covered, as `a.a` does in `xa.a.a`.
+      at = value.indexOf(name, at + 1)
     }
   }
   hits.sort(
