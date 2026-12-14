@@ -9,6 +9,7 @@ import (
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,17 @@ func (w *refusesOnPayload) write(p []byte) (int, error) {
 }
 
 var errClientGone = errors.New("client connection is gone")
+
+// loggedStreamStatus is the status the consume log publishes for this request:
+// the verdict the consume log and the request policy read.
+func loggedStreamStatus(c *gin.Context, status *relaycommon.StreamStatus) string {
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, StreamStatus: status}
+	entry := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"]
+	if entry == nil {
+		return "<none>"
+	}
+	return entry.(map[string]any)["status"].(string)
+}
 
 // newClaudeFrameCase publishes a stream status and a writer that fails the frame
 // carrying payload.
@@ -93,6 +105,8 @@ func TestClaudeMessageDeltaWriteFailureSettlesAsAClosingFrame(t *testing.T) {
 			assert.False(t, status.IncompleteEnd(), "the answer was flushed before the frame")
 			assert.False(t, status.Observation().DownstreamTerminalFlushed,
 				"a frame that never reached the client is not a delivered terminal")
+			assert.Equal(t, "ok", loggedStreamStatus(c, status),
+				"the consume log reads the departure the way the bank does")
 		})
 	}
 }
@@ -106,6 +120,7 @@ func TestClaudeMessageStopWriteFailureSettlesAsBefore(t *testing.T) {
 
 	assert.False(t, status.HandlingFailed())
 	assert.False(t, status.IncompleteEnd())
+	assert.Equal(t, "ok", loggedStreamStatus(c, status))
 }
 
 // TestClaudeContentFrameWriteFailureStillRefunds is the guard against reading
@@ -120,6 +135,8 @@ func TestClaudeContentFrameWriteFailureStillRefunds(t *testing.T) {
 
 	assert.True(t, status.HandlingFailed(), "the refused frame carried text the client never read")
 	assert.True(t, status.IncompleteEnd())
+	assert.Equal(t, "error", loggedStreamStatus(c, status),
+		"a lost content frame is refunded, and the log says so")
 }
 
 // TestResponsesContentFrameWriteFailureStillRefunds keeps the same guard for
@@ -134,4 +151,5 @@ func TestResponsesContentFrameWriteFailureStillRefunds(t *testing.T) {
 
 	assert.True(t, status.HandlingFailed())
 	assert.True(t, status.IncompleteEnd())
+	assert.Equal(t, "error", loggedStreamStatus(c, status))
 }

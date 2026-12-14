@@ -619,6 +619,41 @@ func TestStreamContentFrameRefusedAfterTheClientLeftIsAFailure(t *testing.T) {
 	assert.True(t, status.IncompleteEnd(), "the client was left short of the answer")
 }
 
+// An empty classification reads the frame that was written, so a caller that
+// only forwards bytes gets the same verdict StringData gives.
+func TestStringDataClassifiedDefaultsToTheWrittenFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		frame    string
+		refunded bool
+	}{
+		{
+			name:  "conclusion frame",
+			frame: `{"id":"x","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"stop","index":0}]}`,
+		},
+		{
+			name:     "content frame",
+			frame:    `{"delta":"a frame the client never read"}`,
+			refunded: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+
+			require.Error(t, StringDataClassified(c, tc.frame, ""))
+
+			assert.Equal(t, tc.refunded, status.HandlingFailed())
+		})
+	}
+}
+
 // The conclusion of the answer can be written in a frame that has no event
 // name: the chat finish_reason chunk, the Gemini candidate frame. A client that
 // hangs up on one of those lost no content, because every chunk before it

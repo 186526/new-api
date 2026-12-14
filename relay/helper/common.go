@@ -452,12 +452,16 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 // own departure caused, and any other frame takes the plain one, because its
 // content reached no one. The name alone is not the test — a Claude
 // message_delta carries the answer's conclusion without being a typed terminal
-// — so the payload is read through ClosingFrame as well.
+// — so the payload is read through ClosingFrame as well. Only a refused write
+// asks for that second answer: the payload is parsed when the recorder runs, so
+// a frame that reaches the client costs what it did before the payload mattered.
 func frameWriteFailureFor(event, data string) func(*gin.Context) {
-	if relaycommon.IsDownstreamTerminalEvent(event) || ClosingFrame(data) {
+	if relaycommon.IsDownstreamTerminalEvent(event) {
 		return recordClosingWriteFailure
 	}
-	return recordWriteFailure
+	return func(c *gin.Context) {
+		recordFrameRefusal(c, data)
+	}
 }
 
 // ClosingFrame reports whether the frame a client reads only ends the answer:
@@ -496,7 +500,8 @@ func StringData(c *gin.Context, str string) error {
 // instead. A caller that removed a member before forwarding the frame — the
 // usage of a chunk the client did not ask for — changes whether the bytes the
 // client reads still say the stream ended, while the frame the upstream sent
-// does. Only the verdict is read from classification; the client reads str.
+// does. Only the verdict is read from classification; the client reads str. An
+// empty classification reads str itself.
 func StringDataClassified(c *gin.Context, str, classification string) error {
 	return stringData(c, str, classification)
 }
@@ -504,6 +509,9 @@ func StringDataClassified(c *gin.Context, str, classification string) error {
 func stringData(c *gin.Context, str, classification string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
+	}
+	if classification == "" {
+		classification = str
 	}
 	if err := writeStreamError(c); err != nil {
 		return err
@@ -582,9 +590,6 @@ func ObjectDataClassified(c *gin.Context, object any, classification string) err
 	jsonData, err := common.Marshal(object)
 	if err != nil {
 		return fmt.Errorf("error marshalling object: %w", err)
-	}
-	if classification == "" {
-		classification = string(jsonData)
 	}
 	return stringData(c, string(jsonData), classification)
 }

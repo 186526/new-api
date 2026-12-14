@@ -125,6 +125,25 @@ func TestOaiStreamHandlerSettlesAUsageOnlyLastFrameTheClientLeftFor(t *testing.T
 		"a usage tail the client's departure refused is not this relay's failure")
 	assert.Contains(t, recorder.Body.String(), `"content":"the answer the client read"`,
 		"every content frame was flushed before the refused tail")
-	assert.NotContains(t, recorder.Body.String(), `"usage"`,
-		"a client that did not ask for usage reads none on the tail either")
+	assert.NotContains(t, recorder.Body.String(), `"choices":[]`,
+		"the refused tail never reached the client")
+}
+
+// TestOaiStreamHandlerStripsTheUsageFromATailItDelivers pins what the client
+// reads when it did not ask for usage: the held-back tail still ends the answer
+// and reaches the client, with the usage member removed from the bytes it reads.
+func TestOaiStreamHandlerStripsTheUsageFromATailItDelivers(t *testing.T) {
+	usageOnly := `{"id":"chunk-2","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-dedicated","choices":[],"usage":{"total_tokens":5}}`
+	stream := openAITextChunk("the answer the client read") + openAIEvent(usageOnly) + openAIEvent("[DONE]")
+
+	recorder, _, apiErr, usage := newTerminalDeliveryCase(t, stream, func(w gin.ResponseWriter, _ context.CancelFunc) gin.ResponseWriter {
+		return w
+	})
+
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Positive(t, usage.TotalTokens, "the usage the upstream reported is settled")
+	assert.Contains(t, recorder.Body.String(),
+		`{"id":"chunk-2","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-dedicated","choices":[]}`,
+		"the tail reached the client with the usage member removed")
 }
