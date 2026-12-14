@@ -136,6 +136,144 @@ func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
 		"and it is not duplicated at ERR")
 }
 
+// TestChatToResponsesErrorFrameAfterContentKeepsItsClassification pins the shape
+// where the upstream answers with content and then fails the stream with its own
+// error frame. That frame is the failure the request has, and the scanner records
+// it with its code and type. The truncation branch runs after the scan for the
+// same stream, because an error frame names no ending either; it must not replace
+// the recorded classification with its own, or a request the upstream rejected as
+// an over-long context is sampled as a channel failure and can disable the
+// channel. The scanner's end line is already the error line for this stream, so
+// the branch must not add a second one.
+func TestChatToResponsesErrorFrameAfterContentKeepsItsClassification(t *testing.T) {
+	infoLog, errorLog := captureEndLogs(t)
+
+	body := chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
+		"data: {\"error\":{\"message\":\"context too long\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n"
+
+	recorder, info, result := newChatToResponsesTruncationCase(t, body)
+
+	require.Nil(t, result.err, "a stream that already reached the client settles instead of failing the request")
+	require.NotNil(t, result.usage)
+
+	got := recorder.Body.String()
+	assert.Contains(t, got, `"delta":"hello"`)
+	assert.Contains(t, got, "event: response.failed", "the client is told the upstream failed: %q", got)
+	assert.NotContains(t, got, "event: response.completed")
+
+	require.NotNil(t, info.StreamStatus)
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.Equal(t, "context_length_exceeded", outcome.ErrorCode,
+		"the code the upstream named decides what the request is, and it stays: %+v", outcome)
+	assert.Equal(t, "invalid_request_error", outcome.ErrorType,
+		"the type the scanner recorded stays too")
+	assert.Equal(t, http.StatusInternalServerError, outcome.ErrorStatus)
+	assert.True(t, info.StreamStatus.HasErrors(), "the failure the scanner recorded is kept")
+	assert.Equal(t, perfmetrics.OutcomeIgnored, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil),
+		"a request the upstream rejected for its context is not a health sample of the channel")
+
+	assert.NotContains(t, errorLog.String(), chatToResponsesTruncatedStreamLog,
+		"the stream failed for a reason the scanner already reported: %q", errorLog.String())
+	assert.Equal(t, 1, strings.Count(got, "event: response.failed"),
+		"the failure frame the scan wrote is the only one: %q", got)
+	assert.Contains(t, errorLog.String(), "stream ended:",
+		"the scanner reported this stream at ERR from the failure it recorded")
+	assert.NotContains(t, infoLog.String(), "stream ended:",
+		"and not at INFO, because the stream it ended was an error")
+}
+
+// TestChatToResponsesMalformedFrameAfterContentKeepsItsClassification pins the
+// same rule for a frame the relay cannot read after it delivered content. The
+// scanner logs the frame and records the failure with the code and type it
+// assigned; the truncation branch must keep both and leave the reporting to the
+// scanner's own lines.
+func TestChatToResponsesMalformedFrameAfterContentKeepsItsClassification(t *testing.T) {
+	_, errorLog := captureEndLogs(t)
+
+	body := chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`) +
+		"data: {not json\n\n"
+
+	recorder, info, result := newChatToResponsesTruncationCase(t, body)
+
+	require.Nil(t, result.err)
+	require.NotNil(t, result.usage)
+
+	got := recorder.Body.String()
+	assert.Contains(t, got, `"delta":"hello"`)
+	assert.Contains(t, got, "event: response.failed")
+	assert.NotContains(t, got, "event: response.completed")
+
+	require.NotNil(t, info.StreamStatus)
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.Equal(t, string(types.ErrorCodeBadResponseBody), outcome.ErrorCode)
+	assert.Equal(t, string(types.ErrorCodeBadResponseBody), outcome.ErrorType,
+		"the type the scanner recorded stays instead of the truncation branch's: %+v", outcome)
+	assert.True(t, info.StreamStatus.HasErrors())
+
+	assert.NotContains(t, errorLog.String(), chatToResponsesTruncatedStreamLog,
+		"the stream already failed on the bad frame: %q", errorLog.String())
+	assert.Contains(t, errorLog.String(), "failed to unmarshal chat stream response:")
+	assert.Equal(t, 2, strings.Count(errorLog.String(), "\n"),
+		"the bad frame and the scanner's end line are the two ERR lines, and there is no third: %q", errorLog.String())
+}
+
+// TestChatToResponsesIdleTimeoutKeepsItsRecord pins the third shape the branch
+// sees after the scanner reported an error: an upstream that stops sending
+// without closing the body. The scanner ends the stream on its timeout and writes
+// the error line for it; the truncation branch must leave both the record and the
+// line alone instead of restating the end as a truncated answer.
+func TestChatToResponsesIdleTimeoutKeepsItsRecord(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 1
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	infoLog, errorLog := captureEndLogs(t)
+
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	go func() {
+		_, _ = io.WriteString(writer, chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`))
+	}()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(common.RequestIdKey, "responses-test")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       reader,
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat:        types.RelayFormatOpenAIResponses,
+		IsStream:           true,
+		DisablePing:        true,
+		ShouldIncludeUsage: true,
+		ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+	}
+	info.SetEstimatePromptTokens(10)
+
+	usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Contains(t, recorder.Body.String(), `"delta":"hello"`)
+
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonTimeout, info.StreamStatus.EndReason())
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.Equal(t, "", outcome.ErrorCode,
+		"the timeout is the recorded cause, and no code the branch invents replaces it: %+v", outcome)
+	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
+
+	assert.NotContains(t, errorLog.String(), chatToResponsesTruncatedStreamLog,
+		"the scanner's timeout line already reports this stream: %q", errorLog.String())
+	assert.Equal(t, 1, strings.Count(errorLog.String(), "\n"),
+		"the scanner's end line is the one ERR line: %q", errorLog.String())
+	assert.NotContains(t, infoLog.String(), "stream ended:",
+		"the scanner reported this end at ERR, not at INFO")
+}
+
 // TestChatToResponsesStreamThatNamesItsEndingKeepsItsTerminal pins the paths the
 // fix must not change: a chat stream that named an ending keeps the event the
 // bridge already chose for it. The upstream names it either on a chunk's

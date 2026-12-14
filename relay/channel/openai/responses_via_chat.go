@@ -227,19 +227,34 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	// missing its terminal, with response.failed written into the still-open
 	// stream, and still settles the usage it received.
 	if chatStreamTruncated(c, info.StreamStatus, sawChunkFinishReason) {
+		// The client reads the failure frame for every stream the scan cut
+		// short: the converted state is still open, so no other path writes it.
+		// A stream the scan already failed had its frame written there, and this
+		// call is a no-op for it.
 		failResponsesStream(errors.New(chatToResponsesTruncatedStreamMessage))
-		// The failure is recorded whether or not the frame could still be
-		// written: a failed write already left the stream failed, and a stream
-		// the relay itself cut short must not read as clean. MarkFailed is not a
-		// delivery claim here — DeliveredTerminal stays false for a failed
-		// outcome, and this lane declares no protocol terminal of its own.
-		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
-		// The scanner wrote its own end line before this decision and from the
-		// pre-scan verdict, so for this shape that line reads as a clean end.
-		// This one names the failure the consume log, the request policy and
-		// the health sample settle on, so the request is greppable at ERR like
-		// every other failed stream.
-		logger.LogError(c, common.LogText("%s: %s, %s", chatToResponsesTruncatedStreamLog, chatToResponsesTruncatedStreamMessage, info.StreamStatus.Summary()))
+		// A stream the scan already judged an error keeps that judgement: the
+		// upstream's error frame, a frame the relay could not read, a
+		// conversion error, the idle timeout, a panic. Its code and type are
+		// what classify the request — an over-long context is not a channel
+		// failure — and MarkFailed overwrites both. Its end line also reached
+		// ERR already, from the same verdict read here: IncompleteEnd is the
+		// predicate the scanner logged the stream with, so a stream it called an
+		// error gets neither a second record nor a second line naming a
+		// truncation it did not have.
+		if !info.StreamStatus.IncompleteEnd() {
+			// The failure is recorded whether or not the frame could still be
+			// written: a failed write already left the stream failed, and a stream
+			// the relay itself cut short must not read as clean. MarkFailed is not a
+			// delivery claim here — DeliveredTerminal stays false for a failed
+			// outcome, and this lane declares no protocol terminal of its own.
+			info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
+			// The scanner wrote its own end line before this decision and from the
+			// pre-scan verdict, so for this shape that line reads as a clean end.
+			// This one names the failure the consume log, the request policy and
+			// the health sample settle on, so the request is greppable at ERR like
+			// every other failed stream.
+			logger.LogError(c, common.LogText("%s: %s, %s", chatToResponsesTruncatedStreamLog, chatToResponsesTruncatedStreamMessage, info.StreamStatus.Summary()))
+		}
 		return usage, nil
 	}
 
