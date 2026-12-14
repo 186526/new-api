@@ -1186,8 +1186,16 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 				// break would rewrite that outcome. recordFailure keeps the error
 				// either way and decides where it may still mark the status;
 				// DoResponse settles whether the client still owes a frame for
-				// it.
+				// it. Read must end the scan the same way that decision ended it:
+				// the break reaches the caller as io.EOF once failure reports
+				// nothing owed, or the scanner outside this reader would record
+				// `scanner_error` for a finished answer and the handler would skip
+				// the closing frames of the client's format. The break stays with
+				// concludedFailure for the log.
 				r.recordFailure(err)
+				if r.failure() == nil {
+					return 0, io.EOF
+				}
 				return 0, err
 			}
 			// A stream that simply closed ends on the error it already recorded,
