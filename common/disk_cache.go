@@ -119,26 +119,52 @@ func forgetDiskCacheFile(filePath string) {
 	delete(diskCacheRegistry.files, filePath)
 }
 
-// diskCacheFileHeld reports whether some caller still owns the file.
-func diskCacheFileHeld(filePath string) bool {
-	diskCacheRegistry.mu.Lock()
-	defer diskCacheRegistry.mu.Unlock()
-	entry := diskCacheRegistry.files[filePath]
-	return entry != nil && entry.held
-}
-
-// takeCountedDiskCacheFile drops the entry and reports whether the file was
-// counted, which is the condition for decrementing the ledger.
-func takeCountedDiskCacheFile(filePath string) bool {
+// takeDiskCacheFileForRemoval drops the entry of a path the sweep may delete and
+// reports whether the ledger owes that file a DecrementDiskFiles.
+//
+// The entry has to leave the registry before the file leaves the disk. An entry
+// left in place between the unlink and the charge describes a counted file that
+// no longer exists, which is exactly the shape pruneDiskCacheRegistryLocked
+// drops, and a prune landing in that window — from the tail of another sweep, or
+// from every 512th counted mark — would take the counted flag with it, leaving
+// the file's bytes and file count charged for the life of the process. The flag
+// is therefore handed to the caller before os.Remove runs.
+//
+// removable is false when some caller still holds the file: removing it would
+// truncate the writer and make its owner charge the ledger a second time.
+func takeDiskCacheFileForRemoval(filePath string) (counted, removable bool) {
 	diskCacheRegistry.mu.Lock()
 	defer diskCacheRegistry.mu.Unlock()
 	entry := diskCacheRegistry.files[filePath]
 	if entry == nil {
-		return false
+		return false, true
+	}
+	if entry.held {
+		return false, false
 	}
 	delete(diskCacheRegistry.files, filePath)
-	return entry.counted
+	return entry.counted, true
 }
+
+// restoreCountedDiskCacheFile puts the counted mark back after a removal that
+// failed and left the file on disk. Without the mark a later sweep would delete
+// the file as if it had never been counted, and its bytes would stay charged
+// with no file behind them.
+func restoreCountedDiskCacheFile(filePath string) {
+	diskCacheRegistry.mu.Lock()
+	defer diskCacheRegistry.mu.Unlock()
+	entry := diskCacheRegistry.files[filePath]
+	if entry == nil {
+		entry = &diskCacheRegistryEntry{}
+		diskCacheRegistry.files[filePath] = entry
+	}
+	entry.counted = true
+}
+
+// afterDiskCacheSweepRemove, when set, runs between a sweep's successful removal
+// and the ledger charge that pairs with it. Only a test sets it, to place the
+// concurrent prune where the take-then-remove ordering has to survive it.
+var afterDiskCacheSweepRemove func(filePath string)
 
 // pruneDiskCacheRegistry drops entries whose file no longer exists. Cache
 // entries in service/file_service.go remove their file directly, so without
@@ -236,10 +262,15 @@ func ReadDiskCacheFileString(filePath string) (string, error) {
 }
 
 // RemoveDiskCacheFile 删除磁盘缓存文件
+//
+// 删除成功的文件同时丢弃登记；删除失败时文件还在，登记必须原样保留，否则下一次
+// 清理会把它当作从未记账的残留文件，只删文件、不扣账。
 func RemoveDiskCacheFile(filePath string) error {
-	err := os.Remove(filePath)
+	if err := os.Remove(filePath); err != nil {
+		return err
+	}
 	forgetDiskCacheFile(filePath)
-	return err
+	return nil
 }
 
 // CleanupOldDiskCacheFiles 清理旧的缓存文件
@@ -273,16 +304,25 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 		if now.Sub(info.ModTime()) <= maxAge {
 			continue
 		}
-		if diskCacheFileHeld(filePath) {
+		// 先取出登记再删除文件：两者之间若被 prune 清掉一条「文件已不存在、counted
+		// 仍为 true」的记录，扣账就会被跳过，文件消失而用量永久留在账本里。
+		counted, removable := takeDiskCacheFileForRemoval(filePath)
+		if !removable {
 			// 写句柄还开着，删除会让写入失败，也会让持有者的 Close 再扣一次账。
 			continue
 		}
 		if err := os.Remove(filePath); err != nil {
+			if counted {
+				restoreCountedDiskCacheFile(filePath)
+			}
 			continue
+		}
+		if hook := afterDiskCacheSweepRemove; hook != nil {
+			hook(filePath)
 		}
 		// 后台清理任务无法得知原始 base64Size，只能按磁盘文件大小扣减。
 		// 在目前 base64 存储模式下文件大小就是记账大小；未被记账的文件不扣。
-		if takeCountedDiskCacheFile(filePath) {
+		if counted {
 			DecrementDiskFiles(info.Size())
 		}
 	}

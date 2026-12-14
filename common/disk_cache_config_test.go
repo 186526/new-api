@@ -205,6 +205,81 @@ func TestCleanupOldDiskCacheFilesChargesACountedFileOnce(t *testing.T) {
 	assert.Equal(t, after.CurrentDiskUsageBytes, repeated.CurrentDiskUsageBytes)
 }
 
+// A sweep deletes a counted file and then charges the ledger for it. The prune
+// that runs at the tail of every other sweep, and every 512th counted mark,
+// deletes exactly the entries whose file is gone — so if the sweep left the
+// counted entry in the registry while the file was already unlinked, a prune
+// landing in that window would drop the mark, the charge would be skipped, and
+// the file's bytes would stay in the ledger with no file behind them for the
+// life of the process. The hook places the prune in that exact window: the
+// sweep must have taken the entry before it unlinked the file, so there is
+// nothing left for the prune to take.
+func TestCleanupOldDiskCacheFilesKeepsTheChargeWhenAPruneLandsAfterTheRemove(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	holdADiskBodyForTheLedger(t)
+
+	size := int64(2 << 20)
+	filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, string(bytes.Repeat([]byte("r"), int(size))))
+	require.NoError(t, err)
+	IncrementDiskFiles(size)
+	t.Cleanup(func() {
+		if _, err := os.Stat(filePath); err == nil {
+			os.Remove(filePath)
+			forgetDiskCacheFile(filePath)
+			DecrementDiskFiles(size)
+		}
+	})
+
+	before := GetDiskCacheStats()
+	ageCacheFiles(t, cacheRoot)
+
+	pruned := false
+	afterDiskCacheSweepRemove = func(swept string) {
+		pruned = true
+		require.Equal(t, filePath, swept)
+		_, statErr := os.Stat(swept)
+		assert.True(t, os.IsNotExist(statErr), "the hook must run after the file is gone")
+		pruneDiskCacheRegistry()
+	}
+	t.Cleanup(func() { afterDiskCacheSweepRemove = nil })
+
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
+	require.True(t, pruned, "the sweep must have reached the counted file")
+
+	after := GetDiskCacheStats()
+	assert.Equal(t, before.ActiveDiskFiles-1, after.ActiveDiskFiles,
+		"a prune after the remove must not cost the sweep its file count")
+	assert.Equal(t, before.CurrentDiskUsageBytes-size, after.CurrentDiskUsageBytes,
+		"a prune after the remove must not cost the sweep its byte charge")
+	assert.NotContains(t, diskCacheRegistry.files, filePath)
+}
+
+// RemoveDiskCacheFile is the exported removal helper. When the remove fails the
+// file is still there, so its counted entry has to survive: forgetting it would
+// make a later sweep treat the file as an uncounted leftover and delete it
+// without handing the bytes back.
+func TestRemoveDiskCacheFileKeepsTheEntryWhenTheRemoveFails(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+
+	// A missing path is the portable way to make os.Remove fail.
+	missing := filepath.Join(cacheRoot, diskCacheDir, "already-gone.tmp")
+	diskCacheRegistry.mu.Lock()
+	diskCacheRegistry.files[missing] = &diskCacheRegistryEntry{counted: true}
+	diskCacheRegistry.mu.Unlock()
+	t.Cleanup(func() { forgetDiskCacheFile(missing) })
+
+	err := RemoveDiskCacheFile(missing)
+	require.Error(t, err, "removing a path that does not exist must fail")
+
+	diskCacheRegistry.mu.Lock()
+	entry := diskCacheRegistry.files[missing]
+	diskCacheRegistry.mu.Unlock()
+	require.NotNil(t, entry, "a failed remove must leave the registry entry in place")
+	assert.True(t, entry.counted, "a failed remove must keep the counted mark")
+}
+
 // A sync that rebuilds the counters runs while requests keep reserving.
 // ReserveDiskCacheBytes raises the usage before it raises pending, so at every
 // instant the usage covers pending; a sync must not publish a usage below the
