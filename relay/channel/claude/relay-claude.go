@@ -374,13 +374,12 @@ func recordClaudeServerToolUse(info *relaycommon.RelayInfo, serverToolUse *dto.C
 	}
 }
 
-// HandleStreamFinalResponse writes the frames a Claude stream still owes the
-// client after its last event. A write failure is reported unless the client
-// already received the event that ended the answer, in which case what failed
-// carried nothing it needed and the request is a success: reporting it would
-// refund an answer that was delivered. Failures of the conversions themselves
-// are logged and skipped, as before.
-func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) *types.NewAPIError {
+// completeClaudeStreamUsage fills the usage a stream did not report and marks
+// it as the Anthropic semantic. It reads the answer the client received, so a
+// stream cut short is priced for what the upstream actually produced instead of
+// the zeros or the partial numbers its start event carried. It writes no frame,
+// which is why a lane that closes a truncated stream itself calls it as well.
+func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
 	// prompt reports zero input; the prompt is uncounted only when the total
 	// with cache is zero as well. Zero output is uncounted only when content
@@ -409,6 +408,16 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 		claudeInfo.Usage.UsageSemantic = "anthropic"
 	}
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
+}
+
+// HandleStreamFinalResponse writes the frames a Claude stream still owes the
+// client after its last event. A write failure is reported unless the client
+// already received the event that ended the answer, in which case what failed
+// carried nothing it needed and the request is a success: reporting it would
+// refund an answer that was delivered. Failures of the conversions themselves
+// are logged and skipped, as before.
+func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) *types.NewAPIError {
+	completeClaudeStreamUsage(c, info, claudeInfo)
 
 	if info.RelayFormat == types.RelayFormatClaude {
 		//
