@@ -2366,13 +2366,11 @@ func TestProtocolBridgeStopsConvertingAfterAFailureTerminal(t *testing.T) {
 		// forbidden lists frames that may only be written for a stream the
 		// upstream concluded, or content it sent before the failure.
 		forbidden []string
-		failure   string
 	}{
 		{
 			name:      "a delta after the failure",
 			trailing:  afterDelta,
 			forbidden: []string{"AFTER"},
-			failure:   "",
 		},
 		{
 			name:     "a success terminal after the failure",
@@ -2405,14 +2403,17 @@ func TestProtocolBridgeStopsConvertingAfterAFailureTerminal(t *testing.T) {
 						forbidden,
 						"the upstream announced the failure, so the client must not read %s", forbidden)
 				}
-				failure := tc.failure
-				if failure == "" {
-					failure = bridgeFailureFrameFor(inbound)
+				failure := bridgeFailureFrameFor(inbound)
+				if failure != "" {
+					// Gemini defines no failure frame, so there is no frame to
+					// order: its stream is held by the forbidden list and the
+					// outcome instead. Comparing the last frame with "" would
+					// pass for any body and check nothing.
+					frames := nonEmptySSEFrames(body)
+					require.NotEmpty(t, frames)
+					assert.Contains(t, frames[len(frames)-1], failure,
+						"the failure frame is the last thing the client reads:\n%s", body)
 				}
-				frames := nonEmptySSEFrames(body)
-				require.NotEmpty(t, frames)
-				assert.Contains(t, frames[len(frames)-1], failure,
-					"the failure frame is the last thing the client reads:\n%s", body)
 				assert.True(t, info.StreamStatus.ResponseFailed(),
 					"the stream settles as failed")
 			})
@@ -2482,4 +2483,65 @@ func TestProtocolBridgeStopsConvertingAfterTheDoneMarker(t *testing.T) {
 		"the marker ended the stream, so nothing after it reaches the client:\n%s", body)
 	assert.Equal(t, 1, strings.Count(body, "event: response.completed"),
 		"the stream still ends on its own terminal exactly once")
+}
+
+// TestProtocolBridgeStopsConvertingAfterAFailureTerminalInOneFrame puts the
+// failure terminal and the payload after it in the same SSE frame. Every other
+// fixture writes them as two frames, so only the frame-level guard at the top of
+// convertFrame is exercised there; a payload that follows the failure inside one
+// frame is stopped by the failure branch returning from the frame, and nothing
+// else. Splitting the frame is exactly the refactor that would restore the
+// trailing-content leak with a green suite.
+func TestProtocolBridgeStopsConvertingAfterAFailureTerminalInOneFrame(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	// The first frame gives the bridge something to convert, so the failure
+	// frame has a stream to close; without it finalizeStream returns early and
+	// the fixture would assert nothing.
+	const openingDelta = `event: response.output_text.delta` + "\n" +
+		`data: {"type":"response.output_text.delta","item_id":"item_1","output_index":0,"content_index":0,"delta":"ok"}` + "\n\n"
+	// One frame: the failure terminal, then a delta the client must never read.
+	const failedFrame = `event: response.failed` + "\n" +
+		`data: {"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"code":"server_error","type":"server_error","message":"boom"}}}` + "\n" +
+		`data: {"type":"response.output_text.delta","item_id":"item_1","output_index":0,"content_index":0,"delta":"AFTER"}` + "\n\n"
+
+	for _, tc := range []struct {
+		name        string
+		inbound     types.RelayFormat
+		answerDelta string
+	}{
+		{name: "openai", inbound: types.RelayFormatOpenAI, answerDelta: `"content":"ok"`},
+		{name: "claude", inbound: types.RelayFormatClaude, answerDelta: `"text":"ok"`},
+		{name: "gemini", inbound: types.RelayFormatGemini, answerDelta: `"text":"ok"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info, recorder := bridgeTestContext(t, constant.ChannelTypeCodex, tc.inbound, "gpt-5-codex")
+			info.StreamStatus = relaycommon.NewStreamStatus()
+
+			relayBridge := enterProtocolBridge(c, info, tc.inbound)
+			require.NotNil(t, relayBridge, "Codex serves only Responses, so this inbound is bridged")
+
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			_, err := c.Writer.Write([]byte(openingDelta + failedFrame))
+			require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+			require.Nil(t, relayBridge.Restore())
+
+			body := recorder.Body.String()
+			assert.NotContains(t, body, "AFTER",
+				"the failure terminal ended the frame, so its trailing payload never reaches the client:\n%s", body)
+			assert.Contains(t, body, tc.answerDelta,
+				"the delta the upstream sent before the failure must still reach the client")
+			if failure := bridgeFailureFrameFor(tc.inbound); failure != "" {
+				frames := nonEmptySSEFrames(body)
+				require.NotEmpty(t, frames)
+				assert.Contains(t, frames[len(frames)-1], failure,
+					"the failure frame is the last thing the client reads:\n%s", body)
+			}
+			assert.True(t, info.StreamStatus.ResponseFailed(),
+				"the stream settles as failed")
+		})
+	}
 }
