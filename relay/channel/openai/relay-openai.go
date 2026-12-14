@@ -21,13 +21,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+// sendStreamData forwards one chat chunk. classification is the frame a refused
+// write is decided on; it is the caller's data except for a chunk the caller
+// stripped the usage from, whose payload no longer says the stream ended. An
+// empty classification reads the forwarded data itself.
+func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool, classification string) error {
 	if data == "" {
 		return nil
 	}
+	if classification == "" {
+		classification = data
+	}
 
 	if !forceFormat && !thinkToContent {
-		return helper.StringData(c, data)
+		return helper.StringDataClassified(c, data, classification)
 	}
 
 	var lastStreamResponse dto.ChatCompletionsStreamResponse
@@ -36,7 +43,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	}
 
 	if !thinkToContent {
-		return helper.ObjectData(c, lastStreamResponse)
+		return helper.ObjectDataClassified(c, lastStreamResponse, classification)
 	}
 
 	hasThinkingContent := false
@@ -64,12 +71,12 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			}
 			info.ThinkingContentInfo.IsFirstThinkingContent = false
 			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return helper.ObjectData(c, response)
+			return helper.ObjectDataClassified(c, response, classification)
 		}
 	}
 
 	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return helper.ObjectData(c, lastStreamResponse)
+		return helper.ObjectDataClassified(c, lastStreamResponse, classification)
 	}
 
 	// Process each choice
@@ -84,7 +91,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 				response.Choices[j].Delta.Reasoning = nil
 			}
 			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectData(c, response)
+			helper.ObjectDataClassified(c, response, classification)
 		}
 
 		// Convert reasoning content to regular content if any
@@ -99,7 +106,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		}
 	}
 
-	return helper.ObjectData(c, lastStreamResponse)
+	return helper.ObjectDataClassified(c, lastStreamResponse, classification)
 }
 
 // imageCeilingRefusal translates an error event of a stream that refuses the
@@ -279,13 +286,18 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	// The frame whose refusal decides whether the client lost anything. It is
+	// read before the usage the client did not ask for is stripped from the bytes
+	// forwarded below: a usage-only frame still ends the answer, and the stripped
+	// copy no longer says so.
+	closingFrame := lastStreamData
 	if info.RelayFormat == types.RelayFormatOpenAI && !downstreamGone {
 		if shouldSendLastResp {
 			if !info.ShouldIncludeUsage {
 				lastStreamData = StreamDataWithoutUsage(lastStreamData)
 			}
 			// The last chunk held back may be the one carrying finish_reason.
-			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent, closingFrame); err != nil {
 				common.SysLog(common.LogText("error sending the last stream chunk: %s", err.Error()))
 				streamWriteErr = helper.WriteError(err)
 				downstreamGone = true
@@ -309,7 +321,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// The frames still owed to a client that is gone are skipped; the answer it
 	// already read is settled from the usage above.
 	if downstreamGone {
-		if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, lastStreamData) {
+		if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, closingFrame) {
 			return usage, nil
 		}
 		return usage, streamWriteErr

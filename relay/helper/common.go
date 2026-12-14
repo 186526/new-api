@@ -361,13 +361,14 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 		return err
 	}
 
-	fail := frameWriteFailureFor(c, resp.Type)
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
-		fail(c)
+		// No payload to classify, so only the event name can decide.
+		frameWriteFailureFor(resp.Type, "")(c)
 		common.SysError(common.LogText("error marshalling stream response: %s", err.Error()))
 		return fmt.Errorf("error marshalling stream response: %w", err)
 	}
+	fail := frameWriteFailureFor(resp.Type, string(jsonData))
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
 		fail(c)
 		return err
@@ -395,7 +396,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 		return err
 	}
 
-	fail := frameWriteFailureFor(c, resp.Type)
+	fail := frameWriteFailureFor(resp.Type, data)
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
 		fail(c)
 		return err
@@ -429,7 +430,7 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 		return err
 	}
 
-	fail := frameWriteFailureFor(c, resp.Type)
+	fail := frameWriteFailureFor(resp.Type, data)
 	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
 		fail(c)
 		return err
@@ -446,12 +447,14 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	return nil
 }
 
-// frameWriteFailureFor picks the failure recorder for a frame the caller names
-// itself. A frame ending the stream takes the closing rule, which excuses a
-// refusal the client's own departure caused; any other frame takes the plain
-// one, because its content reached no one.
-func frameWriteFailureFor(c *gin.Context, event string) func(*gin.Context) {
-	if relaycommon.IsDownstreamTerminalEvent(event) {
+// frameWriteFailureFor picks the failure recorder for one frame: a frame that
+// ends the stream takes the closing rule, which excuses a refusal the client's
+// own departure caused, and any other frame takes the plain one, because its
+// content reached no one. The name alone is not the test — a Claude
+// message_delta carries the answer's conclusion without being a typed terminal
+// — so the payload is read through ClosingFrame as well.
+func frameWriteFailureFor(event, data string) func(*gin.Context) {
+	if relaycommon.IsDownstreamTerminalEvent(event) || ClosingFrame(data) {
 		return recordClosingWriteFailure
 	}
 	return recordWriteFailure
@@ -482,7 +485,23 @@ func RefusalOfAClosingFrame(c *gin.Context, frame string) bool {
 	return requestContextDone(c) && ClosingFrame(frame)
 }
 
+// StringData writes one frame of a stream a client reads. A refused write is
+// decided by the frame itself, which is what every caller forwarding the bytes
+// it was handed passes.
 func StringData(c *gin.Context, str string) error {
+	return stringData(c, str, str)
+}
+
+// StringDataClassified writes str and decides a refused write on classification
+// instead. A caller that removed a member before forwarding the frame — the
+// usage of a chunk the client did not ask for — changes whether the bytes the
+// client reads still say the stream ended, while the frame the upstream sent
+// does. Only the verdict is read from classification; the client reads str.
+func StringDataClassified(c *gin.Context, str, classification string) error {
+	return stringData(c, str, classification)
+}
+
+func stringData(c *gin.Context, str, classification string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
 	}
@@ -505,11 +524,11 @@ func StringData(c *gin.Context, str string) error {
 		}
 	}
 	if err := renderStreamEvent(c, "data: "+str); err != nil {
-		recordFrameRefusal(c, str)
+		recordFrameRefusal(c, classification)
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
-		recordFrameRefusal(c, str)
+		recordFrameRefusal(c, classification)
 		return err
 	}
 	if terminal {
@@ -551,6 +570,12 @@ func PingData(c *gin.Context) error {
 }
 
 func ObjectData(c *gin.Context, object any) error {
+	return ObjectDataClassified(c, object, "")
+}
+
+// ObjectDataClassified writes object and decides a refused write on
+// classification, or on the serialized object when classification is empty.
+func ObjectDataClassified(c *gin.Context, object any, classification string) error {
 	if object == nil {
 		return errors.New("object is nil")
 	}
@@ -558,7 +583,10 @@ func ObjectData(c *gin.Context, object any) error {
 	if err != nil {
 		return fmt.Errorf("error marshalling object: %w", err)
 	}
-	return StringData(c, string(jsonData))
+	if classification == "" {
+		classification = string(jsonData)
+	}
+	return stringData(c, string(jsonData), classification)
 }
 
 // Done writes the chat-completions end marker. It reports a failed render,
