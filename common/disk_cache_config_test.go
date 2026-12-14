@@ -254,6 +254,74 @@ func TestTakeDiskCacheFileForRemovalForgetsTheEntryBeforeTheUnlink(t *testing.T)
 		"a prune after the take must not cost the sweep its byte charge")
 }
 
+// The registry trim is the second reader of the map a sweep mutates. Every
+// 512th counted mark runs it, and any caller may run it at any time, so a trim
+// can land in the middle of a sweep. A trim drops every entry whose file is
+// gone. If the sweep unlinked a counted file before taking its entry, a trim in
+// that window would drop the counted flag, and the sweep would then find no
+// entry and take the file for an unregistered leftover: it would charge nothing,
+// and the file's count and bytes would stay in the ledger for the life of the
+// process. This drives the real sweep with a trim looping the whole time, so the
+// take-before-unlink ordering of CleanupOldDiskCacheFiles is pinned end to end.
+func TestCleanupOldDiskCacheFilesKeepsTheChargeWhenAPruneRunsDuringTheSweep(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+	holdADiskBodyForTheLedger(t)
+
+	const files = 40
+	const fileSize = int64(64 << 10)
+	payload := string(bytes.Repeat([]byte("s"), int(fileSize)))
+	baseline := GetDiskCacheStats()
+	baselineFiles := cacheFileNames(t, cacheRoot)
+
+	seeded := make([]string, 0, files)
+	for i := 0; i < files; i++ {
+		filePath, err := WriteDiskCacheFileString(DiskCacheTypeFile, payload)
+		require.NoError(t, err)
+		IncrementDiskFiles(fileSize)
+		seeded = append(seeded, filePath)
+	}
+	ageCacheFiles(t, cacheRoot)
+
+	trimmed := make(chan struct{})
+	stopTrimmer := make(chan struct{})
+	trimmerDone := make(chan struct{})
+	go func() {
+		defer close(trimmerDone)
+		pruneDiskCacheRegistry()
+		close(trimmed)
+		for {
+			select {
+			case <-stopTrimmer:
+				return
+			default:
+				pruneDiskCacheRegistry()
+			}
+		}
+	}()
+	<-trimmed
+
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Hour))
+	close(stopTrimmer)
+	<-trimmerDone
+
+	leftover := make([]string, 0, files)
+	for _, filePath := range seeded {
+		if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+			leftover = append(leftover, filepath.Base(filePath))
+		}
+	}
+	assert.Empty(t, leftover, "a counted file past its age must be swept, but a trim during the sweep kept these")
+	assert.ElementsMatch(t, baselineFiles, cacheFileNames(t, cacheRoot),
+		"only the held fixture body's file may survive the sweep")
+
+	after := GetDiskCacheStats()
+	assert.Equal(t, baseline.ActiveDiskFiles, after.ActiveDiskFiles,
+		"a trim during the sweep must not cost it a file count")
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes,
+		"a trim during the sweep must not cost it a byte charge")
+}
+
 // Two sweeps can run at once: the dashboard's clear-cache action is a button an
 // admin can double-click or two sessions can press, and the startup sweep runs
 // on its own. Each delete is a take of the registry entry followed by an unlink,
