@@ -1,6 +1,8 @@
 package request
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -342,6 +344,43 @@ func TestLocalFetchKeepsTableSpansInPlace(t *testing.T) {
 	}
 }
 
+// A merged cell states its own width, and the grid allocates one entry per
+// covered column. The page therefore chose the extractor's allocation: a colspan
+// of 2000000 asked for 376 MiB, and colspan=MaxInt64 failed the make outright.
+// Both values are bounded now, and neither costs more than a page's own reading.
+func TestLocalFetchBoundsAMergedCellSpan(t *testing.T) {
+	body := strings.Repeat("This is the body of the page. ", 20)
+	for name, span := range map[string]string{
+		"two_million": "2000000",
+		"max_int64":   "9223372036854775807",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The heading cell and the data cell take different paths through the
+			// table writer, and both measured the page's value.
+			for cell, markup := range map[string]string{
+				"data":    `<td colspan="%[1]s">a</td><td>b</td>`,
+				"heading": `<th colspan="%[1]s">a</th><th>b</th>`,
+			} {
+				page := `<html><body><article><h1>A grid</h1><p>` + body + `</p>
+<table><tr>` + fmt.Sprintf(markup, span) + `</tr></table></article></body></html>`
+				var before, after runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				got := fetchLocalPage(t, page)
+				runtime.ReadMemStats(&after)
+				if !strings.Contains(got, "| a |") {
+					t.Errorf("the %s cell was not written:\n%s", cell, got)
+				}
+				// A clamped span pads with at most localMaxTableCellSpan empty
+				// cells; the unbounded value allocated 376 MiB and more.
+				if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 8<<20 {
+					t.Errorf("a colspan of %s allocated %d MiB", span, allocated>>20)
+				}
+			}
+		})
+	}
+}
+
 // A two-column table without a heading row is data, not the page's layout. Two
 // cells that both carry text are a label and a value, and the ratio rule read the
 // longer one as the page's column and split the table into blocks.
@@ -431,6 +470,160 @@ func TestLocalFetchDoesNotReadComAsAChromeName(t *testing.T) {
 	got := fetchLocalPage(t, page)
 	if !strings.Contains(got, "This is the body of the page.") {
 		t.Errorf("a block named after a domain was pruned as chrome:\n%s", got)
+	}
+}
+
+// The chrome and article lists are compared whole-token, so a block named after a
+// domain is not chrome for the domain's name and a block named "page-com" is an
+// article body for "page". Readability.js prefix-matches both ways; the branch
+// does not, and no end-to-end fixture pins the difference because a prefix match
+// and a whole-token match agree on every name a page actually spells out.
+func TestLocalFetchScoresAChromeNameAsAWholeToken(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		class string
+		want  int
+	}{
+		// "com" is not on either list as a whole token. Readability's own list
+		// carries it as a shortening of "comment", which is why a block the page
+		// named after a domain used to score -25.
+		"domain_name": {"com", 0},
+		// "page-com" splits into "page" and "com": the article name scores +25 and
+		// the domain name scores nothing.
+		"article_page": {"page-com", 25},
+		// "comment" is a chrome name, and it scores once rather than -25 from the
+		// chrome list and +25 from "com" canceling it.
+		"comment": {"comment", -25},
+		// A token is compared whole rather than by prefix in both directions, so a
+		// word that merely begins with an article name is not one.
+		"article_prefix": {"pageant", 0},
+		"chrome_prefix":  {"advertisement", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(`<html><body><div class="` + fixture.class + `"></div></body></html>`))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			var div *html.Node
+			var find func(*html.Node)
+			find = func(node *html.Node) {
+				if node.Type == html.ElementNode && node.Data == "div" {
+					div = node
+				}
+				for child := node.FirstChild; child != nil; child = child.NextSibling {
+					find(child)
+				}
+			}
+			find(doc)
+			if div == nil {
+				t.Fatal("the fixture's div was not parsed")
+			}
+			if got := localChromeWeight(div); got != fixture.want {
+				t.Errorf(`class="%s" scored %d, want %d`, fixture.class, got, fixture.want)
+			}
+		})
+	}
+}
+
+// A paragraph holding only a list marker is text. localListLine matches the
+// untrimmed line, so "- " reports a two-byte marker while the trimmed line is one
+// byte, and the writer sliced past the end of it: an ordinary "no value" dash
+// placeholder panicked the whole fetch.
+func TestLocalFetchReadsAMarkerOnlyLineAsText(t *testing.T) {
+	for name, line := range map[string]string{
+		"bullet":   "- ",
+		"star":     "* ",
+		"plus":     "+ ",
+		"numbered": "1. ",
+		"wide":     "10.   ",
+		"indented": "  - ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>A table of values</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<p>` + line + `</p>
+<p>Body text after the placeholder.</p>
+</article></body></html>`
+
+			// The panic happened inside the cached fetch, which safeForwardFetch
+			// turned into an error rather than a crash, so the failure a caller saw
+			// was a whole page lost. The fetch path is what the test walks.
+			got := fetchLocalPage(t, page)
+			if !strings.Contains(got, "Body text after the placeholder.") {
+				t.Errorf("the page after the placeholder was lost:\n%s", got)
+			}
+			if !strings.Contains(got, strings.TrimSpace(line)) {
+				t.Errorf("the placeholder itself was dropped:\n%s", got)
+			}
+		})
+	}
+}
+
+// A paragraph between a list's items is the reader's text. writeLocalList walked a
+// non-item child into a scratch buffer that was never written out, so a page that
+// put a paragraph or a div between its items lost it.
+func TestLocalFetchKeepsAParagraphBetweenListItems(t *testing.T) {
+	page := `<html><body><article><h1>A list</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<ul><li>First item.</li><p>BARE_PARAGRAPH_IN_UL</p><li>Second item.</li>
+<div>BARE_DIV_IN_UL</div></ul>
+</article></body></html>`
+
+	got := fetchLocalPage(t, page)
+	for _, want := range []string{"BARE_PARAGRAPH_IN_UL", "BARE_DIV_IN_UL", "First item.", "Second item."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q was dropped from the list:\n%s", want, got)
+		}
+	}
+}
+
+// A nested list under a numbered item is indented to that item's own text column.
+// The item's marker is three columns wide, so indenting the children by two left
+// them at the parent's column and markdown read them as the parent's siblings.
+func TestLocalFetchIndentsANestedListUnderANumberedItem(t *testing.T) {
+	page := `<html><body><article><h1>Steps</h1>
+<p>` + strings.Repeat("This is the body of the page. ", 10) + `</p>
+<ol start="10"><li>A parent step.
+<ul><li>A nested item.</li><li>Another nested item.</li></ul>
+</li><li>A second step.</li></ol>
+</article></body></html>`
+
+	got := fetchLocalPage(t, page)
+	// "10. " is four columns wide, which is where the children start.
+	for _, want := range []string{"10. A parent step.", "    - A nested item.", "    - Another nested item.", "11. A second step."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("nested list line %q missing:\n%s", want, got)
+		}
+	}
+}
+
+// An inline code span is not a fence however it starts a line. localCodeSpan
+// wraps a span holding two backticks in a run of three, which puts three backticks
+// at the start of the paragraph's line; a renderer reads that as an opening fence
+// and holds the rest of the document inside it.
+//
+// CommonMark 4.5 forbids a backtick in a backtick fence's info string, so a run
+// followed by more backticks is a paragraph rather than a block. The renderer in
+// this package only normalises whitespace, so the difference is pinned where the
+// decision is made and in how the renderer then treats the following line: inside
+// a fence a line keeps its own indentation, outside one it is trimmed.
+func TestLocalFetchDoesNotOpenAFenceWithAnInlineSpan(t *testing.T) {
+	for _, line := range map[string]string{
+		"inline_span":      "```a``b``` is the form.",
+		"backtick_in_info": "```go`x`",
+		"two_runs":         "````a``b````",
+	} {
+		if run, _, ok := localFenceLine(line); ok {
+			t.Errorf("%q was read as a fence with run %q", line, run)
+		}
+	}
+	// A real fence still opens, with its language.
+	if run, language, ok := localFenceLine("```go"); !ok || run != "```" || language != "go" {
+		t.Errorf("a real fence did not open: run=%q language=%q ok=%v", run, language, ok)
+	}
+
+	rendered := renderLocalMarkdown("```a``b``` is the form.\n   an indented line")
+	if rendered != "```a``b``` is the form.\nan indented line" {
+		t.Errorf("the span line opened a fence, so the next line kept its indent: %q", rendered)
 	}
 }
 

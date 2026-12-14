@@ -1,6 +1,7 @@
 package request
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/QuantumNous/new-api/setting/websearch_setting"
 )
 
 // localCappedPage builds a page whose article holds enough text to be capped,
@@ -91,6 +93,15 @@ func TestLocalFetchKeepsTheAppendixInsideTheCap(t *testing.T) {
 	}
 	if !strings.Contains(got, "truncated: the page holds ") {
 		t.Errorf("a page over the cap carries no truncation marker")
+	}
+	// The appendix is the page's only list of links. Joining it before the cap and
+	// then cutting the joined text always removed it from a page over the bound, so
+	// the answer arrived with no links at all.
+	if !strings.Contains(got, "\n## Links\n") && !strings.Contains(got, "\n## Site navigation\n") {
+		t.Errorf("a capped page lost its whole link appendix:\n%s", got[len(got)-300:])
+	}
+	if !strings.Contains(got, "(http://") {
+		t.Errorf("a capped page carries no link target:\n%s", got[len(got)-300:])
 	}
 }
 
@@ -266,9 +277,13 @@ func TestLocalFetchCapsAStructuredDocument(t *testing.T) {
 }
 
 // A body cut at the byte limit can end in half of a multi-byte character. That
-// half is not a character in any encoding, so the cut is moved back to the last
-// complete one before the charset decode sees it, and the half never reaches the
-// caller's JSON encoder as U+FFFD.
+// half is not a character in any encoding, so the cut is repaired before the
+// charset decode's output reaches the caller's JSON encoder as U+FFFD.
+//
+// The repair runs after the decode rather than before it. Trimming the raw bytes
+// shortened a body in another encoding, where the bytes the limit lands between are
+// a whole character: a GBK body cut at 61 CE D2 lost D2 and decoded to a
+// replacement character.
 func TestLocalFetchCutsTheBodyOnACharacterBoundary(t *testing.T) {
 	// The limit lands in the middle of the three bytes of "值".
 	triple := []byte(strings.Repeat("a", 2) + "值")
@@ -279,21 +294,25 @@ func TestLocalFetchCutsTheBodyOnACharacterBoundary(t *testing.T) {
 		t.Errorf("a complete character was cut: %q", string(got))
 	}
 
-	// The same cut through the reader, which is where the limit is applied.
+	// The reader hands back the bytes the limit stopped at, whole: the trim is the
+	// caller's, which knows the charset.
 	body := strings.Repeat("值", 12) // 36 bytes, three bytes per character
 	resp := &http.Response{Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
 	read, err := readLocalBody(resp, 35)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if !utf8.Valid(read) {
-		t.Errorf("the body was cut inside a character: %q", string(read))
-	}
-	if len(read) != 33 {
-		t.Errorf("the read is %d bytes, want the 33 of eleven whole characters", len(read))
+	if len(read) != 35 {
+		t.Errorf("the read is %d bytes, want the 35 the limit allows", len(read))
 	}
 
-	// A body under the limit is read whole.
+	// Cut at 35 bytes of a UTF-8 body and repaired, the answer is eleven whole
+	// characters.
+	if got := localTrimCappedBody(read, len(read), 35); len(got) != 33 || !utf8.Valid(got) {
+		t.Errorf("the cut body repaired to %d bytes (%q), want 33", len(got), string(got))
+	}
+
+	// A body under the limit is read whole and left alone.
 	resp = &http.Response{Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
 	read, err = readLocalBody(resp, 64)
 	if err != nil {
@@ -301,6 +320,47 @@ func TestLocalFetchCutsTheBodyOnACharacterBoundary(t *testing.T) {
 	}
 	if string(read) != body {
 		t.Errorf("a body under the limit was shortened: %q", string(read))
+	}
+	if got := localTrimCappedBody(read, len(read), 64); string(got) != body {
+		t.Errorf("a body under the limit was trimmed: %q", string(got))
+	}
+}
+
+// A GBK body is not UTF-8, and a byte that looks like half of a UTF-8 character
+// can be a whole character in GBK. The trim used to run on the raw bytes before
+// the charset decode, where GBK's "测" (B2 E2) reads as an incomplete UTF-8 run:
+// at the byte limit the trim dropped E2 and the decode wrote a replacement
+// character for B2.
+//
+// The cut is repaired after the decode instead, on a body that is UTF-8 by then,
+// so a whole character of the page's own encoding survives.
+func TestLocalFetchKeepsAGBKBodyWholeAtTheLimit(t *testing.T) {
+	limit := int64(websearch_setting.Get().LocalFetchMaxBytes)
+	if limit < 16 {
+		t.Fatalf("the limit is %d bytes, too small for the fixture", limit)
+	}
+	// Exactly the limit, with "测" as the last character: the read stops on the
+	// body's own end, not inside a character.
+	encoded := append(bytes.Repeat([]byte{'a'}, int(limit)-2), encodeGBK(t, "测")...)
+	if int64(len(encoded)) != limit {
+		t.Fatalf("fixture is %d bytes, want %d", len(encoded), limit)
+	}
+
+	resp := &http.Response{Body: io.NopCloser(bytes.NewReader(encoded)), Header: http.Header{}}
+	read, err := readLocalBody(resp, limit)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(read) != string(encoded) {
+		t.Fatalf("the reader changed a body it did not cut")
+	}
+
+	decoded := string(localTrimCappedBody(decodeLocalText(read, "text/plain; charset=gbk"), len(read), limit))
+	if strings.ContainsRune(decoded, utf8.RuneError) {
+		t.Errorf("the decode left a replacement character where the page had a whole one")
+	}
+	if !strings.HasSuffix(decoded, "测") {
+		t.Errorf("the last character of the GBK body was dropped")
 	}
 }
 

@@ -865,9 +865,9 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	contentType := resp.Header.Get("Content-Type")
 	switch localMediaKindOf(common.MediaTypeOf(contentType)) {
 	case localMediaHTML:
-		return extractLocalHTML(decodeLocalHTML(body, contentType), finalURL)
+		return extractLocalHTML(localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), limit), finalURL)
 	case localMediaText:
-		text := capLocalText(string(decodeLocalText(body, contentType)))
+		text := capLocalText(string(localTrimCappedBody(decodeLocalText(body, contentType), len(body), limit)))
 		if strings.TrimSpace(text) == "" {
 			return localPage{}, abstract.ErrEmptyContent
 		}
@@ -958,22 +958,27 @@ func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
 		body = decoded
 	}
 	// The limit is a byte count, so a body cut there can hold the first half of a
-	// multi-byte character. That half is not a character in any encoding and would
-	// stay invalid through the charset decode, so the cut is moved back to the last
-	// complete sequence.
-	read, err := io.ReadAll(io.LimitReader(body, limit))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(read)) < limit {
-		return read, nil
-	}
-	return localTrimPartialRune(read), nil
+	// multi-byte character. The cut is repaired by the caller once the charset is
+	// known: trimming here ran before the decode and shortened a body in another
+	// encoding, where the same bytes are a whole character.
+	return io.ReadAll(io.LimitReader(body, limit))
 }
 
-// localTrimPartialRune drops a trailing byte sequence that the limit cut in half.
-// It only shortens an otherwise valid UTF-8 tail: a body in another encoding is
-// left as read, because the charset decode is what makes it UTF-8.
+// localTrimCappedBody repairs the cut on a decoded body. Only a body the limit
+// actually stopped is cut: a shorter one was read whole, and a decoded body
+// always ends on a character of its own encoding at that point. Trimming before
+// the decode was wrong in the other direction — the last bytes of a GBK body are
+// a whole character, and the trim shortened a body that was not cut at all.
+func localTrimCappedBody(decoded []byte, read int, limit int64) []byte {
+	if int64(read) < limit {
+		return decoded
+	}
+	return localTrimPartialRune(decoded)
+}
+
+// localTrimPartialRune drops a trailing byte sequence the byte limit cut in half.
+// It runs on a body already decoded to UTF-8: at that point an incomplete tail is
+// a character the limit split, and nothing else.
 func localTrimPartialRune(body []byte) []byte {
 	for cut := 1; cut <= utf8.UTFMax && cut <= len(body); cut++ {
 		tail := body[len(body)-cut:]
@@ -1054,10 +1059,12 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	// a page over the bound then arrived with neither a truncation marker nor its
 	// links kept inside the budget.
 	rendered := renderLocalMarkdown(out.String())
-	if appendix := renderLocalLinkAppendix(pageLinks, rendered); appendix != "" {
-		rendered = strings.TrimSpace(rendered) + "\n\n" + appendix
-	}
-	content := capLocalText(rendered)
+	// The appendix is decided against the whole rendered body, then kept whole:
+	// it is the only list of links the page offers, so the cap spends its budget
+	// on the body and leaves room for the appendix instead of cutting the
+	// appendix off the end of an over-long page.
+	appendix := renderLocalLinkAppendix(pageLinks, rendered)
+	content := capLocalTextKeepingTail(rendered, appendix)
 	if content == "" {
 		return localPage{}, abstract.ErrEmptyContent
 	}
@@ -2174,8 +2181,8 @@ func localLinkText(text, target string) string {
 }
 
 // writeLocalList writes a list's items. An ordered list numbers them, and a list
-// inside an item indents by one marker's width so markdown reads it as that
-// item's own list rather than as its siblings.
+// inside an item is indented to that item's own text column so markdown reads it
+// as the item's list rather than as its siblings'.
 func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth int) {
 	number := 0
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -2188,10 +2195,24 @@ func writeLocalList(out *strings.Builder, node *html.Node, base *url.URL, link s
 			writeLocalListItem(out, child, base, link, marker, depth)
 			continue
 		}
-		// A list may hold a script or a template between its items; those write
-		// nothing, and reach walkLocalMarkdown to be dropped there.
+		// A page puts a paragraph or a div between its items as well as the item
+		// elements, and a script or a template writes nothing. The scratch buffer
+		// is written out rather than dropped: a paragraph inside the list is the
+		// reader's text.
 		var scratch strings.Builder
 		walkLocalMarkdown(&scratch, child, base, link)
+		writeLocalListContinuation(out, scratch.String(), strings.Repeat("  ", depth))
+	}
+}
+
+// writeLocalListContinuation writes what a list element holds beside its items.
+// It is not a numbered item, so it carries no marker; it sits under the list it
+// belongs to, at the same indent an item's own text has.
+func writeLocalListContinuation(out *strings.Builder, text, indent string) {
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			out.WriteString(indent + trimmed + "\n")
+		}
 	}
 }
 
@@ -2224,12 +2245,17 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 		}
 		walkLocalMarkdown(&inner, child, base, link)
 	}
+	indent := strings.Repeat("  ", depth)
+	// contentColumn is where this item's own text starts, which is where the
+	// item's continuation lines and any list inside it must line up. A numbered
+	// marker is one column wider than a bullet, so it is read from the marker
+	// rather than assumed to be two columns.
+	contentColumn := indent + strings.Repeat(" ", len(marker))
 	if text := strings.TrimRight(inner.String(), " \t\n"); strings.TrimSpace(text) != "" {
-		indent := strings.Repeat("  ", depth)
 		// A fenced code block inside the item is carried through verbatim: its own
 		// indentation is the code, and a snippet pasted under a numbered step keeps
 		// every space the page gave it.
-		content := indent + strings.Repeat(" ", len(marker))
+		content := contentColumn
 		fence := ""
 		first := true
 		for _, line := range strings.Split(text, "\n") {
@@ -2263,7 +2289,35 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 		}
 	}
 	for _, list := range nested {
-		writeLocalList(out, list, base, link, depth+1)
+		writeLocalNestedList(out, list, base, link, depth, len(contentColumn))
+	}
+}
+
+// writeLocalNestedList writes a list held inside an item at the parent item's own
+// text column. A numbered item's text starts one column further right than a
+// bullet's, so indenting by a fixed level left its children at column two: a
+// three-column marker owns columns 0 to 2, and markdown read the children as
+// siblings of the parent rather than as its list.
+//
+// The child is written at its own depth first and then shifted by the difference
+// between the two columns, so the relative indent a continuation line or a fenced
+// sample carries inside the child survives.
+func writeLocalNestedList(out *strings.Builder, node *html.Node, base *url.URL, link string, depth, column int) {
+	var inner strings.Builder
+	writeLocalList(&inner, node, base, link, depth+1)
+	written := 2 * (depth + 1)
+	for _, line := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		switch {
+		case column > written:
+			out.WriteString(strings.Repeat(" ", column-written) + line + "\n")
+		case column < written:
+			out.WriteString(strings.TrimPrefix(line, strings.Repeat(" ", written-column)) + "\n")
+		default:
+			out.WriteString(line + "\n")
+		}
 	}
 }
 
@@ -2545,13 +2599,24 @@ func localTableCellText(cell *html.Node, base *url.URL) string {
 	return strings.ReplaceAll(collapseLocalSpace(rendered.String()), "|", "\\|")
 }
 
+// localMaxTableCellSpan bounds a merged cell. The page states its own colspan and
+// rowspan and the grid allocates one entry per covered column, so an unbounded
+// value is an allocation the page chooses: colspan="2000000" asked for 377 MiB
+// and colspan=MaxInt64 failed the make outright. Markdown has no merged cells, so
+// the padding a merge wider than this writes is a row of pipes nobody reads.
+const localMaxTableCellSpan = 32
+
 // localTableSpan reads a cell's colspan or rowspan. A value the page wrote as
 // something other than a positive count spans one cell, which is what a browser
-// does with it.
+// does with it. A span past localMaxTableCellSpan is clamped: the grid allocates
+// one entry per covered column, so the page would otherwise choose its size.
 func localTableSpan(cell *html.Node, key string) int {
 	span, err := strconv.Atoi(strings.TrimSpace(localAttrValue(cell, key)))
 	if err != nil || span < 1 {
 		return 1
+	}
+	if span > localMaxTableCellSpan {
+		return localMaxTableCellSpan
 	}
 	return span
 }
@@ -2696,7 +2761,11 @@ func renderLocalMarkdown(text string) string {
 			continue
 		}
 		blanks = 0
-		if indent, marker := localListLine(line); marker != "" {
+		// A line holding nothing but a marker is text, not an item: the page wrote
+		// "- " as a placeholder for "no value". Its trimmed form drops the marker's
+		// own trailing space, so the marker is not a prefix of it and slicing there
+		// would run off the end.
+		if indent, marker := localListLine(line); marker != "" && strings.HasPrefix(trimmed, marker) {
 			contentColumn = indent + len(marker)
 			out = append(out, line[:indent]+marker+whitespaceRun.ReplaceAllString(trimmed[len(marker):], " "))
 			continue
@@ -2760,6 +2829,12 @@ func trimLocalLineEnd(line string) string {
 // language written after it. It reports the run as written so the matching close
 // is compared whole, because a fence longer than the run inside the block is what
 // keeps a code sample holding three backticks from ending it.
+//
+// A run followed by more backticks is not a fence. CommonMark forbids a backtick
+// in a backtick fence's info string, so a run of three followed by a word and
+// then two more backticks is a paragraph that starts with an inline span, not a
+// block: reading it as a fence left the block open and swallowed the rest of the
+// document.
 func localFenceLine(line string) (run, language string, ok bool) {
 	ticks := 0
 	for ticks < len(line) && line[ticks] == '`' {
@@ -2768,7 +2843,11 @@ func localFenceLine(line string) (run, language string, ok bool) {
 	if ticks < 3 {
 		return "", "", false
 	}
-	return line[:ticks], strings.TrimSpace(line[ticks:]), true
+	info := strings.TrimSpace(line[ticks:])
+	if strings.Contains(info, "`") {
+		return "", "", false
+	}
+	return line[:ticks], info, true
 }
 
 // localCodeFence picks the fence a code block is written with: three backticks,
@@ -2994,6 +3073,45 @@ func capLocalText(text string) string {
 		return text
 	}
 	return strings.TrimRight(text[:cut], "\n") + "\n\n" + localTruncationMarker(utf8.RuneCountInString(text))
+}
+
+// capLocalTextKeepingTail bounds one page and keeps the appendix whole. The
+// appendix is the only list of links the page offers, and it is written after the
+// body: capping the joined text then cut it off the end of every page over the
+// bound, so a long page answered with no links at all.
+//
+// The room for the appendix is reserved before the body is cut, and the marker
+// still names the document's own length, as the plain cap does. The appendix is
+// the extractor's own addition rather than the page's text, so it is not counted.
+func capLocalTextKeepingTail(text, tail string) string {
+	if tail == "" {
+		return capLocalText(text)
+	}
+	joined := strings.TrimSpace(text) + "\n\n" + tail
+	if utf8.RuneCountInString(joined) <= localExtractMaxChars {
+		return joined
+	}
+	budget := localExtractMaxChars - utf8.RuneCountInString(tail)
+	if budget < localExtractMaxChars/2 {
+		// An appendix half the cap long is not an appendix. The body is capped
+		// on its own and the appendix joins it, which is what the plain cap did:
+		// the alternative is an answer that is a link list with no page above it.
+		return capLocalText(joined)
+	}
+	cut := 0
+	count := 0
+	for index := range text {
+		if count == budget {
+			cut = index
+			break
+		}
+		count++
+	}
+	if cut == 0 {
+		return joined
+	}
+	body := strings.TrimRight(text[:cut], "\n")
+	return body + "\n\n" + localTruncationMarker(utf8.RuneCountInString(text)) + "\n\n" + tail
 }
 
 // localTruncationMarker is the line a capped page ends with. It names the
