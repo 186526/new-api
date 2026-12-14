@@ -49,9 +49,15 @@ func TestReaderEndsOnEOFAfterAConcludedAnswerBreaks(t *testing.T) {
 // the handler flushed it, so the delivery record is still false when the scan
 // ends. The client must still read the closing frames of its format — [DONE] for
 // Chat, message_stop for Claude — and the stream must end on the `eof` reason
-// with the completed outcome, not as a scanner failure. Reverting Read to return
-// the break error records `scanner_error`, marks the stream handling-failed, and
-// skips both closing frames.
+// with the completed outcome, not as a scanner failure.
+//
+// Reverting Read to return the break error fails two assertions: the end reason
+// becomes `scanner_error`, and the Chat client never reads its [DONE]. The rest
+// hold either way and are kept as guards for the client-visible contract, not as
+// evidence of the fix: the status masks HandlingFailed for a stream that already
+// flushed its terminal, Claude writes message_stop inside the shared handler
+// before the truncation block returns, and the outcome settles completed on
+// both paths.
 func TestStreamBreakAfterTheConclusionClosesTheAnswer(t *testing.T) {
 	for name, format := range map[string]types.RelayFormat{
 		"chat":   types.RelayFormatOpenAI,
@@ -78,14 +84,21 @@ func TestStreamBreakAfterTheConclusionClosesTheAnswer(t *testing.T) {
 			assert.Equal(t, 0, countErrorFrames(bodyText), "no error frame follows a concluded answer")
 			assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason(),
 				"the break after the conclusion is the end of the stream, not a scanner failure")
+			// Guards the status the client's request log reads; it does not
+			// discriminate the fix, because HandlingFailed masks the flag once
+			// the terminal frame was delivered.
 			assert.False(t, info.StreamStatus.HandlingFailed(), "a break after the conclusion is not a handling failure")
 			assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome(),
 				"the conclusion the upstream wrote is the outcome the stream keeps")
 			switch format {
 			case types.RelayFormatOpenAI:
+				// The discriminating closing-frame assertion: on the unfixed path
+				// the truncation block returns before this marker is written.
 				assert.Equal(t, 1, strings.Count(bodyText, "data: [DONE]"),
 					"the Chat client reads the end marker it was promised")
 			case types.RelayFormatClaude:
+				// The shared handler writes message_stop before the truncation
+				// block runs, so this guards the client contract rather than the fix.
 				assert.Equal(t, 1, strings.Count(bodyText, "event: message_stop"),
 					"the Claude client reads the terminal event it was promised")
 			}

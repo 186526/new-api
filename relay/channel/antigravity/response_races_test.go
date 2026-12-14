@@ -43,7 +43,7 @@ func TestReaderKeepsTheConclusionForwardedBeforeATransportBreak(t *testing.T) {
 	require.Contains(t, string(buf[:n]), "complete", "the concluding frame reaches the consumer")
 
 	_, err = reader.Read(buf)
-	require.Error(t, err, "the break is still reported to the reader's caller")
+	require.ErrorIs(t, err, io.EOF, "a break after the forwarded conclusion ends the scan as a clean EOF")
 
 	assert.NoError(t, reader.failure(), "the client owes no frame for a break after the conclusion")
 	assert.ErrorContains(t, reader.concludedFailure(), "unexpected EOF", "the break stays available for the log")
