@@ -398,7 +398,7 @@ type bridgeResponseWriter struct {
 
 	// nativeConcluded records that the upstream announced the answer was over:
 	// a finish_reason on the choice carrying the answer, a Claude stop_reason or
-	// message_stop, a Gemini finishReason, or a Responses terminal event. It is
+	// message_stop, a Gemini finishReason, or a Responses success terminal. It is
 	// the evidence finalizeStream requires before it lets the converter write the
 	// inbound terminal, so a bare EOF cannot read as a completed answer.
 	nativeConcluded bool
@@ -408,6 +408,14 @@ type bridgeResponseWriter struct {
 	// the choice whose text the client read reaches its end.
 	answerChoice     int
 	answerChoiceSeen bool
+	// seenChoices holds every choice index the stream has carried, so a
+	// delta-less finish_reason can be read as the whole answer's conclusion only
+	// when there is a single choice to conclude.
+	seenChoices map[int]struct{}
+	// finishedChoices holds every choice index that carried a finish_reason, so
+	// the conclusion is decided once the stream is over instead of latched while
+	// a chunk arrives.
+	finishedChoices map[int]struct{}
 }
 
 var _ gin.ResponseWriter = (*bridgeResponseWriter)(nil)
@@ -870,8 +878,18 @@ func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
 			}
 			continue
 		}
-		w.observeNativeChunk(chunks[index])
-		if err := w.convertStreamChunk(chunks[index]); err != nil && writeErr == nil {
+		chunk := chunks[index]
+		if w.observeNativeChunk(chunk) {
+			// The native stream ended on its own failure or cancellation
+			// terminal. The converter rejects that event, and it is not a
+			// conclusion to carry in any case: the answer did not finish, so the
+			// client is told through the inbound protocol's failure frame.
+			if err := w.finalizeStream(); err != nil && writeErr == nil {
+				writeErr = err
+			}
+			continue
+		}
+		if err := w.convertStreamChunk(chunk); err != nil && writeErr == nil {
 			writeErr = err
 		}
 	}
@@ -958,6 +976,11 @@ func decodeNativeStreamChunk(native types.RelayFormat, payload string) (any, boo
 // arriving told the client the answer completed when the upstream never said
 // so. A stream cut short instead gets the inbound protocol's failure frame, or
 // nothing at all when the client is already gone.
+//
+// Two facts answer whether the upstream concluded. The chat lane decides from
+// the per-choice evidence the chunks left, because a finish_reason can only be
+// read once no more chunks can arrive. Every other native format states its end
+// once, so its conclusion was recorded as the chunk arrived.
 func (w *bridgeResponseWriter) finalizeStream() error {
 	if w.streamEnded {
 		return nil
@@ -996,12 +1019,19 @@ func (w *bridgeResponseWriter) finalizeStream() error {
 	return nil
 }
 
-// observeNativeChunk records whether a decoded native chunk announces the end
-// of the answer. The chat lane is read per choice, because a multi-choice
-// request finishes each choice on its own and only the choice carrying the
-// answer decides this bridge's stream. Every other native format states the end
-// once for the whole stream.
-func (w *bridgeResponseWriter) observeNativeChunk(chunk any) {
+// observeNativeChunk records what a decoded native chunk says about the end of
+// the answer, and reports whether the chunk ends it as a failure. The chat lane
+// is read per choice, because a multi-choice request finishes each choice on its
+// own and only the choice carrying the answer decides this bridge's stream.
+// Every other native format states the end once for the whole stream.
+//
+// A Responses stream states its end twice over: the success terminals
+// (response.completed, response.done, response.incomplete) say the answer
+// finished, while response.failed, response.error, response.cancelled and
+// response.canceled say it did not. Only the first kind is a conclusion the
+// converter can carry; the second is answered with the inbound protocol's
+// failure frame instead, which is why it is reported rather than recorded.
+func (w *bridgeResponseWriter) observeNativeChunk(chunk any) (failed bool) {
 	switch typed := chunk.(type) {
 	case *dto.ChatCompletionsStreamResponse:
 		w.observeChatChunk(typed)
@@ -1022,37 +1052,89 @@ func (w *bridgeResponseWriter) observeNativeChunk(chunk any) {
 			}
 		}
 	case *dto.ResponsesStreamResponse:
-		if relaycommon.IsProtocolTerminalEvent(typed.Type) {
+		switch {
+		case isResponsesSuccessTerminal(typed.Type):
 			w.nativeConcluded = true
+		case isResponsesFailureTerminal(typed.Type):
+			return true
 		}
 	}
+	return false
 }
 
-// observeChatChunk applies the per-choice rule: once a choice carried answer
-// text, reasoning or a tool call, only that choice's finish_reason concludes the
-// stream. Before that, any choice's finish_reason does: an empty answer, a
-// refusal the upstream fully filtered, and a choice that only ever carried a
-// role or logprobs all finish on a delta that carries nothing else, and none of
-// them is a truncated stream. A chunk may carry both, so the answer is
-// recognised before the finish_reason of the same chunk is read.
-func (w *bridgeResponseWriter) observeChatChunk(chunk *dto.ChatCompletionsStreamResponse) {
-	if w.nativeConcluded {
-		return
+// isResponsesSuccessTerminal reports whether a Responses terminal says the
+// answer finished. response.incomplete belongs here: the upstream stopped the
+// answer short on purpose and said why, which the converter carries as the
+// incomplete terminal.
+func isResponsesSuccessTerminal(eventType string) bool {
+	switch eventType {
+	case "response.completed", "response.done", "response.incomplete":
+		return true
 	}
+	return false
+}
+
+// isResponsesFailureTerminal reports whether a Responses terminal reports an
+// answer that did not finish. The converters reject response.failed and
+// response.error instead of producing a chunk, and a rejected frame surfaces as
+// a failed write, so the bridge drops these events and tells the client through
+// the inbound protocol's failure frame.
+func isResponsesFailureTerminal(eventType string) bool {
+	switch eventType {
+	case "response.failed", "response.error", "response.cancelled", "response.canceled":
+		return true
+	}
+	return false
+}
+
+// observeChatChunk records the per-choice evidence the chat lane concludes
+// from. It never latches a conclusion while the chunk arrives: a finish_reason
+// on a choice the client never read says nothing about the answer, and on a
+// multi-choice request the choices finish on their own schedules, so latching
+// there announced a completed answer that was still to come, or that never
+// came. finalizeStream reads the evidence instead, once no more chunks can
+// arrive. A chunk may carry both a delta and a finish_reason, so the answer is
+// recognised before its own finish_reason is recorded.
+func (w *bridgeResponseWriter) observeChatChunk(chunk *dto.ChatCompletionsStreamResponse) {
 	for _, choice := range chunk.Choices {
+		if w.seenChoices == nil {
+			w.seenChoices = make(map[int]struct{}, 1)
+		}
+		w.seenChoices[choice.Index] = struct{}{}
 		if !w.answerChoiceSeen && chatChoiceCarriesAnswer(choice) {
 			w.answerChoice = choice.Index
 			w.answerChoiceSeen = true
 		}
+	}
+	for _, choice := range chunk.Choices {
 		if choice.FinishReason == nil || strings.TrimSpace(*choice.FinishReason) == "" {
 			continue
 		}
-		if w.answerChoiceSeen && choice.Index != w.answerChoice {
-			continue
+		if w.finishedChoices == nil {
+			w.finishedChoices = make(map[int]struct{}, 1)
 		}
-		w.nativeConcluded = true
-		return
+		w.finishedChoices[choice.Index] = struct{}{}
 	}
+}
+
+// chatConcluded reports whether the chat chunks recorded the end of the answer:
+// the choice that carried the answer finished, or no choice ever carried one and
+// the stream had a single choice to conclude. A stream that carried several
+// choices without an answer never names the choice the client read, so it is not
+// concluded.
+func (w *bridgeResponseWriter) chatConcluded() bool {
+	if w.answerChoiceSeen {
+		_, finished := w.finishedChoices[w.answerChoice]
+		return finished
+	}
+	if len(w.seenChoices) != 1 {
+		return false
+	}
+	for index := range w.seenChoices {
+		_, finished := w.finishedChoices[index]
+		return finished
+	}
+	return false
 }
 
 // dropRepairFinishReason erases the finish_reason of a chunk the adaptor wrote
@@ -1090,6 +1172,9 @@ func chatChoiceCarriesAnswer(choice dto.ChatCompletionsStreamResponseChoice) boo
 // chunk is not one: the repair says the relay ended the stream, not that the
 // upstream did, so the frame must not be read as a conclusion.
 func (w *bridgeResponseWriter) nativeStreamConcluded() bool {
+	if w.native == types.RelayFormatOpenAI {
+		return w.chatConcluded() && !w.repairedUpstream()
+	}
 	return w.nativeConcluded && !w.repairedUpstream()
 }
 
@@ -1118,17 +1203,10 @@ func (w *bridgeResponseWriter) failTruncatedStream() error {
 	status := w.streamStatus()
 	switch w.inbound {
 	case types.RelayFormatOpenAIResponses:
-		// The failure envelope the relay writes for a Responses stream that fails
-		// after its first byte (controller/relay.go writeRelayStreamError). The
+		// The one frame the Responses protocol defines for a stream that failed
+		// after its first byte, the same one controller/relay.go writes. The
 		// converter's own Fail would also close the text and the item, which
 		// claims the answer finished; this stream's answer was cut short.
-		if err := w.writeEventJSON("error", gin.H{
-			"type":    "error",
-			"code":    "server_error",
-			"message": bridgeTruncatedStreamMessage,
-		}); err != nil {
-			return err
-		}
 		if err := w.writeEventJSON("response.failed", gin.H{
 			"type": "response.failed",
 			"response": gin.H{

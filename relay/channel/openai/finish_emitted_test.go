@@ -231,3 +231,44 @@ func streamsEndWithFinishReason(t *testing.T, body string) bool {
 	}
 	return false
 }
+
+// TestHandleFinalResponseLeavesNoPendingRepairMark pins the two ways the repair
+// branch ends. The mark is set before the chunk is written, because the
+// conversion of that chunk runs inside the write and reads the mark to tell the
+// relay's repair from the upstream's own conclusion. A write that fails returns
+// before the delivery mark clears it, so the branch drops the pending mark
+// itself; a write that lands clears it through the delivery mark. Either way the
+// attempt ends with no pending repair for a later frame to read.
+func TestHandleFinalResponseLeavesNoPendingRepairMark(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		writer func(gin.ResponseWriter) gin.ResponseWriter
+		failed bool
+	}{
+		{name: "the chunk never left", writer: func(w gin.ResponseWriter) gin.ResponseWriter {
+			return &rejectAllWriter{ResponseWriter: w}
+		}, failed: true},
+		{name: "the chunk reached the client", writer: func(w gin.ResponseWriter) gin.ResponseWriter {
+			return w
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			c, _, info := newFinalResponseContext(t, status)
+			c.Writer = tc.writer(c.Writer)
+
+			usage := &dto.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}
+			err := HandleFinalResponse(c, info, `{"choices":[{"index":0,"delta":{"content":"hi"}}]}`,
+				"chatcmpl-test", 7, "gpt-test", "", usage, true)
+
+			if tc.failed {
+				require.Error(t, err, "a refused write reaches the caller")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.False(t, status.RepairFramePending(),
+				"the attempt ends with no pending repair mark")
+		})
+	}
+}

@@ -479,6 +479,10 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 			info.StreamStatus.MarkRepairFramePending()
 			if err := helper.ObjectData(c, streamTerminalChunk(responseId, createAt, model, systemFingerprint)); err != nil {
 				common.SysLog(common.LogText("send terminal chunk failed: %s", err.Error()))
+				// The chunk never left, so the repair it announced is over: the
+				// pending mark is cleared here rather than left set for whatever
+				// the next frame of this attempt would read it as.
+				info.StreamStatus.ClearRepairFramePending()
 				return finalFrameFailure(c, info, err, true)
 			}
 			// The fallback chunk is the frame that ends the answer, and it

@@ -768,6 +768,17 @@ func (s *StreamStatus) RepairFramePending() bool {
 	return s.repairFramePending
 }
 
+// ClearRepairFramePending drops a pending mark whose frame was never written, so
+// the next frame of the attempt is not read as the relay's repair chunk.
+func (s *StreamStatus) ClearRepairFramePending() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repairFramePending = false
+}
+
 // MarkRepairFrameFlushed records that the chunk this relay wrote in place of a
 // missing terminal reached the client. It is not a protocol completion: the
 // upstream never said it finished, so terminalSeen and the outcome stay as they
