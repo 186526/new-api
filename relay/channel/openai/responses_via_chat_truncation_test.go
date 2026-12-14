@@ -93,6 +93,8 @@ func captureEndLogs(t *testing.T) (infoLog, errorLog *bytes.Buffer) {
 // response.completed with a partial answer: nothing in the stream said the
 // answer had been cut short.
 func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
+	infoLog, errorLog := captureEndLogs(t)
+
 	body := chatChunk(`"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]`) +
 		chatChunk(`"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]`)
 
@@ -119,6 +121,19 @@ func TestChatToResponsesTruncatedStreamIsNotACompletion(t *testing.T) {
 	assert.False(t, info.StreamStatus.Complete())
 	assert.False(t, info.StreamStatus.DeliveredTerminal(), "a failed stream is not a delivered answer")
 	assert.Equal(t, perfmetrics.OutcomeFailure, perfmetrics.ClassifyRelayOutcome(context.Background(), info, nil))
+
+	// The scanner wrote its end line from the pre-scan verdict, so the
+	// truncated shape is the one where it is INFO while the readers say
+	// error. The lane's own post-scan line carries the readers' verdict, and
+	// it is the line an operator greps for.
+	assert.Contains(t, errorLog.String(), chatToResponsesTruncatedStreamLog,
+		"the post-scan failure is logged at ERR: %q", errorLog.String())
+	assert.Contains(t, errorLog.String(), "reason=eof",
+		"the line names the reason the status settled on")
+	assert.Contains(t, infoLog.String(), "stream ended:",
+		"the scanner's line is the documented pre-scan verdict for this lane")
+	assert.NotContains(t, errorLog.String(), "stream ended:",
+		"and it is not duplicated at ERR")
 }
 
 // TestChatToResponsesStreamThatNamesItsEndingKeepsItsTerminal pins the paths the
@@ -223,6 +238,8 @@ func TestChatToResponsesStreamThatNamesItsEndingKeepsItsTerminal(t *testing.T) {
 				"a healthy bridged stream is logged at INFO")
 			assert.NotContains(t, errorLog.String(), "stream ended:",
 				"the scanner's end line must agree with the three readers")
+			assert.NotContains(t, errorLog.String(), chatToResponsesTruncatedStreamLog,
+				"a healthy stream is never reported as truncated")
 
 			require.NotNil(t, info.StreamStatus)
 			assert.Equal(t, tc.wantComplete, info.StreamStatus.Complete())

@@ -234,6 +234,12 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		// delivery claim here — DeliveredTerminal stays false for a failed
 		// outcome, and this lane declares no protocol terminal of its own.
 		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "server_error", http.StatusInternalServerError)
+		// The scanner wrote its own end line before this decision and from the
+		// pre-scan verdict, so for this shape that line reads as a clean end.
+		// This one names the failure the consume log, the request policy and
+		// the health sample settle on, so the request is greppable at ERR like
+		// every other failed stream.
+		logger.LogError(c, common.LogText("%s: %s, %s", chatToResponsesTruncatedStreamLog, chatToResponsesTruncatedStreamMessage, info.StreamStatus.Summary()))
 		return usage, nil
 	}
 
@@ -276,6 +282,13 @@ func stopStream(sr *helper.StreamResult, streamErr *types.NewAPIError) {
 // chatToResponsesTruncatedStreamMessage names a chat stream that closed before
 // the upstream named its ending, on a chunk's finish_reason or with [DONE].
 const chatToResponsesTruncatedStreamMessage = "chat stream ended without a finish reason or [DONE]"
+
+// chatToResponsesTruncatedStreamLog names the post-scan error line this lane
+// writes for that stream. The scanner writes its own end line before this
+// lane decides the truncation, so that line carries the pre-scan verdict; this
+// one carries the verdict the consume log, the request policy and the health
+// sample settle on.
+const chatToResponsesTruncatedStreamLog = "responses stream cut short after the scan"
 
 // chatStreamTruncated reports whether the bridged stream stopped before the
 // chat upstream named an ending. A chat upstream names it one of two ways: on a
