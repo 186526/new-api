@@ -649,6 +649,60 @@ func TestStreamContentConclusionRefusedAfterTheClientLeftReadsOk(t *testing.T) {
 	}
 }
 
+// A conclusion frame is a closing frame only when it carries no output. A chat
+// tool call and a Gemini functionCall are output the client reads exactly as it
+// reads text, so a frame stating the conclusion and delivering one is a content
+// frame: refusing it loses the call the client never read, and the request is
+// refunded. A delta that only names the speaker is the bookkeeping member: it
+// is not output, so a refusal of that frame still settles.
+func TestStreamStructuredContentConclusionRefusedAfterTheClientLeftIsAFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		frame      string
+		refunded   bool
+		whyRefunds string
+	}{
+		{
+			name:       "chat tool call",
+			frame:      `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}]}`,
+			refunded:   true,
+			whyRefunds: "the tool call is the answer, and the client never read it",
+		},
+		{
+			name:       "gemini function call part",
+			frame:      `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Paris"}}}]},"finishReason":"STOP","index":0}]}`,
+			refunded:   true,
+			whyRefunds: "the function call part is the answer, and the client never read it",
+		},
+		{
+			name:       "chat delta naming only the speaker",
+			frame:      `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}`,
+			whyRefunds: "the role is bookkeeping, so this frame only states the conclusion",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestCtx, cancelRequest := contextWithCancel(t)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+			c.Writer = &hangingUpWriter{ResponseWriter: c.Writer, cancel: cancelRequest}
+			status := relaycommon.NewStreamStatus()
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+			commonSetStatus(c, status)
+
+			require.Error(t, StringData(c, tc.frame))
+
+			if tc.refunded {
+				assert.True(t, status.HandlingFailed(), tc.whyRefunds)
+				assert.True(t, status.IncompleteEnd(), "the client was left short of the answer")
+				return
+			}
+			assert.False(t, status.HandlingFailed(), tc.whyRefunds)
+			assert.False(t, status.IncompleteEnd(), "nothing the client still needed was in the frame")
+		})
+	}
+}
+
 // The scan that recognises a conclusion is bounded, so a content delta of
 // megabytes costs nothing: StringData never parses a frame past the bound, and
 // the conclusion predicate is not consulted for it.

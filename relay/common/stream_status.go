@@ -284,7 +284,13 @@ func usageObjectCarriesTokens(usage gjson.Result) bool {
 // Gemini candidate's finishReason, a Claude stop_reason) or the usage report of
 // a stream that already flushed its content, and it carries no answer content
 // of its own. A frame that carries content is not a tail frame, because a
-// refusal of it loses text the client never read.
+// refusal of it loses output the client never read.
+//
+// Content is any member of a choice's delta other than the bookkeeping role,
+// and any member of a Gemini content part, whatever its shape: a tool call, an
+// executable code block or an inline image is as much output as text is. Only a
+// member that states nothing — null, an empty string, an empty object or an
+// empty array — is read as absence.
 //
 // The conclusion alone is not the test, because the final usage chunk of the
 // chat lane states no conclusion: it is the answer's billing tail, written
@@ -305,11 +311,16 @@ func EndsTheAnswer(data string) bool {
 			if choice.Get("finish_reason").String() != "" {
 				concludes = true
 			}
-			delta := choice.Get("delta")
-			for _, member := range delta.Map() {
-				if member.Type == gjson.String && member.String() != "" {
-					carriesContent = true
-				}
+			if delta := choice.Get("delta"); delta.IsObject() {
+				delta.ForEach(func(key, member gjson.Result) bool {
+					if key.String() == "role" {
+						return true
+					}
+					if frameMemberCarriesValue(member) {
+						carriesContent = true
+					}
+					return !carriesContent
+				})
 			}
 		}
 	}
@@ -320,7 +331,7 @@ func EndsTheAnswer(data string) bool {
 				concludes = true
 			}
 			for _, part := range candidate.Get("content.parts").Array() {
-				if part.Get("text").String() != "" {
+				if frameMemberCarriesValue(part) {
 					carriesContent = true
 				}
 			}
@@ -333,6 +344,33 @@ func EndsTheAnswer(data string) bool {
 		reportsUsage = true
 	}
 	return !carriesContent && (concludes || reportsUsage)
+}
+
+// frameMemberCarriesValue reports whether one member of a delta or of a content
+// part states something the client would read. Only absence is false: null, an
+// empty string, an empty object and an empty array name nothing, while every
+// other value does, whatever its shape. A tool call and an inline image are
+// output as much as text is, so the member is judged whole rather than by a
+// member name this file would have to enumerate.
+func frameMemberCarriesValue(member gjson.Result) bool {
+	switch member.Type {
+	case gjson.Null:
+		return false
+	case gjson.String:
+		return member.String() != ""
+	case gjson.Number, gjson.True, gjson.False:
+		return true
+	case gjson.JSON:
+		carries := false
+		member.ForEach(func(_, child gjson.Result) bool {
+			if frameMemberCarriesValue(child) {
+				carries = true
+			}
+			return !carries
+		})
+		return carries
+	}
+	return false
 }
 
 // StreamEventName reads the event name a JSON frame carries, or the chat end

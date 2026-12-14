@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -132,5 +133,72 @@ func TestGeminiCandidateFrameThatCarriesTextRefundsAndReadsError(t *testing.T) {
 	require.Error(t, k.err, "the refused frame carried text the client never read")
 	assert.True(t, k.status.HandlingFailed())
 	assert.False(t, k.status.Complete(), "the answer was cut at its last text")
+	assert.Equal(t, "error", k.consumedLogStatus())
+}
+
+// openAIToolCallChunk is the chunk a provider writes when the call is the whole
+// answer: the tool call and the finish_reason share one frame.
+func openAIToolCallChunk() string {
+	return openAIEvent(`{"id":"chunk-1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-dedicated","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}]}`)
+}
+
+// refuseCallWriter delivers every frame until one carries the tool call, then
+// cancels the request context and refuses that write, the way a client that
+// hangs up mid-frame looks to the helper: the context was live when the frame
+// was rendered and is done by the time the write fails.
+type refuseCallWriter struct {
+	gin.ResponseWriter
+	cancel  context.CancelFunc
+	payload string
+}
+
+func (w *refuseCallWriter) Write(p []byte) (int, error) {
+	return w.write(p)
+}
+
+func (w *refuseCallWriter) WriteString(s string) (int, error) {
+	return w.write([]byte(s))
+}
+
+func (w *refuseCallWriter) write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.payload) {
+		w.cancel()
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// TestOaiStreamHandlerRefundsAToolCallFrameTheClientLeftFor is the chat lane's
+// side of the same rule. A tool call is the answer, not a detail of the closing
+// frame, so a client that hangs up on the chunk carrying it never read what it
+// asked for: the request is refunded, the refusal is recorded, and the consume
+// log reads the cut.
+func TestOaiStreamHandlerRefundsAToolCallFrameTheClientLeftFor(t *testing.T) {
+	stream := openAITextChunk("looking that up") + openAIToolCallChunk() + openAIEvent("[DONE]")
+
+	_, info, apiErr, _ := newTerminalDeliveryCase(t, stream, func(w gin.ResponseWriter, cancel context.CancelFunc) gin.ResponseWriter {
+		return &refuseCallWriter{ResponseWriter: w, cancel: cancel, payload: `"finish_reason":"tool_calls"`}
+	})
+
+	require.NotNil(t, apiErr, "the refused frame carried the call the client never read")
+	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+	assert.True(t, info.StreamStatus.HandlingFailed(),
+		"the refused frame was the answer, so the departure is this relay's loss")
+	assert.False(t, info.StreamStatus.Complete(), "the answer was cut at the call")
+}
+
+// TestGeminiFunctionCallClosingFrameRefundsAndReadsError drives the conversion
+// the OpenAI-to-Gemini lane runs: the chat chunk above is converted into a
+// candidate that holds the accumulated functionCall in the same parts list as
+// the STOP that concludes the answer. The refused frame therefore carries
+// output the client never read, and the request is refunded.
+func TestGeminiFunctionCallClosingFrameRefundsAndReadsError(t *testing.T) {
+	last := `{"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}]}`
+
+	k := newFinalFrameCase(t, types.RelayFormatGemini, false, last)
+
+	require.Error(t, k.err, "the refused frame carried the call the client never read")
+	assert.True(t, k.status.HandlingFailed())
+	assert.False(t, k.status.Complete(), "the answer was cut at the call")
 	assert.Equal(t, "error", k.consumedLogStatus())
 }
