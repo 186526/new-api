@@ -433,6 +433,7 @@ type StreamStatus struct {
 	requiresProtocolTerminal bool
 	terminalSeen             bool
 	handlingFailed           bool
+	repairFramePending       bool
 	repairFrameFlushed       bool
 	observation              StreamObservation
 }
@@ -741,6 +742,43 @@ func (s *StreamStatus) MarkDownstreamTerminalFlushed() {
 	s.observation.DownstreamTerminalFlushed = true
 }
 
+// MarkRepairFramePending records that the relay is about to write the chunk it
+// builds in place of a terminal the upstream never sent. A converter that runs
+// inside that write reads it through RepairFramePending: the repair chunk
+// carries a finish_reason the upstream never sent, so converting it as written
+// would close the answer in the client's protocol before the bridge could tell
+// the client the answer stopped short.
+func (s *StreamStatus) MarkRepairFramePending() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repairFramePending = true
+}
+
+// RepairFramePending reports whether the repair chunk is the frame being written
+// right now.
+func (s *StreamStatus) RepairFramePending() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.repairFramePending
+}
+
+// ClearRepairFramePending drops a pending mark whose frame was never written, so
+// the next frame of the attempt is not read as the relay's repair chunk.
+func (s *StreamStatus) ClearRepairFramePending() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repairFramePending = false
+}
+
 // MarkRepairFrameFlushed records that the chunk this relay wrote in place of a
 // missing terminal reached the client. It is not a protocol completion: the
 // upstream never said it finished, so terminalSeen and the outcome stay as they
@@ -754,6 +792,7 @@ func (s *StreamStatus) MarkRepairFrameFlushed() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.repairFrameFlushed = true
+	s.repairFramePending = false
 }
 
 // ClosingFrameDelivered reports whether the client read a frame that ends the
