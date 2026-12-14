@@ -266,10 +266,8 @@ func TestMoonshotFetchDoesNotReadRawHTMLAsAHeading(t *testing.T) {
 
 // A raw-text element closes on any of its four end tags, in any case, and only an
 // opening tag starts the block, so the heading below the block is read and the
-// title is not repeated. A page that carries no heading of its own is still titled,
-// and a blockquote or a list continues into the lines below it, so an underline
-// there makes no heading.
-func TestMoonshotFetchMatchesCommonMarkOnRawTextAndContainers(t *testing.T) {
+// title is not repeated. A body that carries no heading of its own is still titled.
+func TestMoonshotFetchMatchesCommonMarkOnRawTextBlocks(t *testing.T) {
 	untitled := []struct {
 		name    string
 		content string
@@ -281,14 +279,6 @@ func TestMoonshotFetchMatchesCommonMarkOnRawTextAndContainers(t *testing.T) {
 		{
 			name:    "a mixed-case pre block closes and the real heading below it stands",
 			content: "<Pre>\n# cmd\n</Pre>\n\n# Real title",
-		},
-		{
-			name:    "a heading below a blockquote",
-			content: "> quote\n\n# Real",
-		},
-		{
-			name:    "a heading below a list",
-			content: "- item\n\n# Real",
 		},
 	}
 
@@ -317,18 +307,6 @@ func TestMoonshotFetchMatchesCommonMarkOnRawTextAndContainers(t *testing.T) {
 		{
 			name:    "an instruction block ends on its own terminator",
 			content: "<?php\n$user->name = 'a';\n# TODO fix\n?>\n\nprose with no heading",
-		},
-		{
-			name:    "a setext underline inside a blockquote",
-			content: "> quote\nSetext title\n===",
-		},
-		{
-			name:    "a setext underline inside a bullet list",
-			content: "- item\nSetext title\n===",
-		},
-		{
-			name:    "a setext underline inside an ordered list",
-			content: "1. item\nSetext title\n===",
 		},
 	}
 

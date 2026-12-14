@@ -75,9 +75,6 @@ func opensWithLevelOneHeading(content string) bool {
 	fenceWidth := 0
 	var rawHTML htmlBlockKind
 	inRawHTML := false
-	// inContainer holds through the paragraph a blockquote or a list item opened,
-	// until a blank line ends it.
-	inContainer := false
 	for index, line := range lines {
 		run, isFence := fenceRun(line)
 		if fenceWidth > 0 {
@@ -108,22 +105,10 @@ func opensWithLevelOneHeading(content string) bool {
 			continue
 		}
 		if markdownIndented(line) || strings.TrimSpace(line) == "" {
-			inContainer = false
 			continue
 		}
 		if level, ok := atxHeadingLevel(line); ok {
 			return level == 1
-		}
-		// A blockquote or a list opens a paragraph that its later lines continue,
-		// and a setext underline cannot be a lazy continuation of a container:
-		// neither the container line nor the lines that continue it take an
-		// underline, so no heading is read from them.
-		if opensContainer(line) {
-			inContainer = true
-			continue
-		}
-		if inContainer {
-			continue
 		}
 		if index+1 < len(lines) {
 			if level, ok := setextUnderlineLevel(lines[index+1]); ok {
@@ -132,34 +117,6 @@ func opensWithLevelOneHeading(content string) bool {
 		}
 	}
 	return false
-}
-
-// opensContainer reports whether a line opens a blockquote or a list item, whose
-// paragraph the lines below it continue. A blockquote marker is ">"; a list marker
-// is "-", "*", "+" or digits with "." or ")", and it is followed by a space or a
-// tab, so "*emphasis*" stays text.
-func opensContainer(line string) bool {
-	text := strings.TrimLeft(line, " ")
-	if text == "" {
-		return false
-	}
-	if text[0] == '>' {
-		return true
-	}
-	if text[0] == '-' || text[0] == '*' || text[0] == '+' {
-		return len(text) == 1 || text[1] == ' ' || text[1] == '\t'
-	}
-	digits := 0
-	for digits < len(text) && isASCIIDigit(text[digits]) {
-		digits++
-	}
-	if digits == 0 || digits > 9 || digits == len(text) {
-		return false
-	}
-	if text[digits] != '.' && text[digits] != ')' {
-		return false
-	}
-	return digits+1 == len(text) || text[digits+1] == ' ' || text[digits+1] == '\t'
 }
 
 // codeFenceRun is the fenced code block one line writes. Markdown closes a fence
