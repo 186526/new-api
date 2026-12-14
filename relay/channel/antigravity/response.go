@@ -1083,11 +1083,13 @@ type unwrapReader struct {
 	// corruption the merge refuses. It is recorded rather than returned at the
 	// spot: a Read error there would cut the frames the provider wrote after it,
 	// while the non-stream lane returns the same failure as a 502 after reading
-	// the whole body. Read keeps delivering what it can parse and then ends with
-	// this error, whether the upstream wrote [DONE] or closed the stream, so the
-	// handler never closes a broken answer as a complete one. DoResponse reports
-	// it once as the only error frame the client reads, and marks the stream
-	// failed before the request settles.
+	// the whole body. A failure that arrives before the answer concluded ends
+	// the scan with this error, whether the upstream wrote [DONE] or closed the
+	// stream, so the handler never closes a broken answer as a complete one.
+	// DoResponse reports it once as the only error frame the client reads, and
+	// marks the stream failed before the request settles. A failure that
+	// arrives after the reader forwarded the frame concluding the answer ends
+	// the scan as io.EOF instead, and stays with concludedFailure for the log.
 	err error
 	// errAfterConclusion records that err arrived after the reader forwarded the
 	// frame that concludes the answer. Such a failure cannot change what the
@@ -1186,8 +1188,16 @@ func (r *unwrapReader) Read(p []byte) (int, error) {
 				// break would rewrite that outcome. recordFailure keeps the error
 				// either way and decides where it may still mark the status;
 				// DoResponse settles whether the client still owes a frame for
-				// it.
+				// it. Read must end the scan the same way that decision ended it:
+				// the break reaches the caller as io.EOF once failure reports
+				// nothing owed, or the scanner outside this reader would record
+				// `scanner_error` for a finished answer and the handler would skip
+				// the closing frames of the client's format. The break stays with
+				// concludedFailure for the log.
 				r.recordFailure(err)
+				if r.failure() == nil {
+					return 0, io.EOF
+				}
 				return 0, err
 			}
 			// A stream that simply closed ends on the error it already recorded,
