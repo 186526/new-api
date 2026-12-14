@@ -851,7 +851,16 @@ func cutSSEFrame(raw []byte) (frame, rest []byte, ok bool) {
 // convertFrame converts one whole SSE frame. Every payload is decoded before
 // anything is written, so a frame the native decoder cannot read goes out raw
 // exactly once instead of after a converted prefix of that same frame.
+//
+// A frame that arrives after the bridge wrote the frame ending the stream is
+// dropped unseen. finalizeStream runs at the [DONE] marker, at the last frame,
+// and at the upstream's own failure terminal; each of those writes the client's
+// last frame, so anything the upstream sends afterwards would describe an answer
+// the client was already told had ended.
 func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
+	if w.streamEnded {
+		return nil
+	}
 	payloads := sseDataPayloads(frame)
 	if len(payloads) == 0 {
 		// A comment, a keepalive ping or an event line with no data: forwarded
@@ -873,21 +882,25 @@ func (w *bridgeResponseWriter) convertFrame(frame []byte) error {
 	var writeErr error
 	for index, payload := range payloads {
 		if payload == "[DONE]" {
+			// [DONE] is the stream's last marker: everything after it in the
+			// same frame describes an answer the client was just told had ended.
 			if err := w.finalizeStream(); err != nil && writeErr == nil {
 				writeErr = err
 			}
-			continue
+			return writeErr
 		}
 		chunk := chunks[index]
 		if w.observeNativeChunk(chunk) {
 			// The native stream ended on its own failure or cancellation
-			// terminal. The converter rejects that event, and it is not a
-			// conclusion to carry in any case: the answer did not finish, so the
-			// client is told through the inbound protocol's failure frame.
+			// terminal. The converter produces no usable chunk for it, and it is
+			// not a conclusion to carry in any case: the answer did not finish.
+			// finalizeStream closes the client's stream here, and the rest of
+			// this frame is dropped with the terminal for the same reason a
+			// later frame is.
 			if err := w.finalizeStream(); err != nil && writeErr == nil {
 				writeErr = err
 			}
-			continue
+			return writeErr
 		}
 		if err := w.convertStreamChunk(chunk); err != nil && writeErr == nil {
 			writeErr = err
@@ -1171,6 +1184,13 @@ func chatChoiceCarriesAnswer(choice dto.ChatCompletionsStreamResponseChoice) boo
 // answer. A stream the channel's own handler repaired with a finish_reason
 // chunk is not one: the repair says the relay ended the stream, not that the
 // upstream did, so the frame must not be read as a conclusion.
+//
+// The format check here is coupled to decodeNativeStreamChunk, which decodes
+// only RelayFormatOpenAI into a chat chunk: observeChatChunk records the
+// per-choice evidence this branch reads, and every other native format reaches
+// its own case in observeNativeChunk instead. A decoder that produced chat
+// chunks for another format would record evidence no predicate here reads, so
+// that switch and this one have to change together.
 func (w *bridgeResponseWriter) nativeStreamConcluded() bool {
 	if w.native == types.RelayFormatOpenAI {
 		return w.chatConcluded() && !w.repairedUpstream()

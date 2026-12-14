@@ -2342,3 +2342,144 @@ func TestProtocolBridgeKeepsACodexStreamsOwnConclusion(t *testing.T) {
 		})
 	}
 }
+
+// A failure terminal ends the stream for the client, and the bridge must treat
+// it as the end of conversion too: the upstream that keeps sending after its own
+// response.failed must not have those frames converted. Master reached the same
+// end by accident (the converter rejected the event, the rejected write error
+// stopped the adaptor's scan); the bridge drops the event on purpose, so it has
+// to stop the scan on purpose as well. Otherwise the client reads a fabricated
+// success terminal — a finish_reason chunk, message_stop, finishReason STOP —
+// after it was already told the answer failed.
+func TestProtocolBridgeStopsConvertingAfterAFailureTerminal(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const afterDelta = `event: response.output_text.delta` + "\n" +
+		`data: {"type":"response.output_text.delta","item_id":"item_1","output_index":0,"content_index":0,"delta":"AFTER"}` + "\n\n"
+
+	for _, tc := range []struct {
+		name string
+		// trailing is what the upstream sends after its own failure terminal.
+		trailing string
+		// forbidden lists frames that may only be written for a stream the
+		// upstream concluded, or content it sent before the failure.
+		forbidden []string
+		failure   string
+	}{
+		{
+			name:      "a delta after the failure",
+			trailing:  afterDelta,
+			forbidden: []string{"AFTER"},
+			failure:   "",
+		},
+		{
+			name:     "a success terminal after the failure",
+			trailing: codexStreamCompleted,
+			forbidden: []string{
+				`"finish_reason":"stop"`, "data: [DONE]",
+				"event: message_stop", `"stop_reason":"end_turn"`,
+				`"finishReason":"STOP"`,
+			},
+		},
+	} {
+		for _, inbound := range []types.RelayFormat{
+			types.RelayFormatOpenAI,
+			types.RelayFormatClaude,
+			types.RelayFormatGemini,
+		} {
+			t.Run(tc.name+"/"+string(inbound), func(t *testing.T) {
+				c, info, recorder := bridgeTestContext(t, constant.ChannelTypeCodex, inbound, "gpt-5-codex")
+				info.ApiKey = `{"access_token":"test-token","account_id":"test-account"}`
+
+				relayBridge := enterProtocolBridge(c, info, inbound)
+				require.NotNil(t, relayBridge)
+
+				writeCodexAnswer(t, c, info, codexStreamOpened+codexStreamFailed+tc.trailing)
+				require.Nil(t, relayBridge.Restore())
+
+				body := recorder.Body.String()
+				for _, forbidden := range tc.forbidden {
+					assert.NotContains(t, body,
+						forbidden,
+						"the upstream announced the failure, so the client must not read %s", forbidden)
+				}
+				failure := tc.failure
+				if failure == "" {
+					failure = bridgeFailureFrameFor(inbound)
+				}
+				frames := nonEmptySSEFrames(body)
+				require.NotEmpty(t, frames)
+				assert.Contains(t, frames[len(frames)-1], failure,
+					"the failure frame is the last thing the client reads:\n%s", body)
+				assert.True(t, info.StreamStatus.ResponseFailed(),
+					"the stream settles as failed")
+			})
+		}
+	}
+}
+
+// bridgeFailureFrameFor is the frame each inbound protocol defines for a stream
+// that failed after its first byte. Gemini has none: its streams record the
+// failure and write no frame, so the last frame the client reads is the candidate
+// the upstream sent before it failed.
+func bridgeFailureFrameFor(inbound types.RelayFormat) string {
+	switch inbound {
+	case types.RelayFormatOpenAIResponses:
+		return "event: response.failed"
+	case types.RelayFormatClaude:
+		return "event: error"
+	case types.RelayFormatOpenAI:
+		return `"type":"server_error"`
+	}
+	return ""
+}
+
+// nonEmptySSEFrames splits a client body into the frames a reader receives, so a
+// test can name the frame the stream ends on.
+func nonEmptySSEFrames(body string) []string {
+	var frames []string
+	for _, frame := range strings.Split(body, "\n\n") {
+		if strings.TrimSpace(frame) == "" {
+			continue
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+// TestProtocolBridgeStopsConvertingAfterTheDoneMarker covers the same rule on
+// the chat lane, where the marker itself ends the stream. A frame that carries
+// the marker and another payload after it is a shape the decoder accepts (it
+// reads every data line of a frame), so the payload after the marker must be
+// dropped like any other frame that follows the bridge's terminal.
+func TestProtocolBridgeStopsConvertingAfterTheDoneMarker(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	c, info, recorder := bridgeTestContext(t, constant.ChannelTypeSiliconFlow, types.RelayFormatOpenAIResponses, bridgeModel)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+
+	relayBridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+	require.NotNil(t, relayBridge)
+
+	// One frame: the terminal chunk, the marker, then a delta the client must
+	// never read.
+	const afterDone = `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"AFTER"}}]}` + "\n"
+	stream := `data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n" +
+		"data: [DONE]\n" + afterDone + "\n"
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	_, err := c.Writer.Write([]byte(stream))
+	require.NoError(t, err, "the bridge buffers the stream, so the adaptor's write succeeds")
+
+	require.Nil(t, relayBridge.Restore())
+
+	body := recorder.Body.String()
+	assert.NotContains(t, body, "AFTER",
+		"the marker ended the stream, so nothing after it reaches the client:\n%s", body)
+	assert.Equal(t, 1, strings.Count(body, "event: response.completed"),
+		"the stream still ends on its own terminal exactly once")
+}
