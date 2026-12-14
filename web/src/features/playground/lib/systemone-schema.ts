@@ -1238,12 +1238,15 @@ function probabilityEntries(probabilities: unknown): ProbabilityEntry[] {
  * The level number a probability or legend key names, or null when the key is
  * not written as an integer. `Number('')` and `Number(' ')` are 0, so reading
  * a key through `Number` alone would let an empty key stand in for level 0 and
- * push the real `"0"` entry out of its place.
+ * push the real `"0"` entry out of its place. A key longer than the safe
+ * integer range reads as `Infinity` or collides with its neighbour once
+ * converted, so it names no level either.
  */
 export function levelFromName(name: string): number | null {
   const trimmed = name.trim()
   if (!/^-?\d+$/.test(trimmed)) return null
-  return Number(trimmed)
+  const level = Number(trimmed)
+  return Number.isSafeInteger(level) ? level : null
 }
 
 /** The sort weight of a level key: its number, or after every numbered key. */
@@ -1563,11 +1566,13 @@ function stateValueAt(state: unknown, path: string): unknown {
   return current
 }
 
-/** Whether a character can continue an identifier: an asset name ends here. */
-function isNameCharacter(character: string | undefined): boolean {
-  if (character === undefined) return false
-  return /[A-Za-z0-9_-]/.test(character)
-}
+// A character that can continue an identifier: any letter or digit in any
+// script, plus the two separators an asset name may carry. `(?![\s\S])` asserts
+// the very end of the string, which `$` alone does not: `$` also matches before
+// a trailing newline. Both sides are matched as code points under `u`, so a
+// surrogate pair stays whole.
+const NAME_CHARACTER_BEFORE = /(?<=[\p{L}\p{N}_-])(?![\s\S])/u
+const NAME_CHARACTER_AFTER = /^[\p{L}\p{N}_-]/u
 
 /**
  * Whether `name` sits in `value` at `at` as a whole name rather than as a
@@ -1575,11 +1580,13 @@ function isNameCharacter(character: string | undefined): boolean {
  * but not in `bedroom`: the character before it is a letter and the character
  * after it continues the word. The ends of the string count as boundaries, so
  * a name at the very start or end of the value still matches.
+ *
+ * A letter is any letter, not just a Latin one: `猫` does not sit inside
+ * `熊猫`, and `é` does not sit inside `café`.
  */
 function nameAt(value: string, at: number, name: string): boolean {
-  const end = at + name.length
-  if (isNameCharacter(value.charAt(at - 1))) return false
-  return !isNameCharacter(value.charAt(end))
+  if (NAME_CHARACTER_BEFORE.test(value.slice(0, at))) return false
+  return !NAME_CHARACTER_AFTER.test(value.slice(at + name.length))
 }
 
 /** The assets a string references: the whole value, or names written in it. */
@@ -1592,7 +1599,9 @@ function assetsInString(value: string, names: string[]): string[] {
     let at = value.indexOf(name)
     while (at !== -1) {
       if (nameAt(value, at, name)) hits.push({ at, name })
-      at = value.indexOf(name, at + name.length)
+      // Step one character, not one name: a name can begin inside the span an
+      // earlier rejected attempt covered, as `a.a` does in `xa.a.a`.
+      at = value.indexOf(name, at + 1)
     }
   }
   hits.sort(
