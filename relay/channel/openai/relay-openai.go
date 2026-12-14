@@ -91,7 +91,12 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 				response.Choices[j].Delta.Reasoning = nil
 			}
 			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectDataClassified(c, response, classification)
+			// The frame carries the relay's own `\n` content, so a
+			// refused write is decided by what it carried and not by the
+			// upstream chunk that triggered it.
+			if err := helper.ObjectData(c, response); err != nil {
+				return err
+			}
 		}
 
 		// Convert reasoning content to regular content if any
