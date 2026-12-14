@@ -171,6 +171,15 @@ type diskStorage struct {
 	mu       sync.Mutex
 }
 
+// discardDiskCacheFile hands back a cache file that never became a storage:
+// the descriptor closes, the file is unlinked, and the registry forgets the
+// path so a later sweep neither skips it nor charges the ledger twice.
+func discardDiskCacheFile(file *os.File, filePath string) {
+	file.Close()
+	os.Remove(filePath)
+	forgetDiskCacheFile(filePath)
+}
+
 func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	size := int64(len(data))
 	// Claim the budget before the bytes exist on disk: a concurrent spill must
@@ -190,8 +199,7 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	// 写入数据
 	n, err := file.Write(data)
 	if err != nil {
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		claim.abandon()
 		return nil, fmt.Errorf("failed to write to temp file: %w", err)
 	}
@@ -201,13 +209,13 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 
 	// 重置文件指针
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		claim.abandon()
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
 	CountDiskCacheFile()
+	markDiskCacheFileCounted(filePath)
 
 	return &diskStorage{
 		file:     file,
@@ -256,28 +264,26 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 		// read; the body can still be delivered from the heap. The file is
 		// removed either way, and its claim goes with it.
 		storage, fallbackErr := diskStorageFromWrittenFile(file, written, writer.pending, reader, maxBytes, copyErr)
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		writer.claim.abandon()
 		return storage, fallbackErr
 	}
 
 	if written > maxBytes {
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		writer.claim.abandon()
 		return nil, ErrRequestBodyTooLarge
 	}
 
 	// 重置文件指针
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		writer.claim.abandon()
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
 	CountDiskCacheFile()
+	markDiskCacheFileCounted(filePath)
 
 	return &diskStorage{
 		file:     file,
@@ -326,8 +332,7 @@ func spillBodyToCache(held []byte, reader io.Reader, maxBytes int64) (BodyStorag
 		return bufferBodyInMemory(held, reader, maxBytes)
 	}
 	abandon := func() {
-		file.Close()
-		os.Remove(filePath)
+		discardDiskCacheFile(file, filePath)
 		claim.abandon()
 	}
 
@@ -384,6 +389,7 @@ func spillBodyToCache(held []byte, reader io.Reader, maxBytes int64) (BodyStorag
 	}
 
 	CountDiskCacheFile()
+	markDiskCacheFileCounted(filePath)
 
 	return &diskStorage{
 		file:     file,
@@ -489,6 +495,7 @@ func (d *diskStorage) Close() error {
 	if atomic.CompareAndSwapInt32(&d.closed, 0, 1) {
 		d.file.Close()
 		os.Remove(d.filePath)
+		forgetDiskCacheFile(d.filePath)
 		UncountDiskCacheFile()
 		// size is every byte the file holds, and all of it was settled when the
 		// storage was built, so this is the whole claim handed back once.
