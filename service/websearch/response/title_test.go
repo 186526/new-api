@@ -1,0 +1,170 @@
+package response
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/service/websearch/abstract"
+)
+
+// A page keeps front matter above its title: a breadcrumb trail, the date it was
+// published, a cover image. The heading is still the page's own, so the renderer
+// must not write a second one above those lines.
+func TestMoonshotFetchFindsAHeadingBelowFrontMatter(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "a breadcrumb trail",
+			content: "[Home](/) › [Docs](/docs) › [Fetch](/docs/fetch)\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "a publication date",
+			content: "2026-12-15\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "a long-form date with a time",
+			content: "Published December 15, 2026 at 09:30 UTC\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "a cover image",
+			content: "![A wide cover](https://example.com/cover.png)\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "a cover image that is also a link",
+			content: "[![A wide cover](https://example.com/cover.png)](/)\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "breadcrumb, date and image together",
+			content: "[Home](/) › [Blog](/blog)\n\nDecember 15, 2026\n\n![Cover](https://example.com/cover.png)\n\n# Fetch a page\n\nSome prose.",
+		},
+		{
+			name:    "a setext heading below the front matter",
+			content: "[Home](/) › [Docs](/docs)\n\nFetch a page\n============\n\nSome prose.",
+		},
+		{
+			name:    "breadcrumbs written in Chinese",
+			content: "[首页](/) › [文档](/docs)\n\n# 抓取页面\n\n正文。",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.content {
+				t.Fatalf("RenderFetch =\n%s\nwant the body unchanged\n%s", body, testCase.content)
+			}
+		})
+	}
+}
+
+// A body that never carries a level-1 heading is still titled, because the page's
+// name would otherwise be missing from the answer. A deeper heading is the
+// article's own structure, not the page's name.
+func TestMoonshotFetchTitlesABodyWithoutItsOwnHeading(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "a body that starts with a sentence",
+			content: "This page explains how a fetch works.",
+			want:    "# Fetch a page\n\nThis page explains how a fetch works.",
+		},
+		{
+			name:    "a level-2 heading does not stand in for the title",
+			content: "## Section\n\nSome prose.",
+			want:    "# Fetch a page\n\n## Section\n\nSome prose.",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.want {
+				t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, testCase.want)
+			}
+		})
+	}
+}
+
+// The heading is looked for past the page's front matter, and the first heading
+// the body carries is the one that decides. A level-1 heading below a level-2 one
+// is part of the article, not the page's name, so the title is written.
+func TestMoonshotFetchReadsTheFirstHeadingOfTheBody(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "a heading below a long run of front matter",
+			content: strings.Repeat("[Home](/) › [Docs](/docs)\n\nPublished December 15, 2026\n\n![Cover](cover.png)\n\n", 12) + "# Docs\n\nSome prose.",
+			want:    strings.Repeat("[Home](/) › [Docs](/docs)\n\nPublished December 15, 2026\n\n![Cover](cover.png)\n\n", 12) + "# Docs\n\nSome prose.",
+		},
+		{
+			name:    "a level-2 heading before a level-1 heading",
+			content: "## Overview\n\n# Docs\n\nSome prose.",
+			want:    "# Fetch a page\n\n## Overview\n\n# Docs\n\nSome prose.",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			if string(body) != testCase.want {
+				t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, testCase.want)
+			}
+		})
+	}
+}
+
+// A "#" line inside a fenced code block is a comment the page shows as code. It
+// is not the page's heading, so the title is still written above the body.
+func TestMoonshotFetchDoesNotReadAHeadingInsideACodeFence(t *testing.T) {
+	content := "```\n# install the tool\n```\n\nSome prose."
+	body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+		Page: abstract.Page{Title: "Fetch a page", Content: content},
+	})
+	if err != nil {
+		t.Fatalf("RenderFetch returned %v", err)
+	}
+	want := "# Fetch a page\n\n" + content
+	if string(body) != want {
+		t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, want)
+	}
+}
+
+// A native answer is the upstream's own document, and the front matter rule does
+// not change that: the renderer returns the bytes it was handed.
+func TestMoonshotFetchNativeAnswerIsNotTitled(t *testing.T) {
+	raw := []byte("[Home](/) › [Docs](/docs)\n\nOnly prose follows, with no heading.\n")
+	body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+		Page:        abstract.Page{Title: "Fetch a page", Content: "ignored"},
+		Raw:         raw,
+		RawContract: abstract.ContractMoonshotFetch,
+	})
+	if err != nil {
+		t.Fatalf("RenderFetch returned %v", err)
+	}
+	if string(body) != string(raw) {
+		t.Fatalf("RenderFetch = %q, want the native bytes %q", body, raw)
+	}
+}
