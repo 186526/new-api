@@ -1567,12 +1567,26 @@ function stateValueAt(state: unknown, path: string): unknown {
 }
 
 // A character that can continue an identifier: any letter or digit in any
-// script, plus the two separators an asset name may carry. `(?![\s\S])` asserts
-// the very end of the string, which `$` alone does not: `$` also matches before
-// a trailing newline. Both sides are matched as code points under `u`, so a
-// surrogate pair stays whole.
-const NAME_CHARACTER_BEFORE = /(?<=[\p{L}\p{N}_-])(?![\s\S])/u
-const NAME_CHARACTER_AFTER = /^[\p{L}\p{N}_-]/u
+// script, plus the two separators an asset name may carry. A surrogate pair is
+// read whole, so an astral letter still counts as a letter.
+const NAME_CHARACTER = /^[\p{L}\p{N}_-]$/u
+
+/** The code point ending just before `at`, or undefined at the string start. */
+function codePointBefore(value: string, at: number): string | undefined {
+  if (at <= 0) return undefined
+  const low = value.charCodeAt(at - 1)
+  if (low >= 0xdc00 && low <= 0xdfff && at >= 2) {
+    const high = value.charCodeAt(at - 2)
+    if (high >= 0xd800 && high <= 0xdbff) return value.slice(at - 2, at)
+  }
+  return value.charAt(at - 1)
+}
+
+/** The code point starting at `at`, or undefined at the string end. */
+function codePointAt(value: string, at: number): string | undefined {
+  const code = value.codePointAt(at)
+  return code === undefined ? undefined : String.fromCodePoint(code)
+}
 
 /**
  * Whether `name` sits in `value` at `at` as a whole name rather than as a
@@ -1583,10 +1597,16 @@ const NAME_CHARACTER_AFTER = /^[\p{L}\p{N}_-]/u
  *
  * A letter is any letter, not just a Latin one: `猫` does not sit inside
  * `熊猫`, and `é` does not sit inside `café`.
+ *
+ * Each side is read as one adjacent code point rather than as a slice of the
+ * value: `assetsInString` calls this once per occurrence, and the state a
+ * question points at has no length cap, so this check must stay O(1).
  */
 function nameAt(value: string, at: number, name: string): boolean {
-  if (NAME_CHARACTER_BEFORE.test(value.slice(0, at))) return false
-  return !NAME_CHARACTER_AFTER.test(value.slice(at + name.length))
+  const before = codePointBefore(value, at)
+  if (before !== undefined && NAME_CHARACTER.test(before)) return false
+  const after = codePointAt(value, at + name.length)
+  return after === undefined || !NAME_CHARACTER.test(after)
 }
 
 /** The assets a string references: the whole value, or names written in it. */

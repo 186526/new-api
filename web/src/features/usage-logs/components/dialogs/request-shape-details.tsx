@@ -111,6 +111,7 @@ export function RequestShapeDetails(props: {
   if (planText === null && reasons.length === 0) return null
 
   const plan = planFor(planText, reasons)
+  const planValue = plan ? t(plan.label) : planText
   const reasonLabels = reasons.map((reason) =>
     Object.hasOwn(REASON_LABELS, reason) ? t(REASON_LABELS[reason]) : reason
   )
@@ -120,19 +121,19 @@ export function RequestShapeDetails(props: {
       icon={<Braces className='size-3.5' aria-hidden='true' />}
       label={t('Request shape')}
     >
-      {planText !== null && (
+      {planValue !== null && (
         <DetailRow
           label={t('Build plan')}
           value={
             plan ? (
               <StatusBadge
-                label={t(plan.label)}
+                label={planValue}
                 variant='neutral'
                 className='font-medium'
                 copyable={false}
               />
             ) : (
-              planText
+              planValue
             )
           }
         />

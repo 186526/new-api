@@ -613,4 +613,25 @@ describe('asset name boundaries across scripts', () => {
 
     expect([...parts.entries()]).toEqual([['find', 'dots.jpg']])
   })
+
+  it('keeps the one standalone Chinese name in a long state full of its fragments', () => {
+    // A pasted scene description is the input this path is built for, and the
+    // state has no length cap. Every occurrence of 猫 inside 熊猫 is rejected,
+    // so the scan visits the name once per candidate position; the boundary
+    // check must stay O(1) per candidate, or the scan becomes quadratic in the
+    // state length and a page of Chinese text stalls the playground render.
+    // 200,000 characters keep this correct case fast only while that holds.
+    const fragments = '熊猫'.repeat(50_000)
+    const parts = resolveQuestionImageParts(
+      documentWith(
+        { find: { type: 'box', instructions: 'Find the cat in `photo`' } },
+        {
+          state: { photo: `${fragments}，猫，${fragments}` },
+          assets: { 猫: { part: 'cat.jpg' }, 房间: { part: 'room.jpg' } },
+        }
+      )
+    )
+
+    expect([...parts.entries()]).toEqual([['find', 'cat.jpg']])
+  })
 })

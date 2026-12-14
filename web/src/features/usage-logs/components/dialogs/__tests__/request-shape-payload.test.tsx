@@ -97,4 +97,15 @@ describe('request shape payload guards', () => {
     expect(screen.getByText('Full conversion')).toBeInTheDocument()
     expect(screen.queryByText('Reasons')).toBeNull()
   })
+
+  test('names the pass-through plan on its row when the plan itself is blank', () => {
+    renderShape({ plan: '', reasons: ['passthrough'] })
+
+    expect(screen.getByText('Pass-through')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The client body was forwarded to the channel unchanged.'
+      )
+    ).toBeInTheDocument()
+  })
 })
