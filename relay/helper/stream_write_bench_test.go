@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -46,6 +48,53 @@ func BenchmarkStringDataLargeFrame(b *testing.B) {
 	for b.Loop() {
 		if err := StringData(c, payload); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// claudeDeltaBenchContext is a stream context the Claude benchmarks write into.
+func claudeDeltaBenchContext(b *testing.B) *gin.Context {
+	b.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Writer = &discardResponseWriter{ResponseWriter: c.Writer}
+	return c
+}
+
+// claudeDeltaBenchFrame is one content_block_delta of roughly a hundred bytes,
+// the shape a Claude stream repeats for every token group.
+const claudeDeltaBenchFrame = `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a short piece of the answer"}}`
+
+// BenchmarkClaudeChunkData measures one Claude delta frame through the write
+// path. The frame reaches the client, so the write must not parse it to decide a
+// failure that did not happen.
+func BenchmarkClaudeChunkData(b *testing.B) {
+	c := claudeDeltaBenchContext(b)
+	resp := dto.ClaudeResponse{Type: "content_block_delta"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := ClaudeChunkData(c, resp, claudeDeltaBenchFrame); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkClaudeDeltaStream measures a whole stream of Claude delta frames, the
+// cost a long answer pays per token group.
+func BenchmarkClaudeDeltaStream(b *testing.B) {
+	c := claudeDeltaBenchContext(b)
+	resp := dto.ClaudeResponse{Type: "content_block_delta"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		for range 200 {
+			if err := ClaudeChunkData(c, resp, claudeDeltaBenchFrame); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 }

@@ -98,7 +98,7 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		info.SendResponseCount++
-		err := sendStreamData(c, info, data, forceFormat, thinkToContent)
+		err := sendStreamData(c, info, data, forceFormat, thinkToContent, "")
 		if err != nil {
 			return err
 		}
@@ -524,7 +524,10 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		}
 		for _, resp := range claudeResponses {
 			if err := helper.ClaudeData(c, *resp); err != nil {
-				return finalFrameFailure(c, info, err, relaycommon.IsDownstreamTerminalEvent(resp.Type))
+				// A message_delta carrying the stop_reason ends the answer without
+				// being a typed terminal, so the frame's own shape decides too.
+				closing := relaycommon.IsDownstreamTerminalEvent(resp.Type) || claudeFrameConcludes(resp)
+				return finalFrameFailure(c, info, err, closing)
 			}
 			// This branch can emit the message_delta carrying the stop_reason
 			// when the conversion had not written one yet, so the delivery mark
