@@ -187,6 +187,43 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, streamErr
 	}
 	if streamFailed {
+		// The upstream's error event ends the answer just as a truncation does.
+		// Its usage is the same partial number, so an error after content is
+		// completed the same way, and settling it at the start event's tokens
+		// would under-bill the answer the client read.
+		//
+		// A stream the upstream refused before it produced anything is the
+		// other shape: completing its usage would fill in the prompt estimate
+		// and charge a request that was never served. The guard therefore keeps
+		// the usage the upstream reported rather than adding to it, and what
+		// that leaves depends on whether the upstream reported anything at all.
+		// A stream refused before any event stated usage carries no billing
+		// usage, so it settles at zero. A stream refused after its start event
+		// keeps the counters that event reported and settles at them, which is
+		// what master charges for the same stream. The guard only stops the
+		// estimate from being filled in; it never zeroes a usage that was
+		// stated.
+		if claudeInfo.ResponseText.Len() > 0 {
+			completeClaudeStreamUsage(c, info, claudeInfo)
+		}
+		return claudeInfo.Usage, nil
+	}
+
+	// A stream that stopped before message_stop was cut short: the terminal the
+	// protocol promised never arrived, and finalizing would write a
+	// response.completed the upstream never sent. The bridge closes it the way
+	// it closes an upstream error event, with response.failed written into the
+	// still-open stream, and settles what the upstream produced. A result the
+	// upstream announced is already closed above, a client that left reads no
+	// frame, and a stream whose writes are failing cannot carry one.
+	if claudeResponsesStreamTruncated(c, info.StreamStatus) {
+		// The usage the upstream reported when it opened the stream is not the
+		// usage of the answer it sent before it stopped. The completion this
+		// step fills in is what the stream is settled with, so skipping it
+		// would bill a truncated answer at its start event's tokens or at zero,
+		// and a zero settles as a refund of the whole reservation.
+		completeClaudeStreamUsage(c, info, claudeInfo)
+		failResponsesStream(errors.New(claudeTruncatedStreamMessage))
 		return claudeInfo.Usage, nil
 	}
 
@@ -206,4 +243,34 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 	}
 	return claudeInfo.Usage, nil
+}
+
+// claudeTruncatedStreamMessage names a Claude stream that closed before the
+// message_stop ending it.
+const claudeTruncatedStreamMessage = "claude stream ended without its terminal event"
+
+// claudeResponsesStreamTruncated reports whether the bridge must close the
+// stream itself. A stream that delivered its protocol terminal, announced a
+// result of its own, or was ended by the client needs no frame; neither does
+// one whose writes already failed, because another write would fail the same
+// way.
+func claudeResponsesStreamTruncated(c *gin.Context, status *relaycommon.StreamStatus) bool {
+	if status == nil || !status.MissingTerminal() {
+		return false
+	}
+	// The client's context is the one fact that says it left: the scanner
+	// records client_gone from that same context being done, so the end reason
+	// adds nothing here.
+	if c.Request.Context().Err() != nil {
+		return false
+	}
+	if status.Observation().CancelSource == relaycommon.StreamCancelSourceWriteError {
+		return false
+	}
+	switch relaycommon.ResponseOutcome(status.ResponseOutcome()) {
+	case relaycommon.ResponseOutcomeFailed, relaycommon.ResponseOutcomeIncomplete, relaycommon.ResponseOutcomeCancelled:
+		// The upstream announced how the answer ended, so the client was told.
+		return false
+	}
+	return true
 }
