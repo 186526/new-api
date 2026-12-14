@@ -762,3 +762,219 @@ func TestCreateBodyStorageFromReaderStopsAtMaxBytes(t *testing.T) {
 	assert.LessOrEqual(t, reader.read, int(maxBytes)+1+(2<<20),
 		"the read must stop just past maxBytes, not consume the whole stream")
 }
+
+// nonStickyFailingReader hands back payload, reports io.ErrUnexpectedEOF once
+// together with the bytes of that read, and then behaves like an ordinary
+// drained reader. That is the shape the spill used to swallow: the failing
+// chunk was written to the file and the fallback read the (now empty) rest of
+// the stream without ever looking at the error, so the caller got a short body
+// and a nil error.
+type nonStickyFailingReader struct {
+	payload []byte
+	read    int
+	failed  bool
+}
+
+func (r *nonStickyFailingReader) Read(p []byte) (int, error) {
+	if r.failed || r.read >= len(r.payload) {
+		return 0, io.EOF
+	}
+	limit := len(p)
+	remaining := len(r.payload) - r.read
+	if limit > remaining {
+		limit = remaining
+	}
+	copy(p[:limit], r.payload[r.read:r.read+limit])
+	r.read += limit
+	r.failed = true
+	return limit, io.ErrUnexpectedEOF
+}
+
+// A read may hand back bytes and a failure at once. The spill must report that
+// failure even when the budget has just run out and the body would otherwise
+// finish in memory: the bytes of the failing chunk are not the whole body, and a
+// fallback that reads on sees an empty stream. This pins the exact ordering —
+// the read check runs before the budget check's fallback.
+func TestSpillBodyToCacheReportsAReadFailureThatCarriesBytesUnderBudgetPressure(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 4)
+	budget := GetDiskCacheMaxSizeBytes()
+
+	// held leaves 1 KiB of budget, so a 2 KiB chunk is refused by the budget on
+	// the same read that fails. maxBytes is generous, so the size bound is not
+	// what stops the spill.
+	held := bytes.Repeat([]byte("h"), int(budget)-(1<<10))
+	reader := &nonStickyFailingReader{payload: bytes.Repeat([]byte("r"), 2<<10)}
+
+	storage, err := spillBodyToCache(held, reader, budget*2)
+
+	require.Nil(t, storage, "a body whose source failed must not be returned")
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF,
+		"a read that carries bytes and a failure must be reported, not stitched into a short body")
+}
+
+// A source that fails before the body reaches the threshold never creates a
+// cache file, and the failure reaches the caller there too.
+func TestCreateBodyStorageFromReaderReportsAShortReadFailure(t *testing.T) {
+	const thresholdMB = 1
+	cacheRoot := useBodyStorageCacheConfig(t, thresholdMB, 64)
+
+	reader := &failingBodyReader{payload: bytes.Repeat([]byte("q"), 1<<20), failAfter: 4 << 10}
+
+	_, err := CreateBodyStorageFromReader(reader, -1, 8<<20)
+
+	require.ErrorIs(t, err, errBodySourceFailed)
+	assert.Zero(t, bodyCacheFileCount(t, cacheRoot), "no cache file is created for a body that failed below the threshold")
+}
+
+// Concurrent spilling bodies must share one budget. Each body is larger than
+// half of it, and each pauses before it finishes, so all of them are mid-spill
+// at the same time. Without a reservation that is visible before the bytes land,
+// each one checks a budget that none of the others has spent yet and the
+// accounted usage passes the maximum. Every byte released on Close must bring
+// the counter back to where it started.
+func TestSpillBodyToCacheReservesTheBudgetAcrossConcurrentBodies(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 4)
+	budget := GetDiskCacheMaxSizeBytes()
+	threshold := int64(thresholdMB) << 20
+
+	// Three quarters of the budget per body: at most one can be admitted, and a
+	// second can only proceed if it does not see the first body's claim.
+	payload := bytes.Repeat([]byte("c"), int(budget*3/4))
+	baseline := GetDiskCacheStats()
+
+	const bodies = 3
+	entered := make(chan struct{}, bodies)
+	proceed := make(chan struct{})
+	results := make(chan BodyStorage, bodies)
+	failures := make(chan error, bodies)
+	for i := 0; i < bodies; i++ {
+		go func() {
+			reader := &pacedReader{payload: payload, pauseAfter: int(threshold) + (64 << 10), entered: entered, proceed: proceed}
+			storage, err := CreateBodyStorageFromReader(reader, -1, int64(len(payload)))
+			if err != nil {
+				failures <- err
+				return
+			}
+			results <- storage
+		}()
+	}
+
+	// Let every body reach its pause, which is after its first write and before
+	// any of them finishes, then check the ledger at the worst moment.
+	for i := 0; i < bodies; i++ {
+		<-entered
+	}
+	midFlight := GetDiskCacheStats()
+	assert.LessOrEqual(t, midFlight.CurrentDiskUsageBytes-baseline.CurrentDiskUsageBytes, budget,
+		"bodies still being written must share one budget")
+	close(proceed)
+
+	var storages []BodyStorage
+	for i := 0; i < bodies; i++ {
+		select {
+		case storage := <-results:
+			storages = append(storages, storage)
+		case err := <-failures:
+			t.Fatalf("an oversized body must fall back to memory, not fail: %v", err)
+		}
+	}
+
+	afterCreate := GetDiskCacheStats()
+	assert.LessOrEqual(t, afterCreate.CurrentDiskUsageBytes-baseline.CurrentDiskUsageBytes, budget,
+		"concurrent spills must not overcommit the budget")
+
+	for _, storage := range storages {
+		stored, err := storage.Bytes()
+		require.NoError(t, err)
+		assert.Equal(t, payload, stored, "a body that fell back to memory must still hold every byte")
+		require.NoError(t, storage.Close())
+	}
+
+	afterClose := GetDiskCacheStats()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, afterClose.CurrentDiskUsageBytes,
+		"every released body must hand its bytes back exactly once")
+	assert.Equal(t, baseline.ActiveDiskFiles, afterClose.ActiveDiskFiles)
+}
+
+// pacedReader yields payload, then blocks at pauseAfter until proceed closes.
+// entered receives one value at the pause, so a test can hold several readers
+// there at once.
+type pacedReader struct {
+	payload    []byte
+	pauseAfter int
+	read       int
+	entered    chan<- struct{}
+	proceed    <-chan struct{}
+}
+
+func (r *pacedReader) Read(p []byte) (int, error) {
+	if r.read >= len(r.payload) {
+		return 0, io.EOF
+	}
+	if r.read >= r.pauseAfter && r.entered != nil {
+		r.entered <- struct{}{}
+		r.entered = nil
+		<-r.proceed
+	}
+	limit := len(p)
+	remaining := len(r.payload) - r.read
+	if limit > remaining {
+		limit = remaining
+	}
+	copy(p[:limit], r.payload[r.read:r.read+limit])
+	r.read += limit
+	return limit, nil
+}
+
+// A sync that rebuilds the usage from the files on disk must keep the room of a
+// body that is still being written: that body has claimed bytes no file accounts
+// for yet, and the next request must not be handed the same room twice.
+func TestSyncDiskCacheStatsKeepsTheRoomOfAPendingSpill(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 8)
+	baseline := GetDiskCacheStats()
+	threshold := int64(thresholdMB) << 20
+	reserve := threshold * 3
+
+	// One body holds a claim that is not on disk, exactly the state a mid-write
+	// spill is in.
+	require.NoError(t, ReserveDiskCacheBytes(reserve))
+
+	SyncDiskCacheStats()
+	synced := GetDiskCacheStats()
+	assert.GreaterOrEqual(t, synced.CurrentDiskUsageBytes-baseline.CurrentDiskUsageBytes, reserve,
+		"a sync must not drop the room a body has claimed but not yet written")
+	assert.False(t, IsDiskCacheAvailable(GetDiskCacheMaxSizeBytes()-reserve+1),
+		"the claimed room must still count against the next request")
+
+	ReleaseDiskCacheBytes(reserve)
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, GetDiskCacheStats().CurrentDiskUsageBytes,
+		"releasing the claim returns the ledger to where it was")
+}
+
+// diskStorage.Close is idempotent, and the accounting must not go negative when
+// it is called twice: the claim is handed back on the first call only.
+func TestDiskStorageCloseIsIdempotentForTheBudget(t *testing.T) {
+	const thresholdMB = 1
+	useBodyStorageCacheConfig(t, thresholdMB, 64)
+	baseline := GetDiskCacheStats()
+
+	payload := bytes.Repeat([]byte("i"), int(int64(thresholdMB)<<20)+1)
+	storage, err := CreateBodyStorage(payload)
+	require.NoError(t, err)
+	require.True(t, storage.IsDisk())
+
+	during := GetDiskCacheStats()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes+int64(len(payload)), during.CurrentDiskUsageBytes,
+		"an open disk body holds exactly its own bytes")
+
+	require.NoError(t, storage.Close())
+	require.NoError(t, storage.Close())
+
+	after := GetDiskCacheStats()
+	assert.Equal(t, baseline.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes,
+		"a repeated Close must not release the bytes a second time")
+	assert.Equal(t, baseline.ActiveDiskFiles, after.ActiveDiskFiles)
+}
