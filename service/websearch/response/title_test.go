@@ -152,6 +152,44 @@ func TestMoonshotFetchDoesNotReadAHeadingInsideACodeFence(t *testing.T) {
 	}
 }
 
+// A "    #" line indented by four columns is a code block, and a fence closes only
+// on a run as long as the one that opened it. Neither line names the page, so the
+// title is written even though a deeper heading appears further down.
+func TestMoonshotFetchDoesNotReadCodeAsAHeading(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "an indented shell comment above a level-2 heading",
+			content: "Install:\n\n    # as root\n    make install\n\n## Usage\n",
+		},
+		{
+			name:    "an indented shell comment with no heading below it",
+			content: "Run:\n\n    # as root\n    make install\n",
+		},
+		{
+			name:    "a three-backtick fence inside a four-backtick one",
+			content: "````\n```\n# install the tool\n```\n````\n\nThen prose.",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body, err := For(abstract.ContractMoonshotFetch).RenderFetch(abstract.Fetch{
+				Page: abstract.Page{Title: "Fetch a page", Content: testCase.content},
+			})
+			if err != nil {
+				t.Fatalf("RenderFetch returned %v", err)
+			}
+			want := "# Fetch a page\n\n" + testCase.content
+			if string(body) != want {
+				t.Fatalf("RenderFetch =\n%s\nwant\n%s", body, want)
+			}
+		})
+	}
+}
+
 // A native answer is the upstream's own document, and the front matter rule does
 // not change that: the renderer returns the bytes it was handed.
 func TestMoonshotFetchNativeAnswerIsNotTitled(t *testing.T) {

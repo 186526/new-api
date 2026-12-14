@@ -65,25 +65,36 @@ func titledPageMarkdown(page abstract.Page) string {
 // itself.
 //
 // Both markdown spellings count: an ATX "# Title" line, and a setext title
-// underlined with "===". A "#" line inside a fenced code block is a comment the
-// page shows as code, not a heading.
+// underlined with "===". What markdown renders as code names nothing: a line
+// indented by four columns, and every line inside a fenced code block, where a
+// "#" belongs to the page's own comment.
 func opensWithLevelOneHeading(content string) bool {
 	lines := strings.Split(content, "\n")
-	inFence := false
+	var fenceMark byte
+	fenceWidth := 0
 	for index, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if opensCodeFence(trimmed) {
-			inFence = !inFence
+		run, isFence := fenceRun(line)
+		if fenceWidth > 0 {
+			// Inside a fence only a run of the same marker, at least as long as
+			// the opening one and carrying no info string, ends it; every other
+			// line is the code the page shows.
+			if isFence && run.mark == fenceMark && run.width >= fenceWidth && run.info == "" {
+				fenceWidth = 0
+			}
 			continue
 		}
-		if inFence || trimmed == "" {
+		if isFence && run.opens() {
+			fenceMark, fenceWidth = run.mark, run.width
 			continue
 		}
-		if level, ok := atxHeadingLevel(trimmed); ok {
+		if markdownIndented(line) || strings.TrimSpace(line) == "" {
+			continue
+		}
+		if level, ok := atxHeadingLevel(line); ok {
 			return level == 1
 		}
 		if index+1 < len(lines) {
-			if level, ok := setextUnderlineLevel(strings.TrimSpace(lines[index+1])); ok {
+			if level, ok := setextUnderlineLevel(lines[index+1]); ok {
 				return level == 1
 			}
 		}
@@ -91,26 +102,88 @@ func opensWithLevelOneHeading(content string) bool {
 	return false
 }
 
-// opensCodeFence reports whether a line opens or closes a fenced code block.
-func opensCodeFence(line string) bool {
-	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
+// codeFenceRun is the fenced code block one line writes. Markdown closes a fence
+// only with the same marker in a run at least as long as the one that opened it,
+// so the length is kept beside the marker: a four-backtick block holds a
+// three-backtick line as code instead of ending on it.
+type codeFenceRun struct {
+	mark  byte
+	width int
+	info  string
+}
+
+// opens reports whether the run opens a fence rather than naming something else.
+// A backtick fence may carry an info string, but not one holding a backtick; such
+// a line is text and starts no block.
+func (run codeFenceRun) opens() bool {
+	return run.mark != '`' || !strings.ContainsRune(run.info, '`')
+}
+
+// fenceRun returns the fence a line writes, and false when the line writes none.
+// A fence is a run of at least three backticks or tildes, indented by fewer than
+// four columns, followed by an optional info string.
+func fenceRun(line string) (codeFenceRun, bool) {
+	if markdownIndented(line) {
+		return codeFenceRun{}, false
+	}
+	text := strings.TrimLeft(line, " ")
+	var mark byte
+	switch {
+	case strings.HasPrefix(text, "```"):
+		mark = '`'
+	case strings.HasPrefix(text, "~~~"):
+		mark = '~'
+	default:
+		return codeFenceRun{}, false
+	}
+	width := 0
+	for width < len(text) && text[width] == mark {
+		width++
+	}
+	return codeFenceRun{mark: mark, width: width, info: strings.TrimSpace(text[width:])}, true
+}
+
+// markdownIndented reports whether a line is indented by four or more columns,
+// which markdown reads as a code block rather than as the text it holds. A tab
+// reaches the next four-column stop, so a line that begins with one is indented.
+func markdownIndented(line string) bool {
+	indent := 0
+	for _, r := range line {
+		switch r {
+		case ' ':
+			indent++
+			if indent >= 4 {
+				return true
+			}
+		case '\t':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // atxHeadingLevel returns the level of an ATX heading line ("## Title"), or false
-// when the line is not one. The space after the hashes is required, so a "#tag"
-// stays text.
+// when the line is not one. A heading is indented by fewer than four columns,
+// since markdown renders a hash line further in as code. The space after the
+// hashes is required, so a "#tag" stays text.
 func atxHeadingLevel(line string) (int, bool) {
+	if markdownIndented(line) {
+		return 0, false
+	}
+	text := strings.TrimLeft(line, " ")
 	hashes := 0
-	for hashes < len(line) && line[hashes] == '#' {
+	for hashes < len(text) && text[hashes] == '#' {
 		hashes++
 	}
 	if hashes == 0 || hashes > 6 {
 		return 0, false
 	}
-	if hashes == len(line) {
+	if hashes == len(text) {
 		return hashes, true
 	}
-	if line[hashes] != ' ' && line[hashes] != '\t' {
+	if text[hashes] != ' ' && text[hashes] != '\t' {
 		return 0, false
 	}
 	return hashes, true
@@ -118,12 +191,16 @@ func atxHeadingLevel(line string) (int, bool) {
 
 // setextUnderlineLevel returns the level a setext underline gives the line above
 // it: "===" names a level-1 heading and "---" a level-2 one. A run of any other
-// character is not an underline.
+// character is not an underline, and a run indented by four columns is code.
 func setextUnderlineLevel(line string) (int, bool) {
+	if markdownIndented(line) {
+		return 0, false
+	}
+	text := strings.TrimSpace(line)
 	switch {
-	case markdownUnderline(line, '='):
+	case markdownUnderline(text, '='):
 		return 1, true
-	case markdownUnderline(line, '-') && len(line) >= 2:
+	case markdownUnderline(text, '-') && len(text) >= 2:
 		// A single "-" is a list marker or a dash, not an underline.
 		return 2, true
 	}
