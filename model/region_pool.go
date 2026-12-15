@@ -91,22 +91,28 @@ func regionTokenSubjectID(key string) string {
 	return common.GenerateHMAC(key)
 }
 
-const regionReserveScript = `
-if redis.call('HEXISTS', KEYS[1], 'Available') == 0 then
-  return -1
-end
-local available = tonumber(redis.call('HGET', KEYS[1], 'Available'))
-if available == nil or available < tonumber(ARGV[1]) then
-  return 0
-end
-redis.call('HINCRBY', KEYS[1], 'Available', -tonumber(ARGV[1]))
-redis.call('HINCRBY', KEYS[1], 'TotalSpent', tonumber(ARGV[1]))
-redis.call('SADD', KEYS[2], ARGV[2])
-return 1`
-
 // regionSpendScript applies a net spend delta. A positive delta is a charge
 // that may not exceed the remaining lease; a negative delta returns quota to
-// the lease and is always allowed.
+// Available as well as lowering TotalSpent, so an upstream refund, a cancelled
+// request or an over-reserve hands the quota back to the next request. Without
+// the Available half, every refund permanently shrank that region's lease until
+// ErrRegionLeaseUnavailable refused every request in it.
+//
+// A refund restores quota to Available, bounded so it cannot mint any:
+//
+//   - never more than TotalSpent, so the counter cannot go negative and a
+//     replayed refund cannot credit the central balance for spend that never
+//     happened;
+//   - never more than Granted - Available, so a region never holds more than the
+//     lease it was granted. After a claw-back `regionRevokeScript` rewinds
+//     Granted to what the region had reported, so the room shrinks with it and a
+//     refund cannot resurrect quota the admin already took back.
+//
+// TotalSpent always falls by the whole refund (capped only at TotalSpent);
+// Available rises by at most the Granted room. A refund past that room therefore
+// lowers TotalSpent alone, and the next report carries it to the admin, which
+// credits the central balance for the whole amount while the region's lease stays
+// inside its grant.
 const regionSpendScript = `
 if redis.call('HEXISTS', KEYS[1], 'Available') == 0 then
   return -1
@@ -118,6 +124,25 @@ if delta > 0 then
     return 0
   end
   redis.call('HINCRBY', KEYS[1], 'Available', -delta)
+elseif delta < 0 then
+  local total = tonumber(redis.call('HGET', KEYS[1], 'TotalSpent') or '0')
+  local granted = tonumber(redis.call('HGET', KEYS[1], 'Granted') or '0')
+  local available = tonumber(redis.call('HGET', KEYS[1], 'Available') or '0')
+  local refund = -delta
+  if refund > total then
+    refund = total
+  end
+  if refund < 0 then
+    refund = 0
+  end
+  local room = granted - available
+  if room > refund then
+    room = refund
+  end
+  if room > 0 then
+    redis.call('HINCRBY', KEYS[1], 'Available', room)
+  end
+  delta = -refund
 end
 redis.call('HINCRBY', KEYS[1], 'TotalSpent', delta)
 redis.call('SADD', KEYS[2], ARGV[2])
@@ -209,11 +234,6 @@ local reported = tonumber(redis.call('HGET', KEYS[1], 'LastReported') or '0')
 local returned = granted - reported
 redis.call('HSET', KEYS[1], 'Available', 0, 'Granted', reported, 'Epoch', ARGV[1])
 return returned`
-
-func cacheRegionReserve(subjectKey string, amount int64) (cacheQuotaResult, error) {
-	result, err := common.RDB.Eval(context.Background(), regionReserveScript, []string{subjectKey}, amount).Int()
-	return quotaResultFromLua(result, err)
-}
 
 func cacheRegionSpend(subjectKey string, delta int64, member string) (cacheQuotaResult, error) {
 	result, err := common.RDB.Eval(context.Background(), regionSpendScript,
@@ -618,11 +638,22 @@ func regionSubjectCentralBalance(subjectType string, subjectID string) (int, err
 }
 
 // SavePendingRegionReport stores a batch whose delivery is not acknowledged
-// yet, so a restart cannot lose it.
+// yet, so a restart cannot lose it. The field carries the batch's sequence
+// number, because every relay replica in a region runs its own report loop:
+// one field per subject let a replica's newer batch overwrite spend another
+// replica had already snapshotted but not yet delivered, and that spend could
+// never be reported again — its LastReported had already moved.
 func SavePendingRegionReport(report *RegionReport) error {
-	value := fmt.Sprintf("%d|%d", report.Seq, report.Delta)
+	value := fmt.Sprintf("%d", report.Delta)
 	return common.RDB.HSet(context.Background(), regionPendingKey(report.Region),
-		regionMember(report.SubjectType, report.SubjectID), value).Err()
+		pendingRegionField(report.SubjectType, report.SubjectID, report.Seq), value).Err()
+}
+
+// pendingRegionField addresses one batch. The seq is part of the field so two
+// replicas' batches for the same subject are distinct entries and clearing one
+// leaves the other alone.
+func pendingRegionField(subjectType string, subjectID string, seq int64) string {
+	return fmt.Sprintf("%s:%d", regionMember(subjectType, subjectID), seq)
 }
 
 // PendingRegionReports lists batches still owed to the admin.
@@ -632,30 +663,87 @@ func PendingRegionReports(region string) ([]RegionReport, error) {
 		return nil, err
 	}
 	reports := make([]RegionReport, 0, len(entries))
-	for member, value := range entries {
-		subjectType, subjectID, ok := strings.Cut(member, ":")
+	for field, value := range entries {
+		report, ok := parsePendingRegionField(region, field, value)
 		if !ok {
 			continue
 		}
-		seqText, deltaText, ok := strings.Cut(value, "|")
-		if !ok {
-			continue
-		}
-		seq, seqErr := strconv.ParseInt(seqText, 10, 64)
-		delta, deltaErr := strconv.ParseInt(deltaText, 10, 64)
-		if seqErr != nil || deltaErr != nil {
-			continue
-		}
-		reports = append(reports, RegionReport{
-			Region: region, SubjectType: subjectType, SubjectID: subjectID, Seq: seq, Delta: delta,
-		})
+		reports = append(reports, report)
 	}
 	return reports, nil
 }
 
-// ClearPendingRegionReport drops a batch the admin has accepted.
-func ClearPendingRegionReport(region string, subjectType string, subjectID string) error {
-	return common.RDB.HDel(context.Background(), regionPendingKey(region), regionMember(subjectType, subjectID)).Err()
+// parsePendingRegionField reads one pending entry. Field format is
+// "<subjectType>:<subjectID>:<seq>" with the delta as the value:
+//
+//	subjectType  "user" or "token" — never contains a colon
+//	subjectID    a numeric id or an HMAC, never contains a colon
+//	seq          the reporting sequence, part of the field so batches from two
+//	             replicas for the same subject do not collide
+//
+// A field written by the older one-slot format ("<subjectType>:<subjectID>",
+// value "<seq>|<delta>") is still returned: the seq and delta come from the
+// value in that case. Reading it keeps a batch a previous build left behind
+// deliverable across the upgrade, and clearing it removes the old field, so the
+// next snapshot writes the new shape.
+func parsePendingRegionField(region string, field string, value string) (RegionReport, bool) {
+	subjectType, rest, ok := strings.Cut(field, ":")
+	if !ok {
+		return RegionReport{}, false
+	}
+	subjectID, tail, hasSeq := strings.Cut(rest, ":")
+	if !hasSeq {
+		seqText, deltaText, ok := strings.Cut(value, "|")
+		if !ok {
+			return RegionReport{}, false
+		}
+		seq, seqErr := strconv.ParseInt(seqText, 10, 64)
+		delta, deltaErr := strconv.ParseInt(deltaText, 10, 64)
+		if seqErr != nil || deltaErr != nil {
+			return RegionReport{}, false
+		}
+		return RegionReport{Region: region, SubjectType: subjectType, SubjectID: subjectID, Seq: seq, Delta: delta}, true
+	}
+	seq, err := strconv.ParseInt(tail, 10, 64)
+	if err != nil {
+		return RegionReport{}, false
+	}
+	delta, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return RegionReport{}, false
+	}
+	return RegionReport{Region: region, SubjectType: subjectType, SubjectID: subjectID, Seq: seq, Delta: delta}, true
+}
+
+// ClearPendingRegionReport drops the batch with this exact sequence number. The
+// seq is required because a replica may have written a newer batch for the same
+// subject while this one was in flight; deleting by subject alone removed that
+// newer batch and lost the spend it carried.
+func ClearPendingRegionReport(region string, subjectType string, subjectID string, seq int64) error {
+	ctx := context.Background()
+	if _, err := common.RDB.HDel(ctx, regionPendingKey(region),
+		pendingRegionField(subjectType, subjectID, seq)).Result(); err != nil {
+		return err
+	}
+	// A batch left by the one-slot format has the old field shape and clearing
+	// it must still work, but only when the value carries this exact seq.
+	legacy := regionMember(subjectType, subjectID)
+	value, err := common.RDB.HGet(ctx, regionPendingKey(region), legacy).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	seqText, _, ok := strings.Cut(value, "|")
+	if !ok {
+		return nil
+	}
+	legacySeq, err := strconv.ParseInt(seqText, 10, 64)
+	if err != nil || legacySeq != seq {
+		return nil
+	}
+	return common.RDB.HDel(ctx, regionPendingKey(region), legacy).Err()
 }
 
 // RegionAvailable reports the remaining lease a region holds for a subject.
