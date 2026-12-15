@@ -1,6 +1,7 @@
 package oaichat
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -578,4 +579,202 @@ func mustResponsesEventsFromChatChunk(t *testing.T, state *ChatToResponsesStream
 	events, err := ChatCompletionsStreamChunkToResponsesEvents(chunk, state)
 	require.NoError(t, err)
 	return events
+}
+
+// The Responses wire spells the output breakdown as usage.output_tokens_details,
+// a separate object from completion_tokens_details. A Chat upstream reports only
+// the latter, so without the mirror a Responses client sees no
+// output_tokens_details at all and reads reasoning as zero however much the
+// upstream reported.
+func TestUsageFromChatUsageMirrorsReasoningIntoOutputTokensDetails(t *testing.T) {
+	usage := UsageFromChatUsage(&dto.Usage{
+		PromptTokens:           10,
+		CompletionTokens:       5,
+		TotalTokens:            15,
+		CompletionTokenDetails: dto.OutputTokenDetails{ReasoningTokens: 2},
+	})
+
+	require.NotNil(t, usage.OutputTokensDetails, "the native Responses field must be filled from the Chat dialect")
+	assert.Equal(t, 2, usage.OutputTokensDetails.ReasoningTokens)
+	assert.Equal(t, 2, usage.CompletionTokenDetails.ReasoningTokens)
+
+	var wire dto.Usage
+	encoded, err := kitutil.Marshal(usage)
+	require.NoError(t, err)
+	require.NoError(t, kitutil.Unmarshal(encoded, &wire))
+	require.NotNil(t, wire.OutputTokensDetails)
+	assert.Equal(t, 2, wire.OutputTokensDetails.ReasoningTokens)
+}
+
+// A Chat usage with no breakdown must not grow an empty native object, which
+// would put four zero counts on an answer that reported nothing.
+func TestUsageFromChatUsageOmitsAnEmptyOutputBreakdown(t *testing.T) {
+	usage := UsageFromChatUsage(&dto.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15})
+
+	assert.Nil(t, usage.OutputTokensDetails)
+	assert.Equal(t, dto.OutputTokenDetails{}, usage.CompletionTokenDetails)
+}
+
+// One usage carries one dialect. The Chat field is this function's own input, so
+// it wins and a native count already on the usage only fills a zero. The
+// opposite direction, usageFromResponsesUsage, resolves the same disagreement
+// the same way, which keeps the two conversions explainable by one rule.
+func TestUsageFromChatUsagePrefersChatCountsOverNativeOnes(t *testing.T) {
+	usage := UsageFromChatUsage(&dto.Usage{
+		CompletionTokens:       5,
+		CompletionTokenDetails: dto.OutputTokenDetails{ReasoningTokens: 2, TextTokens: 3},
+		OutputTokensDetails:    &dto.OutputTokenDetails{ReasoningTokens: 4, TextTokens: 9, AudioTokens: 1},
+	})
+
+	require.NotNil(t, usage.OutputTokensDetails)
+	assert.Equal(t, 2, usage.OutputTokensDetails.ReasoningTokens, "a reported Chat count is authoritative")
+	assert.Equal(t, 3, usage.OutputTokensDetails.TextTokens)
+	assert.Equal(t, 1, usage.OutputTokensDetails.AudioTokens, "a zero is filled from the native field")
+}
+
+// The whole non-streaming answer: every item carries only its own members, and
+// the reasoning count reaches usage.output_tokens_details.
+func TestChatCompletionsResponseToResponsesSerializesStandardItemMembers(t *testing.T) {
+	message := dto.Message{Role: "assistant", Content: "final answer"}
+	message.ReasoningContent = lo.ToPtr("thinking summary")
+	message.SetToolCalls([]dto.ToolCallRequest{{
+		ID:       "call_1",
+		Type:     "function",
+		Function: dto.FunctionRequest{Name: "lookup", Arguments: `{"q":"x"}`},
+	}})
+	chat := &dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: message, FinishReason: "tool_calls"},
+		},
+		Usage: dto.Usage{
+			PromptTokens:           10,
+			CompletionTokens:       5,
+			TotalTokens:            15,
+			CompletionTokenDetails: dto.OutputTokenDetails{ReasoningTokens: 2},
+		},
+	}
+
+	resp, _, err := ChatCompletionsResponseToResponsesResponse(chat, "resp_1")
+	require.NoError(t, err)
+	encoded, err := kitutil.Marshal(resp)
+	require.NoError(t, err)
+
+	var wire struct {
+		Output []map[string]json.RawMessage `json:"output"`
+		Usage  map[string]json.RawMessage   `json:"usage"`
+	}
+	require.NoError(t, kitutil.Unmarshal(encoded, &wire))
+	require.Len(t, wire.Output, 3)
+
+	members := func(item map[string]json.RawMessage) []string {
+		names := make([]string, 0, len(item))
+		for name := range item {
+			names = append(names, name)
+		}
+		return names
+	}
+	assert.ElementsMatch(t, []string{"type", "id", "status", "summary"}, members(wire.Output[0]))
+	assert.ElementsMatch(t, []string{"type", "id", "status", "role", "content"}, members(wire.Output[1]))
+	assert.ElementsMatch(t, []string{"type", "id", "status", "call_id", "name", "arguments"}, members(wire.Output[2]))
+
+	for _, member := range []string{"max_output_tokens", "temperature", "top_p", "parallel_tool_calls", "store"} {
+		assert.NotContains(t, string(encoded), `"`+member+`"`, "%s cannot be echoed from a request the conversion never saw", member)
+	}
+	assert.NotContains(t, string(encoded), "claude_cache_creation")
+
+	var outputDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	}
+	require.Contains(t, wire.Usage, "output_tokens_details", "a reported reasoning count must reach the Responses field")
+	require.NoError(t, kitutil.Unmarshal(wire.Usage["output_tokens_details"], &outputDetails))
+	assert.Equal(t, 2, outputDetails.ReasoningTokens)
+}
+
+// The streaming lane owns its own usage accumulator and its own item builders,
+// so the same guarantees are asserted on the final response a stream produces.
+func TestChatCompletionsStreamToResponsesSerializesStandardItemMembersAndUsage(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp_1", "gpt-test")
+	toolIndex := 0
+	stop := "stop"
+
+	var events []ChatToResponsesStreamEvent
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Id: "chatcmpl_1", Model: "gpt-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ReasoningContent: lo.ToPtr("think")},
+		}},
+	})...)
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Content: lo.ToPtr("answer")},
+		}},
+	})...)
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{{
+				Index: &toolIndex, ID: "call_1", Type: "function",
+				Function: dto.FunctionResponse{Name: "lookup", Arguments: `{"q":"x"}`},
+			}}},
+		}},
+	})...)
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{FinishReason: &stop}},
+	})...)
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Usage: &dto.Usage{
+			PromptTokens:           10,
+			CompletionTokens:       5,
+			TotalTokens:            15,
+			CompletionTokenDetails: dto.OutputTokenDetails{ReasoningTokens: 2},
+		},
+	})...)
+	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+
+	final := events[len(events)-1].Payload.Response
+	require.NotNil(t, final)
+	encoded, err := kitutil.Marshal(final)
+	require.NoError(t, err)
+
+	var wire struct {
+		Output []map[string]json.RawMessage `json:"output"`
+		Usage  map[string]json.RawMessage   `json:"usage"`
+	}
+	require.NoError(t, kitutil.Unmarshal(encoded, &wire))
+	require.Len(t, wire.Output, 3)
+
+	members := func(item map[string]json.RawMessage) []string {
+		names := make([]string, 0, len(item))
+		for name := range item {
+			names = append(names, name)
+		}
+		return names
+	}
+	assert.ElementsMatch(t, []string{"type", "id", "status", "summary"}, members(wire.Output[0]))
+	assert.ElementsMatch(t, []string{"type", "id", "status", "role", "content"}, members(wire.Output[1]))
+	assert.ElementsMatch(t, []string{"type", "id", "status", "call_id", "name", "arguments"}, members(wire.Output[2]))
+
+	for _, member := range []string{"max_output_tokens", "temperature", "top_p", "parallel_tool_calls", "store"} {
+		assert.NotContains(t, string(encoded), `"`+member+`"`)
+	}
+	assert.NotContains(t, string(encoded), "claude_cache_creation")
+
+	var outputDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	}
+	require.Contains(t, wire.Usage, "output_tokens_details")
+	require.NoError(t, kitutil.Unmarshal(wire.Usage["output_tokens_details"], &outputDetails))
+	assert.Equal(t, 2, outputDetails.ReasoningTokens)
+
+	// The announced item, not only the final one, must stay inside its schema.
+	for _, event := range events {
+		if event.Type != responsesEventOutputItemAdded || event.Payload.Item == nil {
+			continue
+		}
+		item, err := kitutil.Marshal(event.Payload.Item)
+		require.NoError(t, err)
+		assert.NotContains(t, string(item), `"quality"`)
+		assert.NotContains(t, string(item), `"size"`)
+	}
 }

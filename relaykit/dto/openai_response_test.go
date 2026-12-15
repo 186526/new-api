@@ -162,3 +162,158 @@ func TestStreamErrorFrameShapesReachTheClientReadably(t *testing.T) {
 		})
 	}
 }
+
+// ResponsesOutput is one struct for every item type, so the members a type does
+// not have must not reach the wire. Encoding the struct directly leaked role,
+// content, quality and size into a reasoning item and role, content, quality and
+// size into a function_call item; each case below names the exact key set OpenAI
+// defines, so any extra member fails the case.
+func TestResponsesOutputCarriesOnlyItsOwnItemMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item ResponsesOutput
+		want []string
+	}{
+		{
+			name: "reasoning omits role content quality and size",
+			item: ResponsesOutput{
+				Type:    "reasoning",
+				ID:      "rs_1",
+				Status:  "completed",
+				Summary: []ResponsesReasoningSummaryPart{{Type: "summary_text", Text: "thought"}},
+			},
+			want: []string{"type", "id", "status", "summary"},
+		},
+		{
+			name: "function_call omits role content quality and size",
+			item: ResponsesOutput{
+				Type:      "function_call",
+				ID:        "fc_1",
+				Status:    "completed",
+				CallId:    "call_1",
+				Name:      "lookup",
+				Arguments: json.RawMessage(`"{\"q\":\"x\"}"`),
+			},
+			want: []string{"type", "id", "status", "call_id", "name", "arguments"},
+		},
+		{
+			name: "message omits quality and size",
+			item: ResponsesOutput{
+				Type:    "message",
+				ID:      "msg_1",
+				Status:  "completed",
+				Role:    "assistant",
+				Content: []ResponsesOutputContent{{Type: "output_text", Text: "hi", Annotations: []any{}}},
+			},
+			want: []string{"type", "id", "status", "role", "content"},
+		},
+		{
+			name: "reasoning still carries summary before any text exists",
+			item: ResponsesOutput{Type: "reasoning", ID: "rs_1", Status: "in_progress"},
+			want: []string{"type", "id", "status", "summary"},
+		},
+		{
+			name: "image_generation_call has no case of its own and still carries no leaked members",
+			item: ResponsesOutput{
+				Type:   "image_generation_call",
+				ID:     "ig_1",
+				Status: "completed",
+				Result: "aGVsbG8=",
+			},
+			want: []string{"type", "id", "status", "result"},
+		},
+		{
+			name: "message still carries content before any text exists",
+			item: ResponsesOutput{Type: "message", ID: "msg_1", Status: "in_progress", Role: "assistant"},
+			want: []string{"type", "id", "status", "role", "content"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tc.item)
+			require.NoError(t, err)
+
+			var members map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(encoded, &members))
+
+			got := make([]string, 0, len(members))
+			for member := range members {
+				got = append(got, member)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
+// An in-progress message item is announced before its first delta, and a client
+// that reads `content` would break on a missing member. The reasoning item has
+// the same requirement on summary.
+func TestResponsesOutputKeepsRequiredEmptyMembers(t *testing.T) {
+	message, err := json.Marshal(ResponsesOutput{Type: "message", ID: "msg_1", Status: "in_progress", Role: "assistant"})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"message","id":"msg_1","status":"in_progress","role":"assistant","content":[]}`, string(message))
+
+	reasoning, err := json.Marshal(ResponsesOutput{Type: "reasoning", ID: "rs_1", Status: "in_progress"})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"reasoning","id":"rs_1","status":"in_progress","summary":[]}`, string(reasoning))
+}
+
+// A Chat-to-Responses conversion has no access to the original request, so it
+// cannot echo max_output_tokens, temperature, top_p, parallel_tool_calls or
+// store. Emitting the zero value would claim `max_output_tokens: 0` and
+// `top_p: 0`, which mean something other than "not specified"; the fields are
+// omitted instead.
+func TestResponsesShellOmitsRequestFieldsItCannotEcho(t *testing.T) {
+	encoded, err := json.Marshal(OpenAIResponsesResponse{ID: "resp_1", Object: "response", Model: "gpt-test"})
+	require.NoError(t, err)
+
+	for _, member := range []string{"max_output_tokens", "temperature", "top_p", "parallel_tool_calls", "store"} {
+		assert.NotContains(t, string(encoded), `"`+member+`"`, "%s must not be invented by the conversion", member)
+	}
+}
+
+// The same shell must round-trip the fields when an upstream really does report
+// them, including a reported zero that differs from "not specified".
+func TestResponsesShellKeepsRequestFieldsAnUpstreamReports(t *testing.T) {
+	maxOutputTokens := 1024
+	temperature := 0.0
+	topP := 0.5
+	parallelToolCalls := false
+	store := true
+
+	encoded, err := json.Marshal(OpenAIResponsesResponse{
+		ID:                "resp_1",
+		MaxOutputTokens:   &maxOutputTokens,
+		Temperature:       &temperature,
+		TopP:              &topP,
+		ParallelToolCalls: &parallelToolCalls,
+		Store:             &store,
+	})
+	require.NoError(t, err)
+
+	var decoded map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	assert.JSONEq(t, `1024`, string(decoded["max_output_tokens"]))
+	assert.JSONEq(t, `0`, string(decoded["temperature"]), "a reported zero is a value, not an absent field")
+	assert.JSONEq(t, `0.5`, string(decoded["top_p"]))
+	assert.JSONEq(t, `false`, string(decoded["parallel_tool_calls"]))
+	assert.JSONEq(t, `true`, string(decoded["store"]))
+}
+
+// Claude's cache-creation split is internal to the Claude path. An OpenAI-shaped
+// usage leaves both at zero, and emitting them there put two keys the protocol
+// does not define on every Responses and Chat answer.
+func TestUsageOmitsClaudeCacheCreationWhenZero(t *testing.T) {
+	encoded, err := json.Marshal(Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "claude_cache_creation_5_m_tokens")
+	assert.NotContains(t, string(encoded), "claude_cache_creation_1_h_tokens")
+}
+
+// A Claude-derived usage reports a non-zero split, and the Claude path reads
+// these keys, so the counts must still reach the client.
+func TestUsageKeepsClaudeCacheCreationWhenReported(t *testing.T) {
+	encoded, err := json.Marshal(Usage{ClaudeCacheCreation5mTokens: 2, ClaudeCacheCreation1hTokens: 3})
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"claude_cache_creation_5_m_tokens":2`)
+	assert.Contains(t, string(encoded), `"claude_cache_creation_1_h_tokens":3`)
+}

@@ -4,7 +4,6 @@
   "created_at": 0,
   "status": "completed",
   "instructions": null,
-  "max_output_tokens": 0,
   "model": "claude-test",
   "output": [
     {
@@ -18,31 +17,21 @@
           "text": "The answer is 42.",
           "annotations": []
         }
-      ],
-      "quality": "",
-      "size": ""
+      ]
     },
     {
       "type": "function_call",
       "id": "toolu_abc",
       "status": "completed",
-      "role": "",
-      "content": null,
-      "quality": "",
-      "size": "",
       "call_id": "toolu_abc",
       "name": "get_weather",
       "arguments": "{\"city\":\"Paris\"}"
     }
   ],
-  "parallel_tool_calls": false,
   "previous_response_id": null,
   "reasoning": null,
-  "store": false,
-  "temperature": 0,
   "tool_choice": null,
   "tools": null,
-  "top_p": 0,
   "truncation": null,
   "usage": {
     "prompt_tokens": 15,
@@ -84,8 +73,7 @@
       "audio_tokens": 0,
       "image_tokens": 0
     },
-    "claude_cache_creation_5_m_tokens": 2,
-    "claude_cache_creation_1_h_tokens": 0
+    "claude_cache_creation_5_m_tokens": 2
   },
   "user": null,
   "metadata": null

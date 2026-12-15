@@ -241,9 +241,11 @@ type Usage struct {
 	InputTokensDetails     *InputTokenDetails  `json:"input_tokens_details"`
 	OutputTokensDetails    *OutputTokenDetails `json:"output_tokens_details,omitempty"`
 
-	// claude cache 1h
-	ClaudeCacheCreation5mTokens int `json:"claude_cache_creation_5_m_tokens"`
-	ClaudeCacheCreation1hTokens int `json:"claude_cache_creation_1_h_tokens"`
+	// claude cache 1h. The counts are omitted when zero so an OpenAI-shaped
+	// response does not carry Claude's internal fields; a Claude-derived usage
+	// reports a non-zero count and keeps emitting them.
+	ClaudeCacheCreation5mTokens int `json:"claude_cache_creation_5_m_tokens,omitempty"`
+	ClaudeCacheCreation1hTokens int `json:"claude_cache_creation_1_h_tokens,omitempty"`
 
 	// OpenRouter Params
 	Cost any `json:"cost,omitempty"`
@@ -359,6 +361,14 @@ type OutputTokenDetails struct {
 	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
+// OpenAIResponsesResponse is the response shell. The request-shaped fields
+// (max_output_tokens, temperature, top_p, parallel_tool_calls, store) are
+// pointers and omitted while unset, because the Chat-to-Responses conversion
+// reads only the upstream answer and has no access to the original request:
+// it cannot echo a value it was never given, and emitting the zero value
+// would state `max_output_tokens: 0` or `top_p: 0`, which mean something
+// other than "not specified". An upstream that does report them round-trips
+// through the same pointers.
 type OpenAIResponsesResponse struct {
 	ID                 string             `json:"id"`
 	Object             string             `json:"object"`
@@ -367,17 +377,17 @@ type OpenAIResponsesResponse struct {
 	Error              any                `json:"error,omitempty"`
 	IncompleteDetails  *IncompleteDetails `json:"incomplete_details,omitempty"`
 	Instructions       json.RawMessage    `json:"instructions"`
-	MaxOutputTokens    int                `json:"max_output_tokens"`
+	MaxOutputTokens    *int               `json:"max_output_tokens,omitempty"`
 	Model              string             `json:"model"`
 	Output             []ResponsesOutput  `json:"output"`
-	ParallelToolCalls  bool               `json:"parallel_tool_calls"`
+	ParallelToolCalls  *bool              `json:"parallel_tool_calls,omitempty"`
 	PreviousResponseID json.RawMessage    `json:"previous_response_id"`
 	Reasoning          *Reasoning         `json:"reasoning"`
-	Store              bool               `json:"store"`
-	Temperature        float64            `json:"temperature"`
+	Store              *bool              `json:"store,omitempty"`
+	Temperature        *float64           `json:"temperature,omitempty"`
 	ToolChoice         json.RawMessage    `json:"tool_choice"`
 	Tools              []map[string]any   `json:"tools"`
-	TopP               float64            `json:"top_p"`
+	TopP               *float64           `json:"top_p,omitempty"`
 	Truncation         json.RawMessage    `json:"truncation"`
 	Usage              *Usage             `json:"usage"`
 	User               json.RawMessage    `json:"user"`
@@ -394,40 +404,47 @@ type IncompleteDetails struct {
 }
 
 type ResponsesOutput struct {
-	Type                string                          `json:"type"`
-	ID                  string                          `json:"id"`
-	Status              string                          `json:"status"`
-	Role                string                          `json:"role"`
-	Content             []ResponsesOutputContent        `json:"content"`
-	Summary             []ResponsesReasoningSummaryPart `json:"summary,omitempty"`
-	Quality             string                          `json:"quality"`
-	Size                string                          `json:"size"`
-	Result              string                          `json:"result,omitempty"`
-	CallId              string                          `json:"call_id,omitempty"`
-	Name                string                          `json:"name,omitempty"`
-	Namespace           string                          `json:"namespace,omitempty"`
-	Arguments           json.RawMessage                 `json:"arguments,omitempty"`
-	Input               json.RawMessage                 `json:"input,omitempty"`
-	Action              json.RawMessage                 `json:"action,omitempty"`
-	Queries             json.RawMessage                 `json:"queries,omitempty"`
-	Results             json.RawMessage                 `json:"results,omitempty"`
-	Sources             json.RawMessage                 `json:"sources,omitempty"`
-	Code                json.RawMessage                 `json:"code,omitempty"`
-	Outputs             json.RawMessage                 `json:"outputs,omitempty"`
-	ContainerID         string                          `json:"container_id,omitempty"`
-	PendingSafetyChecks json.RawMessage                 `json:"pending_safety_checks,omitempty"`
-	Caller              json.RawMessage                 `json:"caller,omitempty"`
-	ServerLabel         string                          `json:"server_label,omitempty"`
-	Output              json.RawMessage                 `json:"output,omitempty"`
-	ItemError           json.RawMessage                 `json:"error,omitempty"`
-	ApprovalRequestID   string                          `json:"approval_request_id,omitempty"`
-	MCPTools            json.RawMessage                 `json:"tools,omitempty"`
+	Type    string                          `json:"type"`
+	ID      string                          `json:"id"`
+	Status  string                          `json:"status"`
+	Role    string                          `json:"role,omitempty"`
+	Content []ResponsesOutputContent        `json:"content,omitempty"`
+	Summary []ResponsesReasoningSummaryPart `json:"summary,omitempty"`
+	// Quality and Size belong to the image request, never to a Responses
+	// output item, and nothing assigns them. omitempty keeps them off the
+	// item types that have no dedicated case below.
+	Quality             string          `json:"quality,omitempty"`
+	Size                string          `json:"size,omitempty"`
+	Result              string          `json:"result,omitempty"`
+	CallId              string          `json:"call_id,omitempty"`
+	Name                string          `json:"name,omitempty"`
+	Namespace           string          `json:"namespace,omitempty"`
+	Arguments           json.RawMessage `json:"arguments,omitempty"`
+	Input               json.RawMessage `json:"input,omitempty"`
+	Action              json.RawMessage `json:"action,omitempty"`
+	Queries             json.RawMessage `json:"queries,omitempty"`
+	Results             json.RawMessage `json:"results,omitempty"`
+	Sources             json.RawMessage `json:"sources,omitempty"`
+	Code                json.RawMessage `json:"code,omitempty"`
+	Outputs             json.RawMessage `json:"outputs,omitempty"`
+	ContainerID         string          `json:"container_id,omitempty"`
+	PendingSafetyChecks json.RawMessage `json:"pending_safety_checks,omitempty"`
+	Caller              json.RawMessage `json:"caller,omitempty"`
+	ServerLabel         string          `json:"server_label,omitempty"`
+	Output              json.RawMessage `json:"output,omitempty"`
+	ItemError           json.RawMessage `json:"error,omitempty"`
+	ApprovalRequestID   string          `json:"approval_request_id,omitempty"`
+	MCPTools            json.RawMessage `json:"tools,omitempty"`
 }
 
-// MarshalJSON keeps hosted-tool variants within their protocol-specific
-// schemas. ResponsesOutput also represents messages, images, and function
-// calls, whose fields must not leak into web_search_call, mcp_call, or
-// custom_tool_call items.
+// MarshalJSON keeps every item type within its protocol-specific schema.
+// ResponsesOutput is one struct for all of them, so a plain struct encoding
+// emits fields the type does not have: a reasoning item carried role, content,
+// quality and size, and a function_call item carried role, content, quality and
+// size as empty or null. Each type is therefore encoded through its own struct
+// naming only the members OpenAI defines for it. Quality and Size appear in no
+// item at all — the image request, not a Responses output item, carries them —
+// so they are omitted everywhere.
 func (r ResponsesOutput) MarshalJSON() ([]byte, error) {
 	switch r.Type {
 	case "custom_tool_call":
@@ -474,15 +491,45 @@ func (r ResponsesOutput) MarshalJSON() ([]byte, error) {
 			ApprovalRequestID: r.ApprovalRequestID,
 		})
 	case "reasoning":
-		// summary is required on a reasoning item, even before any summary text exists.
-		type responsesOutputAlias ResponsesOutput
-		if len(r.Summary) > 0 {
-			return kitutil.Marshal(responsesOutputAlias(r))
+		// summary is required on a reasoning item, even before any summary text
+		// exists. role, quality and size are not part of the type.
+		summary := r.Summary
+		if summary == nil {
+			summary = []ResponsesReasoningSummaryPart{}
 		}
 		return kitutil.Marshal(struct {
-			responsesOutputAlias
+			Type    string                          `json:"type"`
+			ID      string                          `json:"id,omitempty"`
+			Status  string                          `json:"status,omitempty"`
 			Summary []ResponsesReasoningSummaryPart `json:"summary"`
-		}{responsesOutputAlias(r), []ResponsesReasoningSummaryPart{}})
+			Content []ResponsesOutputContent        `json:"content,omitempty"`
+		}{Type: r.Type, ID: r.ID, Status: r.Status, Summary: summary, Content: r.Content})
+	case "function_call":
+		arguments := r.Arguments
+		if len(arguments) == 0 {
+			arguments = json.RawMessage(`""`)
+		}
+		return kitutil.Marshal(struct {
+			Type      string          `json:"type"`
+			ID        string          `json:"id,omitempty"`
+			Status    string          `json:"status,omitempty"`
+			CallID    string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Namespace string          `json:"namespace,omitempty"`
+			Arguments json.RawMessage `json:"arguments"`
+		}{Type: r.Type, ID: r.ID, Status: r.Status, CallID: r.CallId, Name: r.Name, Namespace: r.Namespace, Arguments: arguments})
+	case "message":
+		content := r.Content
+		if content == nil {
+			content = []ResponsesOutputContent{}
+		}
+		return kitutil.Marshal(struct {
+			Type    string                   `json:"type"`
+			ID      string                   `json:"id,omitempty"`
+			Status  string                   `json:"status,omitempty"`
+			Role    string                   `json:"role"`
+			Content []ResponsesOutputContent `json:"content"`
+		}{Type: r.Type, ID: r.ID, Status: r.Status, Role: r.Role, Content: content})
 	default:
 		type responsesOutputAlias ResponsesOutput
 		return kitutil.Marshal(responsesOutputAlias(r))

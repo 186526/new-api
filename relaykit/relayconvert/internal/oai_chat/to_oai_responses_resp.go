@@ -191,15 +191,49 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 		details := src.PromptTokensDetails.Clone()
 		usage.InputTokensDetails = &details
 	}
-	if src.CompletionTokenDetails.ReasoningTokens != 0 ||
-		src.CompletionTokenDetails.TextTokens != 0 ||
-		src.CompletionTokenDetails.AudioTokens != 0 ||
-		src.CompletionTokenDetails.ImageTokens != 0 {
-		usage.CompletionTokenDetails = src.CompletionTokenDetails
+	// The Responses wire spells the output breakdown as
+	// usage.output_tokens_details, a separate object from
+	// completion_tokens_details; Chat reports only the latter. Both are filled
+	// from one resolution so a Responses client sees the reasoning count its
+	// Chat upstream already reported. Without the mirror, output_tokens_details
+	// is absent and reasoning reads as zero no matter what arrived upstream.
+	//
+	// The Chat field is authoritative here, because this function's input is
+	// Chat shaped, and a native count already on the usage only fills a zero
+	// the Chat field left. usageFromResponsesUsage in package oairesponses
+	// applies the same rule in the opposite direction, where the Responses
+	// field is the input and the Chat field is derived, so both directions
+	// resolve a disagreement the same way.
+	outputDetails := mergeOutputTokenDetails(src.CompletionTokenDetails, src.OutputTokensDetails)
+	if outputDetails != (dto.OutputTokenDetails{}) {
+		usage.CompletionTokenDetails = outputDetails
+		usage.OutputTokensDetails = &outputDetails
 	}
 	usage.ClaudeCacheCreation5mTokens = src.ClaudeCacheCreation5mTokens
 	usage.ClaudeCacheCreation1hTokens = src.ClaudeCacheCreation1hTokens
 	return usage
+}
+
+// mergeOutputTokenDetails resolves one usage's output breakdown. The Chat
+// field wins and each native count only fills a zero the Chat field left, so a
+// transport that carries both dialects never overwrites a reported count.
+func mergeOutputTokenDetails(chat dto.OutputTokenDetails, native *dto.OutputTokenDetails) dto.OutputTokenDetails {
+	if native == nil {
+		return chat
+	}
+	if chat.ReasoningTokens == 0 {
+		chat.ReasoningTokens = native.ReasoningTokens
+	}
+	if chat.TextTokens == 0 {
+		chat.TextTokens = native.TextTokens
+	}
+	if chat.AudioTokens == 0 {
+		chat.AudioTokens = native.AudioTokens
+	}
+	if chat.ImageTokens == 0 {
+		chat.ImageTokens = native.ImageTokens
+	}
+	return chat
 }
 
 func responseOutputStatus(resp *dto.OpenAIResponsesResponse) string {
