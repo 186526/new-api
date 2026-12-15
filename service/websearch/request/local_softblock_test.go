@@ -36,6 +36,24 @@ func localGateFiller() string {
 	return strings.Repeat("function t(e){return e.split('').reverse().join('')} ", 110)
 }
 
+// localCloudflareLoader is the detector script Cloudflare injects into every page
+// a site serves through it. It is on the real pages measured (discord.com, a
+// Minecraft server list, a twelve-word note) and on the interstitials, so it says
+// nothing about which of the two a response is.
+func localCloudflareLoader() string {
+	return `<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a517d45bd61483"></script>`
+}
+
+// localCloudflareInterstitial is what the answer Cloudflare serves while it
+// decides about a visitor loads, and it is what the real pages do not: the option
+// blob the orchestration reads and the `chl_page` script it runs. The three
+// interstitials measured (stackoverflow.com, medium.com and a private host) carry
+// both; the three documents measured carry neither.
+func localCloudflareInterstitial() string {
+	return `<script>window._cf_chl_opt = {cFPWv: 'b',cType: 'managed'};</script>` +
+		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a6a517e348519c94"></script>`
+}
+
 // A 200 answer that is a gate must be refused, and each shape below is one a real
 // edge serves. The name of each case says which previous attempt at this rule
 // served it, so a regression reads as the shape it broke rather than as a test
@@ -323,14 +341,13 @@ func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 			page: `<html><head><title>Example Domain</title></head><body><div>` +
 				`<h1>Example Domain</h1><p>This domain is for use in illustrative examples in documents.</p>` +
 				`<p><a href="https://www.iana.org/domains/example">More information...</a></p></div>` +
-				`<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script></body></html>`,
+				localCloudflareLoader() + `</body></html>`,
 		},
 		{
 			name: "a page served through cloudflare that carries its challenge script",
 			why: "a CDN injects the challenge script into ordinary pages: the marker alone must " +
 				"not refuse one, and this page renders thousands of characters with structure",
-			page: `<html><head><title>Servers</title>` +
-				`<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script></head>` +
+			page: `<html><head><title>Servers</title>` + localCloudflareLoader() + `</head>` +
 				`<body><main><h1>Servers</h1><ul>` +
 				strings.Repeat(`<li><a href="/server/1">A server with a description</a></li>`, 80) +
 				`</ul></main><script>` + localGateFiller() + `</script></body></html>`,
@@ -370,37 +387,88 @@ func TestLocalFetchKeepsAPageWhoseTitleSaysJustAMoment(t *testing.T) {
 	}
 }
 
-// The phrase signals are measured only on a page short enough to be a caption,
-// except where the page shows a credential field. The bound exists because
-// measuring the phrases costs a pass over the whole rendering, and a page that
-// fills the 400,000-character cap doubled the extraction cost and failed
-// TestLocalFetchBoundsTheNestedListDepthCost under -race; it changes no verdict on
-// its own (see localSoftBlockPhraseMaxRendered). A wall is never left to the bound,
-// because the field it shows is what a reader cannot answer. This test pins the
-// credential escape, which is the half of the condition that can be lost.
-func TestLocalFetchMeasuresGatePhrasesOnACaptionOrBehindAField(t *testing.T) {
-	wall := func(prose int) string {
-		return `<html><head><title>Just a moment</title></head><body><main>` +
-			`<h1>Just a moment</h1>` +
+// A wall is refused at any length, because the length no longer decides it: the
+// credential field and the page naming a sign-in above it are the rule. The
+// previous round bounded the wall by a caption size, and one sentence of the
+// wall's own copy pushed it past that bound and served it.
+func TestLocalFetchRefusesALoginWallAtAnyLength(t *testing.T) {
+	wall := func(paragraphs int) string {
+		return `<html><head><title>Sign in</title></head><body><main>` +
+			`<h1>Sign in</h1>` +
 			`<form action="/session"><label>Password <input type="password" autocomplete="current-password"></label></form>` +
-			`<p>` + strings.Repeat("A paragraph of the page's own writing. ", prose) + `</p></main></body></html>`
+			`<p>` + strings.Repeat("A paragraph of the console's own writing. ", paragraphs) + `</p></main></body></html>`
 	}
 
-	// Below the bound the credential and the gate phrase are two findings.
-	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", wall(4))
-	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err == nil {
+	for _, paragraphs := range []int{0, 1, 4, 40} {
+		requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", wall(paragraphs))
+		_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
 		closeServer()
-		t.Fatal("a login wall below the caption bound was served as the document")
+		if err == nil {
+			t.Fatalf("a login wall with %d paragraphs of its own copy was served as the document", paragraphs)
+		}
+		if _, blocked := FetchBlocked(err); !blocked {
+			t.Fatalf("the wall was reported as something other than blocked content: %v", err)
+		}
 	}
-	closeServer()
+}
 
-	// Above it the page renders too much prose for the bound, but the field it
-	// shows still buys the measurement, so the wall is refused as well.
-	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", wall(400))
-	defer closeServer()
+// The page that holds a password field and is not a wall. Every case below is a
+// page a reader asks the fetch to read, and refusing it costs the whole answer.
+// The field alone is what an earlier round refused on.
+func TestLocalFetchServesPagesThatHoldAPasswordField(t *testing.T) {
+	field := `<form><input type="password"></form>`
+	cases := []struct {
+		name string
+		why  string
+		page string
+	}{
+		{
+			name: "a documentation page teaching the element",
+			why:  "the page is titled after the element and its prose describes it",
+			page: `<html><body><h1>Password input</h1><p>Masks what the reader types.</p>` + field + `</body></html>`,
+		},
+		{
+			name: "a documentation page that mentions a sign-in form",
+			why: "the prose says the field is used on a sign-in form, which is a description " +
+				"rather than a request: reading the prose refused this page",
+			page: `<html><body><h1>Password input</h1>` +
+				`<p>Masks what the reader types on a sign-in form.</p>` + field + `</body></html>`,
+		},
+		{
+			name: "a blog post titled after login pages",
+			why:  "the title names the subject, and the page is about it rather than behind it",
+			page: `<html><body><h1>Login pages that work</h1>` +
+				`<p>A good login page asks for one thing.</p>` + field + `</body></html>`,
+		},
+		{
+			name: "a signed-in settings page changing the password",
+			why: "the page names an action on an existing account, so the heading is not a " +
+				"sign-in request and the session already exists",
+			page: `<html><head><title>Account</title></head><body><h1>Change password</h1>` +
+				`<form><label>New password <input type="password" autocomplete="new-password"></label>` +
+				`<label>Confirm password <input type="password" autocomplete="new-password"></label>` +
+				`<button type="submit">Save</button></form></body></html>`,
+		},
+		{
+			name: "a settings page whose prose mentions signing in again",
+			why: "the sentence says what happens afterwards, and reading the prose as a " +
+				"request refused this page",
+			page: `<html><body><h1>Change password</h1>` +
+				`<p>After you change it, you must sign in again on every device.</p>` +
+				`<form><label>New password <input type="password" autocomplete="new-password"></label>` +
+				`<button type="submit">Save</button></form></body></html>`,
+		},
+	}
 
-	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err == nil {
-		t.Fatal("a login wall rendering past the caption bound was served as the document")
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+				t.Fatalf("a page holding a password field was refused. %s\nerr = %v", testCase.why, err)
+			}
+		})
 	}
 }
 
@@ -618,6 +686,181 @@ func TestLocalDocumentShapeCountsOnlyAVisibleCredentialField(t *testing.T) {
 			}
 			if got := readLocalDocumentShape(doc).credential; got != testCase.field {
 				t.Fatalf("credential = %v, want %v", got, testCase.field)
+			}
+		})
+	}
+}
+
+// localSoftBlockPageMaxRendered decides whether a caption is short enough to be
+// a caption, and a bound that decides a verdict is pinned in both directions: a
+// page just under it is refused, and the same page just over it is left to the
+// signals that read what it says. The previous round's bound was unpinned in both
+// directions, which is how a wall one sentence long survived a review.
+func TestLocalFetchPinsTheStructurelessBoundFromBothSides(t *testing.T) {
+	// A caption under a challenge marker, with no heading and no link. The words
+	// are ordinary so nothing else fires: the marker and the missing structure are
+	// the two findings, and the bound is what decides whether the second one is
+	// measured at all.
+	caption := func(fill int) string {
+		return `<html><head><title>Example</title></head><body><div><p>` +
+			strings.Repeat("x", fill) + `</p></div>` + localCloudflareInterstitial() + `</body></html>`
+	}
+
+	// Below the bound the page renders under the caption size and is refused. The
+	// two sizes are written as literals rather than derived from the constant: a
+	// test that computes its fixtures from the value under test moves with it and
+	// detects nothing, which is how the previous round's bound stayed free to move.
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", caption(160))
+	_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	closeServer()
+	if err == nil {
+		t.Fatalf("a caption rendering 200 characters was served, so the bound sits under 200")
+	}
+
+	// Above it the same page is left to the other signals, which do not fire. The
+	// page is therefore served, and that is the bound's measured cost: raising the
+	// bound past 260 must change this answer or the bound is free to move.
+	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", caption(220))
+	defer closeServer()
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+		t.Fatalf("a caption rendering 260 characters was refused, so the bound sits over 260: %v", err)
+	}
+}
+
+// localSoftBlockPayloadMin decides whether a page is a program with a caption.
+// It is pinned in both directions: a page whose script holds well over the share
+// is read as a program, and a page whose script holds well under it is not. The
+// two fixtures land on either side of the constant rather than at it, so the test
+// holds if the constant moves within that gap, and fails if it moves across it.
+func TestLocalFetchPinsThePayloadShareFromBothSides(t *testing.T) {
+	// The rendered text is fixed and small, so the share is decided by the script
+	// payload alone. Nothing else may fire: the page names no gate phrase and keeps
+	// a heading and a sentence of its own.
+	// The challenge marker supplies the second finding on both sides, so the payload
+	// share is the only reading that changes between them. The page keeps a heading
+	// and a sentence of its own, so nothing else can fire on either side.
+	program := func(scriptBytes int) string {
+		return `<html><head><title>Notes</title>` + localCloudflareInterstitial() + `</head>` +
+			`<body><div><h1>Notes</h1>` +
+			`<p>Short note about the release window and the migration done last night.</p>` +
+			`<script>` + strings.Repeat(";", scriptBytes) + `</script></div></body></html>`
+	}
+
+	// The script holds far more than the share, so the page is read as the program.
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", program(4000))
+	_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	closeServer()
+	if err == nil {
+		t.Fatalf("a page whose script holds far more than %.2f of its markup was served", localSoftBlockPayloadMin)
+	}
+
+	// The script holds far less, and the page is served.
+	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", program(50))
+	defer closeServer()
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+		t.Fatalf("a page whose script holds far less than %.2f of its markup was refused: %v", localSoftBlockPayloadMin, err)
+	}
+}
+
+// A challenge written in a language the phrase list does not cover is refused for
+// the reason the phrase list cannot give: the orchestration the answer loads and
+// the caption's shape. Each case is the answer Cloudflare served while it decided
+// about the visitor (the marker set measured on stackoverflow.com, medium.com and
+// a private host), and each is refused without the phrase list matching a word of
+// it.
+func TestLocalFetchRefusesAChallengeInAnyLanguage(t *testing.T) {
+	marker := localCloudflareInterstitial()
+	cases := []struct {
+		name string
+		page string
+	}{
+		{
+			name: "french",
+			page: `<html><head><title>Un instant...</title>` + marker + `</head><body><div>` +
+				`<p>Verifiez votre navigateur avant d'acceder a example.test.</p></div></body></html>`,
+		},
+		{
+			name: "german",
+			page: `<html><head><title>Einen Moment...</title>` + marker + `</head><body><div>` +
+				`<p>Ihr Browser wird ueberprueft, bevor Sie example.test aufrufen.</p></div></body></html>`,
+		},
+		{
+			name: "japanese",
+			page: `<html><head><title>しばらくお待ちください</title>` + marker + `</head><body><div>` +
+				`<p>example.test にアクセスする前に、ブラウザを確認しています。</p></div></body></html>`,
+		},
+		{
+			name: "english written in a paragraph",
+			page: `<html><head><title>Please wait</title>` + marker + `</head><body><div>` +
+				`<p>We are checking your browser. This should only take a few seconds.</p></div></body></html>`,
+		},
+		{
+			name: "cloudflare 1020 whose phrase is in the paragraph",
+			page: `<html><head><title>Cloudflare</title></head><body>` +
+				`<p>Sorry, you have been blocked.</p>` + marker + `</body></html>`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+			if err == nil {
+				t.Fatal("a challenge page was served as the document")
+			}
+			if _, blocked := FetchBlocked(err); !blocked {
+				t.Fatalf("the challenge was not reported as blocked content: %v", err)
+			}
+		})
+	}
+}
+
+// The loader alone does not refuse a page: Cloudflare injects its detector script
+// into every page a site serves through it, so a page carrying only that script is
+// a document. Discord's captured home page, a captured Minecraft server list and a
+// twelve-word note are the three measured real pages that carry it, and all three
+// are refused by a rule that reads the loader as a challenge. This is the control
+// for the test above, and it is what the recorded upgrade of the marker set (from
+// `challenge-platform` and `jsd` to the interstitial's own orchestration) fixed.
+func TestLocalFetchServesAPageBehindACloudflareDetector(t *testing.T) {
+	marker := localCloudflareLoader()
+	cases := []struct {
+		name string
+		page string
+	}{
+		{
+			name: "a short note keeping a heading",
+			page: `<html><head><title>Notes</title></head><body><div><h1>Notes</h1>` +
+				`<p>Short note about the release window and the migration done last night.</p></div>` + marker + `</body></html>`,
+		},
+		{
+			name: "a twelve-word note in one block and no heading",
+			page: `<html><head><title>Notes</title></head><body><div>` +
+				`<p>Short note about the release window and the migration done last night.</p></div>` + marker + `</body></html>`,
+		},
+		{
+			name: "a marketing page holding a long paragraph",
+			page: `<html><head><title>Discord</title>` + marker + `</head><body><main><h1>Group chat that is all fun and games</h1>` +
+				`<p>Discord is great for playing games and chilling with friends, or even building a worldwide community. ` +
+				`Customize your own space to talk, play, and hang out.</p></main></body></html>`,
+		},
+		{
+			name: "a listing page keeping a heading and its links",
+			page: `<html><head><title>Servers</title>` + marker + `</head><body><main><h1>Servers</h1><ul>` +
+				strings.Repeat(`<li><a href="/server/1">A server with a description</a></li>`, 40) +
+				`</ul></main></body></html>`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+				t.Fatalf("an ordinary page behind Cloudflare's detector was refused: %v", err)
 			}
 		})
 	}

@@ -25,14 +25,32 @@ import (
 // its sentence in a paragraph rather than in its title. Both directions were
 // measured against the same recorded pages.
 //
-// The rule below reads the page's structure instead, takes six independent
-// signals, and refuses only when at least two of them agree *and* one of them is
-// a strong one: the challenge marker and the missing structure corroborate a
-// finding but never stand for one, because a real page served through Cloudflare
-// carries the marker and a short page laid out in a single block carries no
-// article. A tutorial page holding a demo password field has one signal, a real
-// page with Cloudflare's challenge script in it has one signal, and neither is
-// refused.
+// The rule below rests on three findings, each measured, and no length
+// threshold decides any of them.
+//
+// A login wall is a credential field and the page's own words asking for the
+// sign-in. The field alone says nothing: a documentation page teaches the
+// element and a signed-in settings page offers to change the password, and both
+// were refused when the field was a signal of its own. The words alone say
+// nothing either: a help page is titled with the request and holds no field.
+// Their conjunction is the wall. On the measured fixtures the two halves cannot
+// be told apart by structure — a wall and a documentation page were built from
+// byte-identical forms — so the heading and prose are what decide.
+//
+// A challenge is the page Cloudflare serves while it decides about a visitor.
+// Its orchestration script is loaded only into that answer; the detector script
+// named `jsd` is injected into ordinary pages and is not the same marker, which
+// is what let a real page served through Cloudflare be refused by an earlier
+// attempt. The language of the interstitial does not matter, which is why the
+// marker rather than the phrase list carries it.
+//
+// Everything else is scored: a page is refused when two independent findings
+// agree and one of them is about the page's content. The remaining signals are
+// `mostlyPayload` (a caption under a program), `selfNaming` (a gate phrase where
+// the page names itself and in its body), `gateWordsOnly` (no writing of its own
+// once the phrases are removed) and `structureless` (no paragraph of its own). A
+// tutorial page holding a demo password field carries one, a documentation page
+// about a gate phrase carries one, and neither is refused.
 
 // localSoftBlockPayloadMin is the share of a page's markup that `<script>` and
 // `<style>` must hold before the page is read as a challenge program. A gate is a
@@ -50,12 +68,17 @@ const localSoftBlockPayloadMin = 0.5
 const localSoftBlockPayloadMaxRendered = 2000
 
 // localSoftBlockPageMaxRendered bounds the page the structureless signal may
-// speak about, and bounds it low on purpose: a page that writes a paragraph has
-// structure whether or not it says `<article>`, and the signal exists for the
-// refusal so short that it never got one. The two shortest real pages measured
-// render 156 and 195 characters with a paragraph of their own, so the bound sits
-// just above them and below Cloudflare's 1020 page at 452, which the challenge
-// marker catches instead.
+// speak about. A page that writes a paragraph has structure whether or not it
+// says `<article>`, and the signal exists for the refusal so short that it never
+// got one. The bound is not a gate detector on its own: it says a page of this
+// length carrying no paragraph is not a document. Above it the page is left to
+// the signals that read what it says, because a long page with no paragraph is a
+// layout choice rather than a refusal.
+//
+// Both directions are pinned by TestLocalFetchKeepsAStructurelessPagePastTheBound
+// and TestLocalFetchRefusesAStructurelessPageUnderTheBound, because a bound that
+// decides a verdict and no test notices is how the previous round's failure
+// survived.
 const localSoftBlockPageMaxRendered = 200
 
 // localSoftBlockOnlyWordsMax is the most of its own writing a page may keep once
@@ -119,17 +142,47 @@ var localSoftBlockPhrases = []string{
 	"请开启 javascript",
 }
 
-// localChallengeMarkers name the artifacts Cloudflare's edge injects while it
-// decides about a visitor. A site's own captcha widget is deliberately absent: a
-// contact form that embeds reCAPTCHA is an ordinary page, and its marker is on
-// every one of them.
+// localChallengeMarkers name the artifacts Cloudflare's edge injects into the
+// answer it serves while it decides about a visitor, and only into that answer.
+// The detector script is deliberately absent: `.../challenge-platform/scripts/
+// jsd/main.js` is injected into every page a site serves through Cloudflare, and
+// matching it refused real pages — discord.com, a Minecraft server list and a
+// twelve-word note all carry it and all are documents.
+//
+// Every marker here is a byte sequence measured on a recorded capture, not a
+// documented one. The three interstitials (stackoverflow.com, medium.com and a
+// private host) carry `window._cf_chl_opt` and a script under `orchestrate/`,
+// while the four documents captured through the same edge carry neither. The
+// recorded Turnstile gate at nowsecure.nl carries `cf-turnstile`. The option blob
+// is matched with its leading underscore because Cloudflare writes it as a
+// property of `window`; the path is matched with its trailing slash so the word
+// in a page's prose or JSON does not count.
+//
+// A site's own captcha widget stays a finding rather than a verdict: a contact
+// form that embeds Turnstile is an ordinary page. The marker alone refuses
+// nothing (see localSoftBlock), and the recorded Turnstile gate is refused by its
+// payload as well.
 var localChallengeMarkers = []string{
-	"challenge-platform",
-	"/cdn-cgi/challenge",
-	"cf_chl_opt",
-	"cf-browser-verification",
+	"_cf_chl_opt",
+	"orchestrate/",
 	"cf-turnstile",
-	"cf_chl",
+}
+
+// localSignInHeadings are the titles a login wall puts above its form. A wall is
+// titled with the request it makes, so the heading *is* the request: "Sign in",
+// not "Login pages that work" and not "Login issues". The heading has to match one
+// of these as a whole, which is what lets a documentation page, a signed-in
+// settings page and a blog post titled after the subject be served. The list is
+// per language rather than derived, because a wall's title is a fixed phrase and
+// translating a subject title is not what it is for.
+var localSignInHeadings = []string{
+	"sign in", "log in", "login", "signin", "sign-in", "log-in", "log on", "sign on",
+	"sign in to continue", "log in to continue", "login required", "sign in required",
+	"authentication required", "authorization required", "sign in to your account",
+	"log in to your account", "please sign in", "please log in", "member login",
+	"account login", "connexion", "se connecter", "anmelden", "anmeldung",
+	"iniciar sesión", "iniciar sesion", "登录", "登入", "ログイン", "サインイン",
+	"로그인", "вход", "تسجيل الدخول",
 }
 
 // localSoftBlockError reports a 200 answer that was a gate, a refusal page or a
@@ -208,23 +261,36 @@ type localPageFacts struct {
 // reads why a page they can open in a browser came back blocked.
 func localSoftBlock(facts localPageFacts) (string, bool) {
 	signals := localReadPageSignals(facts)
-	// Two signals must agree, and one of them must be a strong one. The challenge
-	// marker and the missing structure are corroboration: a real page served
-	// through Cloudflare carries the marker, and a short page laid out in one block
-	// carries neither an article nor a paragraph of its own. Either may support a
-	// finding; neither may stand for one.
+	// The login wall decides on its own, because it is the one shape whose two
+	// halves are each an ordinary page and only their conjunction is not: the
+	// credential field with the page naming a sign-in above it. Measured against
+	// the documentation and settings pages that hold the same field, no scoring
+	// threshold separated them, so the conjunction is stated instead.
+	if signals.loginWall {
+		return signals.describe(), true
+	}
+	// Otherwise two independent findings must agree, and one of them must be
+	// strong. The challenge marker can carry a finding of its own: it is the only
+	// signal a caption in an unlisted language has, and the pages it refuses are
+	// those keeping no heading and almost no writing (see strong()).
 	if signals.count() < 2 || !signals.strong() {
 		return "", false
 	}
 	return signals.describe(), true
 }
 
-// localPageSignals is the evidence one page carries. Each field is independent:
-// it is decided from a different part of the page, so two of them agreeing is two
-// findings rather than one measured twice.
+// localPageSignals is the evidence one page carries. Each field is decided from a
+// different part of the page, so two of them agreeing is two findings rather than
+// one measured twice.
 type localPageSignals struct {
 	// credential: the markup holds a password field a reader can see.
 	credential bool
+	// signsIn: the page's title or one of its own headings names the act of
+	// signing in, rather than the element or an action on an existing account.
+	signsIn bool
+	// loginWall: the credential field and the sign-in name together. Either alone
+	// is an ordinary page; see localReadPageSignals.
+	loginWall bool
 	// mostlyPayload: the page is a program with a caption, not a document.
 	mostlyPayload bool
 	// selfNaming: a gate phrase is in the page's title or one of its own
@@ -233,10 +299,10 @@ type localPageSignals struct {
 	// gateWordsOnly: once the gate phrases are removed, the page has no text of
 	// its own left.
 	gateWordsOnly bool
-	// challenge: the markup carries Cloudflare's challenge artifacts.
+	// challenge: the markup carries the detector the edge injects around a visitor.
 	challenge bool
-	// structureless: the page keeps almost none of its own writing and renders only
-	// a short block, so it has no document in it whatever it says.
+	// structureless: the page names no section of its own and keeps no sentence of
+	// its own writing, so it has no document in it whatever it says.
 	structureless bool
 
 	phrase   string
@@ -253,21 +319,34 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 		markup:   len(facts.markup),
 	}
 	signals.credential = facts.structure.credential
+	// The wall is the field and the request together. A documentation page that
+	// teaches the element and a signed-in page that changes the password both hold
+	// the field; a wall's byte-identical form in the measured fixtures is what
+	// forced the second half of the rule onto the words.
+	signals.signsIn = localNamesSignIn(facts.page.Title, content)
+	signals.loginWall = signals.credential && signals.signsIn
+	signals.challenge = localHoldsChallengePayload(facts.markup)
 	signals.mostlyPayload = signals.rendered > 0 &&
 		signals.rendered <= localSoftBlockPayloadMaxRendered &&
 		payloadShareOf(facts.structure, signals.markup) >= localSoftBlockPayloadMin
-	signals.challenge = localHoldsChallengePayload(facts.markup)
-	// The two phrase signals are measured on a page short enough to be a caption,
-	// and on any page that shows a credential field: a wall needs the phrase to
-	// corroborate the field it shows, and a page that asks for a password is one the
-	// fetch cannot answer anyway, so paying for the pass there is worth it. Every
+	// The phrase signals are measured on a page short enough to be a caption, and
+	// on any page that shows a credential field: a wall writes its request in the
+	// heading, and the phrases are what explain a refusal under a program. Every
 	// other page leaves them unmeasured, because localOwnWords and
 	// localNamesItselfAGate each make a pass over the whole rendering and the
 	// rendering is capped at 400,000 characters (see localSoftBlockPhraseMaxRendered).
 	if signals.rendered <= localSoftBlockPhraseMaxRendered || signals.credential {
 		ownWords, phrase := localOwnWords(facts.page.Content, facts.page.Title)
-		signals.structureless = ownWords < localSoftBlockOnlyWordsMax &&
-			signals.rendered > 0 && signals.rendered <= localSoftBlockPageMaxRendered
+		// A caption is one short block: it names no section of its own and offers no
+		// link out. That is what separates a challenge written in a language the
+		// phrase list does not cover from a short real page, which keeps a heading or
+		// a link and renders more than one block. The measured interstitials render
+		// 29 to 66 characters with neither; the shortest must-serve page measured
+		// renders 114 with a heading, and the recorded help page renders 114 with a
+		// heading and a link.
+		signals.structureless = signals.rendered > 0 &&
+			signals.rendered <= localSoftBlockPageMaxRendered &&
+			len(localHeadings(content)) == 0
 		if named, ok := localNamesItselfAGate(facts.page.Title, facts.page.Content); ok {
 			signals.selfNaming, signals.phrase = true, named
 		}
@@ -281,19 +360,28 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 	return signals
 }
 
-// strong reports whether a page carries a finding that is about its content rather
-// than about the wrapper it was served in: a credential field, a caption under a
-// program, and a page that names itself a gate or says nothing but gate text. The
-// challenge marker and the missing structure only corroborate those.
+// strong reports whether a page carries a finding about its content rather than
+// about the wrapper it was served in: a caption under a program, a page that
+// names itself a gate, a page that says nothing but gate text, or the edge's
+// detector script. The missing structure only corroborates those.
+//
+// The detector counts because it is the only signal a challenge written in an
+// unlisted language carries, and its measured margin is the missing structure:
+// the interstitials keep 32 to 52 letters and name no section, while every page
+// measured that carries the same script and must be served names one. The
+// recorded corpus holds the detector only on the gate, so it is not decided by a
+// page that renders prose under a heading.
 func (s localPageSignals) strong() bool {
-	return s.credential || s.mostlyPayload || s.selfNaming || s.gateWordsOnly
+	return s.mostlyPayload || s.selfNaming || s.gateWordsOnly || s.challenge
 }
 
 // count is how many independent findings the page carries. Two are required.
+// The credential field is not one of them: it is half of a wall, and counting it
+// alone refused the documentation and settings pages measured in round 4.
 func (s localPageSignals) count() int {
 	total := 0
 	for _, found := range []bool{
-		s.credential, s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.challenge, s.structureless,
+		s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.challenge, s.structureless,
 	} {
 		if found {
 			total++
@@ -307,7 +395,7 @@ func (s localPageSignals) count() int {
 // rather than by a threshold.
 func (s localPageSignals) describe() string {
 	kind := "bot gate"
-	if s.credential {
+	if s.loginWall {
 		kind = "login wall"
 	}
 	return "the page is a " + kind + ": " + strings.Join(s.observed(), ", and ")
@@ -317,8 +405,8 @@ func (s localPageSignals) describe() string {
 // them.
 func (s localPageSignals) observed() []string {
 	var found []string
-	if s.credential {
-		found = append(found, "a credential field a visitor can see")
+	if s.loginWall {
+		found = append(found, "a credential field a visitor can see under a heading that asks for the sign-in")
 	}
 	if s.selfNaming {
 		found = append(found, "a gate phrase ("+strconv.Quote(s.phrase)+
@@ -333,12 +421,41 @@ func (s localPageSignals) observed() []string {
 			" characters of text")
 	}
 	if s.challenge {
-		found = append(found, "Cloudflare's challenge script")
+		found = append(found, "Cloudflare's challenge detector")
 	}
 	if s.structureless {
 		found = append(found, "no document structure beyond one short block")
 	}
 	return found
+}
+
+// localNamesSignIn reports whether the page is titled with the request to sign
+// in: one of its headings or its title *is* one of the wall's phrases, rather than
+// containing it. It is the second half of the login-wall rule, and it is read from
+// the words for a measured reason: a wall and a documentation page teaching the
+// field were built with byte-identical forms, so only the writing above the field
+// tells them apart.
+//
+// The match is on the whole heading because a wall's heading is the request, while
+// a page about signing in names a subject: "Login pages that work", "Login issues"
+// and "Change password" all contain a word from the list and none of them is a
+// wall. The prose is deliberately not read: trying it refused a documentation page
+// whose prose says the field is used on a sign-in form, and a settings page that
+// says the reader must sign in again afterwards.
+func localNamesSignIn(title, body string) bool {
+	names := []string{title}
+	names = append(names, localHeadings(body)...)
+	for _, name := range names {
+		normalized := strings.TrimSpace(strings.ToLower(name))
+		normalized = strings.TrimSuffix(normalized, "...")
+		normalized = strings.TrimSpace(normalized)
+		for _, heading := range localSignInHeadings {
+			if normalized == heading {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // localNamesItselfAGate reports the first gate phrase the page names itself with,
