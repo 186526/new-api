@@ -399,6 +399,13 @@ func TestGeminiCountTokensStillCountsInlineDataBesideTheRefusal(t *testing.T) {
 	// its name and serialized response as text the model reads.
 	assert.Equal(t, 1126, geminiCountTokensAnswer(t, replayed))
 
+	// The same replay on the model without a media resolution answers one more
+	// than its 1290, so a picture replayed in contents is still priced.
+	replayedUnresolved := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"screenshot","response":{},"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}]}]}`)
+	require.Equal(t, http.StatusOK, replayedUnresolved.Code, replayedUnresolved.Body.String())
+	assert.Equal(t, 1291, geminiCountTokensAnswer(t, replayedUnresolved))
+
 	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
 }
 
@@ -427,6 +434,44 @@ func TestGeminiCountTokensRejectsInlineDataInSystemInstruction(t *testing.T) {
 
 	recorder := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
 		`{"systemInstruction":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+onePixelPNG+`"}}]},"contents":[{"role":"user","parts":[{"text":"Hello, world!"}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, http.StatusBadRequest, payload.Error.Code)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "systemInstruction")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsFileDataInANestedSystemInstructionPart pins the
+// position r5 let through: the systemInstruction walk must expand a function
+// response the way the contents walk does, so a fileData part one level down is
+// refused there too. r5 answered 200 with the text's count, silently dropping
+// the file.
+func TestGeminiCountTokensRejectsFileDataInANestedSystemInstructionPart(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"systemInstruction":{"parts":[{"functionResponse":{"name":"screenshot","response":{},"parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/a.png"}}]}}]},"contents":[{"role":"user","parts":[{"text":"Hello, world!"}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, http.StatusBadRequest, payload.Error.Code)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "systemInstruction",
+		"the answer names the field, because inline media there is refused too and fileData must move as inlineData")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsInlineDataInANestedSystemInstructionPart pins the
+// same position for inline media: systemInstruction is counted as text alone at
+// every depth, so a picture replayed there is refused rather than answered with
+// the text's count.
+func TestGeminiCountTokensRejectsInlineDataInANestedSystemInstructionPart(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"systemInstruction":{"parts":[{"functionResponse":{"name":"screenshot","response":{},"parts":[{"inlineData":{"mimeType":"image/png","data":"`+onePixelPNG+`"}}]}}]},"contents":[{"role":"user","parts":[{"text":"Hello, world!"}]}]}`)
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 	payload := decodeGeminiCountTokensError(t, recorder)
