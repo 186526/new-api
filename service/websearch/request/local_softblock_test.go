@@ -59,10 +59,11 @@ func localCloudflareInterstitial() string {
 // served it, so a regression reads as the shape it broke rather than as a test
 // name.
 //
-// None of them is refused by one signal: the Turnstile interstitial carries the
-// challenge script, a payload share of 92% and no document structure, Cloudflare's
-// 1020 page names itself in its heading and carries the marker, and the 4 KB gate
-// is 78% style and says nothing but the phrase.
+// Two of them are refused by the challenge marker alone — the Turnstile
+// interstitial and Cloudflare's 1020 page carry the orchestration of the answer
+// the edge serves — and the rest are refused by two findings agreeing: the 4 KB
+// gate is 78% style and says nothing but the phrase, and a login wall is its field
+// under its heading.
 func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
 	style := strings.Repeat(".content{position:relative;display:grid}", 400)
 	filler := localGateFiller()
@@ -335,18 +336,18 @@ func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 		},
 		{
 			name: "a tiny page served through cloudflare",
-			why: "a short page laid out in one block with the marker Cloudflare injects into " +
-				"ordinary pages: the marker and the missing structure corroborate a finding but " +
-				"must not stand for one, so the two together cannot refuse it",
+			why: "a short page laid out in one block with the detector Cloudflare injects into " +
+				"ordinary pages: the loader is not a challenge marker, and the missing structure " +
+				"alone cannot refuse the page",
 			page: `<html><head><title>Example Domain</title></head><body><div>` +
 				`<h1>Example Domain</h1><p>This domain is for use in illustrative examples in documents.</p>` +
 				`<p><a href="https://www.iana.org/domains/example">More information...</a></p></div>` +
 				localCloudflareLoader() + `</body></html>`,
 		},
 		{
-			name: "a page served through cloudflare that carries its challenge script",
-			why: "a CDN injects the challenge script into ordinary pages: the marker alone must " +
-				"not refuse one, and this page renders thousands of characters with structure",
+			name: "a page served through cloudflare that carries its detector script",
+			why: "a CDN injects the detector into ordinary pages: it is not a challenge marker, and " +
+				"this page renders thousands of characters with structure",
 			page: `<html><head><title>Servers</title>` + localCloudflareLoader() + `</head>` +
 				`<body><main><h1>Servers</h1><ul>` +
 				strings.Repeat(`<li><a href="/server/1">A server with a description</a></li>`, 80) +
@@ -697,33 +698,37 @@ func TestLocalDocumentShapeCountsOnlyAVisibleCredentialField(t *testing.T) {
 // signals that read what it says. The previous round's bound was unpinned in both
 // directions, which is how a wall one sentence long survived a review.
 func TestLocalFetchPinsTheStructurelessBoundFromBothSides(t *testing.T) {
-	// A caption under a challenge marker, with no heading and no link. The words
-	// are ordinary so nothing else fires: the marker and the missing structure are
-	// the two findings, and the bound is what decides whether the second one is
-	// measured at all.
+	// A caption that names itself a gate, with no heading and no link. The phrase
+	// in the title and the body is the strong finding; the missing structure is the
+	// corroborating one, and the bound decides whether the second is measured at
+	// all. The caption keeps enough writing of its own that gateWordsOnly stays
+	// off, so the two findings are selfNaming and structureless.
 	caption := func(fill int) string {
-		return `<html><head><title>Example</title></head><body><div><p>` +
-			strings.Repeat("x", fill) + `</p></div>` + localCloudflareInterstitial() + `</body></html>`
+		return `<html><head><title>Just a moment...</title></head><body><div>` +
+			`<p>Just a moment... ` + strings.Repeat("x", fill) + `</p></div></body></html>`
 	}
 
-	// Below the bound the page renders under the caption size and is refused. The
-	// two sizes are written as literals rather than derived from the constant: a
-	// test that computes its fixtures from the value under test moves with it and
-	// detects nothing, which is how the previous round's bound stayed free to move.
+	// Below the bound the page renders under the caption size and is measured: the
+	// phrase it names itself with is strong, the missing structure is the second
+	// finding, and the page is refused. The two sizes are written as literals
+	// rather than derived from the constant: a test that computes its fixtures from
+	// the value under test moves with it and detects nothing, which is how the
+	// previous round's bound stayed free to move.
 	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", caption(160))
 	_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
 	closeServer()
 	if err == nil {
-		t.Fatalf("a caption rendering 200 characters was served, so the bound sits under 200")
+		t.Fatalf("a caption rendering 160 characters was served, so the bound sits under 160")
 	}
 
-	// Above it the same page is left to the other signals, which do not fire. The
-	// page is therefore served, and that is the bound's measured cost: raising the
-	// bound past 260 must change this answer or the bound is free to move.
+	// Above it the second finding is not measured, and the phrase alone is one
+	// finding. The page is therefore served, and that is the bound's measured
+	// cost: raising the bound past 220 must change this answer or the bound is free
+	// to move.
 	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", caption(220))
 	defer closeServer()
 	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
-		t.Fatalf("a caption rendering 260 characters was refused, so the bound sits over 260: %v", err)
+		t.Fatalf("a caption rendering 220 characters was refused, so the bound sits over 220: %v", err)
 	}
 }
 
@@ -734,14 +739,14 @@ func TestLocalFetchPinsTheStructurelessBoundFromBothSides(t *testing.T) {
 // holds if the constant moves within that gap, and fails if it moves across it.
 func TestLocalFetchPinsThePayloadShareFromBothSides(t *testing.T) {
 	// The rendered text is fixed and small, so the share is decided by the script
-	// payload alone. Nothing else may fire: the page names no gate phrase and keeps
-	// a heading and a sentence of its own.
-	// The challenge marker supplies the second finding on both sides, so the payload
-	// share is the only reading that changes between them. The page keeps a heading
-	// and a sentence of its own, so nothing else can fire on either side.
+	// payload alone. The page names itself a gate in its title and its body, which
+	// is the strong finding; the payload share is the second one, and it is the
+	// only reading that changes between the two sizes. The page keeps a sentence of
+	// its own past the phrase, so gateWordsOnly stays off, and it renders well past
+	// the structureless bound, so that signal stays off too.
 	program := func(scriptBytes int) string {
-		return `<html><head><title>Notes</title>` + localCloudflareInterstitial() + `</head>` +
-			`<body><div><h1>Notes</h1>` +
+		return `<html><head><title>Just a moment...</title></head>` +
+			`<body><div><h1>Just a moment...</h1>` +
 			`<p>Short note about the release window and the migration done last night.</p>` +
 			`<script>` + strings.Repeat(";", scriptBytes) + `</script></div></body></html>`
 	}
@@ -762,12 +767,76 @@ func TestLocalFetchPinsThePayloadShareFromBothSides(t *testing.T) {
 	}
 }
 
+// A real interstitial does not have to look like a caption. The answer Cloudflare
+// serves for a site with a description in it carries a heading and several
+// paragraphs of prose, and only the orchestration distinguishes it from a page —
+// measured at 1,371 characters through the real extractor. A rule that required
+// the marker to agree with a second finding served that answer, cached it for the
+// whole TTL and billed it, so the marker is a verdict of its own and this is the
+// shape that says so.
+//
+// The same bytes carry the loader instead and are served, which is the control:
+// the marker is the only thing that changes between the two answers.
+func TestLocalFetchRefusesAnInterstitialThatRendersProse(t *testing.T) {
+	paragraphs := []string{
+		`example.test is using a security service to protect itself from online attacks. ` +
+			`The action you just performed triggered the security solution, so this page is served ` +
+			`while the edge decides whether the request came from a person.`,
+		`The check runs in your browser and finishes on its own. You do not need to close this tab, ` +
+			`and reloading the page starts the check again.`,
+		`While the check runs you can read about the product, the documentation and the site's ` +
+			`recent releases. Nothing on this page is the article that was asked for.`,
+		`If you are the site owner, review the security settings for this host in the dashboard and ` +
+			`raise the challenge threshold when a trusted client is being stopped.`,
+		`Ray ID: 8f2a05b1ce9d7a41, your address 203.0.113.7, served from the nearest edge.`,
+	}
+	var body strings.Builder
+	body.WriteString(`<h2>Why am I seeing this?</h2>`)
+	for _, paragraph := range paragraphs {
+		body.WriteString(`<p>` + paragraph + `</p>`)
+	}
+	page := func(marker string) string {
+		return `<html><head><title>example.test</title>` + marker + `</head><body><main>` +
+			body.String() + `</main></body></html>`
+	}
+
+	// The control first: with the loader in place of the orchestration the answer is
+	// a document of about 800 characters with a heading and five paragraphs. It is
+	// served, so nothing but the marker can be what refuses the answer below.
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8",
+		page(localCloudflareLoader()))
+	upstream, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	closeServer()
+	if err != nil {
+		t.Fatalf("the same answer behind the loader alone was refused: %v", err)
+	}
+	if len([]rune(string(upstream.Body))) < 700 {
+		t.Fatalf("the control renders %d characters, so it is not the prose shape this test is about",
+			len([]rune(string(upstream.Body))))
+	}
+
+	// The answer itself: the orchestration, a heading and the same five paragraphs.
+	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8",
+		page(localCloudflareInterstitial()))
+	defer closeServer()
+	_, err = requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	if err == nil {
+		t.Fatal("an interstitial rendering a heading and five paragraphs of prose was served as the document")
+	}
+	if !errors.Is(err, abstract.ErrEmptyContent) {
+		t.Fatalf("err = %v, want it to wrap %v", err, abstract.ErrEmptyContent)
+	}
+	reason, blocked := FetchBlocked(err)
+	if !blocked || !strings.Contains(reason, "Cloudflare's interstitial orchestration") {
+		t.Fatalf("the refusal does not name the orchestration: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
 // A challenge written in a language the phrase list does not cover is refused for
-// the reason the phrase list cannot give: the orchestration the answer loads and
-// the caption's shape. Each case is the answer Cloudflare served while it decided
-// about the visitor (the marker set measured on stackoverflow.com, medium.com and
-// a private host), and each is refused without the phrase list matching a word of
-// it.
+// the reason the phrase list cannot give: the orchestration the answer loads.
+// Each case is the answer Cloudflare served while it decided about the visitor
+// (the marker set measured on stackoverflow.com, medium.com and a private host),
+// and each is refused without the phrase list matching a word of it.
 func TestLocalFetchRefusesAChallengeInAnyLanguage(t *testing.T) {
 	marker := localCloudflareInterstitial()
 	cases := []struct {

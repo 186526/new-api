@@ -37,14 +37,21 @@ import (
 // be told apart by structure — a wall and a documentation page were built from
 // byte-identical forms — so the heading and prose are what decide.
 //
-// A challenge is the page Cloudflare serves while it decides about a visitor.
-// Its orchestration is loaded only into that answer — `window._cf_chl_opt` and a
-// script under `orchestrate/` on the three captured interstitials — while the
-// detector script named `jsd` is injected into every page the edge serves and is
-// on the captured discord.com, Minecraft server list and twelve-word note. The
-// loader is therefore not a marker; reading it as one refused real pages. The
-// language of the interstitial does not matter, which is why the orchestration
-// rather than the phrase list carries it.
+// A challenge is the page Cloudflare serves while it decides about a visitor,
+// and it is refused on its own. Its orchestration is loaded only into that
+// answer — `window._cf_chl_opt`, a script under `orchestrate/`, or
+// `cf-turnstile` — while the detector script named `jsd` is injected into every
+// page the edge serves and is on the captured discord.com, Minecraft server list
+// and twelve-word note. The loader is therefore not a marker; reading it as one
+// refused real pages. The language of the interstitial does not matter, which is
+// why the orchestration rather than the phrase list carries it.
+//
+// The marker is the verdict rather than half of one, because it is evidence about
+// the answer and not about the page. The score reads the page's shape, and an
+// interstitial is free to have one: a measured gate renders 1,371 characters with
+// a heading and several paragraphs of prose for the site it guards, so requiring
+// a second finding beside the marker served it, cached it for the whole TTL and
+// billed it.
 //
 // Everything else is scored: a page is refused when two independent findings
 // agree and one of them is about the page's content. The remaining signals are
@@ -144,8 +151,10 @@ var localSoftBlockPhrases = []string{
 }
 
 // localChallengeMarkers name the artifacts Cloudflare's edge injects into the
-// answer it serves while it decides about a visitor, and only into that answer.
-// The detector script is deliberately absent: `.../challenge-platform/scripts/
+// answer it serves while it decides about a visitor, and only into that answer. A
+// marker refuses the page by itself; nothing else may be required of a challenge,
+// because the interstitial decides what it renders (see localSoftBlock). The
+// detector script is deliberately absent: `.../challenge-platform/scripts/
 // jsd/main.js` is injected into every page a site serves through Cloudflare, and
 // matching it refused real pages — discord.com, a Minecraft server list and a
 // twelve-word note all carry it and all are documents.
@@ -159,10 +168,11 @@ var localSoftBlockPhrases = []string{
 // property of `window`; the path is matched with its trailing slash so the word
 // in a page's prose or JSON does not count.
 //
-// A site's own captcha widget stays a finding rather than a verdict: a contact
-// form that embeds Turnstile is an ordinary page. The marker alone refuses
-// nothing (see localSoftBlock), and the recorded Turnstile gate is refused by its
-// payload as well.
+// The same marker is on a site's own Turnstile widget, so a page that embeds one
+// is refused with the gate it shares the marker with. That is the cost this set
+// accepts: the recorded interstitials carry it beside their own orchestration, so
+// dropping it loses an answer that was measured, and no captured document carries
+// any of the three.
 var localChallengeMarkers = []string{
 	"_cf_chl_opt",
 	"orchestrate/",
@@ -270,10 +280,18 @@ func localSoftBlock(facts localPageFacts) (string, bool) {
 	if signals.loginWall {
 		return signals.describe(), true
 	}
+	// A challenge decides on its own. The markers are only the orchestration the
+	// edge loads into the answer it serves while it decides about a visitor, and
+	// they are measured on that answer and on no document; requiring a second
+	// finding served a real interstitial that rendered a heading and several
+	// paragraphs of prose, which is what an interstitial for a site with a
+	// description in it looks like. Nothing else about such a page is a finding,
+	// so the marker is the verdict rather than half of one.
+	if signals.challenge {
+		return signals.describe(), true
+	}
 	// Otherwise two independent findings must agree, and one of them must be
-	// strong. The challenge marker can carry a finding of its own: it is the only
-	// signal a caption in an unlisted language has, and the pages it refuses are
-	// those keeping no heading and almost no writing (see strong()).
+	// strong.
 	if signals.count() < 2 || !signals.strong() {
 		return "", false
 	}
@@ -301,8 +319,8 @@ type localPageSignals struct {
 	// its own left.
 	gateWordsOnly bool
 	// challenge: the markup carries the orchestration the edge loads into the
-	// answer it serves while it decides, and not the detector it injects into
-	// every page.
+	// answer it serves while it decides, and not the detector it injects into every
+	// page. It is decided on its own, before the score; see localSoftBlock.
 	challenge bool
 	// structureless: the page names no section of its own and keeps no sentence of
 	// its own writing, so it has no document in it whatever it says.
@@ -365,27 +383,25 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 
 // strong reports whether a page carries a finding about its content rather than
 // about the wrapper it was served in: a caption under a program, a page that
-// names itself a gate, a page that says nothing but gate text, or the edge's
-// interstitial orchestration. The missing structure only corroborates those.
+// names itself a gate, or a page that says nothing but gate text. The missing
+// structure only corroborates those.
 //
-// The orchestration counts because it is the only strong signal a challenge
-// written in an unlisted language carries; the missing structure is what
-// corroborates it, since the captured interstitials name no section. Both are
-// needed: with the structureless bound raised past a caption, or with the
-// orchestration removed from the marker set, the tests that decide these pages
-// redden (see TestLocalFetchRefusesAChallengeInAnyLanguage and
-// TestLocalFetchPinsTheStructurelessBoundFromBothSides).
+// The challenge marker is not among them because it is not scored at all: it is
+// decided before the score (see localSoftBlock), since the orchestration is only
+// on the answer the edge serves while it decides about a visitor.
 func (s localPageSignals) strong() bool {
-	return s.mostlyPayload || s.selfNaming || s.gateWordsOnly || s.challenge
+	return s.mostlyPayload || s.selfNaming || s.gateWordsOnly
 }
 
 // count is how many independent findings the page carries. Two are required.
 // The credential field is not one of them: it is half of a wall, and counting it
-// alone refused the documentation and settings pages measured in round 4.
+// alone refused the documentation and settings pages measured in round 4. The
+// challenge marker is not one either: it refuses on its own, before this count is
+// read.
 func (s localPageSignals) count() int {
 	total := 0
 	for _, found := range []bool{
-		s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.challenge, s.structureless,
+		s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.structureless,
 	} {
 		if found {
 			total++
