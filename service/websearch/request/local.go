@@ -33,10 +33,10 @@ const (
 	// localExtractMinChars is the floor a chosen container must hold. It keeps a
 	// headline or a teaser from being taken for the page.
 	localExtractMinChars = 120
-	// localExtractMinStandalone is the size at which a container is the page on
-	// its own, whatever share of the document it holds. Below it the container
-	// must also carry most of the page: on a short page a sponsor banner of 162
-	// characters would otherwise win over the 404 text beside it.
+	// localExtractMinStandalone is the size at which a container is answered on
+	// its own even under the quarter share test. It still has to hold a fifth of
+	// the body: one card of an index, a trailing note and a licence block all
+	// clear it on size alone, and each of them would otherwise stand for the page.
 	localExtractMinStandalone = 400
 	// localExtractMinPageShare divides the page's text to give the share a
 	// container must hold. A container that carries less is a block of the page
@@ -1771,14 +1771,16 @@ func findLocalContentRoots(doc *html.Node) []*html.Node {
 	// footer. On a CJK page the body is short in runes, which puts the article
 	// just under the quarter and served the whole page instead: div.main of
 	// jxnews.com.cn holds 561 runes of a 2,274-rune body, and 561*4 falls 1.3%
-	// short of it. A container at localExtractMinStandalone is the page whatever
-	// the body around it holds, and the share test only gates the smaller ones.
+	// short of it. A container at localExtractMinStandalone therefore gets the
+	// fifth instead of the quarter, and the share test still gates what smaller
+	// containers must hold. Without that fifth a single index card or a trailing
+	// note stands for the whole page as soon as it clears the size.
 	enough := func(density int) bool {
 		if density < localExtractMinChars {
 			return false
 		}
 		if density >= localExtractMinStandalone {
-			return true
+			return density*5 >= pageDensity
 		}
 		return density*localExtractMinPageShare >= pageDensity && density*10 >= pageDensity*6
 	}
