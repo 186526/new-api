@@ -12,19 +12,19 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// localGBKPair decodes one GBK double-byte character, which is how a fixture
-// states a character the source page held without writing it out.
-func localGBKPair(lead byte, trail byte) (rune, bool) {
+// localGBKBytes writes the text as a GBK body, which is how a fixture states the
+// bytes a mislabelled page holds rather than the text it reads as.
+func localGBKBytes(t *testing.T, text string) []byte {
+	t.Helper()
 	decoder, err := htmlindex.Get("gbk")
 	if err != nil {
-		return 0, false
+		t.Fatalf("the gbk decoder is missing: %v", err)
 	}
-	out, _, err := transform.Bytes(decoder.NewDecoder(), []byte{lead, trail})
-	if err != nil || len(out) == 0 {
-		return 0, false
+	body, _, err := transform.Bytes(decoder.NewEncoder(), []byte(text))
+	if err != nil {
+		t.Fatalf("encode %q as gbk: %v", text, err)
 	}
-	character, _ := utf8.DecodeRune(out)
-	return character, character != utf8.RuneError
+	return body
 }
 
 // localUTF16Bytes writes the text as UTF-16 in the named byte order, which is what
@@ -116,6 +116,59 @@ func TestLocalHTMLFindsACharsetPastTheFirstKilobyte(t *testing.T) {
 	decoded := string(decodeLocalHTML(encodeGBK(t, longHead), "text/html"))
 	if !strings.Contains(decoded, long) {
 		t.Errorf("a GB2312 page whose meta tag sits past the first kilobyte was read as mojibake:\n%s", decoded[:200])
+	}
+}
+
+// A UTF-8 byte order mark in front of GBK bytes is a mis-saved file, not a
+// statement about them: an editor that saves as "UTF-8 with BOM" writes the mark
+// in front of whatever the bytes already were. Returning the body after the mark
+// because of it answered the raw GBK bytes, which is what master decoded.
+func TestLocalHTMLIgnoresAUTF8ByteOrderMarkInFrontOfGBKBytes(t *testing.T) {
+	const text = "这是页面的正文。"
+	page := `<html><body><p>` + text + `</p></body></html>`
+	marked := func(body []byte) []byte {
+		return append([]byte{0xEF, 0xBB, 0xBF}, body...)
+	}
+
+	// The header names the encoding, and it is the one the bytes follow.
+	if decoded := string(decodeLocalHTML(marked(encodeGBK(t, page)), "text/html; charset=gbk")); decoded != page {
+		t.Errorf("a marked GBK page declared gbk decoded to %q", decoded)
+	}
+
+	// The page's own meta tag is the only declaration, so the mark is not trusted
+	// over it either.
+	byMeta := `<html><head><meta charset="gbk"></head><body><p>` + text + `</p></body></html>`
+	body := marked(encodeGBK(t, byMeta))
+	if decoded := string(decodeLocalHTML(body, "text/html")); decoded != byMeta {
+		t.Errorf("a marked GBK page whose meta tag says gbk decoded to %q", decoded)
+	}
+
+	// A mark in front of UTF-8 still says nothing the bytes do not, and it is not
+	// the page's text.
+	if decoded := string(decodeLocalHTML(marked([]byte(page)), "text/html")); decoded != page {
+		t.Errorf("a marked UTF-8 page decoded to %q", decoded)
+	}
+	if decoded := string(decodeLocalHTML(marked([]byte(page)), "text/html; charset=gbk")); decoded != page {
+		t.Errorf("a marked UTF-8 page declared gbk decoded to %q", decoded)
+	}
+}
+
+// The text path reads the header the same way: a mark does not overrule the
+// declaration, and it is never part of the answer.
+func TestLocalTextIgnoresAUTF8ByteOrderMarkInFrontOfGBKBytes(t *testing.T) {
+	const text = "纯文本正文。\n"
+	body := append([]byte{0xEF, 0xBB, 0xBF}, encodeGBK(t, text)...)
+	if decoded := string(decodeLocalText(body, "text/plain; charset=gbk")); decoded != text {
+		t.Errorf("a marked GBK text body declared gbk decoded to %q", decoded)
+	}
+	// A UTF-8 mark in front of a UTF-8 body is stripped, and a declaration that does
+	// not read the body does not turn the answer into its bytes.
+	utf8Body := append([]byte{0xEF, 0xBB, 0xBF}, []byte(text)...)
+	if decoded := string(decodeLocalText(utf8Body, "text/plain")); decoded != text {
+		t.Errorf("a marked UTF-8 text body decoded to %q", decoded)
+	}
+	if decoded := string(decodeLocalText(utf8Body, "text/plain; charset=gbk")); decoded != text {
+		t.Errorf("a marked UTF-8 text body declared gbk decoded to %q", decoded)
 	}
 }
 
@@ -297,29 +350,35 @@ func TestLocalTextDecodesAShortBodyWhoseBytesReadAsUTF8(t *testing.T) {
 	}
 }
 
-// A whole GBK page whose bytes are all valid UTF-8 is still a GBK page. Built from
-// the level-1 block, so every character is one ordinary Chinese prose is written
-// with and the pre-decode UTF-8 reading is a page of unreadable characters.
+// A whole GBK page whose bytes are all valid UTF-8 is still a GBK page. The label
+// 系统通知 is cf b5 cd b3 cd a8 d6 aa, which is valid UTF-8, so a body built by
+// repeating it is 3,266 bytes of valid UTF-8 that a validity test answered as
+// ϵͳ֪ͨ over and over. The long-body branch of the preference had no test at all
+// before this one: the earlier fixture was built from lead bytes B0-B2, and every
+// pair in that block is invalid UTF-8 on its own, so its own skip always fired.
 func TestLocalHTMLDecodesALongBodyWhoseBytesReadAsUTF8(t *testing.T) {
-	var prose strings.Builder
-	for lead := 0xB0; lead <= 0xB2; lead++ {
-		for trail := 0xA1; trail <= 0xFE; trail++ {
-			character, ok := localGBKPair(byte(lead), byte(trail))
-			if !ok {
-				continue
-			}
-			prose.WriteRune(character)
-		}
-	}
 	const label = "系统通知"
-	page := `<html><head><meta charset="gbk"></head><body><p>` + label + prose.String() + `</p></body></html>`
+	const prose = 400
+	page := `<html><head><meta charset="gbk"></head><body><p>` +
+		strings.Repeat(label, prose) + `</p></body></html>`
 	body := encodeGBK(t, page)
 	if !utf8.Valid(body) {
-		t.Skipf("the fixture is not valid UTF-8, so it does not exercise the preference")
+		t.Fatalf("the fixture is not the valid UTF-8 this case is about")
+	}
+	// The raw reading is what the rule has to reject: it has to be the page's own
+	// text in GBK, and the UTF-8 reading of the same bytes has to be the ϵͳ֪ͨ
+	// shape rather than the label.
+	declared, ok := localTranscode(body, "gbk")
+	if !ok || string(declared) != page {
+		t.Fatalf("the fixture does not decode back to the page as gbk")
+	}
+	if share, count := localCommonHanShare(string(body), localCommonHan()); count != 4*prose || share != 0 {
+		t.Fatalf("the fixture's UTF-8 reading shares %.3f over %d characters, want 0.000 over %d",
+			share, count, 4*prose)
 	}
 
 	decoded := string(decodeLocalHTML(body, "text/html; charset=gbk"))
-	if !strings.Contains(decoded, label) {
+	if decoded != page {
 		t.Errorf("a long correctly labelled GBK page was read as UTF-8: %q", decoded[:min(120, len(decoded))])
 	}
 }
@@ -527,13 +586,94 @@ func TestLocalReadsAsUTF8ComparesTheTwoReadings(t *testing.T) {
 	}
 }
 
+// The decision band is narrow, so both of its edges are pinned here rather than
+// left to prose. A body at exactly localPreferUTF8Share is taken back as UTF-8 and
+// one just under it is not; a body of localPreferUTF8NonASCII characters is judged
+// and one short of it is not. Moving either constant by any amount that changes a
+// side of a boundary fails this test.
+//
+// The bodies are built rather than quoted: 亍 (E4 BA 8D) is valid UTF-8, sits
+// outside the common repertoire, and its GBK reading 浜 is a character no page is
+// written in, so a body made of it and 这是 holds the shares apart with the declared
+// reading reporting no replacement character — the repertoire is the only signal
+// in play.
+func TestLocalReadsAsUTF8PinsTheThresholds(t *testing.T) {
+	judged := func(text string) bool {
+		t.Helper()
+		body := []byte(text)
+		if !utf8.Valid(body) {
+			t.Fatalf("%q is not valid UTF-8", text)
+		}
+		declared, ok := localTranscode(body, "gbk")
+		if !ok {
+			t.Fatalf("%q does not decode as gbk", text)
+		}
+		if bytes.Contains(declared, localReplacementRune) {
+			t.Fatalf("%q has a visible declaration failure, so it does not pin the share", text)
+		}
+		return localReadsAsUTF8(body, declared)
+	}
+
+	// 50 of 100 non-ASCII characters inside the repertoire: exactly the floor.
+	atFloor := strings.Repeat("这是", 25) + strings.Repeat("亍", 50)
+	if share, count := localCommonHanShare(atFloor, localCommonHan()); share != localPreferUTF8Share || count != 100 {
+		t.Fatalf("the floor fixture scores %.4f over %d characters, want %.1f over 100", share, count, localPreferUTF8Share)
+	}
+	if !judged(atFloor) {
+		t.Errorf("a body at exactly the share floor was not taken back as UTF-8, so the floor moved")
+	}
+	// 49 of 100: one character under it.
+	underFloor := strings.Repeat("这是", 24) + "这" + strings.Repeat("亍", 51)
+	if share, _ := localCommonHanShare(underFloor, localCommonHan()); share >= localPreferUTF8Share {
+		t.Fatalf("the under-floor fixture scores %.4f, not below %.1f", share, localPreferUTF8Share)
+	}
+	if judged(underFloor) {
+		t.Errorf("a body under the share floor was taken back as UTF-8, so the floor moved")
+	}
+
+	// One non-ASCII character is not judged: 一 is the window shape, and its GBK
+	// reading 涓€ leaves the declaration in place.
+	if share, count := localCommonHanShare("一", localCommonHan()); share != 1 || count != 1 {
+		t.Fatalf("the one-character fixture scores %.3f over %d, want 1.000 over 1", share, count)
+	}
+	if judged("一") {
+		t.Errorf("a one-character body was judged, so the character floor moved below %d", localPreferUTF8NonASCII)
+	}
+	// Two are, and with nothing else in the body to steer it.
+	if share, count := localCommonHanShare("这是", localCommonHan()); share != 1 || count != 2 {
+		t.Fatalf("the two-character fixture scores %.3f over %d, want 1.000 over 2", share, count)
+	}
+	if !judged("这是") {
+		t.Errorf("a two-character body was not judged, so the character floor moved above %d", localPreferUTF8NonASCII)
+	}
+
+	// The same two sides through the decoder, so the constant's effect on the answer
+	// is what is pinned rather than only on the helper.
+	page := `<html><body><p>` + atFloor + `</p></body></html>`
+	if decoded := string(decodeLocalHTML([]byte(page), "text/html; charset=gbk")); decoded != page {
+		t.Errorf("the body at the share floor was decoded by its declaration: %q", decoded[:min(80, len(decoded))])
+	}
+	page = `<html><body><p>` + underFloor + `</p></body></html>`
+	if decoded := string(decodeLocalHTML([]byte(page), "text/html; charset=gbk")); decoded == page {
+		t.Errorf("the body under the share floor was taken back as UTF-8, so the floor moved")
+	}
+}
+
 // The rule has one limit, recorded here so it is a known shape rather than a
-// surprise: a window of three bytes that is one common character as UTF-8 and two
-// characters outside the repertoire as GBK. 55 of them exist, E4 B8 80 = 一 = 涓€
-// among them. A GBK page whose only non-ASCII text is one of them repeated is
-// valid UTF-8 and scores 1.00 for its UTF-8 reading, so the rule prefers the
-// wrong side. Real prose does not do this: a single ordinary GBK character beside
-// the window makes the body invalid UTF-8, and the rule is then not reached.
+// surprise. It is a body whose non-ASCII text is one short window of aligned bytes:
+//
+//   - 55 three-byte windows are one character of ordinary Chinese as UTF-8 and two
+//     outside the repertoire as GBK. E4 B8 80 is 一 and 涓€; a body of 一一 in ASCII
+//     markup is valid UTF-8 and reads as 涓€涓€.
+//   - a six-byte window is three ordinary GBK characters whose bytes are two
+//     common UTF-8 characters. The GBK label 涓颁涪 is E4 B8 B0 E4 B8 A2, which reads
+//     as 丰丢.
+//
+// What closes a window is a neighbour whose own bytes do not read as UTF-8. 的 is
+// B5 C4 and 首页 is CA D7 D2 B3, so 涓颁涪的 and 涓颁涪首页 stop being valid UTF-8. A
+// neighbour whose bytes do read as UTF-8 does not close it: 通知 is CD A8 D6 AA, so
+// 涓颁涪通知 stays valid UTF-8 and flips at a raw share of 0.800. The guard is the
+// neighbour's byte shape, not its being ordinary Chinese.
 func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 	windows := localOneCharacterWindows(t)
 	// The count is pinned so a change to the repertoire or to the GBK decoder
@@ -542,8 +682,8 @@ func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 		t.Errorf("%d three-byte windows read as one common character and as two GBK ones, want 55", len(windows))
 	}
 
-	// The limit as it appears: markup of ASCII and a GBK page body of 涓€涓€, which
-	// is the UTF-8 bytes of 一一.
+	// The three-byte limit as it appears: markup of ASCII and a GBK body of 涓€涓€,
+	// which is the UTF-8 bytes of 一一.
 	page := `<html><head><meta charset="gbk"></head><body><p>涓€涓€</p></body></html>`
 	body := encodeGBK(t, page)
 	if !utf8.Valid(body) {
@@ -553,14 +693,58 @@ func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 		t.Fatalf("the blind spot no longer misreads the window: %q", decoded)
 	}
 
-	// One ordinary character is enough to close it: the body stops being UTF-8, so
-	// the rule answers with the declaration whatever its shares would have said.
-	diluted := `<html><head><meta charset="gbk"></head><body><p>版权所有 涓€涓€</p></body></html>`
-	if body := encodeGBK(t, diluted); utf8.Valid(body) {
-		t.Errorf("the diluted fixture is still valid UTF-8, so it does not exercise the guard")
-	} else if decoded := string(decodeLocalHTML(body, "text/html; charset=gbk")); !strings.Contains(decoded, "涓€涓€") {
-		t.Errorf("a GBK page diluted by one ordinary character was read as UTF-8: %q", decoded)
+	// The six-byte limit: the GBK label 涓颁涪 is three ordinary characters whose bytes
+	// are the two common UTF-8 characters 丰丢, and the whole page is flipped.
+	const sixByte = "涓颁涪"
+	if window := localGBKBytes(t, sixByte); !bytes.Equal(window, []byte{0xE4, 0xB8, 0xB0, 0xE4, 0xB8, 0xA2}) {
+		t.Fatalf("the GBK bytes of %q are % x, not the six-byte window this case is about", sixByte, window)
 	}
+	page = `<html><head><meta charset="gbk"></head><body><p>` + sixByte + `</p></body></html>`
+	body = encodeGBK(t, page)
+	if !utf8.Valid(body) {
+		t.Fatalf("the six-byte fixture is not valid UTF-8")
+	}
+	if decoded := string(decodeLocalHTML(body, "text/html; charset=gbk")); !strings.Contains(decoded, "丰丢") {
+		t.Fatalf("the six-byte window no longer misreads: %q", decoded)
+	}
+
+	// A neighbour whose bytes do read as UTF-8 does not close the window: 通知 is
+	// CD A8 D6 AA, the body stays valid UTF-8, and it flips on a raw share of 0.500.
+	const besideLabel = "涓颁涪通知"
+	besideBytes := localGBKBytes(t, besideLabel)
+	if !utf8.Valid(besideBytes) {
+		t.Fatalf("%q is not valid UTF-8, so it does not exercise the limit", besideLabel)
+	}
+	declared, ok := localTranscode(besideBytes, "gbk")
+	if !ok {
+		t.Fatalf("%q does not decode as gbk", besideLabel)
+	}
+	if share, _ := localCommonHanShare(string(besideBytes), localCommonHan()); share != 0.5 {
+		t.Fatalf("the raw reading of %q shares %.3f, want the 0.500 this case is about", besideLabel, share)
+	}
+	if !localReadsAsUTF8(besideBytes, declared) {
+		t.Fatalf("a window beside a valid-UTF-8 label no longer flips, so the limit changed shape")
+	}
+	page = `<html><head><meta charset="gbk"></head><body><p>` + besideLabel + `</p></body></html>`
+	if decoded := string(decodeLocalHTML(encodeGBK(t, page), "text/html; charset=gbk")); !strings.Contains(decoded, "丰丢֪ͨ") {
+		t.Fatalf("a window beside a valid-UTF-8 label was not flipped: %q", decoded)
+	}
+
+	// A neighbour whose own bytes are not valid UTF-8 closes both windows. 的 is
+	// B5 C4, so the body stops being valid UTF-8 and the rule answers with the
+	// declaration whatever its shares would have said.
+	for _, diluted := range []string{"版权所有 涓€涓€", "涓颁涪的", "涓颁涪首页"} {
+		page := `<html><head><meta charset="gbk"></head><body><p>` + diluted + `</p></body></html>`
+		body := encodeGBK(t, page)
+		if utf8.Valid(body) {
+			t.Errorf("%q is still valid UTF-8, so it does not exercise the guard", diluted)
+			continue
+		}
+		if decoded := string(decodeLocalHTML(body, "text/html; charset=gbk")); !strings.Contains(decoded, diluted) {
+			t.Errorf("a GBK page diluted by %q was read as UTF-8: %q", diluted, decoded)
+		}
+	}
+
 }
 
 // localOneCharacterWindows lists every three-byte sequence that is one character

@@ -39,31 +39,31 @@ var localMetaElementName = []byte("meta")
 // still only a claim, so the reading that applies is the first one that works, and
 // a body nothing can read is returned as it arrived.
 func decodeLocalHTML(body []byte, contentTypeHeader string) []byte {
-	// A byte order mark is the document's own machine-written statement of its
-	// encoding, and a markup parser would read it as a stray character ahead of the
-	// first tag. It settles UTF-16 the only way UTF-16 can be read: the zeros are
-	// interleaved either way, so nothing else in the body tells the orders apart.
+	// A byte order mark is a markup parser's stray character ahead of the first tag
+	// rather than the page's text, so it is stripped before anything is tried. It is
+	// not trusted over the bytes, though: an editor saving a GBK page as UTF-8 writes
+	// the UTF-8 mark in front of GBK bytes, and those bytes are still GBK. UTF-16 is
+	// the one encoding the mark does settle, because its zeros are interleaved either
+	// way and nothing else in the body tells the two byte orders apart.
 	mark, name := localByteOrderMark(body)
-	if mark > 0 {
-		if name == "" {
-			// A UTF-8 mark says the body is already what the parser wants, and the
-			// mark itself is not the page's text.
-			return body[mark:]
-		}
-		if decoded, ok := localTranscode(body[mark:], name); ok {
+	text := body[mark:]
+	if name != "" {
+		if decoded, ok := localTranscode(text, name); ok {
 			return decoded
 		}
 	}
-	if decoded, ok := localDecodeDeclared(body, localCharsetFromHeader(contentTypeHeader)); ok {
+	if decoded, ok := localDecodeDeclared(text, localCharsetFromHeader(contentTypeHeader)); ok {
 		return decoded
 	}
 	// The header's declaration could not be applied, so the page's meta tag is the
 	// next statement of the encoding. The head is read only now: tokenizing it walks
 	// up to 64 KiB, and a page the header already decoded needs no second opinion.
-	if decoded, ok := localDecodeDeclared(body, localMetaCharset(body)); ok {
+	if decoded, ok := localDecodeDeclared(text, localMetaCharset(text)); ok {
 		return decoded
 	}
-	return body
+	// No declaration reads the body, so it is answered as it arrived with the mark
+	// taken off: a body nothing could decode is still the body.
+	return text
 }
 
 // localMetaCharset reads the meta declaration of a page. It is a variable because
@@ -98,13 +98,26 @@ var localMetaCharset = localCharsetFromMeta
 // body keeps its declaration unless the decoder fails visibly on it, which is how
 // 好 misdeclared as gbk still comes back as 好.
 //
-// The limit is a body built out of one repeated window rather than out of prose.
-// 55 three-byte windows are one character of ordinary Chinese as UTF-8 and two
-// characters outside the repertoire as GBK — E4 B8 80 is 一 and 涓€ — so a GBK body
-// whose only non-ASCII text is one of them repeated scores 1.00 for its UTF-8
-// reading, and 一一 inside ASCII markup comes back as 涓€涓€. One ordinary GBK
-// character beside the window makes the body invalid UTF-8 and the rule is not
-// reached, so the window has to be the whole of the text.
+// The limit is a body whose non-ASCII text is one short window of aligned bytes
+// rather than prose. Two shapes exist, and both are recorded on
+// TestLocalReadsAsUTF8HasOneKnownBlindSpot:
+//
+//   - 55 three-byte windows are one character of ordinary Chinese as UTF-8 and two
+//     characters outside the repertoire as GBK — E4 B8 80 is 一 and 涓€ — so the raw
+//     reading scores 1.00 where the declared one scores 0.00;
+//   - a six-byte window is three ordinary GBK characters whose bytes are two
+//     common UTF-8 characters: the GBK label 涓颁涪 is E4 B8 B0 E4 B8 A2, which reads
+//     as 丰丢 and flips at a raw share of 1.00. 涓颁涪通知 is E4 B8 B0 E4 B8 A2 CD A8 D6
+//     AA, whose raw reading 丰丢֪ͨ shares 0.500 with the repertoire and flips on the
+//     floor.
+//
+// What closes either window is a character beside it whose own bytes do not read
+// as UTF-8: the body then stops being valid UTF-8, the rule answers false before
+// the shares are read, and the declaration keeps the page. 的 (B5 C4) and 首页
+// (CA D7 D2 B3) do that, so 涓颁涪的 and 涓颁涪首页 both stay GBK. A character whose
+// bytes do read as UTF-8 does not close it — 通知 (CD A8 D6 AA) and 系统 (CF B5 CD
+// B3) are both valid UTF-8 — so the guard is the neighbour's byte shape rather
+// than its being ordinary Chinese.
 //
 // A declared UTF-16 is exempt: its bytes are a stream of units whatever they
 // hold, and a body the byte limit cut between two of them decodes to the page's
@@ -163,13 +176,19 @@ var localCommonHan = sync.OnceValue(func() map[rune]struct{} {
 // reached the floor, so one threshold separates the two readings. A body built
 // out of a repeated one-character window is the exception, and it is described
 // on localDecodeDeclared.
+//
+// The decision band is narrow, so both edges are pinned on
+// TestLocalReadsAsUTF8PinsTheThresholds: a body at exactly the floor is taken
+// for UTF-8 and one just under it is not.
 const localPreferUTF8Share = 0.5
 
 // localPreferUTF8NonASCII is how many non-ASCII characters a body needs before
 // the two readings are compared. A single character carries no evidence: one
 // common character answering two GBK characters is exactly the shape 一 has, so
 // a one-character body keeps its declaration unless the decoder fails visibly on
-// it — 好 misdeclared as gbk answers 濂�, and that is what restores it.
+// it — 好 misdeclared as gbk answers 濂�, and that is what restores it. Two
+// characters are judged, and TestLocalReadsAsUTF8PinsTheThresholds holds both
+// sides.
 const localPreferUTF8NonASCII = 2
 
 // localReadsAsUTF8 reports whether the bytes the decoder was given read more like
@@ -324,29 +343,31 @@ func localMetaTagCharset(tokenizer *html.Tokenizer) string {
 // text/markdown page has no markup for a meta tag to sit in, so only the
 // Content-Type header and a byte order mark can name its encoding. A body naming
 // neither is read as UTF-8, which is what the caller's context expects.
+//
+// A mark that names UTF-16 settles the whole reading; any other mark is stripped
+// and the header still decides, because a UTF-8 mark in front of GBK bytes is a
+// mis-saved file rather than a statement about them.
 func decodeLocalText(body []byte, contentTypeHeader string) []byte {
+	// The mark is not text, so it is left out before anything is tried, and it is
+	// not trusted over the bytes: a UTF-8 mark in front of GBK bytes still says
+	// nothing about them that the header cannot say better.
 	mark, name := localByteOrderMark(body)
-	if mark > 0 {
-		// A UTF-16 mark names the byte order the following bytes use. The mark
-		// itself is not text, so it is left out of the transcode.
-		body = body[mark:]
-		if name == "" {
-			// A UTF-8 mark says the body is already what the caller wants.
-			return body
-		}
-		if decoded, ok := localTranscode(body, name); ok {
+	text := body[mark:]
+	if name != "" {
+		// A UTF-16 mark names the byte order the following bytes use, and a body it
+		// does not decode is broken UTF-16 rather than text in the header's encoding.
+		if decoded, ok := localTranscode(text, name); ok {
 			return decoded
 		}
-		return body
+		return text
 	}
-	headerCharset := localCharsetFromHeader(contentTypeHeader)
 	// A text body has no meta tag, so the header is the only declaration there is
 	// to weigh, and a declaration this body cannot be read with is answered by the
 	// bytes as they arrived.
-	if decoded, ok := localDecodeDeclared(body, headerCharset); ok {
+	if decoded, ok := localDecodeDeclared(text, localCharsetFromHeader(contentTypeHeader)); ok {
 		return decoded
 	}
-	return body
+	return text
 }
 
 // localByteOrderMark reports how many bytes a leading byte order mark takes and
