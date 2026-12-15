@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -238,6 +240,351 @@ func localNavKept(node *html.Node) bool {
 	return false
 }
 
+// localFootnoteReference reports whether an anchor is a footnote reference,
+// which is a fragment link written inside a raised run: the page's own
+// "jump to the note" marker, <sup><a href="#fn1">1</a></sup>. Every other
+// fragment link stays on the page the reader already has, so it is written as
+// text; this one is the only address the marker has, and dropping it left the
+// number glued to the word it follows.
+//
+// A raised anchor is not enough on its own: a page raises a "back to top" link
+// and writes its chemical subscripts the same way, and keeping those wrote
+// <sup>[top](#top)</sup> where the reader wants a word. The marker itself has to
+// look like one, either in its own text (a digit, or a bracketed marker) or in
+// the fragment it points at (a note, a reference, a citation).
+//
+// A footnote marker is raised, never lowered, so a lowered run is not one: a
+// page writes a chemical formula's subscript that way, and its target is the
+// page's own element rather than a note.
+func localFootnoteReference(node *html.Node, href string) bool {
+	if !strings.HasPrefix(href, "#") || len(href) < 2 {
+		return false
+	}
+	if !localFootnoteMarkerText(node) && !localFootnoteTarget(href) {
+		return false
+	}
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && parent.Data == "sup" {
+			return true
+		}
+	}
+	// A page may also write the reference the other way round, with the
+	// superscript inside the anchor.
+	return findFirstLocalNode(node, "sup") != nil
+}
+
+// localFootnoteMarkerText reports whether an anchor's own label is the marker a
+// footnote carries: a number, or a number in brackets or parentheses.
+func localFootnoteMarkerText(node *html.Node) bool {
+	marker := strings.TrimSpace(localNodeText(node))
+	marker = strings.Trim(marker, "[]()")
+	if marker == "" {
+		return false
+	}
+	for _, r := range marker {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// localFootnoteTarget reports whether a fragment names the note a reference
+// points at. A page that numbers its notes writes #fn1 or #cite_note-1, and the
+// names are the ones a citation tool emits.
+func localFootnoteTarget(href string) bool {
+	fragment := strings.ToLower(strings.TrimPrefix(href, "#"))
+	for _, name := range []string{"note", "ref", "fn", "cite", "footnote"} {
+		if strings.Contains(fragment, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// localMathContainerClasses are the class tokens the renderers publish on the
+// element that wraps a formula: KaTeX wraps the sample in katex, around it for a
+// block in katex-display, and MediaWiki wraps the MathML and its image fallback
+// in mwe-math-element.
+//
+// The token is matched whole rather than as a fragment. Only the outer element
+// of a sample carries a source: KaTeX's html half is named katex-html and is the
+// glyph-by-glyph copy a browser paints, and a page that names a demo grid
+// katex-examples holds no formula at all, so a class merely containing a
+// renderer's name is not a formula.
+//
+// MathJax is not named here. A MathJax 2 frame holds painted glyphs and no
+// source, and its source is the math/tex script beside it, which
+// localFormulaSource reads on its own; MathJax 3's container is matched by tag.
+var localMathContainerClasses = []string{"katex", "katex-display", "mwe-math-element"}
+
+// localMathContainer reports whether an element wraps a formula a page math
+// renderer produced, so its annotation is read instead of its per-glyph markup.
+func localMathContainer(node *html.Node) bool {
+	if node.Type != html.ElementNode {
+		return false
+	}
+	switch node.Data {
+	case "math", "mjx-container":
+		return true
+	}
+	for _, field := range strings.Fields(strings.ToLower(localAttrValue(node, "class"))) {
+		for _, name := range localMathContainerClasses {
+			if field == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localFormulaSource reads the TeX a rendered formula was built from and whether
+// the page marked it as display math. The second answer is false when the element
+// holds no formula at all.
+//
+// The TeX is the only readable half of a rendered formula: the MathML beside it
+// spells the sample out element by element, and the annotation repeats the
+// source, so reading the subtree as text wrote the formula twice, in pieces.
+func localFormulaSource(node *html.Node) (source string, display bool, ok bool) {
+	if node.Type != html.ElementNode {
+		return "", false, false
+	}
+	// A hidden formula contributes nothing, the same as any other hidden subtree.
+	// The check sits here because both callers ask for a formula before they ask
+	// whether the node is hidden, and a renderer hides its own machinery: KaTeX
+	// hides the html half from assistive tech, and MathJax 2 keeps its
+	// [MathJax] placeholder in a hidden preview span beside the real source.
+	if localNodeHidden(node) {
+		return "", false, false
+	}
+	if node.Data == "script" {
+		// MathJax 2 keeps the source of a formula in a script the browser never
+		// runs: type="math/tex", with "; mode=display" for a block. The script
+		// element rule deletes every other script.
+		kind := strings.ToLower(strings.TrimSpace(localAttrValue(node, "type")))
+		if !strings.HasPrefix(kind, "math/tex") {
+			return "", false, false
+		}
+		return normalizeLocalTex(localTextContent(node)), strings.Contains(kind, "mode=display"), true
+	}
+	if !localMathContainer(node) {
+		return "", false, false
+	}
+	display = localMathDisplay(node)
+	if annotation := localTexAnnotation(node); annotation != "" {
+		return normalizeLocalTex(annotation), display, true
+	}
+	// MediaWiki's own parser keeps the source beside the rendered formula rather
+	// than inside it: the math element carries the original wikitext in a
+	// data-mw JSON attribute as body.extsrc, and no annotation or alttext at all.
+	if source := localDataMWTex(node); source != "" {
+		return normalizeLocalTex(source), display, true
+	}
+	if math := findFirstLocalNode(node, "math"); math != nil {
+		if alt := strings.TrimSpace(localAttrValue(math, "alttext")); alt != "" {
+			return normalizeLocalTex(alt), display, true
+		}
+	}
+	// A formula built only of presentation markup carries no TeX source, so the
+	// text its markup spells out is all there is. The annotations are skipped:
+	// they are the same formula again in another notation.
+	//
+	// A container that spells out no text holds no formula this reader can use.
+	// MediaWiki writes an image fallback in place of the MathML when a page's math
+	// rendering is set to images, when a proxy strips the MathML, or on an old
+	// revision, and the image's alt carries the source. Answering here would
+	// consume the wrapper and lose both, so the wrapper is left to the ordinary
+	// walk, whose image rule writes the fallback with its alt.
+	fallback := localMathFallbackText(node)
+	if collapseLocalSpace(fallback) == "" {
+		return "", false, false
+	}
+	return fallback, display, true
+}
+
+// localMathDisplay reports whether a formula is display math rather than part of
+// a sentence. KaTeX puts a display sample inside a katex-display wrapper, MathML
+// says display="block" on the math element, and MathJax 3 says display="true" on
+// its container or writes the wrapper's class as display.
+func localMathDisplay(node *html.Node) bool {
+	switch strings.ToLower(strings.TrimSpace(localAttrValue(node, "display"))) {
+	case "block", "true":
+		return true
+	}
+	// KaTeX marks a display sample with a wrapper of its own rather than an
+	// attribute, and the wrapper is an ancestor of the mathml half.
+	for current := node; current != nil; current = current.Parent {
+		if current.Type != html.ElementNode {
+			break
+		}
+		if strings.Contains(strings.ToLower(localAttrValue(current, "class")), "katex-display") {
+			return true
+		}
+	}
+	return false
+}
+
+// localDataMWTex reads the TeX MediaWiki keeps beside a rendered formula. Its
+// parser writes the source into the data-mw JSON attribute of the math element as
+// body.extsrc, and writes neither an annotation nor an alttext, so a Wikipedia
+// page would otherwise answer with its presentation markup.
+//
+// The value is read from the JSON rather than searched as text: the attribute also
+// carries templates and parameters whose strings are not the formula.
+func localDataMWTex(node *html.Node) string {
+	raw := localAttrValue(node, "data-mw")
+	if raw == "" {
+		// The parser writes the attribute on the math element, and a wrapper may
+		// hold it instead. A container without a math child carries neither, and
+		// asking the absent child for its attribute is what panicked the fetch.
+		if math := findFirstLocalNode(node, "math"); math != nil {
+			raw = localAttrValue(math, "data-mw")
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	var payload struct {
+		Body struct {
+			ExtSrc string `json:"extsrc"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Body.ExtSrc)
+}
+
+// localTexAnnotation returns the TeX source a MathML formula carries. The
+// convention is an annotation whose encoding names TeX; Wikipedia, KaTeX and
+// MathJax all write application/x-tex.
+func localTexAnnotation(node *html.Node) string {
+	var found string
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if found != "" || current.Type != html.ElementNode {
+			return
+		}
+		if current.Data == "annotation" &&
+			strings.Contains(strings.ToLower(localAttrValue(current, "encoding")), "tex") {
+			found = strings.TrimSpace(localTextContent(current))
+			return
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return found
+}
+
+// localMathFallbackText reads a formula that carries no TeX source as the text
+// its presentation markup spells out, skipping the annotations that repeat the
+// formula in another notation.
+func localMathFallbackText(node *html.Node) string {
+	var out strings.Builder
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current.Type == html.ElementNode {
+			switch current.Data {
+			case "annotation", "annotation-xml":
+				return
+			}
+		}
+		if localNodeHidden(current) {
+			return
+		}
+		if current.Type == html.TextNode {
+			out.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return out.String()
+}
+
+// localTextContent joins the text nodes directly inside an element. An
+// annotation holds its TeX as text and nothing else, and whitespace inside it is
+// part of the source, so it is not folded.
+func localTextContent(node *html.Node) string {
+	var out strings.Builder
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			out.WriteString(child.Data)
+		}
+	}
+	return out.String()
+}
+
+// normalizeLocalTex drops the wrapper a page adds around its TeX source. A page
+// that renders through MediaWiki writes {\displaystyle ...} around every sample,
+// which is display layout rather than part of the formula.
+func normalizeLocalTex(tex string) string {
+	tex = strings.TrimSpace(tex)
+	for {
+		if !strings.HasPrefix(tex, "{\\displaystyle ") || !strings.HasSuffix(tex, "}") {
+			return tex
+		}
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(tex, "{\\displaystyle "), "}"))
+		if !localBracesBalanced(inner) {
+			return tex
+		}
+		tex = inner
+	}
+}
+
+// localBracesBalanced reports whether a TeX source opens and closes the same
+// number of groups, which is what makes removing its outer group safe.
+func localBracesBalanced(tex string) bool {
+	depth := 0
+	for _, r := range tex {
+		switch r {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+// writeLocalFormula writes a formula as the TeX it was rendered from. Inline math
+// stays in the sentence and display math becomes a block of its own. The markdown
+// is always one line, so a formula inside a heading, a link label or a table cell
+// writes the same shape as one in a paragraph.
+func writeLocalFormula(out *strings.Builder, source string, display bool) {
+	if display {
+		ensureLocalBlankLine(out)
+		out.WriteString(localFormulaMarkdown(source, display))
+		ensureLocalBlankLine(out)
+		return
+	}
+	out.WriteString(localFormulaMarkdown(source, display))
+}
+
+// localFormulaMarkdown is the single-line form of a formula. A source holding a
+// dollar sign or a line break cannot sit inside a math delimiter — it would end
+// the span early or break the line — so it is written as inline code, which keeps
+// every character and stays on one line.
+func localFormulaMarkdown(source string, display bool) string {
+	source = collapseLocalSpace(source)
+	if source == "" {
+		return ""
+	}
+	if strings.ContainsAny(source, "$`") {
+		return localCodeSpan(source)
+	}
+	if display {
+		return "$$" + source + "$$"
+	}
+	return "$" + source + "$"
+}
+
 // localInsideKeptNav reports whether a node sits within a nav the extractor
 // keeps, which is the table of contents or the pagination strip itself.
 func localInsideKeptNav(node *html.Node) bool {
@@ -247,6 +594,216 @@ func localInsideKeptNav(node *html.Node) bool {
 		}
 	}
 	return false
+}
+
+// localCodeLineWrapper reports whether an element is one line of a code sample
+// whose line break is carried by the wrapper rather than by a br.
+//
+// Shiki and GitHub's highlighter write a span class="line" per line, and some
+// highlighters copy that name onto a div or use the older "line-content". The
+// name decides, because no other element of a sample is a line on its own.
+func localCodeLineWrapper(node *html.Node) bool {
+	if node.Type != html.ElementNode || !localInsideCodeSample(node) {
+		return false
+	}
+	for _, field := range strings.Fields(strings.ToLower(localAttrValue(node, "class"))) {
+		switch field {
+		case "line", "line-content", "code-line":
+			return true
+		}
+	}
+	return false
+}
+
+// localLineNumberCells are the class fragments a highlighter writes on the
+// column that holds a code sample's line numbers: Prism's line-numbers plugin
+// writes line-numbers-rows, Pygments writes linenos around a linenodiv, and a
+// page that builds the column by hand writes line-number.
+var localLineNumberCells = []string{"line-numbers-rows", "line-number", "linenodiv", "linenos"}
+
+// localLineNumberCell reports whether an element is the line-number column of a
+// code sample rather than part of the sample. A reader copies the code, not its
+// gutter, and the numbers reached the fenced block as a run of digits.
+//
+// The rule reads the element's own class or data-line-number attribute, which is
+// the convention every highlighter follows, so no page is named here. Two halves
+// must agree: the element must name itself a gutter, and it must hold no letters
+// — a column of digits, or the empty span Prism writes per row. The second half
+// is what keeps a sample's own wrapper from being taken for its gutter, since a
+// wrapper named line-numbers holds the code too.
+//
+// Shiki names neither: it writes the number as the row's data-line attribute and
+// nothing in the text, so the rule does not see it and does not need to. The line
+// itself is separated by the line-wrapper rule (localCodeLineWrapper), which is
+// why the data-line shape answers the code without its numbers. A test pins both
+// rules: the four attributed shapes go red when this rule is disabled, and the
+// data-line case is written minified, the way Shiki writes it, so it goes red when
+// the wrapper rule is disabled.
+func localLineNumberCell(node *html.Node) bool {
+	if node.Type != html.ElementNode {
+		return false
+	}
+	_, hasLineNumber := localAttrValuePresent(node, "data-line-number")
+	if !hasLineNumber && !localLineNumberNamed(node) {
+		return false
+	}
+	if !localNearCodeSample(node) {
+		return false
+	}
+	if hasLineNumber {
+		return true
+	}
+	return !localHoldsLetter(node)
+}
+
+// localNearCodeSample reports whether a numbered element is a code sample's
+// gutter. Two layouts carry one: the sample's own markup holds the numbers, which
+// is where Shiki, Prism and GitHub put their row numbers, or the sample's table
+// puts the code in a cell beside them, which is what Pygments writes.
+//
+// Only those relations are asked. Asking every ancestor whether its subtree held a
+// sample read a whole table once per cell, so a page that named a large table's
+// every cell a gutter held the extractor for minutes; the walk here stops at the
+// row and reads one neighbouring cell.
+func localNearCodeSample(node *html.Node) bool {
+	for current := node; current != nil; current = current.Parent {
+		if current.Type != html.ElementNode {
+			continue
+		}
+		switch current.Data {
+		case "pre", "code":
+			return true
+		case "td", "th":
+			return localRowHoldsCodeSample(current)
+		}
+		if localSiblingIsCodeSample(current) {
+			return true
+		}
+	}
+	return false
+}
+
+// localSiblingIsCodeSample reports whether the element beside a node is a code
+// sample, which is how a highlighter without a table lays its gutter out.
+func localSiblingIsCodeSample(node *html.Node) bool {
+	for sibling := node.PrevSibling; sibling != nil; sibling = sibling.PrevSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if sibling.Data == "pre" || sibling.Data == "code" {
+			return true
+		}
+		break
+	}
+	for sibling := node.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if sibling.Data == "pre" || sibling.Data == "code" {
+			return true
+		}
+		break
+	}
+	return false
+}
+
+// localRowHoldsCodeSample reports whether the cell beside a numbered cell holds a
+// code sample. The gutter and the code are neighbours in one row, so only the
+// adjacent cells are read rather than the whole row or the table around it.
+func localRowHoldsCodeSample(cell *html.Node) bool {
+	for sibling := cell.PrevSibling; sibling != nil; sibling = sibling.PrevSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if localHoldsCodeSample(sibling) {
+			return true
+		}
+		break
+	}
+	for sibling := cell.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if localHoldsCodeSample(sibling) {
+			return true
+		}
+		break
+	}
+	return false
+}
+
+// localHoldsCodeSample reports whether a subtree contains a pre or a code element.
+func localHoldsCodeSample(node *html.Node) bool {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		if child.Data == "pre" || child.Data == "code" || localHoldsCodeSample(child) {
+			return true
+		}
+	}
+	return false
+}
+
+// localLineNumberNamed reports whether an element's class names a line-number
+// column. A highlighter may prefix the name with its own, so a suffix counts.
+func localLineNumberNamed(node *html.Node) bool {
+	class := strings.ToLower(localAttrValue(node, "class"))
+	if class == "" {
+		return false
+	}
+	for _, field := range strings.Fields(class) {
+		for _, name := range localLineNumberCells {
+			if field == name || strings.HasSuffix(field, "-"+name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localHoldsLetter reports whether a subtree's text holds a letter, which is what
+// tells a gutter of digits from a block of code.
+func localHoldsLetter(node *html.Node) bool {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			for _, r := range child.Data {
+				if unicode.IsLetter(r) {
+					return true
+				}
+			}
+			continue
+		}
+		if child.Type == html.ElementNode && localHoldsLetter(child) {
+			return true
+		}
+	}
+	return false
+}
+
+// localInsideCodeSample reports whether a node sits within a pre or a code
+// element, which is where a numbered row is a line number.
+func localInsideCodeSample(node *html.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type != html.ElementNode {
+			continue
+		}
+		if parent.Data == "pre" || parent.Data == "code" {
+			return true
+		}
+	}
+	return false
+}
+
+// localAttrValuePresent reports an attribute the page wrote, even with an empty
+// value, which is how a row carries data-line-number.
+func localAttrValuePresent(node *html.Node, key string) (string, bool) {
+	for _, attr := range node.Attr {
+		if attr.Key == key {
+			return attr.Val, true
+		}
+	}
+	return "", false
 }
 
 // localDroppedElement reports whether a node is chrome rather than body text.
@@ -2063,6 +2620,18 @@ func renderLocalNode(out *strings.Builder, node *html.Node, base *url.URL) {
 // its whole card, so the anchor wraps a heading instead of holding a phrase; the
 // blocks then render as blocks and each one keeps the link.
 func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, link string) {
+	if node.Type == html.ElementNode {
+		// A rendered formula is answered by its source before the element rules
+		// run: the mathml half of a KaTeX sample is markup no reader can use, and
+		// a MathJax 2 sample is a script, which the element rule deletes.
+		if source, display, ok := localFormulaSource(node); ok {
+			writeLocalFormula(out, source, display)
+			return
+		}
+		if localLineNumberCell(node) {
+			return
+		}
+	}
 	if node.Type == html.ElementNode && localDroppedElement(node) {
 		return
 	}
@@ -2149,7 +2718,10 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 	case "sup", "sub":
 		// Markdown has no superscript or subscript, so the element is written as
 		// itself: markdown keeps inline HTML, and dropping the tag lost which half
-		// of an exponent or a footnote marker the text was.
+		// of an exponent or a footnote marker the text was. A footnote marker is a
+		// raised anchor, and the anchor branch below keeps its fragment, so the
+		// marker reads as <sup>[1](#fn1)</sup> rather than as a digit glued to the
+		// word it follows.
 		var inner strings.Builder
 		writeLocalChildren(&inner, node, base, link)
 		text := strings.TrimSpace(inner.String())
@@ -2163,8 +2735,12 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		// A fragment link moves within this page, so it is normally written as
 		// text. Inside a table of contents it is the entry's only address, and the
 		// page is where the reader already is: writing it as a link keeps the
-		// section list usable.
+		// section list usable. A footnote marker is the same case one step down:
+		// the fragment is its whole purpose, and dropping it glued "word1" where
+		// the page wrote "word" and a raised 1.
 		switch {
+		case localFootnoteReference(node, href):
+			target = href
 		case strings.HasPrefix(href, "#") && len(href) > 1 && localInsideKeptNav(node):
 			target = href
 		case href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(href, "javascript:") && !strings.HasPrefix(href, "mailto:"):
@@ -2532,6 +3108,14 @@ func localIsLayoutTable(node *html.Node) bool {
 	if localTableExceedsGrid(node) {
 		return true
 	}
+	// A sample's gutter is the sample's own layout: the code sits in one cell and
+	// its line numbers in the cell beside, so the table places the code rather
+	// than spreading data across columns. A grid would put the numbers in a
+	// column of their own, which is what a Pygments sample with a heading row
+	// answered before this check.
+	if localHoldsCodeGutter(node) {
+		return true
+	}
 	// A heading row marks a real grid whatever its cells hold. The nested-table
 	// case cannot be read from the rows collected below, so it is asked of the
 	// subtree: a data table never holds a table of its own.
@@ -2655,6 +3239,21 @@ func localRowIsLayout(row []localTableCell) bool {
 	return empty > 0 && largest*10 >= total*8
 }
 
+// localHoldsCodeGutter reports whether a subtree holds the line-number column of
+// a code sample. A sample written as a table puts the gutter in a cell beside the
+// code, so the table is the sample's layout rather than a grid of data.
+func localHoldsCodeGutter(node *html.Node) bool {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		if localLineNumberCell(child) || localHoldsCodeGutter(child) {
+			return true
+		}
+	}
+	return false
+}
+
 // localHoldsElement reports whether a subtree contains an element of the tag.
 func localHoldsElement(node *html.Node, tag string) bool {
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -2672,11 +3271,28 @@ func localHoldsElement(node *html.Node, tag string) bool {
 
 // localRawText joins the text of a subtree unchanged, which is what a code block
 // needs: localNodeText folds every newline and run of spaces into one space.
+//
+// A block starts a line and a wrapper's own opening starts nothing: a sample's
+// line breaks sit either in a br, in a block per line, or in an inline wrapper
+// per line, and only the first of those is the sample's own text. Writing a break
+// at every block's opening left a blank line above each line of code.
 func localRawText(node *html.Node) string {
 	var out strings.Builder
+	// startsLine tracks whether the next line-writing element opens a line, so
+	// the check does not re-read the builder's whole contents at each one.
+	startsLine := true
+	beginLine := func() {
+		if !startsLine {
+			out.WriteString("\n")
+			startsLine = true
+		}
+	}
 	var walk func(*html.Node)
 	walk = func(current *html.Node) {
 		if current.Type == html.ElementNode && localDroppedElement(current) {
+			return
+		}
+		if current.Type == html.ElementNode && localLineNumberCell(current) {
 			return
 		}
 		if localNodeHidden(current) {
@@ -2684,13 +3300,21 @@ func localRawText(node *html.Node) string {
 		}
 		switch current.Type {
 		case html.TextNode:
-			out.WriteString(current.Data)
+			if current.Data != "" {
+				out.WriteString(current.Data)
+				startsLine = strings.HasSuffix(current.Data, "\n")
+			}
 		case html.ElementNode:
 			switch current.Data {
 			case "br":
 				out.WriteString("\n")
+				startsLine = true
 			case "p", "div", "li", "tr":
-				out.WriteString("\n")
+				beginLine()
+			default:
+				if localCodeLineWrapper(current) {
+					beginLine()
+				}
 			}
 		}
 		for child := current.FirstChild; child != nil; child = child.NextSibling {
@@ -2824,8 +3448,14 @@ func localTableTextRows(node *html.Node) [][]localTableCell {
 					if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") {
 						continue
 					}
+					// A cell holding a sample's line numbers says nothing about how
+					// the text is spread, so it is not a column of the grid.
+					text := ""
+					if !localLineNumberCell(cell) {
+						text = localNodeText(cell)
+					}
 					cells = append(cells, localTableCell{
-						Text:    localNodeText(cell),
+						Text:    text,
 						Colspan: localTableSpan(cell, "colspan"),
 						Rowspan: localTableSpan(cell, "rowspan"),
 					})
@@ -2941,6 +3571,10 @@ func findFirstLocalNode(node *html.Node, tag string) *html.Node {
 
 // localNodeText joins the text of a subtree, skipping the elements the extractor
 // drops so a heading never reads a script body.
+//
+// A rendered formula contributes its TeX source rather than its markup: the
+// glyph elements beside the source spell the same formula out again, and the
+// MathML half repeats itself in the annotation.
 func localNodeText(node *html.Node) string {
 	if node == nil {
 		return ""
@@ -2948,6 +3582,14 @@ func localNodeText(node *html.Node) string {
 	var out strings.Builder
 	var walk func(*html.Node)
 	walk = func(current *html.Node) {
+		if current.Type == html.ElementNode {
+			if source, display, ok := localFormulaSource(current); ok {
+				if formula := localFormulaMarkdown(source, display); formula != "" {
+					out.WriteString(" " + formula + " ")
+				}
+				return
+			}
+		}
 		if current.Type == html.ElementNode && localDroppedElement(current) {
 			return
 		}
