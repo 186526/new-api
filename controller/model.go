@@ -179,6 +179,32 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 	return oaiModel
 }
 
+// geminiGenerationMethodsFor lists the Gemini methods the gateway answers for a
+// model. The names come from the routing in relay/channel/gemini/adaptor.go:
+// GetRequestURL sends an Imagen model to :predict, an embedding model to
+// :embedContent or :batchEmbedContents, and every other model to
+// :generateContent, or :streamGenerateContent when the client streams.
+//
+// countTokens is deliberately absent. router/relay-router.go answers every
+// :countTokens path with controller.RelayNotFound, so advertising it would
+// promise a method the gateway does not serve.
+//
+// The adaptor routes on the upstream model name after model_mapping; this list
+// carries the downstream names the client asked for, so a mapped alias is
+// described by the shape its own name implies.
+func geminiGenerationMethodsFor(modelName string) []any {
+	lowered := strings.ToLower(modelName)
+	switch {
+	case strings.HasPrefix(lowered, "imagen"):
+		return []any{"predict"}
+	case strings.HasPrefix(lowered, "text-embedding"),
+		strings.HasPrefix(lowered, "embedding"),
+		strings.HasPrefix(lowered, "gemini-embedding"):
+		return []any{"embedContent", "batchEmbedContents"}
+	}
+	return []any{"generateContent", "streamGenerateContent"}
+}
+
 type modelListGroups struct {
 	userGroup   string
 	tokenGroup  string
@@ -299,9 +325,17 @@ func ListModels(c *gin.Context, modelType int) {
 	case constant.ChannelTypeGemini:
 		userGeminiModels := make([]dto.GeminiModel, len(userOpenAiModels))
 		for i, model := range userOpenAiModels {
+			// inputTokenLimit and outputTokenLimit stay null on purpose. The
+			// gateway holds no per-model context or output ceiling: nothing in
+			// the settings, the model metadata or the pricing cache records
+			// one. A client reads these fields to size its context window, so
+			// publishing a number this gateway does not know would make it
+			// truncate short or overflow the upstream. A null sends the client
+			// to its own default until an operator can supply the real value.
 			userGeminiModels[i] = dto.GeminiModel{
-				Name:        model.Id,
-				DisplayName: model.Id,
+				Name:                       model.Id,
+				DisplayName:                model.Id,
+				SupportedGenerationMethods: geminiGenerationMethodsFor(model.Id),
 			}
 		}
 		c.JSON(200, gin.H{
