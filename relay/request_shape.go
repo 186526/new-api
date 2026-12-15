@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -197,14 +197,53 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// no field for either, so a body serialized from one cannot carry them.
 }
 
-// responsesHostedToolExecutors reports whether the channel type runs the hosted
-// search the Responses request declares. The answer comes from pkg/toolcatalog,
-// the one registry of which channels search: a billing counter proves an
-// upstream ran a search, not that it accepts the tool definition, and a
-// hand-kept second list would drift from the registry. .agents/rules/websearch.md
-// fixes the same rule for the server-search injection.
+// responsesHostedToolExecutors reports whether the channel type's own Responses
+// endpoint executes the hosted tool a request declares. The gate answers one
+// question — does the upstream accept this tool definition — and a channel earns
+// its place here only on positive evidence that it does, in one of two forms.
+//
+// The first is a vendor billing reader. A channel's Init registers one on
+// RelayModeResponses, and the reader counts a call only when the upstream
+// reports having run it: constant.ChannelTypeAzure registers
+// azureResponsesToolUsage (relay/channel/openai/adaptor.go:101), which reads
+// tool_usage.web_search.num_requests; DeepSeek registers responsesToolUsage
+// (relay/channel/deepseek/adaptor.go:72) and counts completed web_search_call
+// items; Ali registers aliResponsesToolUsage (relay/channel/ali/adaptor.go:97)
+// and reads usage.x_tools.web_search.count; xAI registers
+// xaiResponsesToolUsage (relay/channel/xai/adaptor.go:51) and reads
+// usage.server_side_tool_usage_details.web_search_calls.
+//
+// The second is this relay sending the same {"type":"web_search"} to that
+// channel's Responses endpoint and reading the answer back, which is what
+// responsesSearch does (service/websearch/hosted_search.go:52). Constant
+// ChannelTypeOpenAI has no billing reader, because openai's Init registers one
+// for Azure alone, so it is kept on this evidence: hosted_tools.go:21 registers
+// responsesSearch("openai") for the openai provider.
+//
+// Three things that look like evidence are not. A pkg/toolcatalog registration
+// states that this gateway can proxy a search for the channel, which is the
+// question .agents/rules/websearch.md:25 settles for the server-search
+// injection; it says nothing about what the channel's own Responses endpoint
+// accepts. A side REST search endpoint on another path is unrelated to the
+// Responses endpoint, which is why Zhipu (relay/channel/zhipu_4v/web_search.go
+// maps search onto the GLM Chat tool only) and Moonshot (whose
+// /v1/tools/search is a separate endpoint) do not qualify. Forwarding the body
+// unchanged shows only that this layer rewrites nothing.
+//
+// A channel the switch does not name is stripped, which is the safe default:
+// an upstream that rejects the definition fails the whole request, and the
+// relay then reports every channel as failing.
 func responsesHostedToolExecutors(channelType int) bool {
-	return toolcatalog.ForChannel(channelType).Supports(toolcatalog.ToolsSearch)
+	switch channelType {
+	case constant.ChannelTypeOpenAI,
+		constant.ChannelTypeAzure,
+		constant.ChannelTypeAli,
+		constant.ChannelTypeXai,
+		constant.ChannelTypeDeepSeek:
+		return true
+	default:
+		return false
+	}
 }
 
 // stripUnsupportedResponsesHostedTools removes the hosted tool definitions the
@@ -280,12 +319,13 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	}
 	for position, tool := range kept {
 		toolType := responsesToolTypeOf(tool)
-		// An empty type or the function type is a tool this layer does know
-		// how to pass through; only a type in neither list is the departure
-		// this diagnostic exists to report. It is reported whether or not a
-		// hosted tool was also removed: keeping the tool is the departure, and
-		// a request of one unrecognised tool would otherwise report nothing.
-		if toolType == "" || toolType == responsesToolTypeFunction {
+		// An empty type, "function" and "custom" are the shapes this layer
+		// knows how to pass through; only a type in neither list is the
+		// departure this diagnostic exists to report. It is reported whether
+		// or not a hosted tool was also removed: keeping the tool is the
+		// departure, and a request of one unrecognised tool would otherwise
+		// report nothing.
+		if toolType == "" || toolType == responsesToolTypeFunction || toolType == responsesToolTypeCustom {
 			continue
 		}
 		diagnostics = append(diagnostics, types.ConversionDiagnostic{
@@ -312,9 +352,16 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	return diagnostics
 }
 
-// responsesToolTypeFunction is the one tool type a Responses client declares
-// for a tool it runs itself. It is the only type every upstream accepts.
+// responsesToolTypeFunction is the tool type a Responses client declares for a
+// tool it runs itself, and is the one type every upstream accepts.
 const responsesToolTypeFunction = "function"
+
+// responsesToolTypeCustom is the second tool type the client runs itself: a
+// free-form tool whose arguments are a bare string rather than a JSON schema,
+// carried back as custom_tool_call items. relay/server_search.go:147 treats it
+// exactly as it treats function, so this layer knows it and must not report it
+// as an unrecognised type.
+const responsesToolTypeCustom = "custom"
 
 // responsesToolTypeOf reads the one member the strip needs to decide on a tool.
 // The rest of the object stays raw so its bytes reach the upstream unchanged.
