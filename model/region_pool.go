@@ -31,6 +31,8 @@ import (
 //	LastReported TotalSpent at the last successful report
 //	Granted      lease total the region has been granted
 //	Epoch        lease generation, bumped when the admin claws the lease back
+//	Revoked      1 between a claw-back and the next grant; a refund lowers
+//	             TotalSpent but returns nothing to Available while it is set
 //
 // The hash must not expire while TotalSpent differs from LastReported, or the
 // unreported spend would be lost with the key.
@@ -104,9 +106,14 @@ func regionTokenSubjectID(key string) string {
 //     replayed refund cannot credit the central balance for spend that never
 //     happened;
 //   - never more than Granted - Available, so a region never holds more than the
-//     lease it was granted. After a claw-back `regionRevokeScript` rewinds
-//     Granted to what the region had reported, so the room shrinks with it and a
-//     refund cannot resurrect quota the admin already took back.
+//     lease it was granted.
+//
+// A revoked lease is the exception: `regionRevokeScript` sets Available to zero
+// and Granted to LastReported, so Granted - Available is the region's historical
+// spend, not space it may refill. Refilling it would hand back quota the admin
+// already reclaimed and may have granted elsewhere. The Revoked flag records the
+// claw-back, and a refund on a revoked lease lowers TotalSpent alone so the next
+// report still credits the central balance; the next grant clears the flag.
 //
 // TotalSpent always falls by the whole refund (capped only at TotalSpent);
 // Available rises by at most the Granted room. A refund past that room therefore
@@ -135,9 +142,12 @@ elseif delta < 0 then
   if refund < 0 then
     refund = 0
   end
-  local room = granted - available
-  if room > refund then
-    room = refund
+  local room = 0
+  if tonumber(redis.call('HGET', KEYS[1], 'Revoked') or '0') == 0 then
+    room = granted - available
+    if room > refund then
+      room = refund
+    end
   end
   if room > 0 then
     redis.call('HINCRBY', KEYS[1], 'Available', room)
@@ -185,11 +195,16 @@ return 1`
 // Granted - LastReported never reads a lease larger than it granted. Two grants
 // can reach this script out of order, so the larger total wins; the pool key is
 // monotonic and a smaller value would rewind the mirror.
+//
+// A grant is the moment the region holds a lease again, so it clears Revoked:
+// leaving the flag set would make the region refuse every refund for the rest of
+// its life.
 const regionGrantScript = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
   redis.call('HSET', KEYS[1], 'Available', 0, 'TotalSpent', 0, 'LastReported', 0,
-    'Granted', 0, 'Epoch', 0)
+    'Granted', 0, 'Epoch', 0, 'Revoked', 0)
 end
+redis.call('HSET', KEYS[1], 'Revoked', 0)
 redis.call('HINCRBY', KEYS[1], 'Available', tonumber(ARGV[1]))
 local cumulative = tonumber(ARGV[2])
 local known = tonumber(redis.call('HGET', KEYS[1], 'Granted') or '0')
@@ -207,7 +222,7 @@ return 1`
 const regionHydrateScript = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
   redis.call('HSET', KEYS[1], 'Available', ARGV[1], 'TotalSpent', 0, 'LastReported', 0,
-    'Granted', ARGV[2], 'Epoch', ARGV[3])
+    'Granted', ARGV[2], 'Epoch', ARGV[3], 'Revoked', 0)
   if ARGV[4] ~= '0' then
     redis.call('EXPIRE', KEYS[1], ARGV[4])
   end
@@ -224,6 +239,11 @@ if redis.call('HEXISTS', KEYS[1], 'TotalSpent') == 0 then
 end
 return tonumber(redis.call('HGET', KEYS[1], 'Available') or '0')`
 
+// regionRevokeScript zeroes the remaining lease and records the claw-back. The
+// returned amount is what the admin reclaims: Granted minus LastReported, since
+// reported spend already left the lease. Revoked makes the refund path in
+// `regionSpendScript` stop refilling Available, because the arithmetic that
+// normally bounds a refund no longer describes a live lease.
 const regionRevokeScript = `
 local epoch = tonumber(redis.call('HGET', KEYS[1], 'Epoch') or '0')
 if epoch >= tonumber(ARGV[1]) then
@@ -232,7 +252,7 @@ end
 local granted = tonumber(redis.call('HGET', KEYS[1], 'Granted') or '0')
 local reported = tonumber(redis.call('HGET', KEYS[1], 'LastReported') or '0')
 local returned = granted - reported
-redis.call('HSET', KEYS[1], 'Available', 0, 'Granted', reported, 'Epoch', ARGV[1])
+redis.call('HSET', KEYS[1], 'Available', 0, 'Granted', reported, 'Epoch', ARGV[1], 'Revoked', 1)
 return returned`
 
 func cacheRegionSpend(subjectKey string, delta int64, member string) (cacheQuotaResult, error) {
