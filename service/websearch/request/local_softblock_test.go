@@ -353,6 +353,30 @@ func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 				strings.Repeat(`<li><a href="/server/1">A server with a description</a></li>`, 80) +
 				`</ul></main><script>` + localGateFiller() + `</script></body></html>`,
 		},
+		{
+			name: "a documentation page that embeds the widget it documents",
+			why: "Cloudflare documents its own Turnstile widget with a live one on the page: the " +
+				"widget's bytes are on every page that embeds it, so reading it as a challenge " +
+				"refused the documentation of the element the reader asked for",
+			page: `<html><head><title>Embed the widget · Cloudflare Turnstile docs</title></head>` +
+				`<body><main><h1>Embed the widget</h1>` +
+				`<p>Turnstile replaces the challenge a visitor has to solve with a check that runs ` +
+				`on its own. Add the script to the page, then place the container where the widget ` +
+				`should appear and render it with the site key from the dashboard.</p>` +
+				`<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div>` +
+				`<p>` + article + `</p></main></body></html>`,
+		},
+		{
+			name: "a contact form built with the widget",
+			why: "a site's own form embeds the widget as its spam check, and the page is a heading " +
+				"and a paragraph of copy: one finding is not a gate",
+			page: `<html><head><title>Contact</title></head><body><main><h1>Contact</h1>` +
+				`<p>Send a note about the product and the team answers within two working days. ` +
+				`Include the release you run when the note is about an upgrade.</p>` +
+				`<form><label>Email <input type="email" name="email"></label>` +
+				`<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div>` +
+				`<button type="submit">Send</button></form></main></body></html>`,
+		},
 	}
 
 	for _, testCase := range cases {
@@ -883,6 +907,34 @@ func TestLocalFetchRefusesAChallengeInAnyLanguage(t *testing.T) {
 				t.Fatalf("the challenge was not reported as blocked content: %v", err)
 			}
 		})
+	}
+}
+
+// A Turnstile widget is not a verdict of its own, so it is fixed in both
+// directions: the documentation page above is served with one, and a page that is
+// only the widget under its caption is still refused. The recorded nowsecure gate
+// is that page — a title and two labels under a large script payload — and it
+// reaches two findings without the widget being a standalone challenge.
+func TestLocalFetchRefusesAGateThatOnlyEmbedsTheWidget(t *testing.T) {
+	gate := `<html><head><title>nowsecure.nl</title>` +
+		`<style>` + strings.Repeat(".content{position:relative;display:grid}", 400) + `</style></head>` +
+		`<body><main><h2>NOWSECURE</h2><h3>by nodriver</h3>` +
+		`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div></main>` +
+		`<script>` + localGateFiller() + `</script></body></html>`
+
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", gate)
+	defer closeServer()
+
+	_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	if err == nil {
+		t.Fatal("a gate that carries only the widget and its payload was served")
+	}
+	reason, blocked := FetchBlocked(err)
+	if !blocked {
+		t.Fatalf("the gate was not reported as blocked: %v", err)
+	}
+	if !strings.Contains(reason, "Turnstile widget") {
+		t.Fatalf("the refusal does not name the widget it counted: %q", reason)
 	}
 }
 

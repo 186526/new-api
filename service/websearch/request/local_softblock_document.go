@@ -110,8 +110,18 @@ func localInputAsksForCredential(node *html.Node) bool {
 // the rendering, because the script that challenges the visitor is exactly what
 // the extractor drops.
 func localHoldsChallengePayload(markup []byte) bool {
+	return localHoldsAnyMarker(markup, localChallengeMarkers)
+}
+
+// localHoldsScoredChallengeMarker reports whether the markup embeds a Turnstile
+// widget, which is one finding of the score rather than a verdict.
+func localHoldsScoredChallengeMarker(markup []byte) bool {
+	return localHoldsAnyMarker(markup, localScoredChallengeMarkers)
+}
+
+func localHoldsAnyMarker(markup []byte, markers []string) bool {
 	lowered := bytes.ToLower(markup)
-	for _, marker := range localChallengeMarkers {
+	for _, marker := range markers {
 		if bytes.Contains(lowered, []byte(marker)) {
 			return true
 		}

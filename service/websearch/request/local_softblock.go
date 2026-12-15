@@ -39,12 +39,19 @@ import (
 //
 // A challenge is the page Cloudflare serves while it decides about a visitor,
 // and it is refused on its own. Its orchestration is loaded only into that
-// answer — `window._cf_chl_opt`, a script under `orchestrate/`, or
-// `cf-turnstile` — while the detector script named `jsd` is injected into every
-// page the edge serves and is on the captured discord.com, Minecraft server list
-// and twelve-word note. The loader is therefore not a marker; reading it as one
-// refused real pages. The language of the interstitial does not matter, which is
-// why the orchestration rather than the phrase list carries it.
+// answer — `window._cf_chl_opt` and a script under `orchestrate/` — while the
+// detector script named `jsd` is injected into every page the edge serves and is
+// on the captured discord.com, Minecraft server list and twelve-word note. The
+// loader is therefore not a marker; reading it as one refused real pages. The
+// language of the interstitial does not matter, which is why the orchestration
+// rather than the phrase list carries it.
+//
+// A Turnstile widget is a scored marker rather than a verdict, because the same
+// bytes are on every page that embeds the widget. Cloudflare documents its own
+// widget with pages that carry it, and so does any site's contact form; refusing
+// those cost the reader the documentation of the element it was looking up. The
+// scored set therefore takes the widget, and the recorded nowsecure gate still
+// reaches two findings with it beside its payload share.
 //
 // The marker is the verdict rather than half of one, because it is evidence about
 // the answer and not about the page. The score reads the page's shape, and an
@@ -163,19 +170,21 @@ var localSoftBlockPhrases = []string{
 // documented one. The three interstitials (stackoverflow.com, medium.com and a
 // private host) carry `window._cf_chl_opt` and a script under `orchestrate/`,
 // while the four documents captured through the same edge carry neither. The
-// recorded Turnstile gate at nowsecure.nl carries `cf-turnstile`. The option blob
-// is matched with its leading underscore because Cloudflare writes it as a
-// property of `window`; the path is matched with its trailing slash so the word
-// in a page's prose or JSON does not count.
-//
-// The same marker is on a site's own Turnstile widget, so a page that embeds one
-// is refused with the gate it shares the marker with. That is the cost this set
-// accepts: the recorded interstitials carry it beside their own orchestration, so
-// dropping it loses an answer that was measured, and no captured document carries
-// any of the three.
+// option blob is matched with its leading underscore because Cloudflare writes it
+// as a property of `window`; the path is matched with its trailing slash so the
+// word in a page's prose or JSON does not count.
 var localChallengeMarkers = []string{
 	"_cf_chl_opt",
 	"orchestrate/",
+}
+
+// localScoredChallengeMarkers name the artifact a site's own Turnstile widget
+// leaves, and it is scored rather than refused on its own. The same bytes are on
+// every page that embeds the widget: Cloudflare's documentation of the element,
+// a contact form built with it, and the recorded nowsecure gate. Only the gate is
+// an answer the edge served while it decided, so the widget corroborates the
+// score instead of deciding it (see localReadPageSignals).
+var localScoredChallengeMarkers = []string{
 	"cf-turnstile",
 }
 
@@ -322,6 +331,10 @@ type localPageSignals struct {
 	// answer it serves while it decides, and not the detector it injects into every
 	// page. It is decided on its own, before the score; see localSoftBlock.
 	challenge bool
+	// turnstile: the markup embeds a Turnstile widget. The same bytes are on the
+	// documentation of the widget and on a contact form built with it, so the widget
+	// is one finding of the score rather than a verdict of its own.
+	turnstile bool
 	// structureless: the page names no section of its own and keeps no sentence of
 	// its own writing, so it has no document in it whatever it says.
 	structureless bool
@@ -347,6 +360,7 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 	signals.signsIn = localNamesSignIn(facts.page.Title, content)
 	signals.loginWall = signals.credential && signals.signsIn
 	signals.challenge = localHoldsChallengePayload(facts.markup)
+	signals.turnstile = localHoldsScoredChallengeMarker(facts.markup)
 	signals.mostlyPayload = signals.rendered > 0 &&
 		signals.rendered <= localSoftBlockPayloadMaxRendered &&
 		payloadShareOf(facts.structure, signals.markup) >= localSoftBlockPayloadMin
@@ -397,11 +411,12 @@ func (s localPageSignals) strong() bool {
 // The credential field is not one of them: it is half of a wall, and counting it
 // alone refused the documentation and settings pages measured in round 4. The
 // challenge marker is not one either: it refuses on its own, before this count is
-// read.
+// read. The Turnstile widget is one, because it corroborates a page it may merely
+// be embedded in rather than deciding about it.
 func (s localPageSignals) count() int {
 	total := 0
 	for _, found := range []bool{
-		s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.structureless,
+		s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.structureless, s.turnstile,
 	} {
 		if found {
 			total++
@@ -442,6 +457,9 @@ func (s localPageSignals) observed() []string {
 	}
 	if s.challenge {
 		found = append(found, "Cloudflare's interstitial orchestration")
+	}
+	if s.turnstile {
+		found = append(found, "a Turnstile widget the page embeds")
 	}
 	if s.structureless {
 		found = append(found, "no document structure beyond one short block")

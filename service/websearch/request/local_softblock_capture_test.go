@@ -13,6 +13,11 @@ import (
 // and a private host carry instead. The first must never be read as a challenge,
 // the second always must be, and the test states both on the marker alone so a
 // change to the list is visible without a full page deciding it.
+//
+// The Turnstile widget is the third case: the same bytes are on the gate and on
+// every page that embeds the widget, so it is a scored marker rather than a
+// verdict. The fixture therefore asserts it is not a standalone challenge and is
+// read as a scored one.
 func TestLocalFetchReadsTheInterstitialMarkersAndNotTheLoader(t *testing.T) {
 	if localHoldsChallengePayload([]byte(localCloudflareLoader())) {
 		t.Fatal("the detector script Cloudflare injects into ordinary pages was read as a challenge")
@@ -21,11 +26,19 @@ func TestLocalFetchReadsTheInterstitialMarkersAndNotTheLoader(t *testing.T) {
 		`<script>window._cf_chl_opt = {cFPWv: 'b'};</script>`,
 		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a6a517e348519c94"></script>`,
 		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script>`,
-		`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`,
 	} {
 		if !localHoldsChallengePayload([]byte(artifact)) {
 			t.Fatalf("an artifact measured on a captured interstitial was not read as a challenge: %s", artifact)
 		}
+	}
+	// The widget is on the gate and on the documentation of the gate, so it is a
+	// finding of the score and not a verdict of its own.
+	widget := []byte(`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`)
+	if localHoldsChallengePayload(widget) {
+		t.Fatal("a Turnstile widget was read as a standalone challenge, so the page that embeds one is refused")
+	}
+	if !localHoldsScoredChallengeMarker(widget) {
+		t.Fatal("a Turnstile widget was not read as a scored finding")
 	}
 	// The word alone is prose or JSON, not the path the script is loaded from: a
 	// page about orchestration must not become a gate through its own writing.
