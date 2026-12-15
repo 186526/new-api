@@ -732,7 +732,10 @@ func TestResponsesRequestToChatCompletionsRequestStripsHostedToolsWithDiagnostic
 		wantCode string
 	}{
 		{name: "web_search", toolType: "web_search", wantCode: "unsupported_hosted_tool"},
+		{name: "web_search_2025_08_26", toolType: "web_search_2025_08_26", wantCode: "unsupported_hosted_tool"},
 		{name: "web_search_preview", toolType: "web_search_preview", wantCode: "unsupported_hosted_tool"},
+		{name: "web_fetch", toolType: "web_fetch", wantCode: "unsupported_hosted_tool"},
+		{name: "web_fetch_20250910", toolType: "web_fetch_20250910", wantCode: "unsupported_hosted_tool"},
 		{name: "file_search", toolType: "file_search", wantCode: "unsupported_hosted_tool"},
 		{name: "code_interpreter", toolType: "code_interpreter", wantCode: "unsupported_hosted_tool"},
 		{name: "image_generation", toolType: "image_generation", wantCode: "unsupported_hosted_tool"},
@@ -850,6 +853,43 @@ func TestResponsesRequestToChatCompletionsRequestDropsUnsatisfiedToolChoice(t *t
 				return
 			}
 			assert.Contains(t, codes, tt.wantCode)
+		})
+	}
+}
+
+// parallel_tool_calls goes with tool_choice when the last tool is stripped:
+// Chat rejects both controls in a request without tools.
+func TestResponsesRequestToChatCompletionsRequestDropsParallelToolCallsWithoutTools(t *testing.T) {
+	tests := []struct {
+		name     string
+		tools    []map[string]any
+		wantKept bool
+	}{
+		{
+			name:  "every tool stripped",
+			tools: []map[string]any{{"type": "web_search"}},
+		},
+		{
+			name:     "a function survives",
+			tools:    []map[string]any{{"type": "function", "name": "lookup"}, {"type": "web_search"}},
+			wantKept: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+				Model:             "gpt-test",
+				Input:             mustRawMessage(t, "hello"),
+				Tools:             mustRawMessage(t, tt.tools),
+				ParallelToolCalls: mustRawMessage(t, true),
+			})
+			require.NoError(t, err)
+			if tt.wantKept {
+				assert.True(t, lo.FromPtr(got.ParallelTooCalls))
+				return
+			}
+			assert.Nil(t, got.ParallelTooCalls, "the upstream rejects this control without tools")
 		})
 	}
 }

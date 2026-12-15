@@ -1,9 +1,14 @@
 package relay
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
@@ -186,6 +191,111 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	}
 	// inference_geo and speed are Claude-only members; a Responses request has
 	// no field for either, so a body serialized from one cannot carry them.
+}
+
+// stripUnsupportedResponsesHostedTools removes the hosted tool definitions the
+// upstream does not execute. The native Responses lane forwards the body, so
+// nothing upstream filters these types: a channel that rejects them fails every
+// request, which the relay reports as every channel failing. Only an upstream
+// that speaks OpenAI's own Responses dialect executes a hosted search, and that
+// dialect is the OpenAI ApiType; every other channel type that forwards
+// Responses natively is an OpenAI-compatible service that accepts the function
+// tools and rejects the hosted ones.
+//
+// The type list is the relay's own: isHostedSearch already names every hosted
+// Responses web-search and web-fetch type. A type outside it stays in the body,
+// because a compatible upstream may execute a tool this relay does not know.
+//
+// This runs on the native lane only. A request the bridge converts to Chat
+// reaches the hosted-tool filter inside relaykit instead, which has to strip
+// every non-function type because Chat Completions has no entry for any of them.
+func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommon.RelayInfo) []types.ConversionDiagnostic {
+	if info == nil || info.ApiType == constant.APITypeOpenAI {
+		return nil
+	}
+	typed, ok := responsesRequestValue(convertedRequest)
+	if !ok || len(typed.Tools) == 0 {
+		return nil
+	}
+	var tools []map[string]any
+	if err := common.Unmarshal(typed.Tools, &tools); err != nil {
+		// The converter produced something other than a tool list; leaving the
+		// bytes alone is the only safe answer.
+		return nil
+	}
+	var diagnostics []types.ConversionDiagnostic
+	kept := make([]map[string]any, 0, len(tools))
+	surviving := make(map[string]struct{}, len(tools))
+	for index, tool := range tools {
+		toolType := strings.TrimSpace(common.Interface2String(tool["type"]))
+		if !isHostedSearch(toolType) {
+			kept = append(kept, tool)
+			if name := strings.TrimSpace(common.Interface2String(tool["name"])); name != "" {
+				surviving[name] = struct{}{}
+			}
+			continue
+		}
+		diagnostics = append(diagnostics, types.ConversionDiagnostic{
+			Code:     "unsupported_hosted_tool",
+			Path:     fmt.Sprintf("tools[%d]", index),
+			Message:  fmt.Sprintf("the upstream does not execute the hosted tool %q; the tool was omitted", toolType),
+			Severity: types.ConversionDiagnosticWarning,
+			From:     types.RelayFormatOpenAIResponses,
+			To:       types.RelayFormatOpenAIResponses,
+		})
+	}
+	if len(diagnostics) == 0 {
+		return nil
+	}
+	if len(kept) == 0 {
+		typed.Tools = nil
+	} else if encoded, err := common.Marshal(kept); err == nil {
+		typed.Tools = encoded
+	}
+	stripDanglingResponsesToolControls(typed, surviving)
+	return diagnostics
+}
+
+// responsesRequestValue is the typed request the adaptor returned, if it
+// returned one. A converter that answered with raw bytes carries members the
+// typed request has no field for, so those bytes are left alone.
+func responsesRequestValue(convertedRequest any) (*dto.OpenAIResponsesRequest, bool) {
+	switch typed := convertedRequest.(type) {
+	case dto.OpenAIResponsesRequest:
+		return &typed, true
+	case *dto.OpenAIResponsesRequest:
+		return typed, typed != nil
+	}
+	return nil, false
+}
+
+// stripDanglingResponsesToolControls drops tool_choice and parallel_tool_calls
+// when no function tool survives, because upstreams reject either control in a
+// request without tools; it also drops a tool_choice naming a removed tool.
+func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, surviving map[string]struct{}) {
+	if len(surviving) == 0 {
+		if len(typed.ToolChoice) > 0 {
+			typed.ToolChoice = nil
+		}
+		if len(typed.ParallelToolCalls) > 0 {
+			typed.ParallelToolCalls = nil
+		}
+		return
+	}
+	if len(typed.ToolChoice) == 0 {
+		return
+	}
+	var named map[string]any
+	if err := common.Unmarshal(typed.ToolChoice, &named); err != nil {
+		return
+	}
+	name := strings.TrimSpace(common.Interface2String(named["name"]))
+	if name == "" {
+		return
+	}
+	if _, ok := surviving[name]; !ok {
+		typed.ToolChoice = nil
+	}
 }
 
 // chatRequestNeedsResponsesRoundTrip reports whether a Chat request must be

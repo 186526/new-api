@@ -26,9 +26,11 @@ const responsesToolTypeFunction = "function"
 // capability and an unrecognised one as an unknown type; both are stripped.
 var responsesHostedToolTypes = []string{
 	"web_search",
+	"web_search_2025_08_26",
 	"web_search_preview",
 	"web_search_preview_2025_03_11",
 	"web_fetch",
+	"web_fetch_20250910",
 	"file_search",
 	"code_interpreter",
 	"image_generation",
@@ -81,6 +83,13 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 	if stripped {
 		toolChoice = responsesToolChoiceToChatSurviving(ctx, toolChoice, tools)
 	}
+	// Upstreams reject tool_choice and parallel_tool_calls in a request without
+	// tools, so both go when the last tool was stripped: the rule relaykit's own
+	// Chat encoder states in toolconv.toolChoiceWithoutToolsDiagnostics.
+	dropToolControls := stripped && len(tools) == 0
+	if dropToolControls {
+		toolChoice = nil
+	}
 
 	responseFormat, err := responsesRequestTextToChatResponseFormat(req.Text)
 	if err != nil {
@@ -128,7 +137,7 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 	if req.ServiceTier != "" {
 		out.ServiceTier, _ = kitutil.Marshal(req.ServiceTier)
 	}
-	if len(req.ParallelToolCalls) > 0 && kitutil.GetJsonType(req.ParallelToolCalls) == "boolean" {
+	if !dropToolControls && len(req.ParallelToolCalls) > 0 && kitutil.GetJsonType(req.ParallelToolCalls) == "boolean" {
 		var parallelToolCalls bool
 		if err := kitutil.Unmarshal(req.ParallelToolCalls, &parallelToolCalls); err == nil {
 			out.ParallelTooCalls = &parallelToolCalls
@@ -607,7 +616,8 @@ func responsesToolStrict(tool map[string]any) *bool {
 // responsesToolChoiceToChatSurviving drops a tool_choice the request can no
 // longer satisfy once a tool was stripped. Chat rejects a choice that names a
 // tool it was not sent, and rejects "required" without tools, which is the
-// same upstream failure the stripped tool would have caused.
+// same upstream failure the stripped tool would have caused. parallel_tool_calls
+// follows the same rule at the call site.
 func responsesToolChoiceToChatSurviving(ctx context.Context, choice any, tools []dto.ToolCallRequest) any {
 	if choice == nil {
 		return nil
