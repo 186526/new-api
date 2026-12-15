@@ -1602,7 +1602,7 @@ func TestLocalFetchBoundsTheNestedTableDepthCost(t *testing.T) {
 // A table that names every cell a code gutter costs one pass over its cells.
 // localNearCodeSample asked each ancestor whether its subtree held a sample, and
 // the table collector asks it once per cell, so the whole table was read once per
-// cell. On the page this test builds — 24,000 rows of named cells, 1.1 MiB — that
+// cell. On the page this test builds, 24,000 rows of named cells at 1.1 MiB, that
 // scan took 48 s and the bounded rule takes about 80 ms. localFetchTimeout does
 // not cover it because the extraction runs after the body is read.
 //
@@ -1640,8 +1640,9 @@ func TestLocalFetchBoundsTheGutterTableScanCost(t *testing.T) {
 // inside the page's own character cap.
 func localGutterTablePage(t *testing.T) string {
 	t.Helper()
+	const rows = 24000
 	var table strings.Builder
-	for index := 0; index < 24000-1; index++ {
+	for index := 0; index < rows-1; index++ {
 		table.WriteString(`<tr><td class="line-number">x</td><td>y</td></tr>`)
 	}
 	head := `<html><body><article><h1>A gutter page</h1><table>`
