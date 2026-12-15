@@ -1581,23 +1581,94 @@ func localUserAgent() string {
 // response it negotiated itself, so a request that sets Accept-Encoding gets the
 // compressed bytes. The limit is applied after decompression: capping the
 // compressed size would stop a large page far short of its text.
+//
+// Decompression is bounded at both ends. The decoded limit is the page ceiling the
+// caller asked for, and the wire ceiling stops a compressed body from being pulled
+// in without end: a deflate stream of empty blocks expands to nothing while it
+// consumes bytes, so the decoded limit alone does not bound what the decoder
+// reads. The decoders are closed on every path, since a flate window is live
+// memory until then.
 func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
-	body := io.Reader(resp.Body)
-	encodings := strings.Split(resp.Header.Get("Content-Encoding"), ",")
-	// A response may name several encodings, each applied in turn; they are
-	// undone from the last one backwards.
-	for index := len(encodings) - 1; index >= 0; index-- {
-		decoded, err := localDecompress(encodings[index], body)
-		if err != nil {
-			return nil, fmt.Errorf("websearch: decode %s body: %w", strings.TrimSpace(encodings[index]), err)
-		}
-		body = decoded
+	body, closers, err := localContentBody(resp, limit)
+	if err != nil {
+		return nil, err
 	}
+	defer localCloseDecoders(closers)
 	// The limit is a byte count, so a body cut there can hold the first half of a
 	// multi-byte character. The cut is repaired by the caller once the charset is
 	// known: trimming here ran before the decode and shortened a body in another
 	// encoding, where the same bytes are a whole character.
 	return io.ReadAll(io.LimitReader(body, limit))
+}
+
+// localMaxEncodingLayers is the most Content-Encoding layers one response may
+// name. A browser sends the body folded at most twice, and every layer is another
+// full decode pass over the page: a response naming the same encoding a hundred
+// times would otherwise make the fetch do that work a hundred times over.
+const localMaxEncodingLayers = 4
+
+// localMaxWireBytes is the ceiling on the compressed bytes read from the network
+// for a page of limit decoded bytes. A page of text compresses well, so the ceiling
+// only stops a body whose decoder consumes input without producing output.
+func localMaxWireBytes(limit int64) int64 {
+	if limit <= 0 {
+		return 1 << 20
+	}
+	return 4*limit + 1<<20
+}
+
+// localContentEncodings splits a Content-Encoding value into its layers, in the
+// order the server applied them. An absent or empty value names no encoding.
+func localContentEncodings(header string) []string {
+	var encodings []string
+	for _, field := range strings.Split(header, ",") {
+		if field = strings.TrimSpace(field); field != "" {
+			encodings = append(encodings, field)
+		}
+	}
+	return encodings
+}
+
+// localOpenDecoder opens one Content-Encoding layer. It is a variable so a test
+// can watch the chain release the layers it opened, which a real decoder does not
+// report.
+var localOpenDecoder = localDecompress
+
+// localContentBody wraps the response body with one decoder per Content-Encoding
+// layer. The body's own reader is capped at the wire ceiling first, so the cap
+// applies to what any decoder pulls through it. On failure the layers opened so
+// far are released before the error is returned.
+func localContentBody(resp *http.Response, limit int64) (io.Reader, []io.ReadCloser, error) {
+	encodings := localContentEncodings(resp.Header.Get("Content-Encoding"))
+	if len(encodings) > localMaxEncodingLayers {
+		return nil, nil, fmt.Errorf("websearch: decode body: %d content encodings, at most %d are read",
+			len(encodings), localMaxEncodingLayers)
+	}
+	body := io.Reader(io.LimitReader(resp.Body, localMaxWireBytes(limit)))
+	closers := make([]io.ReadCloser, 0, len(encodings))
+	// A response may name several encodings, each applied in turn; they are
+	// undone from the last one backwards.
+	for index := len(encodings) - 1; index >= 0; index-- {
+		decoded, err := localOpenDecoder(encodings[index], body)
+		if err != nil {
+			localCloseDecoders(closers)
+			return nil, nil, fmt.Errorf("websearch: decode %s body: %w", encodings[index], err)
+		}
+		closers = append(closers, decoded)
+		body = decoded
+	}
+	return body, closers, nil
+}
+
+// localCloseDecoders releases the decoders of a body, outermost first, which is
+// the reverse of the order they were wrapped in: the last layer opened reads
+// through the layers opened before it, so it is the first to go. A closed flate
+// reader drops its window and dictionary instead of keeping them until the next
+// collection.
+func localCloseDecoders(closers []io.ReadCloser) {
+	for index := len(closers) - 1; index >= 0; index-- {
+		_ = closers[index].Close()
+	}
 }
 
 // localTrimCappedBody repairs the cut on a decoded body. Only a body the limit
@@ -1647,12 +1718,28 @@ func localTrimDecodedTail(decoded []byte) []byte {
 	return bytes.TrimSuffix(decoded, localReplacementRune)
 }
 
-// localDecompress wraps a reader with the decoder of one Content-Encoding. An
-// encoding the fetch does not name is read as is.
-func localDecompress(encoding string, body io.Reader) (io.Reader, error) {
-	switch strings.ToLower(strings.TrimSpace(encoding)) {
+// localUnsupportedEncodingError reports a Content-Encoding the fetch has no
+// decoder for. The bytes are left undecoded rather than handed on: a compressed
+// body parsed as markup is binary in the answer, and the page's own text is not
+// in it. It is classed as a body the fetcher cannot read, which is what a caller
+// already answers for an image or an archive.
+type localUnsupportedEncodingError struct {
+	Encoding string
+}
+
+func (e localUnsupportedEncodingError) Error() string {
+	return fmt.Sprintf("websearch: unsupported content type: the body is %q encoded and cannot be read", e.Encoding)
+}
+
+func (e localUnsupportedEncodingError) Unwrap() error { return abstract.ErrUnsupportedContentType }
+
+// localDecompress wraps a reader with the decoder of one Content-Encoding. The
+// caller closes what it gets back. An encoding the fetch asked for is decoded; one
+// it did not ask for is reported, since nothing else can read those bytes.
+func localDecompress(encoding string, body io.Reader) (io.ReadCloser, error) {
+	switch name := strings.ToLower(strings.TrimSpace(encoding)); name {
 	case "", "identity":
-		return body, nil
+		return io.NopCloser(body), nil
 	case "gzip", "x-gzip":
 		return gzip.NewReader(body)
 	case "deflate":
@@ -1667,10 +1754,20 @@ func localDecompress(encoding string, body io.Reader) (io.Reader, error) {
 		}
 		return flate.NewReader(buffered), nil
 	case "br":
-		return brotli.NewReader(body), nil
+		// A brotli reader holds no resource to release, so its close is a no-op.
+		return localBrotliReader{brotli.NewReader(body)}, nil
+	default:
+		return nil, localUnsupportedEncodingError{Encoding: name}
 	}
-	return body, nil
 }
+
+// localBrotliReader gives the brotli reader the close every decoder in the chain
+// offers, so the chain is closed the same way whichever encodings it holds.
+type localBrotliReader struct {
+	*brotli.Reader
+}
+
+func (localBrotliReader) Close() error { return nil }
 
 // extractLocalHTML turns a page into markdown, keeping the page's link
 // appendix, which is what every caller of the in-process fetcher received before

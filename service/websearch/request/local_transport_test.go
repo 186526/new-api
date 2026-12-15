@@ -2,12 +2,16 @@ package request
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
@@ -460,5 +464,290 @@ func TestLocalFetchReadsACutUTF16BodyThroughTheFetch(t *testing.T) {
 	}
 	if page.Content != "a" {
 		t.Errorf("the answer is %q, want the one whole character before the cut", page.Content)
+	}
+}
+
+// localWireSlack is how far past the wire ceiling the decoders may buffer. A
+// deflate reader fills a block at a time, so the read stops within one block of
+// the ceiling rather than exactly on it; the ceiling's own purpose is to stop a
+// body from being read without end, not to land on a byte.
+const localWireSlack = 64 << 10
+
+// localCountingBody counts the bytes pulled from it, which is how a test sees how
+// much of a compressed body the decoder actually asked for.
+type localCountingBody struct {
+	reader io.Reader
+	read   int
+}
+
+func (b *localCountingBody) Read(buffer []byte) (int, error) {
+	read, err := b.reader.Read(buffer)
+	b.read += read
+	return read, err
+}
+
+func (b *localCountingBody) Close() error { return nil }
+
+// localEmptyDeflateStream writes n empty stored blocks followed by a final one:
+// a valid raw deflate stream that expands to nothing at all. Its only cost is the
+// input, which is what a decompression bomb spends.
+func localEmptyDeflateStream(blocks int) []byte {
+	stream := make([]byte, 0, 5*blocks+5)
+	for index := 0; index < blocks; index++ {
+		// BFINAL=0, BTYPE=00 (stored), padded to the byte, then LEN=0 and its
+		// complement.
+		stream = append(stream, 0x00, 0x00, 0x00, 0xFF, 0xFF)
+	}
+	return append(stream, 0x01, 0x00, 0x00, 0xFF, 0xFF)
+}
+
+// A stream that expands to nothing still costs its own input, so the decoded limit
+// alone does not bound the work: the reader used to pull the whole body through a
+// decoder that produced no byte to count. The wire ceiling stops the read.
+func TestLocalReadBodyBoundsTheCompressedBytesItReads(t *testing.T) {
+	const limit = int64(4096)
+	ceiling := localMaxWireBytes(limit)
+	// Ten times the ceiling, so a read that stops at it is unmistakable.
+	body := &localCountingBody{reader: bytes.NewReader(localEmptyDeflateStream(int(10*ceiling/5) + 1))}
+	resp := &http.Response{Body: body, Header: http.Header{"Content-Encoding": {"deflate"}}}
+
+	started := time.Now()
+	read, err := readLocalBody(resp, limit)
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatalf("a truncated deflate stream was read without an error (%d bytes)", len(read))
+	}
+	// The readers may buffer a block past the ceiling, which is a few kilobytes at
+	// most; ten times the body would be the whole stream.
+	if int64(body.read) > ceiling+localWireSlack {
+		t.Errorf("the reader pulled %d compressed bytes, past the %d ceiling", body.read, ceiling+localWireSlack)
+	}
+	if len(read) != 0 {
+		t.Errorf("a stream that expands to nothing produced %d bytes", len(read))
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("the bounded read took %s", elapsed)
+	}
+}
+
+// A response naming more layers than the fetch undoes is refused rather than
+// decoded once per layer: each layer is another pass over the page.
+//
+// The body is genuinely folded once per declared layer. A body gzipped once and
+// declared five times would be refused by the second layer's own header whatever
+// the cap said, so the fixture would not pin the cap at all.
+func TestLocalReadBodyRefusesTooManyEncodingLayers(t *testing.T) {
+	const page = "<html><body>a page</body></html>"
+	fold := func(layers int) []byte {
+		folded := []byte(page)
+		for layer := 0; layer < layers; layer++ {
+			folded = localGzippedPage(t, string(folded))
+		}
+		return folded
+	}
+	declare := func(layers int) http.Header {
+		return http.Header{"Content-Encoding": {strings.TrimSuffix(strings.Repeat("gzip, ", layers), ", ")}}
+	}
+
+	beyond := &http.Response{Body: io.NopCloser(bytes.NewReader(fold(localMaxEncodingLayers + 1))),
+		Header: declare(localMaxEncodingLayers + 1)}
+	if _, err := readLocalBody(beyond, 1<<20); err == nil {
+		t.Fatalf("a body folded in %d layers was decoded", localMaxEncodingLayers+1)
+	}
+
+	// The same body one layer short of the cap decodes back to the page, which is
+	// what makes the refusal above the cap's doing rather than the body's.
+	within := &http.Response{Body: io.NopCloser(bytes.NewReader(fold(localMaxEncodingLayers))),
+		Header: declare(localMaxEncodingLayers)}
+	read, err := readLocalBody(within, 1<<20)
+	if err != nil {
+		t.Fatalf("a body folded in %d layers was refused: %v", localMaxEncodingLayers, err)
+	}
+	if string(read) != page {
+		t.Fatalf("a body folded in %d layers decoded to %q", localMaxEncodingLayers, string(read))
+	}
+}
+
+// localWatchDecoders replaces the decoder the chain opens with one that records
+// every close, and reports what was closed. The real decoders are still used, so
+// the body is decoded as it would be.
+func localWatchDecoders(t *testing.T) func() []bool {
+	t.Helper()
+	original := localOpenDecoder
+	var closed []bool
+	t.Cleanup(func() { localOpenDecoder = original })
+	localOpenDecoder = func(encoding string, body io.Reader) (io.ReadCloser, error) {
+		decoded, err := original(encoding, body)
+		if err != nil {
+			return nil, err
+		}
+		closed = append(closed, false)
+		index := len(closed) - 1
+		return localWatchedDecoder{ReadCloser: decoded, onClose: func() { closed[index] = true }}, nil
+	}
+	return func() []bool { return closed }
+}
+
+// localWatchedDecoder reports its own close while reading through the decoder it
+// wraps.
+type localWatchedDecoder struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (d localWatchedDecoder) Close() error {
+	d.onClose()
+	return d.ReadCloser.Close()
+}
+
+// localGzippedPage gzips the page once.
+func localGzippedPage(t *testing.T, page string) []byte {
+	t.Helper()
+	var gzipped bytes.Buffer
+	writer := gzip.NewWriter(&gzipped)
+	if _, err := writer.Write([]byte(page)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return gzipped.Bytes()
+}
+
+// Every decoder the chain opens is closed again, on the read path and on the path
+// that gives up partway. A flate window is live memory until its reader is closed,
+// and the chain left them all open.
+func TestLocalReadBodyClosesItsDecoders(t *testing.T) {
+	page := strings.Repeat("a page of text. ", 100)
+	// A body folded twice, so the chain holds two layers and both have to be
+	// released.
+	folded := localGzippedPage(t, string(localGzippedPage(t, page)))
+
+	closed := localWatchDecoders(t)
+	resp := &http.Response{
+		Body:   io.NopCloser(bytes.NewReader(folded)),
+		Header: http.Header{"Content-Encoding": {"gzip, gzip"}},
+	}
+	read, err := readLocalBody(resp, 1<<20)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(read) != page {
+		t.Fatalf("the layered body was not decoded")
+	}
+	got := closed()
+	if len(got) != 2 {
+		t.Fatalf("the chain opened %d decoders for two layers", len(got))
+	}
+	for index, wasClosed := range got {
+		if !wasClosed {
+			t.Errorf("decoder %d was left open after the read", index)
+		}
+	}
+
+	// A layer the chain cannot open releases what it already opened. The body is
+	// gzipped and declared twice, with the inner name one no decoder holds.
+	closed = localWatchDecoders(t)
+	resp = &http.Response{
+		Body:   io.NopCloser(bytes.NewReader(localGzippedPage(t, page))),
+		Header: http.Header{"Content-Encoding": {"zstd, gzip"}},
+	}
+	if _, err := readLocalBody(resp, 1<<20); err == nil {
+		t.Fatal("a body naming an encoding the fetch cannot read was decoded")
+	}
+	got = closed()
+	if len(got) != 1 {
+		t.Fatalf("the chain opened %d decoders before the failing layer", len(got))
+	}
+	if !got[0] {
+		t.Error("the decoder opened before the failing layer was left open")
+	}
+}
+
+// localRecordingCloser records that it was closed.
+type localRecordingCloser struct {
+	on func()
+}
+
+func (c localRecordingCloser) Read([]byte) (int, error) { return 0, io.EOF }
+func (c localRecordingCloser) Close() error {
+	c.on()
+	return nil
+}
+
+// The chain is released outermost first: the layer opened last reads through the
+// layers opened before it, so it is the first to go.
+func TestLocalCloseDecodersReleasesOutermostFirst(t *testing.T) {
+	var order []int
+	localCloseDecoders([]io.ReadCloser{
+		localRecordingCloser{on: func() { order = append(order, 0) }},
+		localRecordingCloser{on: func() { order = append(order, 1) }},
+		localRecordingCloser{on: func() { order = append(order, 2) }},
+	})
+	if len(order) != 3 || order[0] != 2 || order[1] != 1 || order[2] != 0 {
+		t.Errorf("the decoders were closed in the order %v, want outermost first", order)
+	}
+}
+
+// An encoding the fetch never asked for is reported. Handing the bytes to the
+// markup parser read a compressed body as binary and answered with whatever text
+// the archive happened to contain.
+func TestLocalFetchReportsAnUnknownContentEncoding(t *testing.T) {
+	// zstd is what a server answers with when it ignores Accept-Encoding, and the
+	// fetch has no decoder for it.
+	page := `<html><body><article><h1>A page</h1><p>` +
+		strings.Repeat("This is the body of the page. ", 30) + `</p></article></body></html>`
+	body := append([]byte{0x28, 0xB5, 0x2F, 0xFD}, []byte(page)...)
+	server := newStubServer(t, serveLocalPage(body, "text/html; charset=utf-8",
+		map[string]string{"Content-Encoding": "zstd"}))
+	t.Cleanup(server.Close)
+
+	_, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	if err == nil {
+		t.Fatal("a zstd body was parsed as markup")
+	}
+	if !strings.Contains(err.Error(), "zstd") {
+		t.Errorf("error = %v, want it to name the encoding", err)
+	}
+	if !errors.Is(err, abstract.ErrUnsupportedContentType) {
+		t.Errorf("error = %v, want it classed as a body the fetcher cannot read", err)
+	}
+	if strings.Contains(err.Error(), "This is the body") {
+		t.Errorf("error = %v carries the page", err)
+	}
+}
+
+// A body folded in more than one encoding is undone layer by layer, and the
+// result is the page rather than the last layer's bytes.
+func TestLocalFetchDecodesALayeredBody(t *testing.T) {
+	page := []byte(`<html><body><article><h1>Layered</h1><p>` +
+		strings.Repeat("This is the body of the page. ", 30) + `</p></article></body></html>`)
+
+	var deflated bytes.Buffer
+	flateWriter, err := flate.NewWriter(&deflated, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flateWriter.Write(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := flateWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var gzipped bytes.Buffer
+	gzipWriter := gzip.NewWriter(&gzipped)
+	if _, err := gzipWriter.Write(deflated.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The server applied deflate first and gzip over it, so the header names them
+	// in that order and they are undone from the last one backwards.
+	got := fetchLocalPageFrom(t, serveLocalPage(gzipped.Bytes(), "text/html; charset=utf-8",
+		map[string]string{"Content-Encoding": "deflate, gzip"}))
+	if !strings.Contains(got, "Layered") || !strings.Contains(got, "This is the body of the page.") {
+		t.Errorf("a body folded twice was not decoded:\n%s", got)
 	}
 }
