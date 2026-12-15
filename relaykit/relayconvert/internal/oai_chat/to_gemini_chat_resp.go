@@ -306,10 +306,13 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 
 	if len(candidates) == 0 {
 		// A chunk that ends a stream with usage but no choices is how OpenAI
-		// reports the totals, so it becomes the last event — but only when
-		// nothing has carried them yet. Without the emitted check, every empty
-		// chunk following the terminal frame would repeat the same counts.
-		if s.usage != nil && !s.usageEmitted && len(s.finishedChoices) > 0 {
+		// reports the totals. It becomes an event when nothing has carried them
+		// yet, and also when this chunk carries counts of its own: the upstream
+		// may correct the totals after the frame that ended the choice, and
+		// dropping that chunk leaves the client holding the earlier numbers.
+		// A chunk with no usage of its own still emits nothing, which is what
+		// keeps the empty chunks after the terminal frame from repeating them.
+		if s.usage != nil && (!s.usageEmitted || openAIResponse.Usage != nil) && len(s.finishedChoices) > 0 {
 			s.usageEmitted = true
 			return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage)}, nil
 		}

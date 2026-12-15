@@ -161,3 +161,36 @@ func TestGeminiStreamDoesNotEmitAnExtraUsageFrameForAnEstimate(t *testing.T) {
 	assert.Equal(t, int64(20), last.Get("usageMetadata.totalTokenCount").Int(),
 		"the estimate is the handler's, marked by being on its own usage event")
 }
+
+// An upstream may send the frame that ends the answer with one total and then
+// correct it in a chunk with no choices. The correction has to reach the client:
+// otherwise it reads the earlier numbers, and when the finish frame carried none
+// at all it never reads any.
+func TestGeminiStreamCarriesACorrectedTotalAfterTheAnswerEnded(t *testing.T) {
+	cases := []struct {
+		name  string
+		usage string
+	}{
+		{name: "finish frame carries an earlier total", usage: `{"prompt_tokens":6,"completion_tokens":50,"total_tokens":56}`},
+		{name: "finish frame carries zero counts", usage: `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := geminiUsageStreamText("hi") +
+				geminiUsageStreamFinish(tc.usage) +
+				`data: {"id":"c1","model":"` + geminiUsageStreamModel + `","choices":[],"usage":{"prompt_tokens":6,"completion_tokens":100,"total_tokens":106}}` + "\n\n" +
+				geminiUsageStreamDone()
+
+			frames, apiErr := runGeminiUsageStream(t, stream)
+			require.Nil(t, apiErr)
+
+			require.Len(t, frames, 3, "text, terminal, and the corrected usage event:\n%s", strings.Join(frames, "\n"))
+			correction := gjson.Parse(frames[len(frames)-1])
+			assert.Empty(t, correction.Get("candidates").Array())
+			assert.Equal(t, int64(6), correction.Get("usageMetadata.promptTokenCount").Int())
+			assert.Equal(t, int64(100), correction.Get("usageMetadata.candidatesTokenCount").Int())
+			assert.Equal(t, int64(106), correction.Get("usageMetadata.totalTokenCount").Int())
+		})
+	}
+}

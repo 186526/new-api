@@ -308,3 +308,87 @@ func TestChatToGeminiStreamStateWritesNoCountsForANilUsage(t *testing.T) {
 		assert.Zero(t, response.UsageMetadata.TotalTokenCount)
 	}
 }
+
+// An upstream may correct the totals after the frame that ended the choice, in
+// a chunk with no choices of its own. That chunk has to become an event: the
+// frame the client already read carries the earlier numbers, and if the choice
+// ended with no usage at all the client would otherwise never read any.
+func TestChatToGeminiStreamStateEmitsATerminalUsageChunkThatCarriesNewerCounts(t *testing.T) {
+	cases := []struct {
+		name            string
+		finishUsage     *dto.Usage
+		finishedPrompt  int
+		finishedOutput  int
+		expectEventFrom string
+	}{
+		{
+			name:            "finish frame carries an earlier total",
+			finishUsage:     &dto.Usage{PromptTokens: 6, CompletionTokens: 50, TotalTokens: 56},
+			finishedPrompt:  6,
+			finishedOutput:  50,
+			expectEventFrom: "the corrected chunk",
+		},
+		{
+			name:            "finish frame carries zero counts",
+			finishUsage:     &dto.Usage{},
+			finishedPrompt:  0,
+			finishedOutput:  0,
+			expectEventFrom: "the chunk that first reports the totals",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &convmeta.Values{EstimatePromptTokens: 42}
+			state := NewChatToGeminiStreamState()
+
+			_, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
+			require.NoError(t, err)
+
+			frames, err := state.ConvertChunk(geminiStreamChatChunk("", geminiRespPtr("stop"), tc.finishUsage), info)
+			require.NoError(t, err)
+			require.Len(t, frames, 1, "the frame that ends the choice")
+			assert.Equal(t, tc.finishedPrompt, frames[0].UsageMetadata.PromptTokenCount)
+			assert.Equal(t, tc.finishedOutput, frames[0].UsageMetadata.CandidatesTokenCount)
+
+			frames, err = state.ConvertChunk(geminiStreamChatChunk("", nil, &dto.Usage{
+				PromptTokens:     6,
+				CompletionTokens: 100,
+				TotalTokens:      106,
+			}), info)
+			require.NoError(t, err)
+			require.Len(t, frames, 1, "%s must reach the client", tc.expectEventFrom)
+			assert.Empty(t, frames[0].Candidates)
+			assert.Equal(t, 6, frames[0].UsageMetadata.PromptTokenCount)
+			assert.Equal(t, 100, frames[0].UsageMetadata.CandidatesTokenCount)
+			assert.Equal(t, 106, frames[0].UsageMetadata.TotalTokenCount)
+
+			final, err := state.Finalize(info)
+			require.NoError(t, err)
+			assert.Empty(t, final, "nothing follows the corrected event")
+		})
+	}
+}
+
+// An empty chunk that carries no usage of its own adds no event, even after a
+// terminal frame reported the totals. This is the shape r1 broke by counting
+// trailing empty chunks as usage reports.
+func TestChatToGeminiStreamStateSkipsTrailingEmptyChunksAfterTheTotals(t *testing.T) {
+	info := &convmeta.Values{EstimatePromptTokens: 42}
+	state := NewChatToGeminiStreamState()
+
+	_, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
+	require.NoError(t, err)
+	_, err = state.ConvertChunk(geminiStreamChatChunk("", geminiRespPtr("stop"), &dto.Usage{
+		PromptTokens:     6,
+		CompletionTokens: 100,
+		TotalTokens:      106,
+	}), info)
+	require.NoError(t, err)
+
+	for range 3 {
+		frames, err := state.ConvertChunk(geminiStreamChatChunk("", nil, nil), info)
+		require.NoError(t, err)
+		assert.Empty(t, frames, "an empty chunk without usage repeats nothing")
+	}
+}
