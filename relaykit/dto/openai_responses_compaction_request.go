@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/samber/lo"
 )
 
 type OpenAIResponsesCompactionRequest struct {
@@ -24,6 +25,10 @@ type OpenAIResponsesCompactionRequest struct {
 	PromptCacheOptions   json.RawMessage `json:"prompt_cache_options,omitempty"`
 	PromptCacheRetention json.RawMessage `json:"prompt_cache_retention,omitempty"`
 	Text                 json.RawMessage `json:"text,omitempty"`
+	// Stream is parsed so a client that asks the compact endpoint for a stream
+	// reads a refusal instead of a non-streaming answer it did not ask for. The
+	// endpoint itself never streams.
+	Stream *bool `json:"stream,omitempty"`
 }
 
 func (r *OpenAIResponsesCompactionRequest) GetTokenCountMeta() *types.TokenCountMeta {
@@ -40,7 +45,7 @@ func (r *OpenAIResponsesCompactionRequest) GetTokenCountMeta() *types.TokenCount
 }
 
 func (r *OpenAIResponsesCompactionRequest) IsStream(c *http.Request) bool {
-	return false
+	return lo.FromPtrOr(r.Stream, false)
 }
 
 func (r *OpenAIResponsesCompactionRequest) SetModelName(modelName string) {
