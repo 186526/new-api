@@ -217,3 +217,45 @@ func TestPagedAnswerSlicesAProviderBody(t *testing.T) {
 		t.Errorf("the paged answer carries no footer:\n%s", decoded.Content)
 	}
 }
+
+// A caller may ask for the published maximum, and on a page of multibyte text
+// that many characters is more than one answer holds. The range is trimmed and
+// the footer names what it holds, so the published maximum never names a range a
+// caller cannot page from, nor one whose footer the tool result limit removes.
+func TestPagedAnswerTrimsAnOverlongRangeOfMultibyteText(t *testing.T) {
+	var page strings.Builder
+	for index := 0; index < 200; index++ {
+		page.WriteString("## 第")
+		page.WriteString(fmt.Sprintf("%d", index))
+		page.WriteString("部分 认证与令牌\n\n")
+		page.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长。", 20))
+		page.WriteString("\n\n")
+	}
+	content := page.String()
+	body, err := json.Marshal(map[string]string{"title": "中文页面", "content": content})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	paged := pageServerToolAnswer(body, "exa", request.Query{
+		Contract: abstract.ContractToolsFetch, MaxChars: request.MaxPagingMaxChars,
+	})
+	var decoded struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(paged, &decoded); err != nil {
+		t.Fatalf("the paged answer is not JSON: %v", err)
+	}
+	if shown := len([]rune(decoded.Content)); shown >= len([]rune(content)) {
+		t.Errorf("the largest range answered the whole page: %d characters", shown)
+	}
+	if !strings.Contains(decoded.Content, "[TRUNCATED: showing chars 0..") {
+		t.Errorf("the trimmed range carries no footer:\n%s", decoded.Content[max(0, len(decoded.Content)-200):])
+	}
+	if !strings.Contains(decoded.Content, "Heading outline (offset | heading):") {
+		t.Errorf("the trimmed range carries no heading outline:\n%s", decoded.Content[max(0, len(decoded.Content)-500):])
+	}
+	if len(paged) > 64<<10 {
+		t.Errorf("the trimmed answer takes %d bytes, past the 64 KiB a tool result holds", len(paged))
+	}
+}

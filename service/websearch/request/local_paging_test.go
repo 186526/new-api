@@ -1,9 +1,12 @@
 package request
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -236,6 +239,280 @@ func TestLocalFetchCacheKeyFollowsTheFragmentAndTheAgent(t *testing.T) {
 	}
 }
 
+// A dense-CJK page spends about three bytes per character, so the default range
+// of 24,000 characters is more encoded bytes than one server tool result holds.
+// The range is trimmed to the byte budget instead, and the footer has to survive
+// that: a footer cut off by the tool result limit would leave the model reading a
+// silently shortened page, which is the failure paging exists to prevent.
+func TestLocalFetchKeepsTheFooterOfADenseCJKDefaultRange(t *testing.T) {
+	var body strings.Builder
+	for index := 0; index < 60; index++ {
+		body.WriteString("## 第")
+		body.WriteString(string(rune('一' + index)))
+		body.WriteString("部分 认证与令牌\n\n")
+		body.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长以进入下一页。", 12))
+		body.WriteString("\n\n")
+	}
+	page := body.String()
+	if bytesPerRune := len(page) / utf8.RuneCountInString(page); bytesPerRune < 2 {
+		t.Fatalf("the fixture is not dense CJK: %d bytes over %d characters", len(page), utf8.RuneCountInString(page))
+	}
+
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(server.Close)
+
+	cut := string(fetchPage(t, server, Query{Offset: 1, MaxChars: DefaultPagingMaxChars - 1}).Body)
+	if !strings.Contains(cut, "[TRUNCATED: showing chars 1..") {
+		t.Fatalf("the default range carries no footer:\n%s", cut[max(0, len(cut)-200):])
+	}
+	if !strings.Contains(cut, "Heading outline (offset | heading):") {
+		t.Errorf("the default range carries no heading outline:\n%s", cut[max(0, len(cut)-200):])
+	}
+	// The budget is checked on the serialized answer, because that is the form the
+	// tool result limit measures.
+	if size := fetchPageEnvelopeBytes(t, cut); size > maxToolResultBytesForTest {
+		t.Errorf("the default range of a dense CJK page takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
+	}
+}
+
+// A caller may ask for up to MaxPagingMaxChars characters, and on a page of
+// multibyte text that many characters is far more bytes than one answer holds, so
+// the range is trimmed rather than losing its footer to the tool result limit.
+func TestLocalFetchTrimsARangeAboveTheByteBudget(t *testing.T) {
+	page := strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长。", 3000)
+	cut := SlicePageContent(page, 0, MaxPagingMaxChars)
+
+	if !strings.Contains(cut, "[TRUNCATED: showing chars 0..") {
+		t.Fatalf("the largest range carries no footer:\n%s", cut[max(0, len(cut)-200):])
+	}
+	if shown := utf8.RuneCountInString(cut); shown >= utf8.RuneCountInString(page) {
+		t.Errorf("the largest range answered the whole page: %d of %d characters", shown, utf8.RuneCountInString(page))
+	}
+	if size := fetchPageEnvelopeBytes(t, cut); size > maxToolResultBytesForTest {
+		t.Errorf("the largest range takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
+	}
+	// The next offset the footer names is where the next range starts, so a caller
+	// that follows it reads on rather than reading the same range again.
+	next := pagedNextOffset(t, cut)
+	if next <= 0 {
+		t.Fatalf("the footer names no next offset:\n%s", cut[max(0, len(cut)-200):])
+	}
+	rest := SlicePageContent(page, next, 40)
+	if rest == "" || rest == cut {
+		t.Errorf("the next offset %d answered nothing new", next)
+	}
+	if !strings.Contains(cut, "offset="+strconv.Itoa(next)+" | 第") && !strings.Contains(page, rest[:1]) {
+		t.Errorf("the next offset %d does not land in the page", next)
+	}
+}
+
+// The outline's offsets are character offsets into the whole page even when the
+// page before the heading is multibyte text: counting bytes instead would name an
+// offset that lands in the middle of a character.
+func TestPagingOutlineOffsetsOfAMultibytePageAreCharacters(t *testing.T) {
+	content := "第一部分 安装\n\n" + strings.Repeat("这是一段中文说明。", 10) + "\n\n" +
+		"## 第二部分 配置\n\n" + strings.Repeat("这是另一段中文说明。", 10) + "\n\n" +
+		"## 第三部分 认证与令牌\n\n" + strings.Repeat("这又是一段中文说明。", 10)
+	second := len([]rune(content[:strings.Index(content, "## 第二部分 配置")]))
+	third := len([]rune(content[:strings.Index(content, "## 第三部分 认证与令牌")]))
+
+	cut := SlicePageContent(content, 0, 30)
+	for _, want := range []int{second, third} {
+		if !strings.Contains(cut, "- offset="+strconv.Itoa(want)+" |") {
+			t.Errorf("the outline does not name the character offset %d:\n%s", want, footerOf(cut))
+		}
+		// Reading from that offset starts at the heading, which is what makes the
+		// outline a map rather than a list of numbers.
+		at := SlicePageContent(content, want, 6)
+		if !strings.HasPrefix(at, "## 第") {
+			t.Errorf("offset %d does not start a heading: %q", want, at)
+		}
+	}
+}
+
+// The outline lists at most maxPagedHeadings headings and counts the rest, so a
+// listing page's hundreds of headings do not spend the answer's budget on the map.
+func TestPagingOutlineStopsAtTheHeadingCap(t *testing.T) {
+	var content strings.Builder
+	content.WriteString("# A listing page\n\n")
+	for index := 0; index < maxPagedHeadings+15; index++ {
+		content.WriteString("## Entry ")
+		content.WriteString(strconv.Itoa(index))
+		content.WriteString("\n\nshort entry\n\n")
+	}
+	cut := SlicePageContent(content.String(), 0, 60)
+
+	if listed := strings.Count(cut, "- offset="); listed > maxPagedHeadings {
+		t.Errorf("the outline lists %d headings, past the cap of %d", listed, maxPagedHeadings)
+	}
+	if !strings.Contains(cut, " more headings") {
+		t.Errorf("the outline does not count the headings it left out:\n%s", footerOf(cut))
+	}
+}
+
+// A level-1 heading is the page's own title rather than a section, so the outline
+// does not list it; a page whose only heading is level 1 answers without one.
+func TestPagingOutlineLeavesOutTheDocumentTitle(t *testing.T) {
+	content := "# The document title\n\n" + strings.Repeat("The body of the page. ", 40)
+	cut := SlicePageContent(content, 0, 60)
+
+	if strings.Contains(cut, "| The document title") {
+		t.Errorf("the outline lists the document title:\n%s", footerOf(cut))
+	}
+	if strings.Contains(cut, "Heading outline") {
+		t.Errorf("a page whose only heading is its title carries an outline:\n%s", footerOf(cut))
+	}
+	// The footer itself is still there: a page can be truncated without having a
+	// section to name.
+	if !strings.Contains(cut, "[TRUNCATED: showing chars 0..60 of ") {
+		t.Errorf("the range carries no footer:\n%s", footerOf(cut))
+	}
+}
+
+// A `#` line inside a fenced code block is a comment in the page's own code, so it
+// is not a section and the outline does not list it.
+func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
+	content := "## Real section\n\n" + strings.Repeat("The body of the page. ", 20) + "\n\n" +
+		"```\n# a shell comment\n## another comment\n```\n\n" +
+		"## Second real section\n\n" + strings.Repeat("The body of the page. ", 20)
+	cut := SlicePageContent(content, 0, 40)
+
+	if strings.Contains(cut, "a shell comment") || strings.Contains(cut, "another comment") {
+		t.Errorf("the outline lists a heading from inside a fence:\n%s", footerOf(cut))
+	}
+	for _, section := range []string{"| Real section", "| Second real section"} {
+		if !strings.Contains(cut, section) {
+			t.Errorf("the outline does not list %q:\n%s", strings.TrimPrefix(section, "| "), footerOf(cut))
+		}
+	}
+}
+
+// A heading written with a closing run of markers is listed by its text, without
+// the markers: the offset is what a caller asks for, and the markers are syntax.
+func TestPagingOutlineDropsTheClosingMarkersOfAHeading(t *testing.T) {
+	content := "## Configuration ##\n\n" + strings.Repeat("The body of the page. ", 30)
+	outline := footerOf(SlicePageContent(content, 0, 40))
+	outline = outline[strings.Index(outline, "Heading outline"):]
+
+	if !strings.Contains(outline, "| Configuration") {
+		t.Errorf("the outline does not list the heading by its text:\n%s", outline)
+	}
+	if strings.Contains(outline, "Configuration ##") {
+		t.Errorf("the outline keeps the heading's closing markers:\n%s", outline)
+	}
+}
+
+// fetchPageEnvelopeBytes is the size the answer takes once written into the
+// fetch document, which is the form the server tool result limit measures.
+func fetchPageEnvelopeBytes(t *testing.T, content string) int {
+	t.Helper()
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}{Title: "A long page", Content: content}); err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+	return buffer.Len()
+}
+
+// maxToolResultBytesForTest is the server tool result budget
+// relay.limitToolResult enforces. It is restated here because relay imports this
+// package: a slice that fits this budget cannot be cut by that layer.
+const maxToolResultBytesForTest = 64 << 10
+
+// pagedNextOffset reads the offset the footer names as the next range's start.
+func pagedNextOffset(t *testing.T, content string) int {
+	t.Helper()
+	index := strings.Index(content, "offset=")
+	if index < 0 {
+		return 0
+	}
+	rest := content[index+len("offset="):]
+	end := strings.IndexAny(rest, " |")
+	if end < 0 {
+		return 0
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(rest[:end]))
+	if err != nil {
+		return 0
+	}
+	return value
+}
+
+// footerOf returns the part of an answer from its footer, so a failure prints what
+// the caller reads last instead of the whole page.
+func footerOf(content string) string {
+	if index := strings.Index(content, "[TRUNCATED"); index >= 0 {
+		return content[index:]
+	}
+	return content
+}
+
+// A fetch that names a URL with a fragment is invalidated by that URL, which is
+// the form a browser shows, because the cache subject drops the fragment the same
+// way the fetch address does.
+func TestLocalFetchCacheInvalidationAcceptsAFragment(t *testing.T) {
+	var hits atomic.Int32
+	server := pagingServer(t, &hits, nil)
+
+	fetchPage(t, server, Query{})
+	if hits.Load() != 1 {
+		t.Fatalf("the first fetch read the page %d times", hits.Load())
+	}
+	subject, err := (CacheSelection{Scope: "forward", URL: server.URL + "#section"}).target(&forwardGenerations)
+	if err != nil {
+		t.Fatalf("clear the page: %v", err)
+	}
+	if want := forwardSubject("", server.URL); subject != want {
+		t.Fatalf("the invalidation names %q, but the fetch filed its answer under %q", subject, want)
+	}
+	if err := forwardGenerations.invalidate(context.Background(), nil, subject); err != nil {
+		t.Fatalf("clear the cache generation: %v", err)
+	}
+	// The invalidated answer is behind a new generation, so the next fetch reads the
+	// source again rather than answering from the entry the operator cleared.
+	if results, err := forwardGenerations.status(context.Background(), nil); err != nil || results.ExactInvalidations == 0 {
+		t.Fatalf("the exact invalidation was not recorded: %+v %v", results, err)
+	}
+	fetchPage(t, server, Query{})
+	if hits.Load() != 2 {
+		t.Errorf("the page was cleared by its fragment-bearing URL but answered from the old entry: %d reads", hits.Load())
+	}
+}
+
+// An unpaged answer is the page itself, without the rune copy paging needs: the
+// callers that predate paging answer every fetch, and a 400,000-character page
+// copied to runes and back is 1.6 MB spent to return the identical string.
+func TestLocalFetchUnpagedAnswerDoesNotCopyThePage(t *testing.T) {
+	page := strings.Repeat("The body of the page. ", 1000)
+	allocs := testing.AllocsPerRun(100, func() {
+		if got := SlicePageContent(page, 0, 0); got != page {
+			t.Fatalf("an unpaged answer differs from the page")
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("an unpaged answer allocates %v times per call, so it copies the page it returns", allocs)
+	}
+}
+
 func boolPointer(value bool) *bool {
 	return &value
+}
+
+// The budget one answer spends is a byte count below the tool result limit,
+// because that limit keeps the head of an overlong content: an answer past it
+// loses the footer rather than the middle of the page.
+func TestPagingByteBudgetFitsTheToolResultLimit(t *testing.T) {
+	if maxPagedAnswerBytes >= maxToolResultBytesForTest {
+		t.Fatalf("the answer budget %d leaves no room in the %d a tool result holds", maxPagedAnswerBytes, maxToolResultBytesForTest)
+	}
+	if maxPagedAnswerBytes+8<<10 > maxToolResultBytesForTest {
+		t.Errorf("the answer budget %d leaves less than 8 KiB for the JSON envelope", maxPagedAnswerBytes)
+	}
 }

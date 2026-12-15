@@ -20,8 +20,27 @@ A call that names neither `offset` nor `max_chars` receives the whole extracted
 page, exactly as it did before paging existed, so `/moonshot.service/v1/fetch`
 and every other caller that passes only `url` is unchanged.
 
-`offset` alone reads on from that character and answers one page-sized range
+`offset` alone reads on from that character and asks for one default range
 (24000 characters).
+
+## The byte budget behind the default range
+
+`max_chars` and `offset` are counted in characters, but the answer has a budget in
+bytes. The injected `web_fetch` result is cut at 64 KiB of serialized bytes by
+`relay.limitToolResult`, and that cut keeps the head of the content: a longer
+answer loses its footer, its `Next` line and its heading outline, and the model
+reads a silently shortened page. So one answer spends at most 47 KiB on the text
+it shows plus its footer, measured as JSON-encoded bytes, and the rest of the
+64 KiB is left for the envelope.
+
+The two units diverge on text that is not ASCII. A page of Chinese text takes
+about three bytes per character, so 24000 characters of it measured 72282 bytes —
+over the tool result budget and past the point where the footer survives. Such a
+range is trimmed until it fits, and the footer names the range the answer really
+carries, which is shorter than the `max_chars` that was asked for. The same trim
+applies to a caller who asks for the 400000 maximum on such a page. Following the
+`Next` offset always continues from where the answer stopped, so a trimmed range
+costs more calls, never a gap.
 
 ## The truncation footer
 
@@ -32,7 +51,7 @@ outline:
 ```
 [TRUNCATED: showing chars 0..24000 of 128450 (18%). Remaining: 104450 chars.]
 
-Next: call web_fetch again with the same url and offset=28140 to read the rest of the page.
+Next: call web_fetch again with the same url and offset=24000 to read the rest of the page.
 
 Heading outline (offset | heading):
 - offset=2640 | Installation
@@ -41,25 +60,38 @@ Heading outline (offset | heading):
 - offset=44020 | Troubleshooting
 ```
 
-Every offset in the footer is an offset into the whole page, not into the range,
-so a model asks for `offset=28140` and lands on that heading. A level-1 heading is
-left out of the outline because it is the document's title, which is already the
-answer's title. At most 40 headings are listed, and the rest are counted.
+The range the footer names always ends where the answer's text ends, and the
+`Next` offset is that same end, so following it reads on from the last character
+shown rather than leaving a gap. Every offset in the footer is an offset into the
+whole page, not into the range, so a model asks for `offset=28140` and lands on
+that heading. A level-1 heading is left out of the outline because it is the
+document's title, which is already the answer's title. At most 40 headings are
+listed, each heading is shortened to 100 characters, and the outline stops at
+8 KiB; the entries it leaves out are counted.
+
+The footer is the part to read after a truncated first page: it names both where
+the answer stopped and which sections are worth jumping to.
 
 ## Reading a page in ranges
 
 1. Call `web_fetch` with `url`. The answer is the whole page when it is short and
    a first range plus a footer when it is long.
-2. To continue, call `web_fetch` with the same `url` and the `offset` the footer
-   names. Do not fetch the URL again without an offset: the page is cached, and
-   a second call with no offset answers the same first range.
-3. To jump to a section, use the offset the outline names for it.
+2. Read the footer for the `Next` offset and for the heading outline. Continue by
+   calling `web_fetch` with the same `url` and that `offset`. Do not fetch the URL
+   again without an offset: the page is cached, and a second call with no offset
+   answers the same first range.
+3. To jump to another part of the page instead of reading on, use the offset the
+   outline names for it.
+
+One range usually holds several sections. Read the outline before asking for more,
+and fetch a range for the section the answer needs rather than reading the page
+front to back.
 
 Paging is bounded on purpose. The server-tool loop allows six tool calls per
 request (`relay/server_search.go`), so a model can turn a page a few times inside
 one request and no more. An unbounded paging loop spends rounds and quota without
 producing an answer, which is why the footer names the next offset and why the
-outline exists: one fetch per section, not a scan.
+outline exists.
 
 ## What the fetch does not do
 
@@ -73,12 +105,15 @@ reported with the target's own status.
 - `service/websearch/server_tools.go` publishes the schema and the description,
   parses the arguments with `DisallowUnknownFields`, and cuts an answer from any
   provider down to the requested range.
-- `service/websearch/request/local_paging.go` holds the slice, the footer and the
-  heading outline.
+- `service/websearch/request/local_paging.go` holds the slice, the byte budget,
+  the footer and the heading outline.
 - `service/websearch/request/local.go` caches the whole extracted page and slices
   it after the cache lookup, so turning a page never reads the source again. Its
   cache key is the extraction mode: the read limit, the user agent, whether the
   link appendix is kept, and the address without its bare `#fragment`.
+- `service/websearch/request/cache_admin.go` normalises a forward-scope URL the
+  same way, so clearing a page with the URL a browser shows — fragment included —
+  reaches the entry the fetch wrote.
 
 ## Scope
 
