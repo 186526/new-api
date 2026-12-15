@@ -261,7 +261,7 @@ func (tool *ServerToolExecution) Execute(adaptor channel.WebSearchAdaptor) (Answ
 	LogCandidates(ctx, tool.channel, query.Contract)
 	answer, err := tool.run(query)
 	if err != nil {
-		return Answer{}, types.NewError(err, types.ErrorCodeDoRequestFailed)
+		return Answer{}, serverToolError(err)
 	}
 	if answer.StatusCode < 200 || answer.StatusCode >= 300 {
 		resp := &http.Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: http.NoBody, Request: tool.Context.Request}
@@ -324,6 +324,17 @@ func marshalLiteralFetchPage(page struct {
 		return nil, err
 	}
 	return bytes.TrimSuffix(body.Bytes(), []byte("\n")), nil
+}
+
+// serverToolError is the error one failed server tool call becomes. A target
+// that answered keeps its own status, so a page that does not exist or refuses
+// this fetch reaches the model as that refusal instead of as a gateway fault;
+// every other failure stays the gateway error the call reported before.
+func serverToolError(err error) *types.NewAPIError {
+	if status, answered := request.FetchAnswerStatus(err); answered {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseStatusCode, status, types.ErrOptionWithSkipRetry())
+	}
+	return types.NewError(err, types.ErrorCodeDoRequestFailed)
 }
 
 func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {

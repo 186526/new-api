@@ -1184,7 +1184,16 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	if content == "" {
 		return localPage{}, abstract.ErrEmptyContent
 	}
-	return localPage{Title: title, Content: content}, nil
+	page := localPage{Title: title, Content: content}
+	// A challenge or a login wall answers 200 and puts the real page behind a
+	// script this extractor never runs, so what it renders is the gate's own
+	// caption. The guard sits in this function because it is the one step both
+	// the fetch and a replay of the stages meet, so the two cannot disagree
+	// about the same bytes.
+	if reason, blocked := localSoftBlock(body, page); blocked {
+		return localPage{}, localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
+	}
+	return page, nil
 }
 
 // localTitleSeparators are what a page puts between its own name and the site's
