@@ -122,6 +122,15 @@ const localSoftBlockOnlyWordsMax = 24
 // password is the failure this guard exists to prevent.
 const localSoftBlockPhraseMaxRendered = 2000
 
+// localSignInProseMax is the most of its own writing a page may carry above the
+// form and still be read as a wall when its heading names the site. A wall puts
+// its heading and then the field; a page that explains the sign-in writes the
+// explanation between them. The bound is measured on the shapes: the live
+// github.com/login writes nothing above its form (its only paragraphs are the
+// footer under it), a console that puts one line of marketing above the form
+// writes 76 letters, and the pages that explain a sign-in write 122 to 158.
+const localSignInProseMax = 60
+
 // localSoftBlockPhrases are the sentences a gate or a WAF refusal page writes
 // where a page writes its article, in the languages of the targets this fetch
 // reaches. They are matched outside the page's code, and a phrase on its own
@@ -186,6 +195,58 @@ var localChallengeMarkers = []string{
 // score instead of deciding it (see localReadPageSignals).
 var localScoredChallengeMarkers = []string{
 	"cf-turnstile",
+}
+
+// localAnubisChallengeMarkers name the artifacts the Anubis proof-of-work
+// interstitial writes into the answer it serves while it decides about a visitor,
+// and only into that answer: the challenge it hands the browser as JSON, and the
+// address the meta refresh sends the visitor to once the work is done. Measured on
+// https://anubis.techaro.lol/ (4,384 bytes, title "Making sure you're not a
+// bot!"); the pages captured through the same wall after it was passed carry
+// neither. Like the Cloudflare orchestration, the marker is the verdict: the page
+// renders a heading and a paragraph of its own, so nothing else about it is a
+// finding.
+var localAnubisChallengeMarkers = []string{
+	"anubis_challenge",
+	"pass-challenge",
+}
+
+// localRefusalTitlePhrases are the sentences a WAF writes as the title of the
+// page it serves instead of the document. The title rather than the body is what
+// they are matched in, because that is where a refusal names itself: a help page
+// about the same sentence is titled after its subject ("Fix permission errors"),
+// and a documentation page that quotes the refusal is titled after the error.
+var localRefusalTitlePhrases = []string{
+	"access denied",
+	"request blocked",
+	"request denied",
+	"attention required",
+	"you have been blocked",
+	"you don't have permission",
+	"you do not have permission",
+	"cannot be served",
+	"访问被拒绝",
+	"拒绝访问",
+	"请求被拦截",
+	"禁止访问",
+}
+
+// localRequestIdentifierLabels are the footer labels a WAF puts beside the
+// reference number it asks a visitor to quote. They are the second half of the
+// refusal page: the sentence alone is text a help page can carry, and the
+// identifier is what a page served to a blocked visitor carries and an article
+// does not.
+var localRequestIdentifierLabels = []string{
+	"ray id",
+	"reference #",
+	"reference number",
+	"request id",
+	"support id",
+	"incident id",
+	"trace id",
+	"参考编号",
+	"请求编号",
+	"错误编号",
 }
 
 // localSignInHeadings are the titles a login wall puts above its form. A wall is
@@ -310,6 +371,15 @@ func localSoftBlock(facts localPageFacts) (string, bool) {
 	if signals.challenge {
 		return signals.describe(), true
 	}
+	// A refusal page decides on its own, for the same reason: the title that names
+	// the refusal and the reference number an edge gives a blocked visitor are what
+	// the edge wrote, and a page a reader asked for carries neither. Measured on
+	// the answers a WAF served instead of the page (a 403 body from a CDN and three
+	// standard refusal pages) against the help, documentation and notes pages about
+	// the same sentences.
+	if signals.refusal {
+		return signals.describe(), true
+	}
 	// Otherwise two independent findings must agree, and one of them must be
 	// strong.
 	if signals.count() < 2 || !signals.strong() {
@@ -342,6 +412,13 @@ type localPageSignals struct {
 	// answer it serves while it decides, and not the detector it injects into every
 	// page. It is decided on its own, before the score; see localSoftBlock.
 	challenge bool
+	// challengeKind names the orchestration a challenge was read from, so the
+	// reason tells an operator which edge answered.
+	challengeKind string
+	// refusal: the page names itself a refusal in its title and carries the
+	// reference number the edge gives a blocked visitor. It is decided on its own,
+	// before the score; see localSoftBlock.
+	refusal bool
 	// turnstile: the markup embeds a Turnstile widget. The same bytes are on the
 	// documentation of the widget and on a contact form built with it, so the widget
 	// is one finding of the score rather than a verdict of its own.
@@ -368,10 +445,16 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 	// teaches the element and a signed-in page that changes the password both hold
 	// the field; a wall's byte-identical form in the measured fixtures is what
 	// forced the second half of the rule onto the words.
-	signals.signsIn = localNamesSignIn(facts.page.Title, content, signals.credential)
+	signals.signsIn = localNamesSignIn(facts.page.Title, content, facts.structure)
 	signals.loginWall = signals.credential && signals.signsIn
-	signals.challenge = localHoldsChallengePayload(facts.markup)
-	signals.turnstile = localHoldsScoredChallengeMarker(facts.markup)
+	signals.challengeKind = facts.structure.markers.orchestration
+	signals.challenge = signals.challengeKind != ""
+	signals.turnstile = facts.structure.markers.turnstile
+	// A refusal page names itself in its title and carries the reference number the
+	// edge gives a blocked visitor. Neither half decides alone: a help page about
+	// the sentence is titled after its subject, and an article that quotes the
+	// refusal and the label is written by a person about the mechanism.
+	signals.refusal = localNamesARefusal(facts.page.Title) && localCarriesRequestIdentifier(content)
 	signals.mostlyPayload = signals.rendered > 0 &&
 		signals.rendered <= localSoftBlockPayloadMaxRendered &&
 		payloadShareOf(facts.structure, signals.markup) >= localSoftBlockPayloadMin
@@ -441,8 +524,11 @@ func (s localPageSignals) count() int {
 // rather than by a threshold.
 func (s localPageSignals) describe() string {
 	kind := "bot gate"
-	if s.loginWall {
+	switch {
+	case s.loginWall:
 		kind = "login wall"
+	case s.refusal:
+		kind = "refusal page"
 	}
 	return "the page is a " + kind + ": " + strings.Join(s.observed(), ", and ")
 }
@@ -467,7 +553,15 @@ func (s localPageSignals) observed() []string {
 			" characters of text")
 	}
 	if s.challenge {
-		found = append(found, "Cloudflare's interstitial orchestration")
+		switch s.challengeKind {
+		case localOrchestrationAnubis:
+			found = append(found, "Anubis's challenge orchestration")
+		default:
+			found = append(found, "Cloudflare's interstitial orchestration")
+		}
+	}
+	if s.refusal {
+		found = append(found, "a refusal in its title and the reference number an edge gives a blocked visitor")
 	}
 	if s.turnstile {
 		found = append(found, "a Turnstile widget the page embeds")
@@ -495,20 +589,71 @@ func (s localPageSignals) observed() []string {
 // A wall that names the site accepts a prefix, because most consoles title theirs
 // "Sign in to <site>" or "Log in to <site>" — the live github.com/login answers
 // `<h1>Sign in to GitHub</h1>` above a visible password field. The prefix is only
-// accepted when the page shows a credential field, so a subject title carrying the
-// same opening keeps being served: "Sign in to learn more" on a blog post holds no
-// field and is not a wall.
-func localNamesSignIn(title, body string, credential bool) bool {
+// read when the form is the page: the credential field, and fewer than
+// localSignInProseMax letters of the page's own writing above that form. A page
+// that explains the sign-in writes the explanation there — "Sign in to the docs"
+// above two sentences about the portal — and is served, while a wall puts the
+// heading and then the field.
+func localNamesSignIn(title, body string, shape localDocumentShape) bool {
 	if localSignInNamesOneOfTheHeadings(title, body) {
 		return true
 	}
-	if !credential {
+	if !shape.credential || shape.proseBeforeCredentialForm >= localSignInProseMax {
 		return false
 	}
 	names := []string{title}
 	names = append(names, localHeadings(body)...)
 	for _, name := range names {
 		if localSignInPrefixesASite(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// localNamesARefusal reports whether the page's title is one of the sentences a
+// WAF writes where the document's own name belongs. The title is the one place a
+// page names itself, so it is what tells a refusal from a page about one: a help
+// page is titled "Fix permission errors" and a documentation page "Error 1020",
+// while the page the edge served in place of the document is titled with the
+// refusal itself.
+func localNamesARefusal(title string) bool {
+	for _, part := range localTitleParts(title) {
+		normalized := strings.TrimRight(localNormalizeHeading(part), "!.:")
+		for _, phrase := range localRefusalTitlePhrases {
+			if normalized == phrase {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localTitleParts splits a title at the separators a page puts between its own
+// name and the site's. A refusal is titled with the sentence alone, and the site
+// name after the separator is dropped, so "Attention Required! | Cloudflare"
+// answers with "Attention Required!" while "Access Denied troubleshooting" keeps
+// its subject and matches no phrase as a whole.
+func localTitleParts(title string) []string {
+	parts := []string{title}
+	for _, separator := range localTitleSeparators {
+		var next []string
+		for _, part := range parts {
+			next = append(next, strings.Split(part, separator)...)
+		}
+		parts = next
+	}
+	return parts
+}
+
+// localCarriesRequestIdentifier reports whether the rendering carries the
+// reference number an edge gives a blocked visitor, with the label that names it.
+// The sentence alone is text a help page can carry; the identifier is what an
+// answer served to a blocked visitor carries and an article does not.
+func localCarriesRequestIdentifier(content string) bool {
+	lowered := strings.ToLower(localOutsideCode(content))
+	for _, label := range localRequestIdentifierLabels {
+		if strings.Contains(lowered, label) {
 			return true
 		}
 	}
@@ -533,8 +678,9 @@ func localSignInNamesOneOfTheHeadings(title, body string) bool {
 
 // localSignInPrefixesASite reports whether a name opens with a wall's request and
 // goes on to name the site. The site name has to follow the prefix, so "Sign in
-// to" ending the heading is not the wall's request and "Sign in to the docs" stays
-// a subject title.
+// to" ending the heading is not the wall's request. Whether the name is the page's
+// request or its subject is decided by localNamesSignIn: "Sign in to the docs" is
+// a subject title above a paragraph, and the wall's request above the field alone.
 func localSignInPrefixesASite(name string) bool {
 	normalized := localNormalizeHeading(name)
 	for _, prefix := range localSignInPrefixes {

@@ -1155,6 +1155,13 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	// A page may keep its data in a table beside its article rather than inside
 	// it, and choosing the article leaves the table out of the answer.
 	extraTables := collectLocalTablesBesideTheBody(doc, roots, pageURL)
+	// The page's own shape is read from the parsed tree before any chrome is
+	// pruned, which is what the shape describes: a `<form>` is chrome the extractor
+	// drops, and the credential field it holds exists only in the markup. The score
+	// is handed the rendering before the link appendix is written, because the
+	// appendix writes `## Links` and `## Site navigation` of its own and a rule that
+	// counts headings over the finished page counts the appendix.
+	shape := readLocalDocumentShape(doc)
 
 	var out strings.Builder
 	for _, root := range roots {
@@ -1168,13 +1175,6 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	}
 	appendLocalTables(&out, extraTables, pageURL)
 	rendered := renderLocalMarkdown(out.String())
-	// The page's own shape is read from the parsed tree, and the body reader hands
-	// the score the rendering before the link appendix is written: the appendix
-	// writes `## Links` and `## Site navigation` of its own, and a rule that counts
-	// headings over the finished page counts the appendix. The parsed tree is read
-	// beside the rendering because a `<form>` is dropped as chrome, so the
-	// credential field it holds exists only in the markup.
-	shape := readLocalDocumentShape(doc)
 	// A challenge or a login wall answers 200 and puts the real page behind a
 	// script this extractor never runs, so what it renders is the gate's own
 	// caption. The guard sits in this function because it is the one step both

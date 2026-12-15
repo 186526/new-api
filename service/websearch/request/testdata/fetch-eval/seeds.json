@@ -62,7 +62,7 @@
   {
     "name": "github-login-wall",
     "url": "https://github.com/login",
-    "note": "A login wall answered with 200: \u003ch1\u003eSign in to GitHub\u003c/h1\u003e above one visible password field.",
+    "note": "A login wall answered with 200: <h1>Sign in to GitHub</h1> above one visible password field.",
     "source": "GitHub sign-in page"
   },
   {
@@ -76,5 +76,17 @@
     "url": "https://feathericons.com/",
     "note": "An icon catalogue whose markup is almost all inline SVG and inline style, with little text of its own.",
     "source": "Feather icons"
+  },
+  {
+    "name": "anubis-challenge",
+    "url": "https://anubis.techaro.lol/",
+    "note": "An Anubis proof-of-work gate served as 200: a heading, a paragraph about weighing the request, and the challenge JSON under <script id=\"anubis_challenge\">. The fetch should refuse it.",
+    "source": "Anubis proof-of-work gate"
+  },
+  {
+    "name": "nba-403",
+    "url": "https://www.nba.com/",
+    "note": "An Akamai denial: a 403 whose body is an Access Denied page with one permission sentence and a Reference number in the footer.",
+    "source": "Akamai denial of service page"
   }
 ]

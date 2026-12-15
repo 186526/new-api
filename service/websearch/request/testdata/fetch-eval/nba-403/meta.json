@@ -1,0 +1,10 @@
+{
+  "url": "https://www.nba.com/",
+  "final_url": "https://www.nba.com/",
+  "status": 403,
+  "content_type": "text/html",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "Akamai denial of service page",
+  "note": "Akamai answers the request with a 403 whose body is a refusal page: an Access Denied title and heading, one sentence naming the permission, and a Reference number in the footer. It is the shape a WAF refusal takes when the target refuses the client outright rather than serving an interstitial."
+}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/net/html"
+
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
 
@@ -26,7 +28,7 @@ import (
 // verdict. The fixture therefore asserts it is not a standalone challenge and is
 // read as a scored one.
 func TestLocalFetchReadsTheInterstitialMarkersAndNotTheLoader(t *testing.T) {
-	if localHoldsChallengePayload([]byte(localCloudflareLoader())) {
+	if localMarkersOf(t, localCloudflareLoader()).orchestration != "" {
 		t.Fatal("the detector script Cloudflare injects into ordinary pages was read as a challenge")
 	}
 	for _, artifact := range []string{
@@ -34,26 +36,62 @@ func TestLocalFetchReadsTheInterstitialMarkersAndNotTheLoader(t *testing.T) {
 		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a6a517e348519c94"></script>`,
 		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script>`,
 	} {
-		if !localHoldsChallengePayload([]byte(artifact)) {
+		if localMarkersOf(t, artifact).orchestration == "" {
 			t.Fatalf("an artifact measured on a captured interstitial was not read as a challenge: %s", artifact)
 		}
 	}
 	// The widget is on the gate and on the documentation of the gate, so it is a
 	// finding of the score and not a verdict of its own.
-	widget := []byte(`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`)
-	if localHoldsChallengePayload(widget) {
+	widget := `<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`
+	if localMarkersOf(t, widget).orchestration != "" {
 		t.Fatal("a Turnstile widget was read as a standalone challenge, so the page that embeds one is refused")
 	}
-	if !localHoldsScoredChallengeMarker(widget) {
+	if !localMarkersOf(t, widget).turnstile {
 		t.Fatal("a Turnstile widget was not read as a scored finding")
 	}
 	// The word alone is prose or JSON, not the path the script is loaded from: a
 	// page about orchestration must not become a gate through its own writing.
 	for _, prose := range []string{`Orchestrate complex multi-step processes`, `{"path":"orchestrate"}`} {
-		if localHoldsChallengePayload([]byte(prose)) {
+		if localMarkersOf(t, prose).orchestration != "" {
 			t.Fatalf("a page that writes the word was read as a challenge: %s", prose)
 		}
 	}
+}
+
+// A page that teaches the challenge quotes it, so the markers are read from the
+// document with its code samples and its link targets left out. The measured
+// article this pins is 216,682 bytes and carries nine `_cf_chl_opt` occurrences,
+// every one inside `<pre>` or `<code>`, and links the orchestration script from
+// its prose: read from the raw bytes it was refused, read from the document it is
+// a page.
+func TestLocalFetchReadsNoMarkerFromACodeSampleOrALinkTarget(t *testing.T) {
+	article := `<html><head><title>How to Bypass Cloudflare</title></head><body><article><h1>How to Bypass Cloudflare</h1>` +
+		`<p>Learn the challenge flow.</p>` +
+		`<pre><code>window._cf_chl_opt = {cFPWv: 'b'};</code></pre>` +
+		`<ul><li><p>Fetch the <a href="https://example.test/cdn-cgi/challenge-platform/h/g/orchestrate/jsch/v1">initial challenge</a> script.</p>` +
+		`<p>Then read <code>cf-turnstile-response</code>.</p></li></ul></article></body></html>`
+
+	markers := localMarkersOf(t, article)
+	if markers.orchestration != "" || markers.turnstile {
+		t.Fatalf("an article quoting the challenge was read as one: %+v", markers)
+	}
+	pageURL, err := url.Parse("https://example.test/bypass-cloudflare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractLocalHTML([]byte(article), pageURL); err != nil {
+		t.Fatalf("an article that quotes the challenge was refused: %v", err)
+	}
+}
+
+// localMarkersOf reads the marker sets from markup the way the extractor does.
+func localMarkersOf(t *testing.T, markup string) localMarkupMarkers {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(markup))
+	if err != nil {
+		t.Fatalf("parse the fixture markup: %v", err)
+	}
+	return readLocalDocumentShape(doc).markers
 }
 
 // The question the round turned on: a page the edge serves and a page the edge
