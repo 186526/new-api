@@ -2,7 +2,6 @@ package relayconvert
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"testing"
 	"unicode/utf8"
@@ -46,7 +45,7 @@ func TestResponsesCompactionWithInvalidUTF8SummaryReachesEveryTarget(t *testing.
 	request := &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: json.RawMessage(`[{"type":"compaction","encrypted_content":"` +
-			dto.CompactionContentPrefix + base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 'A'}) + `"}]`),
+			dto.EncodeCompactionContent(string([]byte{0xff, 0xfe, 'A'})) + `"}]`),
 	}
 
 	t.Run("chat", func(t *testing.T) {
