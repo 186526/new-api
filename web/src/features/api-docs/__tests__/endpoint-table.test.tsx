@@ -124,7 +124,7 @@ describe('EndpointTable', () => {
 
     const models = screen.getByRole('row', { name: /\/v1\/models/ })
     expect(
-      within(models).getByText('One JSON body, no stream')
+      within(models).getByText('One response body, no stream')
     ).toBeInTheDocument()
     expect(
       within(models).queryByText('Streams when the request sets stream: true')
@@ -140,8 +140,58 @@ describe('EndpointTable', () => {
     const row = screen.getByRole('row', { name: /:generateContent/ })
     expect(within(row).getByText('No')).toBeInTheDocument()
     expect(
-      within(row).getByText('One JSON body, no stream')
+      within(row).getByText('One response body, no stream')
     ).toBeInTheDocument()
+  })
+
+  /**
+   * jsdom computes no layout: every element reports a zero width, so this file
+   * cannot measure the overflow itself. What it pins is the overflow strategy,
+   * because that is what the fixed 160px streaming column depends on. Measured
+   * in headless Chrome against the project's own Tailwind bundle, the SSE
+   * sentence needs 191-361px of one unbroken line, so without these classes it
+   * spills out of the cell in all seven languages.
+   */
+  it('lets the streaming cell wrap instead of forcing one unbroken line', () => {
+    setViewportWidth(1280)
+    render(
+      <EndpointTable rows={rowsOf('openai-chat')} labelledBy='chat-heading' />
+    )
+
+    const row = screen.getByRole('row', { name: /\/v1\/chat\/completions/ })
+    const cells = within(row).getAllByRole('cell')
+    const streamCell = cells[1]
+    expect(
+      streamCell,
+      'the base TableCell sets whitespace-nowrap; the fixed-width streaming column has to opt out'
+    ).toHaveClass('whitespace-normal')
+    expect(streamCell).toHaveClass('wrap-anywhere')
+    expect(streamCell).not.toHaveClass('whitespace-nowrap')
+
+    const description = within(streamCell).getByText(
+      'Streams when the request sets stream: true'
+    )
+    expect(description).toHaveClass('min-w-0')
+  })
+
+  it('does not claim a JSON body for an endpoint that answers Markdown', () => {
+    setViewportWidth(1280)
+    render(
+      <EndpointTable
+        rows={rowsOf('moonshot-service')}
+        labelledBy='moonshot-heading'
+      />
+    )
+
+    const fetch = screen.getByRole('row', {
+      name: /\/moonshot\.service\/v1\/fetch/,
+    })
+    // The fetch endpoint answers text/markdown, so the streaming column must
+    // not describe the media type at all.
+    expect(
+      within(fetch).getByText('One response body, no stream')
+    ).toBeInTheDocument()
+    expect(within(fetch).queryByText(/JSON/)).not.toBeInTheDocument()
   })
 
   it('spells the minimal request fields in monospace identifiers', () => {

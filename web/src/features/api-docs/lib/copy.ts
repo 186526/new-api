@@ -306,7 +306,7 @@ export function endpointStreamDescription(
       })
     case 'none':
       return t('apiDocs.stream.noneDescription', {
-        defaultValue: 'One JSON body, no stream',
+        defaultValue: 'One response body, no stream',
       })
   }
 }

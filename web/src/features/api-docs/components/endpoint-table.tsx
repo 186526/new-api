@@ -102,7 +102,9 @@ function StreamCell(props: { row: EndpointRow }) {
       >
         {endpointStreamLabel(t, props.row.stream)}
       </Badge>
-      <span className='text-muted-foreground text-xs'>{description}</span>
+      <span className='text-muted-foreground min-w-0 text-xs'>
+        {description}
+      </span>
     </div>
   )
 }
@@ -166,7 +168,7 @@ function EndpointMatrixTable(props: {
             <TableCell className='text-muted-foreground py-2 align-top wrap-anywhere whitespace-normal'>
               {row.description}
             </TableCell>
-            <TableCell className='py-2 align-top'>
+            <TableCell className='py-2 align-top wrap-anywhere whitespace-normal'>
               <StreamCell row={row} />
             </TableCell>
             <TableCell className='text-muted-foreground py-2 align-top wrap-anywhere whitespace-normal'>
