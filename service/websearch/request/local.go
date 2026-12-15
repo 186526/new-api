@@ -2404,7 +2404,7 @@ func localIsLayoutTable(node *html.Node, base *url.URL) bool {
 	if localHoldsElement(node, "th") {
 		return false
 	}
-	rows := localTableRows(node, base)
+	rows := localTableTextRows(node)
 	if len(rows) == 0 {
 		return true
 	}
@@ -2664,6 +2664,46 @@ func localTableGrid(rows [][]localTableCell) [][]string {
 		grid = append(grid, line)
 	}
 	return grid
+}
+
+// localTableTextRows collects a table's rows for the layout decision, reading
+// each cell as text instead of rendering it.
+//
+// The decision only asks how the text is spread across the columns, so a cell
+// that holds a table contributes that table's words and nothing more. Rendering
+// the cell as markdown made the decision walk the inner table's rows, which asked
+// the decision again one level down: a page nesting N tables cost 2^N. A cell
+// holding a table is therefore read as text here, and localTableRows renders it
+// once when the writer runs.
+func localTableTextRows(node *html.Node) [][]localTableCell {
+	var rows [][]localTableCell
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			if child.Type != html.ElementNode {
+				continue
+			}
+			switch child.Data {
+			case "tr":
+				var cells []localTableCell
+				for cell := child.FirstChild; cell != nil; cell = cell.NextSibling {
+					if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") {
+						continue
+					}
+					cells = append(cells, localTableCell{
+						Text:    localNodeText(cell),
+						Colspan: localTableSpan(cell, "colspan"),
+						Rowspan: localTableSpan(cell, "rowspan"),
+					})
+				}
+				rows = append(rows, cells)
+			case "thead", "tbody", "tfoot":
+				walk(child)
+			}
+		}
+	}
+	walk(node)
+	return rows
 }
 
 // localTableRows collects the cells of each row in document order, descending

@@ -1355,11 +1355,68 @@ func TestLocalFetchBoundsTheNestedListDepthCost(t *testing.T) {
 			t.Fatalf("the nested list stopped before %q:\n%.200s", want, got)
 		}
 	}
-	if elapsed > localFetchTimeout/4 {
+	if elapsed > localFetchTimeout/4 && !localRaceEnabled {
 		t.Errorf("a %d-level, %d MiB page took %s, over a quarter of the %s fetch budget",
 			200, len(page)>>20, elapsed, localFetchTimeout)
 	}
 	t.Logf("depth 200, %d MiB page: %s", len(page)>>20, elapsed)
+}
+
+// A page of nested two-column tables costs one pass over its cells. The layout
+// decision read the table's rows to see how the text was spread across the
+// columns, and each row was collected by rendering the cell's whole subtree as
+// markdown. A cell holding a table therefore walked the inner table's rows, which
+// asked the decision again one level down: depth N cost 2^N. Depth 10 on a 1.9 MiB
+// page took 84 s and 37.2 GB against master's 0.84 s and 268 MB, and depth 23 on a
+// 1.4 KB page took 28.9 s.
+//
+// The ceiling is wall time on a max-size page nested 20 deep, which is the shape
+// the reviewer measured. Master pays the same for the page it writes; what this
+// bounds is the decision not costing a second exponential pass.
+func TestLocalFetchBoundsTheNestedTableDepthCost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and renders a 2 MiB page")
+	}
+	page := localDeepNestedTablePage(t, 20)
+	start := time.Now()
+	got := fetchLocalBody(t, page)
+	elapsed := time.Since(start)
+
+	// The innermost cell sits past the page's own 400k-character cap, so the answer
+	// holds the outer levels instead; their presence is what says the nesting was
+	// walked rather than skipped.
+	for _, want := range []string{"left 0", "left 19"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the nested table stopped before %q:\n%.200s", want, got)
+		}
+	}
+	// The race detector slows the same work enough that this ceiling no longer
+	// describes it, so the bound holds only for an ordinary build. What the test
+	// still checks under race is that the nesting was walked at all.
+	if elapsed > localFetchTimeout/4 && !localRaceEnabled {
+		t.Errorf("a %d-level, %d MiB page took %s, over a quarter of the %s fetch budget",
+			20, len(page)>>20, elapsed, localFetchTimeout)
+	}
+	t.Logf("depth 20, %d MiB page: %s", len(page)>>20, elapsed)
+}
+
+// localDeepNestedTablePage builds a page of about 2 MiB whose two-column tables
+// nest depth levels deep. No cell carries a heading, so the layout decision reads
+// the rows rather than taking the heading row's word, and the bulk of the page
+// sits in the innermost cell: a decision that renders a cell's subtree once per
+// level copies that bulk once per level.
+func localDeepNestedTablePage(t *testing.T, depth int) string {
+	t.Helper()
+	var nested strings.Builder
+	for level := 0; level < depth; level++ {
+		nested.WriteString("<table><tr><td>left ")
+		nested.WriteString(strconv.Itoa(level))
+		nested.WriteString("</td><td>")
+	}
+	head := `<html><body><article><h1>A deep page</h1>` + nested.String()
+	tail := `the innermost cell` + strings.Repeat("</td></tr></table>", depth) + `</article></body></html>`
+	need := (2 << 20) - len(head) - len(tail)
+	return head + strings.Repeat("cell text ", need/10) + tail
 }
 
 // localDeepNestedPage builds a page of about 2 MiB whose text sits at the bottom
