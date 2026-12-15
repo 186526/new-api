@@ -75,26 +75,108 @@ func TestRegionRefundStopsAtWhatTheLeaseSpent(t *testing.T) {
 	require.Equal(t, "0", values["TotalSpent"])
 }
 
-// Quota the admin clawed back is gone from the lease. A refund after the
-// claw-back must not put it back: the region may hold at most what was granted,
-// so Available cannot rise above Granted.
-func TestRegionRefundCannotExceedTheGrantedLease(t *testing.T) {
+// Quota the admin clawed back is gone from the lease, and a refund must not put
+// it back. A claw-back rewinds Granted to LastReported and zeroes Available, so
+// Granted - Available is the region's historical spend rather than space it may
+// refill; treating it as room let a single refund hand the region 500 units the
+// admin had already reclaimed and may have granted to another region. The
+// refund must still lower TotalSpent, so the next report credits the central
+// balance for the money the upstream returned.
+func TestRegionRefundOnARevokedLeaseRefillsNothing(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)
 	useUserCacheMiniRedis(t)
 	useRegionLeaseMode(t)
 
 	user := createReserveTestUser(t, 1000)
-	grantTestLease(t, common.Region, RegionSubjectUser, strconv.Itoa(user.Id), 50)
-	require.NoError(t, DecreaseUserQuota(user.Id, 20, false))
-
-	returned, err := revokeRegionLease(common.Region, RegionSubjectUser, strconv.Itoa(user.Id), 1)
+	subjectID := strconv.Itoa(user.Id)
+	grantTestLease(t, common.Region, RegionSubjectUser, subjectID, 1000)
+	require.NoError(t, DecreaseUserQuota(user.Id, 600, false))
+	report, err := NextRegionReport(common.Region, RegionSubjectUser, subjectID)
 	require.NoError(t, err)
-	require.EqualValues(t, 50, returned, "the claw-back returns everything reported as unspent")
+	require.EqualValues(t, 600, report.Delta)
 
+	returned, err := revokeRegionLease(common.Region, RegionSubjectUser, subjectID, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 400, returned, "the claw-back takes back the unspent lease")
+	values := regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "0", values["Available"])
+	require.Equal(t, "600", values["Granted"])
+	require.Equal(t, "1", values["Revoked"], "the claw-back is recorded as its own state")
+
+	require.NoError(t, IncreaseUserQuota(user.Id, 500, false))
+	values = regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "0", values["Available"], "a refund cannot spend lease the admin reclaimed")
+	require.Equal(t, "100", values["TotalSpent"], "and the refund still unwinds the reported spend")
+
+	report, err = NextRegionReport(common.Region, RegionSubjectUser, subjectID)
+	require.NoError(t, err)
+	require.EqualValues(t, -500, report.Delta, "the whole refund still travels to the central balance")
+}
+
+// A refund on a live lease still returns quota to the request path, bounded by
+// the two ceilings: TotalSpent, so a replayed refund cannot mint quota, and the
+// grant, so the region never holds more lease than it was given.
+func TestRegionRefundOnALiveLeaseReturnsQuotaWithinBothCaps(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	useRegionLeaseMode(t)
+
+	user := createReserveTestUser(t, 1000)
+	subjectID := strconv.Itoa(user.Id)
+	grantTestLease(t, common.Region, RegionSubjectUser, subjectID, 100)
+
+	require.NoError(t, DecreaseUserQuota(user.Id, 90, false))
+	require.NoError(t, IncreaseUserQuota(user.Id, 90, false))
+	values := regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "100", values["Available"], "the refund restores the lease up to its grant")
+	require.Equal(t, values["Granted"], values["Available"], "and never past it")
+	require.Equal(t, "0", values["TotalSpent"])
+
+	require.NoError(t, DecreaseUserQuota(user.Id, 90, false))
+	require.NoError(t, IncreaseUserQuota(user.Id, 200, false))
+	values = regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "100", values["Available"], "a refund past the spend refunds only what was spent")
+	require.Equal(t, "0", values["TotalSpent"], "the counter cannot go negative")
+
+	available, err := RegionAvailable(common.Region, RegionSubjectUser, subjectID)
+	require.NoError(t, err)
+	require.Equal(t, 100, available)
+}
+
+// The revoked flag lasts only until the region holds a lease again. A grant
+// that did not clear it would leave the region refusing every refund for the
+// rest of its life, which is the original defect in the opposite direction.
+func TestRegionGrantClearsTheRevokedFlag(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	useRegionLeaseMode(t)
+
+	user := createReserveTestUser(t, 1000)
+	subjectID := strconv.Itoa(user.Id)
+	grantTestLease(t, common.Region, RegionSubjectUser, subjectID, 50)
+	require.NoError(t, DecreaseUserQuota(user.Id, 10, false))
+	_, err := NextRegionReport(common.Region, RegionSubjectUser, subjectID)
+	require.NoError(t, err)
+
+	returned, err := revokeRegionLease(common.Region, RegionSubjectUser, subjectID, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 40, returned)
+	values := regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "1", values["Revoked"])
+
+	grantTestLease(t, common.Region, RegionSubjectUser, subjectID, 20)
+	values = regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "0", values["Revoked"], "the next grant makes the lease live again")
+	require.Equal(t, "20", values["Available"])
+
+	require.NoError(t, DecreaseUserQuota(user.Id, 20, false))
 	require.NoError(t, IncreaseUserQuota(user.Id, 20, false))
-	values := regionLeaseHash(t, common.Region, RegionSubjectUser, strconv.Itoa(user.Id))
-	require.Equal(t, "0", values["Available"], "a refund cannot resurrect clawed-back quota")
+	values = regionLeaseHash(t, common.Region, RegionSubjectUser, subjectID)
+	require.Equal(t, "20", values["Available"], "a re-granted lease accepts refund credit again")
+	require.Equal(t, "10", values["TotalSpent"], "the spend reported before the claw-back stays on record")
 }
 
 // Two relay replicas report from the same region. Each snapshots its own batch
