@@ -7967,7 +7967,6 @@
     "apiDocs.endpoint.alphaSearch": "Codex 風格的獨立搜尋介面。",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "協定導覽",
-    "apiDocs.nav.protocols": "協定",
     "apiDocs.table.method": "方法",
     "apiDocs.table.path": "路徑",
     "apiDocs.table.description": "說明",
@@ -8216,6 +8215,17 @@
     "Build plan": "建構方式",
     "Rebuilt and re-serialized before sending.": "傳送前重建並重新序列化。",
     "Sent as written, with small field edits.": "大致原樣傳送，僅改少量欄位。",
-    "The client body was forwarded to the channel unchanged.": "客戶端請求體已原樣轉發到渠道。"
+    "The client body was forwarded to the channel unchanged.": "客戶端請求體已原樣轉發到渠道。",
+    "apiDocs.group.model.title": "主流模型協定",
+    "apiDocs.group.model.summary": "直接用現有 SDK 支援的協定呼叫模型。",
+    "apiDocs.group.tools.title": "閘道專屬與搜尋工具",
+    "apiDocs.group.tools.summary": "由閘道本身提供的端點：判定、搜尋與網頁抓取。",
+    "apiDocs.group.service.title": "協定服務",
+    "apiDocs.group.service.summary": "用戶端保持一條連線，在一次工作階段中傳送多次呼叫。",
+    "apiDocs.filter.label": "篩選協定",
+    "apiDocs.filter.all": "全部",
+    "apiDocs.filter.model": "模型協定",
+    "apiDocs.filter.tools": "工具端點",
+    "apiDocs.filter.service": "MCP"
   }
 }

@@ -7967,7 +7967,6 @@
     "apiDocs.endpoint.alphaSearch": "Codex 形式のクライアント向けの単独検索です。",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "プロトコルのナビゲーション",
-    "apiDocs.nav.protocols": "プロトコル",
     "apiDocs.table.method": "メソッド",
     "apiDocs.table.path": "Path",
     "apiDocs.table.description": "説明",
@@ -8216,6 +8215,17 @@
     "Build plan": "構築方式",
     "Rebuilt and re-serialized before sending.": "送信前に再構築して再シリアライズ。",
     "Sent as written, with small field edits.": "ほぼそのまま送信し、一部のフィールドのみ変更。",
-    "The client body was forwarded to the channel unchanged.": "クライアントの本文は変更されずにチャネルへ転送されました。"
+    "The client body was forwarded to the channel unchanged.": "クライアントの本文は変更されずにチャネルへ転送されました。",
+    "apiDocs.group.model.title": "モデルプロトコル",
+    "apiDocs.group.model.summary": "お使いの SDK が対応するプロトコルのままモデルを呼び出せます。",
+    "apiDocs.group.tools.title": "ゲートウェイと検索ツール",
+    "apiDocs.group.tools.summary": "ゲートウェイ自身が提供するエンドポイント：判定、検索、ページ取得。",
+    "apiDocs.group.service.title": "プロトコルサービス",
+    "apiDocs.group.service.summary": "クライアントは接続を1本保ち、その中で複数の呼び出しを送ります。",
+    "apiDocs.filter.label": "プロトコルを絞り込む",
+    "apiDocs.filter.all": "すべて",
+    "apiDocs.filter.model": "モデルプロトコル",
+    "apiDocs.filter.tools": "ツールエンドポイント",
+    "apiDocs.filter.service": "MCP"
   }
 }

@@ -54,9 +54,9 @@ export function EndpointSamples(props: EndpointSamplesProps) {
   return (
     <Tabs defaultValue='curl' className='min-w-0'>
       <div className='flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1'>
-        <h3 className='min-w-0 font-mono text-sm font-medium wrap-anywhere'>
+        <h4 className='min-w-0 font-mono text-sm font-medium wrap-anywhere'>
           {endpoint}
-        </h3>
+        </h4>
         <TabsList variant='line' aria-label={endpoint}>
           {SAMPLE_LANGUAGES.map((language) => (
             <TabsTrigger

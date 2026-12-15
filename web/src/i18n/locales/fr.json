@@ -7973,7 +7973,6 @@
     "apiDocs.endpoint.alphaSearch": "Standalone search for Codex-style clients.",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "Protocol navigation",
-    "apiDocs.nav.protocols": "Protocols",
     "apiDocs.table.method": "Method",
     "apiDocs.table.path": "Path",
     "apiDocs.table.description": "Description",
@@ -8226,6 +8225,17 @@
     "Build plan": "Construction",
     "Rebuilt and re-serialized before sending.": "Reconstruite et resérialisée avant l’envoi.",
     "Sent as written, with small field edits.": "Envoyée telle quelle, avec de légers ajustements.",
-    "The client body was forwarded to the channel unchanged.": "Le corps du client a été transmis au canal sans modification."
+    "The client body was forwarded to the channel unchanged.": "Le corps du client a été transmis au canal sans modification.",
+    "apiDocs.group.model.title": "Protocoles de modèles",
+    "apiDocs.group.model.summary": "Appelez les modèles avec le protocole que votre SDK parle déjà.",
+    "apiDocs.group.tools.title": "Passerelle et outils de recherche",
+    "apiDocs.group.tools.summary": "Points de terminaison servis par la passerelle : décisions, recherche et récupération de pages.",
+    "apiDocs.group.service.title": "Services de protocole",
+    "apiDocs.group.service.summary": "Le client garde une connexion ouverte et y envoie plusieurs appels.",
+    "apiDocs.filter.label": "Filtrer les protocoles",
+    "apiDocs.filter.all": "Tous les protocoles",
+    "apiDocs.filter.model": "Protocoles de modèles",
+    "apiDocs.filter.tools": "Points de terminaison d’outils",
+    "apiDocs.filter.service": "MCP"
   }
 }

@@ -72,9 +72,9 @@ export function ProtocolSection(props: ProtocolSectionProps) {
       className='flex min-w-0 scroll-mt-24 flex-col gap-5 border-b pb-10 last:border-b-0 last:pb-0'
     >
       <header>
-        <h2 id={headingId} className='text-2xl font-semibold tracking-tight'>
+        <h3 id={headingId} className='text-2xl font-semibold tracking-tight'>
           {protocolTitle(t, props.protocol.id)}
-        </h2>
+        </h3>
         <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
           {protocolSummary(t, props.protocol.id)}
         </p>

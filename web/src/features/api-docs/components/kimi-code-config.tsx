@@ -190,7 +190,7 @@ export function KimiCodeConfig(props: { baseUrl: string; initialGroup?: string }
 
   return (
     <div className='flex min-w-0 flex-col gap-3'>
-      <h3 className='text-sm font-medium'>Kimi Code</h3>
+      <h4 className='text-sm font-medium'>Kimi Code</h4>
       <p className='text-muted-foreground text-sm'>
         {t('apiDocs.kimiCode.instructions', {
           defaultValue:
