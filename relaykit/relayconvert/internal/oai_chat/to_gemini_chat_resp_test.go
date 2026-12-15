@@ -279,7 +279,6 @@ func TestChatToGeminiStreamStateMergesPartialUsageSnapshots(t *testing.T) {
 // covers. It calls ConvertChunk directly and never goes through SetUsage, so it
 // proves only the converter's own behaviour: given a nil usage it writes no
 // counts and does not substitute the host's prompt estimate.
-//
 func TestChatToGeminiStreamStateWritesNoCountsForANilUsage(t *testing.T) {
 	info := &convmeta.Values{EstimatePromptTokens: 42}
 	state := NewChatToGeminiStreamState()
