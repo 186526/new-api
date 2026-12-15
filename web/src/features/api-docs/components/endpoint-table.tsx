@@ -81,7 +81,7 @@ function EndpointPath(props: { row: EndpointRow }) {
         {props.row.method}
       </Badge>
       <div className='min-w-0 flex-1 overflow-x-auto'>
-        <code className='font-mono! text-[13px] whitespace-nowrap'>
+        <code className='font-mono! text-[13px]! whitespace-nowrap'>
           {props.row.path}
         </code>
       </div>
@@ -172,7 +172,7 @@ function EndpointMatrixTable(props: {
               {endpointAuthLabel(t, row.authOverride)}
             </TableCell>
             <TableCell className='py-2 align-top wrap-anywhere whitespace-normal'>
-              <code className='font-mono! text-xs'>
+              <code className='font-mono! text-xs!'>
                 {endpointRequestShapeLabel(t, row.requestShape)}
               </code>
             </TableCell>
@@ -222,7 +222,7 @@ function StackedEndpointList(props: {
               })}
             </dt>
             <dd className='min-w-0 wrap-anywhere'>
-              <code className='font-mono! text-xs'>
+              <code className='font-mono! text-xs!'>
                 {endpointRequestShapeLabel(t, row.requestShape)}
               </code>
             </dd>
