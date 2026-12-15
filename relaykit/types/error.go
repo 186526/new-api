@@ -338,7 +338,9 @@ func claudeErrorTypeOf(code any, statusCode int) string {
 //
 //   - a model the gateway does not serve, by status 404 or by the
 //     model_not_found code, is not_found_error;
-//   - status 429 is rate_limit_error;
+//   - status 429, or an exhausted balance, is rate_limit_error. Anthropic
+//     answers a spend cap that way, and a client reads it as "wait or top up"
+//     rather than as a request to rewrite;
 //   - status 529, or a code ending in _overloaded, is overloaded_error;
 //   - every other 4xx is invalid_request_error: the request the client sent is
 //     what failed, and sending it again unchanged cannot help;
@@ -350,7 +352,8 @@ func ClaudeErrorTypeOf(statusCode int, code ErrorCode) string {
 	switch {
 	case statusCode == http.StatusNotFound || code == ErrorCodeModelNotFound:
 		return ClaudeErrorTypeNotFound
-	case statusCode == http.StatusTooManyRequests:
+	case statusCode == http.StatusTooManyRequests ||
+		code == ErrorCodeInsufficientUserQuota || code == ErrorCodePreConsumeTokenQuotaFailed:
 		return ClaudeErrorTypeRateLimit
 	case statusCode == 529 || strings.HasSuffix(string(code), "_overloaded"):
 		return ClaudeErrorTypeOverloaded

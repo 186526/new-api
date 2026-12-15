@@ -219,11 +219,14 @@ func TestClaudeErrorTypeOfClassifiesEachFailure(t *testing.T) {
 		want       string
 	}{
 		{name: "a rejected request", statusCode: http.StatusBadRequest, want: ClaudeErrorTypeInvalidRequest},
+		{name: "an unauthenticated caller", statusCode: http.StatusUnauthorized, want: ClaudeErrorTypeInvalidRequest},
 		{name: "a request the gateway refuses", statusCode: http.StatusForbidden, want: ClaudeErrorTypeInvalidRequest},
 		{name: "a payload over the body limit", statusCode: http.StatusRequestEntityTooLarge, want: ClaudeErrorTypeInvalidRequest},
 		{name: "an unknown model", statusCode: http.StatusNotFound, want: ClaudeErrorTypeNotFound},
 		{name: "an unknown model answered with another status", statusCode: http.StatusServiceUnavailable, code: ErrorCodeModelNotFound, want: ClaudeErrorTypeNotFound},
 		{name: "a rate limit", statusCode: http.StatusTooManyRequests, want: ClaudeErrorTypeRateLimit},
+		{name: "an exhausted balance", statusCode: http.StatusForbidden, code: ErrorCodeInsufficientUserQuota, want: ClaudeErrorTypeRateLimit},
+		{name: "a token that cannot cover the charge", statusCode: http.StatusForbidden, code: ErrorCodePreConsumeTokenQuotaFailed, want: ClaudeErrorTypeRateLimit},
 		{name: "an overloaded upstream", statusCode: 529, want: ClaudeErrorTypeOverloaded},
 		{name: "a local overload by code", statusCode: http.StatusServiceUnavailable, code: "system_cpu_overloaded", want: ClaudeErrorTypeOverloaded},
 		{name: "a gateway failure", statusCode: http.StatusInternalServerError, want: ClaudeErrorTypeAPI},
