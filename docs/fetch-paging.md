@@ -183,7 +183,7 @@ otherwise not alike:
 | --- | --- | --- |
 | Injected `web_fetch` of a chat request (`relay/server_search.go`) | read | cut at 64 KiB by `relay.limitToolResult`, tail lost, no footer |
 | MCP `web_fetch` (`router/mcp-router.go` → `service/mcp/wire_tools.go`) | read | delivered whole, no size limit |
-| `/moonshot.service/v1/fetch` (`router/relay-router.go`) | not read, not published | delivered whole, no size limit |
+| `/moonshot.service/v1/fetch` (`router/moonshot_service-router.go:18-31`; the `/pg` alias at `router/relay-router.go:278`) | not read, not published | delivered whole, no size limit |
 
 The first two share the schema, the description and the parse in
 `service/websearch/server_tools.go`; they differ only in what the caller does
