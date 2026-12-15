@@ -205,7 +205,10 @@ describe('EndpointTable', () => {
 
     const shape = screen.getByText('model · max_tokens · messages[] · stream')
     expect(shape.tagName).toBe('CODE')
-    expect(shape).toHaveClass('font-mono')
+    // The Table component sets `[&_:is(th,td)_*]:[font-family:inherit]` on its
+    // own <table>, which outranks `.font-mono`. Only the important variant
+    // escapes it, so this is the class that decides what the browser renders.
+    expect(shape).toHaveClass('font-mono!')
   })
 
   it('says which path accepts any key, and which keeps the protocol default', () => {
