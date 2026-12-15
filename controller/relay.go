@@ -410,6 +410,52 @@ func CountClaudeTokens(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"input_tokens": inputTokens})
 }
 
+// CountGeminiTokens answers Gemini's countTokens utility endpoint. Like
+// CountClaudeTokens it counts the request locally and returns before any
+// channel is selected, pre-consumed or settled: a client calls it to size a
+// prompt, not to generate content.
+func CountGeminiTokens(c *gin.Context) {
+	// Distribute names the model before the route runs; this route answers
+	// before Distribute, so the name is read from the path it was asked for.
+	// The counter selects its weights from it, so a Gemini model is counted
+	// with the Gemini family rather than the unknown one.
+	modelName := strings.TrimPrefix(strings.TrimSuffix(c.Param("path"), ":countTokens"), "/")
+	if modelName == "" {
+		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "model name is required")
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+
+	request, err := helper.GetAndValidateGeminiRequest(c)
+	if err != nil {
+		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+		return
+	}
+
+	info := relaycommon.GenRelayInfoGemini(c, request)
+	totalTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+	if err != nil {
+		writeGeminiCountTokensError(c, http.StatusInternalServerError, "INTERNAL", err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"totalTokens": totalTokens})
+}
+
+// writeGeminiCountTokensError writes the Gemini error envelope: a numeric code
+// and the google.rpc.Code name for the same failure. The countTokens contract
+// has no error shape of its own, so it answers with the one every other Gemini
+// endpoint uses.
+func writeGeminiCountTokensError(c *gin.Context, status int, code string, message string) {
+	c.JSON(status, gin.H{
+		"error": gin.H{
+			"code":    status,
+			"message": common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
+			"status":  code,
+		},
+	})
+}
+
 var upgrader = websocket.Upgrader{
 	Subprotocols: []string{"realtime", "responses"}, // WS 握手支持的协议，如果有使用 Sec-WebSocket-Protocol，则必须在此声明对应的 Protocol
 	CheckOrigin: func(r *http.Request) bool {
