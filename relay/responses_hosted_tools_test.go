@@ -81,10 +81,22 @@ func runResponsesAttempt(t *testing.T, channelType int, payload string) (*respon
 	return capture, info
 }
 
-// stripChannel is a channel whose native Responses upstream accepts only
-// function tools. Moonshot forwards the body natively (no bridge) but runs no
-// hosted tool, so it is the subject of the strip tests.
-const stripChannel = constant.ChannelTypeMoonshot
+// diagnosticCodes lists the codes the attempt reported, so a test names the
+// diagnostic it expects instead of indexing a struct.
+func diagnosticCodes(info *relaycommon.RelayInfo) []string {
+	codes := make([]string, 0, len(info.ConversionDiagnostics()))
+	for _, diagnostic := range info.ConversionDiagnostics() {
+		codes = append(codes, diagnostic.Code)
+	}
+	return codes
+}
+
+// stripChannel is a channel whose native Responses upstream cannot run a hosted
+// tool. Xinference is an inference server for open-weight models that the relay
+// reaches through the OpenAI adaptor; nothing in the tree binds it to a hosted
+// search or fetch, so a hosted tool definition has no executor behind the
+// endpoint and is removed and reported instead.
+const stripChannel = constant.ChannelTypeXinference
 
 // TestNativeResponsesUpstreamNeverReceivesAHostedTool pins the production stop
 // for the reported 500: a channel that forwards /v1/responses natively sent the
@@ -210,8 +222,9 @@ func TestOpenAIResponsesUpstreamKeepsItsHostedWebSearch(t *testing.T) {
 }
 
 // TestHostedToolExecutorsCoverTheChannelsThatProveIt pins the channel gate.
-// Each channel that names a counter of completed hosted-tool calls, or serves a
-// search endpoint of its own, keeps the tool; every other channel strips it.
+// Each channel that names a counter of completed hosted-tool calls, serves a
+// search endpoint of its own, or forwards the Responses body to an upstream
+// that runs hosted tools itself keeps the tool; every other channel strips it.
 func TestHostedToolExecutorsCoverTheChannelsThatProveIt(t *testing.T) {
 	for _, channelType := range []int{
 		constant.ChannelTypeOpenAI,
@@ -220,16 +233,20 @@ func TestHostedToolExecutorsCoverTheChannelsThatProveIt(t *testing.T) {
 		constant.ChannelTypeAli,
 		constant.ChannelTypeXai,
 		constant.ChannelTypeCodex,
-	} {
-		assert.True(t, responsesHostedToolExecutors(channelType), "channel %d runs the hosted tool itself", channelType)
-	}
-	for _, channelType := range []int{
 		constant.ChannelTypeMoonshot,
 		constant.ChannelTypeOllama,
 		constant.ChannelTypePerplexity,
 		constant.ChannelTypeVolcEngine,
 	} {
-		assert.False(t, responsesHostedToolExecutors(channelType), "channel %d accepts only function tools", channelType)
+		assert.True(t, responsesHostedToolExecutors(channelType), "channel %d has an upstream that runs the hosted tool", channelType)
+	}
+	for _, channelType := range []int{
+		constant.ChannelTypeXinference,
+		constant.ChannelTypeCustom,
+		constant.ChannelTypeAnthropic,
+		constant.ChannelTypeGemini,
+	} {
+		assert.False(t, responsesHostedToolExecutors(channelType), "channel %d has no hosted-tool path", channelType)
 	}
 
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"web_search"}]}`
@@ -304,6 +321,71 @@ func TestNativeResponsesAllToolsStrippedLeavesNoToolsMember(t *testing.T) {
 	require.NoError(t, common.Unmarshal([]byte(capture.body), &wire))
 	_, present := wire["tools"]
 	assert.False(t, present, "an all-stripped request must carry no tools member")
+}
+
+// TestMoonshotKeepsTheHostedToolThroughPrepareResponsesRequest pins P1-2 on the
+// real entry: the adaptor's own test calls ConvertOpenAIResponsesRequest
+// directly, which is why the strip could remove the tool without reddening it.
+// Kimi's /v1/responses serves the hosted tool itself, so the definition the
+// client wrote must reach the wire on that path.
+func TestMoonshotKeepsTheHostedToolThroughPrepareResponsesRequest(t *testing.T) {
+	const payload = `{"model":"kimi-k3","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}],"stream":false}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeMoonshot, payload)
+
+	assert.Empty(t, info.ProtocolBridgeApplied, "Moonshot serves Responses natively; a bridge would be a different path")
+	assert.Equal(t, "/v1/responses", capture.path, "the body belongs on the native Responses endpoint")
+	assert.Contains(t, capture.body, `{"type":"web_search"}`, "the upstream runs the hosted tool, so it must reach the wire")
+	assert.Contains(t, capture.body, `"lookup"`)
+	assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
+}
+
+// TestMistralBridgeOmitsTheWebSearchOptionsItRejects is the reported failure:
+// a Responses request on a Mistral channel is bridged to a chat body, and the
+// conversion wrote web_search_options:{} into it. Mistral answers 422 "Extra
+// inputs are not permitted" to any member it does not declare, which the relay
+// turned into a 500 after every retry. The channel's own web-search encoder now
+// reports the omission, so no such member is written and the loss is recorded.
+func TestMistralBridgeOmitsTheWebSearchOptionsItRejects(t *testing.T) {
+	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeMistral, payload)
+
+	require.NotEmpty(t, info.ProtocolBridgeApplied, "a Mistral channel is bridged to chat; that is the path the report failed on")
+	assert.NotContains(t, capture.body, `"web_search_options"`, "Mistral rejects this member with 422, which the relay reports as a 500")
+	assert.Contains(t, capture.body, `"lookup"`, "the function tool is untouched")
+	assert.Contains(t, diagnosticCodes(info), "hosted_web_search_omitted", "the omission must be reported, not silent")
+	t.Logf("wire body: %s", capture.body)
+}
+
+// TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne pins P2-1: the
+// strip returned before its unknown-type loop whenever nothing was stripped, so
+// a request of one unrecognised tool was kept with no diagnostic at all. The
+// departure from the mission text is deliberate, and an operator can only see
+// it if it is reported on its own.
+func TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne(t *testing.T) {
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"frobnicate"}]}`
+
+	capture, info := runResponsesAttempt(t, stripChannel, payload)
+
+	assert.Contains(t, capture.body, `"frobnicate"`, "an unknown type is left for the upstream to judge")
+	assert.Contains(t, diagnosticCodes(info), "unknown_tool_type_kept", "keeping it is a deliberate departure and must be reported even alone")
+}
+
+// TestNativeResponsesKeepsStrictAndDescriptionVerbatim pins P2-2 on the native
+// lane: a function tool's strict flag and description have no bearer here other
+// than the bytes the client wrote, because the strip splices survivors as raw
+// JSON. The bridged lane's strict handling is relaykit's and is pinned there.
+func TestNativeResponsesKeepsStrictAndDescriptionVerbatim(t *testing.T) {
+	const functionTool = `{"type":"function","name":"lookup","description":"look up a record","strict":true,"parameters":{"type":"object","properties":{}}}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[` + functionTool + `,{"type":"web_search"}]}`
+
+	capture, info := runResponsesAttempt(t, stripChannel, payload)
+
+	assert.Empty(t, info.ProtocolBridgeApplied, "this test covers the native lane only")
+	assert.Contains(t, capture.body, functionTool, "the surviving tool must reach the upstream exactly as written")
+	assert.Contains(t, capture.body, `"strict":true`)
+	assert.Contains(t, capture.body, `"description":"look up a record"`)
 }
 
 // TestNativeResponsesCapturedBodyForTheRecord prints the wire bodies these

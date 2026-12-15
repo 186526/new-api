@@ -235,6 +235,24 @@ func responsesHostedToolExecutors(channelType int) bool {
 		// /backend-api/codex/alpha/search. Its Init registers no vendor billing,
 		// so this case rests on the endpoint, not on a counter.
 		return true
+	case constant.ChannelTypeMoonshot:
+		// relay/channel/moonshot/adaptor.go:116-121 returns the Responses
+		// request unchanged and GetRequestURL sends it to /v1/responses, so the
+		// body the client wrote is what the upstream reads: Kimi runs the hosted
+		// tool there. relay/channel/moonshot/adaptor_test.go:73-93 records the
+		// pass-through, and relay/responses_hosted_tools_test.go drives the same
+		// request through PrepareResponsesRequest.
+		return true
+	case constant.ChannelTypeOllama, constant.ChannelTypePerplexity, constant.ChannelTypeVolcEngine:
+		// Each returns the Responses request unchanged and sends it to its own
+		// /v1/responses endpoint (relay/channel/ollama/adaptor.go:107-110 and
+		// :55, relay/channel/perplexity/adaptor.go:78-80 and :48,
+		// relay/channel/volcengine/adaptor.go:342-344 and :288). None of them
+		// rewrites the tool list, so the client's definition is what the
+		// upstream receives, and stripping it here would remove a capability
+		// this relay cannot know the upstream lacks. Perplexity additionally
+		// serves hosted search through relay/channel/perplexity/websearch.go.
+		return true
 	default:
 		return false
 	}
@@ -254,8 +272,8 @@ func responsesHostedToolExecutors(channelType int) bool {
 // mission text, which asked for unknown types to be stripped too: the reported
 // gateway accepted three namespace tools the client sent while rejecting
 // web_search, so stripping an unrecognised type would break a path that works.
-// The departure is reported as unknown_tool_type_kept whenever this request
-// also lost a hosted tool, so an operator can see why it stayed.
+// The departure is reported as unknown_tool_type_kept on its own, whether or not
+// this request also lost a hosted tool, so an operator sees why it stayed.
 //
 // Surviving tools are spliced back as raw bytes rather than decoded and
 // re-encoded, because a map round trip sorts object keys and rounds integers
@@ -306,14 +324,13 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 			surviving[name] = struct{}{}
 		}
 	}
-	if len(stripped) == 0 {
-		return nil
-	}
 	for index, tool := range kept {
 		toolType := responsesToolTypeOf(tool)
 		// An empty type or the function type is a tool this layer does know
 		// how to pass through; only a type in neither list is the departure
-		// this diagnostic exists to report.
+		// this diagnostic exists to report. It is reported whether or not a
+		// hosted tool was also removed: keeping the tool is the departure, and
+		// a request of one unrecognised tool would otherwise report nothing.
 		if toolType == "" || toolType == responsesToolTypeFunction {
 			continue
 		}
@@ -325,6 +342,12 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 			From:     types.RelayFormatOpenAIResponses,
 			To:       types.RelayFormatOpenAIResponses,
 		})
+	}
+	if len(stripped) == 0 {
+		// Nothing was removed, so the client's tool bytes are already the
+		// right ones: rewriting them would round trip a document the upstream
+		// accepts as it stands.
+		return diagnostics
 	}
 	if len(kept) == 0 {
 		typed.Tools = nil
