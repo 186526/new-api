@@ -254,6 +254,22 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 		usage.CompletionTokenDetails.AudioTokens = src.CompletionTokenDetails.AudioTokens
 		usage.CompletionTokenDetails.ImageTokens = src.CompletionTokenDetails.ImageTokens
 	}
+	// A native Responses upstream reports its output breakdown as
+	// output_tokens_details. The pointer is the discriminator: non-nil means
+	// the provider sent this dialect, and an explicit zero inside it is a real
+	// reported zero, so it replaces the completion_tokens_details copy instead
+	// of merging field by field. Merging two dialects would invent a breakdown
+	// no provider reported and could sum the same reasoning count twice.
+	// ApplyResponsesUsage (service/responses_usage.go) applies the same
+	// overwrite. normalizeOpenAIUsage (relay/channel/openai/relay_image.go)
+	// does too but warns against reusing it on chat paths; that warning covers
+	// its prompt/completion token totals, not this detail object, which is the
+	// only thing replaced here. Downstream Chat-shaped readers and
+	// UsageFromOpenAI read completion_tokens_details, so the native count is
+	// mirrored there.
+	if src.OutputTokensDetails != nil {
+		usage.CompletionTokenDetails = *src.OutputTokensDetails
+	}
 	usage.ClaudeCacheCreation5mTokens = src.ClaudeCacheCreation5mTokens
 	usage.ClaudeCacheCreation1hTokens = src.ClaudeCacheCreation1hTokens
 	return usage
