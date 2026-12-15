@@ -326,27 +326,65 @@ func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, 
 }
 
 // claudeSearchSession is the state of one Messages request's search loop: the
-// searches already run, how many of them were executed, and the max_uses the
-// client set.
+// searches already run, how many of them were executed, the max_uses the client
+// set, and the two ledgers every round shares.
+//
+// budget and charges live here, not in the round loop, because both are what one
+// request may spend rather than what one round may spend. charges is the rule
+// of M97 (relay/server_search.go): a request pays a fetch once per document, so
+// the second range of a page it already paid for is answered from the stored
+// copy instead of being charged again. Handing each call a fresh fetchCharges
+// would compile and would recharge every range, which is the behaviour M97
+// removed.
+//
+// Today the difference is invisible: this loop injects only a search tool and
+// refuses a hosted fetch with 400 in installClaudeSearchTool, so fetchDocument
+// is always "" and charging("") is always true. The sharing is still the right
+// default, and it is the constraint a hosted fetch must keep: when this loop
+// serves one, every round must charge through the same fetchCharges, or paging a
+// long document will be billed once per range.
 type claudeSearchSession struct {
 	runs     []claudeSearchRun
 	executed int
 	maxUses  int
+	budget   *searchCallBudget
+	charges  *fetchCharges
+}
+
+// newClaudeSearchSession starts one Messages request's search loop with the
+// ledgers the whole request shares.
+func newClaudeSearchSession(maxUses int) claudeSearchSession {
+	return claudeSearchSession{
+		maxUses: maxUses,
+		budget:  newSearchCallBudget(),
+		charges: newFetchCharges(),
+	}
 }
 
 // execute runs one hosted search through the same authorized entry the five
 // tool routes use, and returns the result the model reads. A call the bounds
 // refuse is answered as the hosted tool answers it, and is not counted as a
 // search.
-func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call claudeSearchCall, refused string) (string, *types.NewAPIError) {
-	if refused == "" && session.maxUses > 0 && session.executed >= session.maxUses {
+//
+// The bounds are the ones the chat loop applies. The max_uses the client set is
+// checked first, so a call refused for it runs nothing and spends no budget; the
+// round's call limit and the request's call budget are checked next. The budget,
+// not a plain counter, is what makes a document continuation free: today no call
+// reads a document, so the budget counts every call and equals a plain counter,
+// and when a hosted fetch is served here, paging a long document will not spend a
+// slot per range, as M97 intends.
+func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call claudeSearchCall, callIndex int) (string, *types.NewAPIError) {
+	refused := ""
+	if session.maxUses > 0 && session.executed >= session.maxUses {
 		refused = "max_uses_exceeded"
+	} else if callIndex >= maxToolCallsPerRound || !session.budget.spend(call.request) {
+		refused = "unavailable"
 	}
 	if refused != "" {
 		session.runs = append(session.runs, claudeSearchRun{id: call.id, query: call.query, errorCode: refused})
 		return `{"error":"` + refused + `"}`, nil
 	}
-	result, apiErr := executeSearchCall(c, info, quota, call.request)
+	result, apiErr := executeSearchCall(c, info, quota, call.request, session.charges)
 	if apiErr != nil {
 		return "", apiErr
 	}
@@ -358,16 +396,6 @@ func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.Re
 		errorCode: claudeSearchErrorCode(result),
 	})
 	return result, nil
-}
-
-// roundRefusal reports the bound a call of this round is past, if any. The chat
-// middle layer bounds a round the same way, so one model answer cannot fan out
-// unbounded billable searches.
-func (session *claudeSearchSession) roundRefusal(callIndex int) string {
-	if callIndex >= maxToolCallsPerRound || session.executed >= maxServerToolCalls {
-		return "unavailable"
-	}
-	return ""
 }
 
 // claudeSearchRows is the search result a client reads, one row per hit. Only
@@ -415,7 +443,7 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 		return apiErr
 	}
 	var quota service.ServerSearchQuota
-	session := claudeSearchSession{maxUses: hosted.MaxUses}
+	session := newClaudeSearchSession(hosted.MaxUses)
 	c.Set(ginKeyServerSearchOwner, true)
 	// The round key estimates each round's prompt and marks the body as one of
 	// them.
@@ -453,7 +481,7 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 				// only the client's own blocks travel; the loop ends because the
 				// client has to run the tool it was handed.
 				for callIndex, call := range answer.calls {
-					if _, apiErr := session.execute(c, info, &quota, call, session.roundRefusal(callIndex)); apiErr != nil {
+					if _, apiErr := session.execute(c, info, &quota, call, callIndex); apiErr != nil {
 						return apiErr
 					}
 				}
@@ -471,7 +499,7 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 		request.Messages = append(request.Messages, answer.assistantMessage())
 		results := make([]dto.ClaudeMediaMessage, 0, len(answer.calls))
 		for callIndex, call := range answer.calls {
-			result, apiErr := session.execute(c, info, &quota, call, session.roundRefusal(callIndex))
+			result, apiErr := session.execute(c, info, &quota, call, callIndex)
 			if apiErr != nil {
 				return apiErr
 			}
