@@ -184,26 +184,33 @@ func mergeQuotaDataCache(entries map[string]*QuotaData) {
 // the write loses nothing.
 //
 // Exactly one row is written. quota_data carries no unique index over its eight
-// dimensions, so duplicate rows for one bucket can exist: a second proxy replica
-// flushing the same hour can insert a row the first one is already updating, and a
-// retry of an insert that had in fact committed server-side inserts the same
-// amounts again. Selecting the lowest id and then updating by primary key means a
-// later write can reach only one of those rows. The alternative, updating by the
-// eight dimensions, matches every duplicate and applies each write once per
-// duplicate, which inflates the bucket by the size of every later write.
+// dimensions, so a second proxy replica flushing the same hour can still insert a row
+// the first replica is already updating, and both rows then hold part of the bucket.
+// Selecting the lowest id and updating by primary key means a later write reaches only
+// one of those rows. The alternative, updating by the eight dimensions, matches every
+// duplicate and applies each write once per duplicate, which inflates the bucket by
+// the size of every later write.
+//
+// The residual overstatement has two separate causes, and only one of them is a
+// duplicate row. A lost-commit retry creates no row at all: Create commits, the caller
+// is told it failed and keeps the entry, and the next flush finds the committed row and
+// adds the same amounts to it again, so one row carries those amounts twice. That is
+// reachable from a single process and is the likelier case on this deployment. A second
+// replica creates a genuine duplicate row, which the single-row write keeps from
+// compounding.
 //
 // What the dashboard then reports is the sum over the rows, because every reader
 // aggregates: see GetQuotaDataByUsername, GetQuotaDataByUserId, GetQuotaDataGroupByUser,
 // GetAllQuotaDates, getRootFlowQuotaData, getAdminFlowQuotaData, getSelfFlowQuotaData,
-// GetRankingQuotaTotals and GetRankingQuotaBuckets. When the duplicates hold distinct
-// amounts, that sum is the bucket's true total and this write path keeps it true. When
-// a duplicate is a re-insert of amounts already written, the bucket is overstated once
-// by that amount and stays overstated, because nothing reconciles it. Both are better
-// than the compounding the dimension-wide update caused, and neither is correct data.
-// The unique index with an upsert removes the duplicates themselves; it is not in this
-// change because AutoMigrate cannot add a unique index to a table that already holds
-// duplicates, so it has to follow a dedupe step in model/main.go before AutoMigrate
-// runs, which is outside this file.
+// GetRankingQuotaTotals and GetRankingQuotaBuckets. Duplicates holding distinct amounts
+// sum to the bucket's true total and this write path keeps that true. A retried lost
+// commit overstates the bucket by that request, and a duplicate left holding amounts
+// already written overstates it by those amounts; neither is reconciled, so the bucket
+// stays overstated. That is bounded wrong data, not correct data. The unique index with
+// an upsert removes the duplicates themselves; it is not in this change because
+// AutoMigrate cannot add a unique index to a table that already holds duplicates, so it
+// has to follow a dedupe step in model/main.go before AutoMigrate runs, which is
+// outside this file.
 func writeQuotaDataRow(quotaData *QuotaData) error {
 	existing := &QuotaData{}
 	result := quotaDataRowQuery(quotaData).
