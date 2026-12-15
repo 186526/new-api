@@ -243,6 +243,16 @@ export function protocolCountForFilter(filter: ApiProtocolFilter): number {
   )
 }
 
+/** Whether a filter shows the named protocol. */
+export function isProtocolVisible(
+  filter: ApiProtocolFilter,
+  id: ApiProtocolId
+): boolean {
+  return groupsForFilter(filter).some((group) =>
+    group.protocols.some((protocol) => protocol.id === id)
+  )
+}
+
 /** The protocol the page anchors to, or `null` when the hash names none. */
 export function protocolIdFromHash(hash: string): ApiProtocolId | null {
   const id = hash.replace(/^#/, '')

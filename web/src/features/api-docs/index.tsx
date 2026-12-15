@@ -36,6 +36,7 @@ import {
   ALPHA_SEARCH_ENDPOINT_TYPE,
   API_PROTOCOLS,
   groupsForFilter,
+  isProtocolVisible,
   protocolIdFromHash,
   type ApiProtocolFilter,
   type ApiProtocolId,
@@ -53,20 +54,20 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const [pendingAnchor, setPendingAnchor] = useState<ApiProtocolId | null>(null)
   const [seenAnchor, setSeenAnchor] = useState<ApiProtocolId | null>(null)
 
-  // An anchor names one protocol; a filter that hides it would strand the
-  // visitor, so arriving at one always shows every group. Keying this on the
-  // anchor rather than on the filter keeps a later filter choice from being
-  // undone by the hash still in the address bar.
+  // A hash names one protocol. Reset the filter only when that protocol is
+  // hidden by it: a reader who filtered to model protocols and then clicked a
+  // model protocol wants to keep the filter, while one who arrives at #mcp
+  // from outside must not land on a section the filter removed.
   if (anchoredProtocol !== seenAnchor) {
     setSeenAnchor(anchoredProtocol)
     if (anchoredProtocol) {
-      setFilter('all')
+      if (!isProtocolVisible(filter, anchoredProtocol)) setFilter('all')
       setPendingAnchor(anchoredProtocol)
     }
   }
 
   useEffect(() => {
-    if (!pendingAnchor || filter !== 'all') return
+    if (!pendingAnchor || !isProtocolVisible(filter, pendingAnchor)) return
     document
       .querySelector<HTMLElement>(`#${pendingAnchor}`)
       ?.scrollIntoView({ block: 'start' })

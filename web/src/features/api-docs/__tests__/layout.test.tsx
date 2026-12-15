@@ -107,18 +107,54 @@ it('keeps the protocol directory in document order and targets the existing sect
   ).not.toBeInTheDocument()
 })
 
-it('reads the eight protocols under three headings in page order', async () => {
+it('nests each protocol under its group and each endpoint under its protocol', async () => {
   renderDocs()
 
   const main = await screen.findByRole('main')
-  const headings = within(main)
-    .getAllByRole('heading', { level: 2 })
-    .map((heading) => heading.textContent)
-  expect(headings).toEqual([
+  const level = (heading: HTMLElement) =>
+    Number(heading.tagName.replace('H', ''))
+  const sampleProtocol = new Map([
+    ['Model protocols', 'OpenAI Chat Completions'],
+    ['Gateway and search tools', 'System One'],
+    ['Protocol services', 'MCP Server'],
+  ])
+
+  const groups = within(main)
+    .getAllByRole('heading')
+    .filter((heading) => heading.id.endsWith('-group-heading'))
+  expect(groups.map((heading) => heading.textContent)).toEqual([
     'Model protocols',
     'Gateway and search tools',
     'Protocol services',
   ])
+
+  for (const group of groups) {
+    const protocolName = sampleProtocol.get(group.textContent ?? '')
+    if (!protocolName) throw new Error(`no sample protocol for ${group.id}`)
+    const protocol = within(main).getByRole('heading', { name: protocolName })
+    expect(level(protocol)).toBeGreaterThan(level(group))
+  }
+
+  const chat = within(main).getByRole('region', {
+    name: 'OpenAI Chat Completions',
+  })
+  const chatHeading = within(chat).getByRole('heading', {
+    name: 'OpenAI Chat Completions',
+  })
+  const endpoint = within(chat).getByRole('heading', {
+    name: 'POST /v1/chat/completions',
+  })
+  expect(level(endpoint)).toBeGreaterThan(level(chatHeading))
+
+  const moonshot = within(main).getByRole('region', {
+    name: 'Moonshot Service',
+  })
+  const clientConfig = within(moonshot).getByRole('heading', {
+    name: 'Kimi Code',
+  })
+  expect(level(clientConfig)).toBeGreaterThan(
+    level(within(moonshot).getByRole('heading', { name: 'Moonshot Service' }))
+  )
 
   const directory = within(main).getByRole('navigation', {
     name: 'Protocol navigation',
@@ -152,6 +188,28 @@ it('keeps only the protocols of the group the reader filters to', async () => {
   )
 })
 
+it('keeps the filter when the reader clicks a protocol the filter shows', async () => {
+  const user = userEvent.setup()
+  const { router } = renderDocs()
+
+  const main = await screen.findByRole('main')
+  await user.click(screen.getByRole('button', { name: /^Model protocols/ }))
+
+  await act(() => router.navigate({ to: '/docs', hash: 'anthropic' }))
+
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  expect(within(directory).getAllByRole('link')).toHaveLength(4)
+  expect(
+    screen.getByRole('button', { name: /^Model protocols/ })
+  ).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
+})
+
 it('resets the filter and scrolls to a protocol named by the URL anchor', async () => {
   const scrollIntoView = vi
     .spyOn(HTMLElement.prototype, 'scrollIntoView')
@@ -169,6 +227,31 @@ it('resets the filter and scrolls to a protocol named by the URL anchor', async 
 
   const mcp = await within(main).findByRole('region', { name: 'MCP Server' })
   await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(mcp))
+  expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+})
+
+it('resets the filter when the anchor names a protocol the filter hides', async () => {
+  const scrollIntoView = vi
+    .spyOn(HTMLElement.prototype, 'scrollIntoView')
+    .mockImplementation(() => undefined)
+  const user = userEvent.setup()
+  const { router } = renderDocs()
+
+  const main = await screen.findByRole('main')
+  await user.click(screen.getByRole('button', { name: /^MCP/ }))
+  expect(
+    within(main).queryByRole('region', { name: 'OpenAI Chat Completions' })
+  ).not.toBeInTheDocument()
+
+  await act(() => router.navigate({ to: '/docs', hash: 'openai-chat' }))
+
+  const chat = await within(main).findByRole('region', {
+    name: 'OpenAI Chat Completions',
+  })
+  await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(chat))
   expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
     'aria-pressed',
     'true'
