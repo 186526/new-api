@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -179,27 +178,53 @@ func mergeQuotaDataCache(entries map[string]*QuotaData) {
 	}
 }
 
-// writeQuotaDataRow adds one accumulated row to the row that already holds its
-// dimensions, and inserts it when no such row exists. It reports the error instead of
+// writeQuotaDataRow adds one accumulated row to the single dashboard row that holds
+// its dimensions, inserting it when no row does. It reports the error instead of
 // logging it: the caller keeps the row for the next flush, so a database that refuses
 // the write loses nothing.
+//
+// Exactly one row is written. quota_data carries no unique index over its eight
+// dimensions, so duplicate rows for one bucket can exist: a second proxy replica
+// flushing the same hour can insert a row the first one is already updating, and a
+// retry of an insert that had in fact committed server-side inserts the same
+// amounts again. Selecting the lowest id and then updating by primary key means a
+// later write can reach only one of those rows. The alternative, updating by the
+// eight dimensions, matches every duplicate and applies each write once per
+// duplicate, which inflates the bucket by the size of every later write.
+//
+// What the dashboard then reports is the sum over the rows, because every reader
+// aggregates: see GetQuotaDataByUsername, GetQuotaDataByUserId, GetQuotaDataGroupByUser,
+// GetAllQuotaDates, getRootFlowQuotaData, getAdminFlowQuotaData, getSelfFlowQuotaData,
+// GetRankingQuotaTotals and GetRankingQuotaBuckets. When the duplicates hold distinct
+// amounts, that sum is the bucket's true total and this write path keeps it true. When
+// a duplicate is a re-insert of amounts already written, the bucket is overstated once
+// by that amount and stays overstated, because nothing reconciles it. Both are better
+// than the compounding the dimension-wide update caused, and neither is correct data.
+// The unique index with an upsert removes the duplicates themselves; it is not in this
+// change because AutoMigrate cannot add a unique index to a table that already holds
+// duplicates, so it has to follow a dedupe step in model/main.go before AutoMigrate
+// runs, which is outside this file.
 func writeQuotaDataRow(quotaData *QuotaData) error {
 	existing := &QuotaData{}
-	err := quotaDataRowQuery(quotaData).First(existing).Error
-	if err == nil {
-		return increaseQuotaData(quotaData)
+	result := quotaDataRowQuery(quotaData).
+		Select("id").
+		Order("id ASC").
+		Limit(1).
+		Find(existing)
+	if result.Error != nil {
+		return result.Error
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
+	if result.RowsAffected == 0 {
+		// The insert works on a copy so the accumulator keeps Id unset: Create fills the
+		// primary key on success, and the entry may be merged back into the cache on a
+		// later failure.
+		row := *quotaData
+		return DB.Table("quota_data").Create(&row).Error
 	}
-	// The insert works on a copy so the accumulator keeps Id unset: Create fills the
-	// primary key on success, and the entry may be merged back into the cache on a
-	// later failure.
-	row := *quotaData
-	return DB.Table("quota_data").Create(&row).Error
+	return increaseQuotaData(existing.Id, quotaData)
 }
 
-// quotaDataRowQuery selects the dashboard row that holds the same dimensions as the
+// quotaDataRowQuery selects the dashboard rows that hold the same dimensions as the
 // accumulated entry.
 func quotaDataRowQuery(quotaData *QuotaData) *gorm.DB {
 	return DB.Table("quota_data").
@@ -207,8 +232,11 @@ func quotaDataRowQuery(quotaData *QuotaData) *gorm.DB {
 			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName)
 }
 
-func increaseQuotaData(quotaData *QuotaData) error {
-	return quotaDataRowQuery(quotaData).
+// increaseQuotaData adds the accumulated amounts to one row, named by primary key. A
+// condition on the eight dimensions would match every duplicate row at once.
+func increaseQuotaData(id int, quotaData *QuotaData) error {
+	return DB.Table("quota_data").
+		Where("id = ?", id).
 		Updates(map[string]any{
 			"count":                 gorm.Expr("count + ?", quotaData.Count),
 			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),

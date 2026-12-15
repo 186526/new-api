@@ -307,6 +307,69 @@ func TestSaveQuotaDataCacheWithAnEmptyCacheWritesNothing(t *testing.T) {
 	assert.Empty(t, quotaDataRows(t, "gpt-a"))
 }
 
+// TestIncreaseQuotaDataIncrementsOneOfTwoDuplicateRows reproduces the defect the
+// review found in the write that conditions on the eight dimensions: it matched every
+// duplicate row, so one request was applied once per duplicate and the error
+// compounded with every later write.
+func TestIncreaseQuotaDataIncrementsOneOfTwoDuplicateRows(t *testing.T) {
+	resetQuotaDataCache(t)
+
+	const (
+		userID    = 1
+		username  = "alice"
+		modelName = "gpt-a"
+		createdAt = 3600
+		useGroup  = "default"
+		tokenID   = 11
+		channelID = 12
+		nodeName  = "node-a"
+	)
+	for range 2 {
+		require.NoError(t, DB.Create(&QuotaData{
+			UserID: userID, Username: username, ModelName: modelName, CreatedAt: createdAt,
+			UseGroup: useGroup, TokenID: tokenID, ChannelID: channelID, NodeName: nodeName,
+			Count: 1, Quota: 10, TokenUsed: 3,
+		}).Error)
+	}
+	require.Len(t, quotaDataRows(t, modelName), 2, "the fixture holds two rows for one bucket")
+
+	LogQuotaData(QuotaDataLogParams{
+		UserID: userID, Username: username, ModelName: modelName, Quota: 10, CreatedAt: createdAt,
+		UseGroup: useGroup, TokenID: tokenID, ChannelID: channelID, NodeName: nodeName, TokenUsed: 3,
+	})
+	SaveQuotaDataCache()
+
+	rows := quotaDataRows(t, modelName)
+	require.Len(t, rows, 2, "the flush must not create a third row")
+	assert.Equal(t, 2, rows[0].Count, "only the row the write named was increased")
+	assert.Equal(t, 20, rows[0].Quota, "only the row the write named was increased")
+	assert.Equal(t, 1, rows[1].Count, "the duplicate row must not be increased")
+	assert.Equal(t, 10, rows[1].Quota, "the duplicate row must not be increased")
+
+	// A second write must not increase the duplicate either, so the error cannot compound.
+	LogQuotaData(QuotaDataLogParams{
+		UserID: userID, Username: username, ModelName: modelName, Quota: 10, CreatedAt: createdAt,
+		UseGroup: useGroup, TokenID: tokenID, ChannelID: channelID, NodeName: nodeName, TokenUsed: 3,
+	})
+	SaveQuotaDataCache()
+
+	rows = quotaDataRows(t, modelName)
+	require.Len(t, rows, 2)
+	assert.Equal(t, 3, rows[0].Count)
+	assert.Equal(t, 1, rows[1].Count, "the duplicate stayed at its original amount across two writes")
+
+	var total struct {
+		Count int
+		Quota int
+	}
+	require.NoError(t, DB.Table("quota_data").
+		Select("sum(count) as count, sum(quota) as quota").
+		Where("model_name = ?", modelName).
+		Scan(&total).Error)
+	assert.Equal(t, 4, total.Count, "the bucket reads as its two rows plus the two writes, not nine")
+	assert.Equal(t, 40, total.Quota)
+}
+
 func TestMergeQuotaDataCacheSumsIntoTheAmountTheFlushSkipped(t *testing.T) {
 	resetQuotaDataCache(t)
 
