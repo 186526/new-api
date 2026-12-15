@@ -1,0 +1,25 @@
+{
+  "kind": "refused",
+  "must_not_contain": [
+    "turnstile",
+    "challenge-platform"
+  ],
+  "known_gap": {
+    "observed": {
+      "kind": "content",
+      "title": "nowsecure.nl",
+      "must_contain": [
+        "NOWSECURE",
+        "by nodriver"
+      ],
+      "must_not_contain": [
+        "turnstile",
+        "challenge-platform"
+      ],
+      "structure": {
+        "headings": 2
+      }
+    },
+    "reason": "a 200 Turnstile gate is answered as a 60-char page: extractLocalHTML treats the gate's visible text as the document. Local Fetch should refuse it (ErrEmptyContent); the fix belongs to local.go, which another task owns."
+  }
+}

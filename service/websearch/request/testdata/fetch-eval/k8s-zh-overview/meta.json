@@ -1,0 +1,10 @@
+{
+  "url": "https://kubernetes.io/zh-cn/docs/concepts/overview/",
+  "final_url": "https://kubernetes.io/zh-cn/docs/concepts/overview/",
+  "status": 200,
+  "content_type": "text/html; charset=UTF-8",
+  "content_encoding": "br",
+  "captured_at": "2026-12-15",
+  "source": "Kubernetes Chinese documentation",
+  "note": "A CJK documentation page with a long sidebar the extractor must prune."
+}

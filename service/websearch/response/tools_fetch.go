@@ -1,6 +1,7 @@
 package response
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
@@ -37,8 +38,25 @@ func (renderer toolsFetchRenderer) RenderFetch(answer abstract.Fetch) ([]byte, e
 	if body, ok := forwardNativeAnswer(answer.Raw, answer.RawContract, renderer.Contract()); ok {
 		return body, nil
 	}
-	return json.Marshal(toolsFetchPage{
+	return marshalFetchPage(toolsFetchPage{
 		Title:   answer.Page.Title,
 		Content: answer.Page.Content,
 	})
+}
+
+// marshalFetchPage writes the page as a JSON document that leaves "<", ">" and
+// "&" as themselves. encoding/json escapes those three by default, which turns
+// every tag in a technical page into six bytes and spends the server tool
+// result's byte budget on the escapes instead of on the page. Nothing else
+// changes: quotes, backslashes and control characters are still written the way
+// JSON requires, so the body stays a document a client can decode.
+func marshalFetchPage(page toolsFetchPage) ([]byte, error) {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(page); err != nil {
+		return nil, err
+	}
+	// Encode terminates the document with a newline the answer must not carry.
+	return bytes.TrimSuffix(body.Bytes(), []byte("\n")), nil
 }

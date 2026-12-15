@@ -1,0 +1,45 @@
+{
+  "kind": "content",
+  "title": "Coroutines and tasks — Python 3.15.3 documentation",
+  "must_contain": [
+    "This section outlines high-level asyncio APIs",
+    ">>> asyncio.run(main())",
+    "| asyncio.FIRST_COMPLETED",
+    "Task cancellation",
+    "Eager task factory"
+  ],
+  "must_not_contain": [
+    "Navigation",
+    "Previous topic",
+    "Next topic"
+  ],
+  "structure": {
+    "headings": 12,
+    "fences": 15,
+    "table_rows": 3,
+    "links": 40
+  },
+  "known_gap": {
+    "observed": {
+      "kind": "content",
+      "title": "Coroutines and tasks — Python 3.15.3 documentation",
+      "must_contain": [
+        "This section outlines high-level asyncio APIs",
+        ">>> asyncio.run(main())",
+        "| asyncio.FIRST_COMPLETED",
+        "Task cancellation",
+        "Eager task factory"
+      ],
+      "must_not_contain": [
+        "Navigation"
+      ],
+      "structure": {
+        "headings": 12,
+        "fences": 15,
+        "table_rows": 3,
+        "links": 40
+      }
+    },
+    "reason": "the Sphinx page's bottom <div> of unclassed siblings under <div class=\"related\" role=\"navigation\"> is not pruned, so \"Previous topic\" and \"Next topic\" reach the body. Pruning a role=navigation container is a local.go change owned by another task; delete this marker when it lands."
+  }
+}

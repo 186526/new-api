@@ -1,0 +1,10 @@
+{
+  "url": "https://github.com/golang/go",
+  "final_url": "https://github.com/golang/go",
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "GitHub repository page",
+  "note": "A repository landing page: README in <article>, file listing in a table beside it."
+}
