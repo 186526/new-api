@@ -544,19 +544,30 @@ func geminiCountTokensModelServed(c *gin.Context, modelName string) (bool, error
 // there is counted by neither form and is refused; in contents and a replayed
 // function response an inline part is priced, so only fileData is refused, which
 // the counter cannot read and the URI alone cannot size.
+//
+// A functionResponse is expanded once, as GetTokenCountMeta and
+// countGeminiImages both do, and not further: FunctionResponse.Parts is raw
+// JSON, so its depth is the caller's to choose, and decoding it again at every
+// level would parse the rest of the tree once per level. A deeper part is left
+// alone, which answers 200 without counting it — the same place the counter and
+// the generation lane stop, since refusing a position they never read would be
+// refusing what this endpoint never promised to count.
 func geminiCountTokensMediaRefusal(request *dto.GeminiChatRequest) string {
 	const (
 		fileDataRefusal = "fileData parts are not supported by countTokens; a file addressed by URI cannot be counted from the request, so send the bytes as inlineData"
 		systemRefusal   = "media in systemInstruction cannot be counted by countTokens, which reads systemInstruction text alone; send it in contents as inlineData"
 	)
-	// walk reports the first part that stops the count. refuseInline marks the
-	// systemInstruction side, where media is refused in either form and the answer
-	// says where to move it: advising inlineData there would send the caller to a
-	// shape this same check refuses.
-	var walk func(parts []dto.GeminiPart, refuseInline bool) string
-	walk = func(parts []dto.GeminiPart, refuseInline bool) string {
+	// walk reports the first part that stops the count, looking one level into a
+	// function response and no deeper. refuseInline marks the systemInstruction
+	// side, where media is refused in either form and the answer says where to
+	// move it: advising inlineData there would send the caller to a shape this
+	// same check refuses.
+	walk := func(parts []dto.GeminiPart, refuseInline bool) string {
+		stops := func(part dto.GeminiPart) bool {
+			return part.FileData != nil || (part.InlineData != nil && refuseInline)
+		}
 		for _, part := range parts {
-			if part.FileData != nil || (part.InlineData != nil && refuseInline) {
+			if stops(part) {
 				if refuseInline {
 					return systemRefusal
 				}
@@ -569,8 +580,13 @@ func geminiCountTokensMediaRefusal(request *dto.GeminiChatRequest) string {
 			if err := common.Unmarshal(part.FunctionResponse.Parts, &replayed); err != nil {
 				continue
 			}
-			if refusal := walk(replayed, refuseInline); refusal != "" {
-				return refusal
+			for _, replayedPart := range replayed {
+				if stops(replayedPart) {
+					if refuseInline {
+						return systemRefusal
+					}
+					return fileDataRefusal
+				}
 			}
 		}
 		return ""

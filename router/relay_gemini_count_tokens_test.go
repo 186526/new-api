@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -406,6 +407,50 @@ func TestGeminiCountTokensStillCountsInlineDataBesideTheRefusal(t *testing.T) {
 	require.Equal(t, http.StatusOK, replayedUnresolved.Code, replayedUnresolved.Body.String())
 	assert.Equal(t, 1291, geminiCountTokensAnswer(t, replayedUnresolved))
 
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+}
+
+// deepNestedContentsBody builds a contents body whose function responses nest
+// depth deep, with a padded text part at every level so the body grows with depth
+// the way a long tool transcript does. The innermost part is leaf when given.
+func deepNestedContentsBody(depth, pad int, leaf string) string {
+	inner := leaf
+	for i := 0; i < depth; i++ {
+		inner = `{"functionResponse":{"name":"n","response":{},"parts":[{"text":"` +
+			strings.Repeat("a", pad) + `"},` + inner + `]}}`
+	}
+	return `{"contents":[{"role":"user","parts":[` + inner + `]}]}`
+}
+
+// TestGeminiCountTokensWalksOneFunctionResponseLevel pins that the refusal walk
+// expands a function response once and not further. Parts are raw JSON, so their
+// depth is the caller's to choose, and decoding the rest of the tree once per
+// level made this endpoint a CPU amplifier any registered user could aim at it: a
+// 1 MB body at depth 2000 took 2.08 s that way and 9 ms with a single expansion.
+//
+// The body nests a fileData part two thousand levels down. An expansion that
+// stopped at one level never reaches it and answers 200, which is where the
+// counter and the generation lane stop too; a walk that recursed finds it and
+// answers 400. That refusal is the failure this pins, so the test needs no
+// duration assertion to tell the two apart, and the deadline below only fails a
+// walk slow enough to reintroduce the amplifier.
+func TestGeminiCountTokensWalksOneFunctionResponseLevel(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	body := deepNestedContentsBody(2000, 420, `{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/deep.png"}}`)
+	require.Greater(t, len(body), 900_000, "the body must be about a megabyte for the cost to show")
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash", body) }()
+
+	var recorder *httptest.ResponseRecorder
+	select {
+	case recorder = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("a 1 MB body at depth 2000 took over 30s: the walk decodes the tree once per level again")
+	}
+	require.Equal(t, http.StatusOK, recorder.Code,
+		"a part deeper than one functionResponse is left alone, as the counter leaves it: %s", recorder.Body.String())
 	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
 }
 
