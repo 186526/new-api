@@ -17,6 +17,16 @@ type Query struct {
 	URL         string
 	Count       int
 	NeedContent bool
+	// Offset and MaxChars read one part of a fetched page. They are counted in
+	// runes over the whole extracted page, and they are applied after the cache
+	// lookup, so a caller can read a long page in slices without fetching it
+	// again. Both are zero by default, which asks for the whole page.
+	Offset   int
+	MaxChars int
+	// IncludeLinks carries the page's link appendix. It is a pointer so an absent
+	// argument is told from an explicit false, and an absent one keeps the
+	// appendix, which is what every caller received before the argument existed.
+	IncludeLinks *bool
 	// Model is the mapped upstream model used only to rebuild a request.
 	Model string
 	// Raw is the client's own body. A provider whose Native() covers Contract
@@ -29,6 +39,13 @@ type Query struct {
 	EndpointProvider string
 	Prepare          func(*http.Request) error
 	CustomOperation  *abstract.CustomToolOperation
+}
+
+// WantsLinks reports whether a fetch keeps the page's link appendix. An absent
+// argument keeps it, so a caller that predates the argument reads what it always
+// read.
+func (query Query) WantsLinks() bool {
+	return query.IncludeLinks == nil || *query.IncludeLinks
 }
 
 // Upstream is one raw answer. Family names the parser that reads Body; it is the

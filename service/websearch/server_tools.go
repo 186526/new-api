@@ -35,6 +35,16 @@ const (
 	maxServerResults = 20
 )
 
+// serverFetchDescription is what a model reads before calling web_fetch. It says
+// what the fetch is — one static GET of a public page, with no script run and no
+// login — and what to do with a long answer, because a model that does not know
+// a page continues reads a truncated body as the whole page.
+const serverFetchDescription = "Fetch a public HTTP(S) web page and return its text as Markdown. " +
+	"This is a static HTTP GET only: no JavaScript is run and no login is used, so a page that builds itself in the browser may return little. " +
+	"For a long page, pass max_chars to read a range and offset to start it, both counted in characters; offset alone reads on from that character. " +
+	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +
+	"Do not fetch the same page repeatedly: continue with offset instead of refetching."
+
 func ServerToolDefinitions() []dto.ToolCallRequest {
 	return []dto.ToolCallRequest{
 		{Type: "function", Function: dto.FunctionRequest{
@@ -42,8 +52,8 @@ func ServerToolDefinitions() []dto.ToolCallRequest {
 			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: dto.FunctionRequest{
-			Name: ServerFetchTool, Description: "Read the text of a public web page.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`),
+			Name: ServerFetchTool, Description: serverFetchDescription,
+			Parameters: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":%d},"include_links":{"type":"boolean"}},"required":["url"],"additionalProperties":false}`, request.MaxPagingMaxChars)),
 		}},
 	}
 }
@@ -176,17 +186,42 @@ func parseServerTool(name string, arguments json.RawMessage) (request.Query, str
 		return query, constant.ToolsSearchModel, "/v1/tools/search", nil
 	case ServerFetchTool:
 		var args struct {
-			URL string `json:"url"`
+			URL          string `json:"url"`
+			Offset       *int   `json:"offset,omitempty"`
+			MaxChars     *int   `json:"max_chars,omitempty"`
+			IncludeLinks *bool  `json:"include_links,omitempty"`
 		}
 		if err := decoder.Decode(&args); err != nil || !json.Valid(arguments) {
 			return query, "", "", errors.New("web_fetch requires a URL")
+		}
+		if args.Offset != nil && *args.Offset < 0 {
+			return query, "", "", errors.New("web_fetch offset must not be negative")
+		}
+		if args.MaxChars != nil && (*args.MaxChars < 1 || *args.MaxChars > request.MaxPagingMaxChars) {
+			return query, "", "", fmt.Errorf("web_fetch max_chars must be between 1 and %d", request.MaxPagingMaxChars)
 		}
 		parsed, err := url.Parse(args.URL)
 		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
 			return query, "", "", errors.New("web_fetch requires an HTTP or HTTPS URL without credentials")
 		}
-		query = request.Query{Contract: abstract.ContractToolsFetch, URL: args.URL}
-		query.Raw, _ = json.Marshal(args)
+		query = request.Query{Contract: abstract.ContractToolsFetch, URL: args.URL, IncludeLinks: args.IncludeLinks}
+		if args.Offset != nil {
+			query.Offset = *args.Offset
+		}
+		if args.MaxChars != nil {
+			query.MaxChars = *args.MaxChars
+		} else if query.Offset > 0 {
+			// An offset with no length is a caller reading on from a page it has
+			// started, so it gets one page-sized answer rather than an unbounded one.
+			query.MaxChars = request.DefaultPagingMaxChars
+		}
+		// Raw is what a native upstream reads, so it carries only the member that
+		// upstream publishes. offset and max_chars describe how much of the answer
+		// to show, so they are applied to whichever provider answered rather than
+		// forwarded: an upstream that does not page would refuse the body.
+		query.Raw, _ = json.Marshal(struct {
+			URL string `json:"url"`
+		}{URL: args.URL})
 		return query, constant.ToolsFetchModel, "/v1/tools/fetch", nil
 	default:
 		return query, "", "", errors.New("unknown server tool")
@@ -221,7 +256,59 @@ func (tool *ServerToolExecution) Execute(adaptor channel.WebSearchAdaptor) (Answ
 		resp := &http.Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: http.NoBody, Request: tool.Context.Request}
 		return answer, service.RelayErrorHandler(ctx, resp, false)
 	}
+	answer.Body = pageServerToolAnswer(answer.Body, answer.Provider, query)
 	return answer, nil
+}
+
+// pageServerToolAnswer cuts one fetched answer down to the range the caller
+// asked for and appends the truncation footer that names the rest of the page.
+//
+// The local fetcher has already sliced its own answer, because the whole page it
+// slices is the one it caches; cutting that answer again would take a range of a
+// range. Every other provider returns one body of the whole page, so its answer
+// is cut here: one definition of what a paged answer is, applied to every
+// provider that does not page itself. A query with no offset and no length is
+// returned untouched, so a caller that predates paging reads exactly what it read
+// before.
+func pageServerToolAnswer(body []byte, provider string, query request.Query) []byte {
+	if query.Contract != abstract.ContractToolsFetch || provider == websearch_setting.ProviderLocal ||
+		(query.Offset <= 0 && query.MaxChars <= 0) {
+		return body
+	}
+	var page struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return body
+	}
+	sliced := request.SlicePageContent(page.Content, query.Offset, query.MaxChars)
+	if sliced == page.Content {
+		return body
+	}
+	page.Content = sliced
+	paged, err := marshalLiteralFetchPage(page)
+	if err != nil {
+		return body
+	}
+	return paged
+}
+
+// marshalLiteralFetchPage writes a paged answer the way the renderer writes an
+// unpaged one: "<", ">" and "&" stay themselves. encoding/json escapes all three
+// by default, which would make a paged answer of a technical page differ from the
+// same page read whole.
+func marshalLiteralFetchPage(page struct {
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}) ([]byte, error) {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(page); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(body.Bytes(), []byte("\n")), nil
 }
 
 func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {

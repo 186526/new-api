@@ -1,0 +1,219 @@
+package websearch
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/QuantumNous/new-api/setting/websearch_setting"
+)
+
+// The web_fetch schema publishes the paging members, so a model can ask for a
+// range instead of a whole page.
+func TestServerFetchSchemaPublishesPagingMembers(t *testing.T) {
+	var definition json.RawMessage
+	for _, tool := range ServerToolDefinitions() {
+		if tool.Function.Name == ServerFetchTool {
+			definition = tool.Function.Parameters
+		}
+	}
+	if len(definition) == 0 {
+		t.Fatalf("the web_fetch tool is not published")
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(definition, &schema); err != nil {
+		t.Fatalf("the schema is not JSON: %v", err)
+	}
+	for _, member := range []string{"url", "offset", "max_chars", "include_links"} {
+		if _, ok := schema.Properties[member]; !ok {
+			t.Errorf("the schema does not publish %q: %s", member, definition)
+		}
+	}
+	var length struct {
+		Maximum int `json:"maximum"`
+	}
+	if err := json.Unmarshal(schema.Properties["max_chars"], &length); err != nil {
+		t.Fatalf("the max_chars member is not JSON: %v", err)
+	}
+	if length.Maximum != request.MaxPagingMaxChars {
+		t.Errorf("the schema publishes max_chars up to %d, but a larger value is refused above %d", length.Maximum, request.MaxPagingMaxChars)
+	}
+	if len(schema.Required) != 1 || schema.Required[0] != "url" {
+		t.Errorf("the schema requires more than the url: %v", schema.Required)
+	}
+}
+
+// The description says what the fetch is and what to do with a long answer,
+// because a model that reads a truncated page as a whole one never asks for the
+// rest.
+func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T) {
+	var description string
+	for _, tool := range ServerToolDefinitions() {
+		if tool.Function.Name == ServerFetchTool {
+			description = tool.Function.Description
+		}
+	}
+	for _, phrase := range []string{"static HTTP GET only", "offset", "max_chars", "truncation footer"} {
+		if !contains(description, phrase) {
+			t.Errorf("the description does not mention %q: %s", phrase, description)
+		}
+	}
+}
+
+// The paging members are read from the arguments, and an argument the schema
+// does not publish is still a refused call rather than a silently ignored one.
+func TestParseServerFetchReadsPagingArguments(t *testing.T) {
+	query, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","offset":1200,"max_chars":300,"include_links":false}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if query.Offset != 1200 || query.MaxChars != 300 {
+		t.Errorf("the offset and length were not read: offset=%d max_chars=%d", query.Offset, query.MaxChars)
+	}
+	if query.IncludeLinks == nil || *query.IncludeLinks {
+		t.Errorf("include_links=false was not read: %v", query.IncludeLinks)
+	}
+	// A native upstream reads Raw, so it carries only the member that upstream
+	// publishes.
+	var raw map[string]any
+	if err := json.Unmarshal(query.Raw, &raw); err != nil {
+		t.Fatalf("the forwarded body is not JSON: %v", err)
+	}
+	if len(raw) != 1 || raw["url"] != "https://example.test/page" {
+		t.Errorf("the forwarded body carries members the upstream does not publish: %s", query.Raw)
+	}
+
+	if _, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","offest":10}`)); err == nil {
+		t.Errorf("an unknown argument was accepted")
+	}
+	if _, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","offset":-1}`)); err == nil {
+		t.Errorf("a negative offset was accepted")
+	}
+	if _, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","max_chars":0}`)); err == nil {
+		t.Errorf("a zero max_chars was accepted")
+	}
+}
+
+// A call with no paging argument is the call this tool always published: the
+// whole page, with the link appendix, and a body a native upstream reads
+// unchanged.
+func TestParseServerFetchWithoutPagingKeepsTheOldCall(t *testing.T) {
+	query, model, path, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page"}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if query.Offset != 0 || query.MaxChars != 0 || query.IncludeLinks != nil {
+		t.Errorf("an absent argument was filled in: offset=%d max_chars=%d include_links=%v", query.Offset, query.MaxChars, query.IncludeLinks)
+	}
+	if !query.WantsLinks() {
+		t.Errorf("an absent include_links does not keep the link appendix")
+	}
+	if model != "tools-fetch" || path != "/v1/tools/fetch" {
+		t.Errorf("the call maps to %q on %q", model, path)
+	}
+	if query.Contract != abstract.ContractToolsFetch {
+		t.Errorf("the call is not a fetch contract: %v", query.Contract)
+	}
+	if got, want := string(query.Raw), `{"url":"https://example.test/page"}`; got != want {
+		t.Errorf("the forwarded body is %s, want %s", got, want)
+	}
+	if got := request.SlicePageContent("## A\n\nthe page", query.Offset, query.MaxChars); got != "## A\n\nthe page" {
+		t.Errorf("an unpaged call slices its answer: %q", got)
+	}
+}
+
+// An offset with no length is a caller reading on from a page it started, so it
+// receives one page-sized answer instead of an unbounded one.
+func TestParseServerFetchDefaultsTheLengthOfAnOffset(t *testing.T) {
+	query, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","offset":500}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if query.MaxChars != request.DefaultPagingMaxChars {
+		t.Errorf("an offset alone asks for %d characters, want %d", query.MaxChars, request.DefaultPagingMaxChars)
+	}
+	if string(query.Raw) != `{"url":"https://example.test/page"}` {
+		t.Errorf("the default length reached the forwarded body: %s", query.Raw)
+	}
+}
+
+func contains(text, phrase string) bool {
+	return strings.Contains(text, phrase)
+}
+
+// A paged answer of a page whose text holds markup keeps those characters
+// literal, exactly as an unpaged answer does: the renderer leaves them alone so a
+// technical page does not spend the byte budget on escapes.
+func TestPagedAnswerKeepsMarkupLiteral(t *testing.T) {
+	content := strings.Repeat("Use <div class=\"a\"> & </div> in the page. ", 40)
+	body := []byte(`{"title":"A page","content":` + fmt.Sprintf("%q", content) + `}`)
+	paged := pageServerToolAnswer(body, "exa", request.Query{Contract: abstract.ContractToolsFetch, MaxChars: 200})
+
+	if !strings.Contains(string(paged), `<div class=\"a\">`) {
+		t.Errorf("the paged answer escaped the page's markup:\n%s", string(paged))
+	}
+	if strings.Contains(string(paged), `\u003c`) || strings.Contains(string(paged), `\u0026`) {
+		t.Errorf("the paged answer carries JSON-escaped markup:\n%s", string(paged))
+	}
+	if !json.Valid(paged) {
+		t.Errorf("the paged answer is not JSON")
+	}
+}
+
+// An answer the local fetcher sliced is not cut a second time: a range of a
+// range would start at the wrong place in the page.
+func TestPagedAnswerLeavesTheLocalSliceAlone(t *testing.T) {
+	page := "# The document\n\n## First\n\n" + strings.Repeat("The body of this section. ", 20) +
+		"\n\n## Second\n\n" + strings.Repeat("The body of this section. ", 20) + "\n"
+	alreadySliced := request.SlicePageContent(page, 80, 60)
+	body, err := json.Marshal(map[string]string{"title": "The document", "content": alreadySliced})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	answer := pageServerToolAnswer(body, websearch_setting.ProviderLocal, request.Query{
+		Contract: abstract.ContractToolsFetch, Offset: 80, MaxChars: 60,
+	})
+	if string(answer) != string(body) {
+		t.Errorf("the local answer was sliced again: the second cut starts 80 characters into the first")
+	}
+}
+
+// An answer from a provider that pages nothing is cut by the server tool layer,
+// so paging works the same whichever provider answered.
+func TestPagedAnswerSlicesAProviderBody(t *testing.T) {
+	content := strings.Repeat("The body of the page. ", 40)
+	body, err := json.Marshal(map[string]string{"title": "A page", "content": content})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	unpaged := pageServerToolAnswer(body, "exa", request.Query{Contract: abstract.ContractToolsFetch})
+	if string(unpaged) != string(body) {
+		t.Errorf("an unpaged query rewrote the answer")
+	}
+
+	paged := pageServerToolAnswer(body, "exa", request.Query{Contract: abstract.ContractToolsFetch, Offset: 20, MaxChars: 100})
+	var decoded struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(paged, &decoded); err != nil {
+		t.Fatalf("the paged answer is not JSON: %v", err)
+	}
+	if decoded.Title != "A page" {
+		t.Errorf("the paged answer lost its title")
+	}
+	if !strings.HasPrefix(decoded.Content, string([]rune(content)[20:30])) {
+		t.Errorf("the paged answer does not start at the offset it was asked for")
+	}
+	if !strings.Contains(decoded.Content, "[TRUNCATED: showing chars 20..120 of ") {
+		t.Errorf("the paged answer carries no footer:\n%s", decoded.Content)
+	}
+}

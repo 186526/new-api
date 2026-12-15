@@ -61,7 +61,7 @@ func TestMCPToolsList(t *testing.T) {
 	assert.Equal(t, "web_search", payload.Result.Tools[0].Name)
 	assert.JSONEq(t, `{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}`, string(payload.Result.Tools[0].InputSchema))
 	assert.Equal(t, "web_fetch", payload.Result.Tools[1].Name)
-	assert.JSONEq(t, `{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`, string(payload.Result.Tools[1].InputSchema))
+	assert.JSONEq(t, `{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":400000},"include_links":{"type":"boolean"}},"required":["url"],"additionalProperties":false}`, string(payload.Result.Tools[1].InputSchema))
 }
 
 func TestMCPPingAndNotifications(t *testing.T) {
