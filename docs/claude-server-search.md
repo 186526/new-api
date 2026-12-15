@@ -1,0 +1,128 @@
+# Claude native web search through the server search middle layer
+
+A `/v1/messages` request may declare Anthropic's hosted `web_search_20250305` tool. Only an upstream that implements that tool can run it. When the selected channel cannot, the gateway answers the search itself: it rewrites the request into ordinary function-tool rounds, runs every search the model asks for through the same authorized entry the `/v1/tools/search` route uses, and renders the final answer back in the Messages protocol — including the `server_tool_use` and `web_search_tool_result` blocks a Messages client expects to read.
+
+The code lives in `relay/server_search_claude.go`, the interception point is in `relay/claude_handler.go` (`ClaudeHelper`), and the channel capability is `pkg/toolcatalog`'s `ServesClaudeWebSearch`.
+
+## When the request is intercepted
+
+`shouldUseClaudeServerSearch` requires all of the following:
+
+- The relay format is Claude (`/v1/messages`).
+- The request carries at least one client message and a hosted `web_search*` tool entry.
+- Neither the global `PassThroughRequestEnabled` nor the channel's `pass_through_body` is on.
+- `toolcatalog.ServesClaudeWebSearch(channelType)` is false.
+- `toolcatalog.ForChannel(channelType).Supports(toolcatalog.ToolsSearch)` is true, so there is a channel that can actually run the search.
+- `common.EndpointSupportFor(channelType).Claude` is true, so the Messages protocol can reach the upstream at all.
+- No other middle layer already owns this request (`server_search_owner`).
+
+A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, Vertex AI, Ali, DeepSeek, or MiniMax. The test is whether the endpoint the channel sends a Messages request to executes `web_search_20250305` and reports it in `usage.server_tool_use.web_search_requests`, not whether this tree prices the answer: stripping the tool from a channel that runs it removes a working search.
+
+- Ali's DashScope endpoint runs the tool on `/apps/anthropic/v1/messages` and needs the `cc_entrypoint=cli` marker the adaptor adds, so it must keep the client's bytes.
+- DeepSeek documents the tool on its own Messages endpoint ([reference](https://api-docs.deepseek.com/api/create-message/)), and `relay/channel/deepseek/adaptor.go` sets `WebSearchBillingKey` to `deepseek_search` for exactly that path.
+- MiniMax's server tools guide names `web_search_20250305` as the one server tool its Messages endpoint executes ([guide](https://platform.minimax.io/docs/guides/server-tools)).
+
+Moonshot stays on the middle layer, and not for a billing reason. Its Messages reference ([reference](https://platform.kimi.ai/docs/api/messages)) documents client tools only — the response block list is `thinking`, `text` and `tool_use`, with no `server_tool_use` or `web_search_tool_result`, and `tools` has no hosted entry. Third-party reports that the endpoint executes the tool do not agree with the vendor reference, so the search is answered here, where it is also priced.
+
+Zhipu GLM stays on the middle layer too: its Anthropic-compatible endpoint accepts the tool, but the blocks third parties report back (`server_tool_use` naming `web_search_prime`, a `tool_result` carrying a Python-repr string) are not the Anthropic pair, and other reports say the tool is ignored. The search runs through the GLM Chat `web_search` encoder in `relay/channel/zhipu_4v/web_search.go` instead. VolcEngine, Ollama, Perplexity, Mistral, VLLM and SGLang reach the protocol by conversion or over a proxy address, so none of them can promise the hosted tool runs.
+
+The decision is made from the channel type, never from the base URL, so a Claude-compatible gateway that is not one of these channels is served by the middle layer.
+
+There is no "off" value for this interception. `dto.ChannelSettings.ServerSearch` admits only the empty string, `fallback`, and `always`; the hosted tool on a channel that cannot run it is always intercepted. To obtain the upstream's own behaviour, put the request on a channel of one of the six types above, or turn on pass-through body for that channel.
+
+## The request a round sends
+
+The round body is the client's own Messages request with two changes:
+
+- Every hosted `web_search*` entry leaves `tools`; every client function tool stays exactly as written; a hosted `tool_choice` is dropped.
+- One function tool is appended:
+
+```json
+{
+  "name": "__newapi_web_search",
+  "description": "Search the web for relevant pages. Pass one query per call.",
+  "input_schema": {
+    "type": "object",
+    "properties": { "query": { "type": "string" } },
+    "required": ["query"],
+    "additionalProperties": false
+  }
+}
+```
+
+The schema offers only `query`, because the arguments are read with `DisallowUnknownFields`. The client's `allowed_domains` and `blocked_domains` therefore travel in the description as guidance, not as arguments the model can set.
+
+History inside the loop uses the ordinary tool shapes: the assistant turn carries the `tool_use` blocks the model wrote, and the next user turn carries one `tool_result` per call, addressed by `tool_use_id`. Every round is non-streaming (`stream: false`) and every round's prompt is estimated when `CountToken` is on. The client's own `stream` value is restored before the answer is written.
+
+A round stops the loop when it asks for no `__newapi_web_search` call, or when it asks for any other tool at all: the client owns that call, so the answer goes out as it is. A round that asks for a client tool and a search together still has its search executed; the answer carries the search pair first and then the client's own blocks, and the injected block itself is always dropped, because the client never declared that tool. At most three rounds run, and a single round executes at most four searches (the whole request at most six), the same bounds the chat middle layer applies, so a model that keeps searching is cut off with `bad_response_body` rather than fanning out unbounded billable searches.
+
+A request that also declares a hosted fetch tool (`web_fetch_20250910`) is refused with `400 invalid_request` instead of silently losing that tool: this path offers only a search, and an upstream told to run a fetch would answer a call the client never made.
+
+## The answer the client reads
+
+Non-streaming:
+
+```json
+{
+  "id": "msg_...",
+  "type": "message",
+  "role": "assistant",
+  "model": "<upstream model>",
+  "content": [
+    { "type": "server_tool_use", "id": "toolu_...", "name": "web_search", "input": { "query": "..." } },
+    { "type": "web_search_tool_result", "tool_use_id": "toolu_...",
+      "content": [ { "type": "web_search_result", "url": "...", "title": "..." } ] },
+    { "type": "text", "text": "<the model's answer>" }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": { "input_tokens": 21, "output_tokens": 5,
+             "server_tool_use": { "web_search_requests": 1 } }
+}
+```
+
+One `server_tool_use` and one `web_search_tool_result` pair is written per search that **ran**, in the order they ran, ahead of the blocks the final round answered with. A search a bound refused still gets its pair, carrying a `web_search_tool_result_error`, but does not count toward `web_search_requests`.
+
+A result row carries only `type`, `url`, and `title`, and the two members it leaves out are left out for different reasons. `encrypted_content` cannot be produced at all: it is the vendor's opaque continuation state for a search this layer never sent, so there is nothing to carry. `page_age` is omitted because the value available is in the wrong format: Anthropic's `page_age` is a human-readable relative time such as `2 days ago`, while the tools-search answer this layer reads supplies a calendar date such as `2026-12-15` (`Date` in `service/websearch/response/tools_search.go`). Copying that date into `page_age` would state something the field does not mean, which is worse than leaving it out.
+
+`stop_sequence` is the upstream answer's own member, forwarded as it was written. The final round's answer is a complete Messages document in both modes, so the sequence the upstream reported travels unchanged and agrees with the `stop_reason` beside it: an answer that ended on a requested sequence names that sequence here exactly as the plain relay does.
+
+Streaming writes the same message as Messages events with strictly increasing block indices:
+
+| order | event | content |
+| --- | --- | --- |
+| 1 | `message_start` | id, model, empty content, usage |
+| 2.. | `content_block_start` / `content_block_delta` (`input_json_delta`) / `content_block_stop` | one `server_tool_use` block per search |
+| .. | `content_block_start` / `content_block_stop` | the matching `web_search_tool_result` block, no deltas |
+| .. | one triple per block | the model's own `text` and `tool_use` blocks, text as one `text_delta` and tool input as one `input_json_delta` |
+| last-1 | `message_delta` | `stop_reason`, `stop_sequence`, `usage.server_tool_use.web_search_requests` |
+| last | `message_stop` | — |
+
+The client never sees `__newapi_web_search`: a block naming it is dropped from the answer, and the search it asked for is rebuilt as the `web_search` pair. That holds for a round that mixed a client call with a search too — the client's own blocks travel, the injected one does not.
+
+`message_start` carries the start frame's usage: the prompt the last round sent, no completion, and no search count, because nothing has been generated when the message opens. The finished counts, including `usage.server_tool_use.web_search_requests`, arrive with `message_delta`.
+
+## Failures
+
+A failed search does not fail the request unless authorization was refused. The result block carries an error instead:
+
+```json
+{ "type": "web_search_tool_result", "tool_use_id": "toolu_...",
+  "content": { "type": "web_search_tool_result_error", "error_code": "unavailable" } }
+```
+
+`error_code` is one of `unavailable` (any other failure), `too_many_requests` (upstream 429), `invalid_tool_input` (upstream 400), or `max_uses_exceeded` when the client's `max_uses` is reached. The model receives the degraded tool result and can answer without it. A 401 or 403 from the authorization step aborts the request instead, because the caller is not allowed to run the tool at all.
+
+`max_uses` bounds the number of searches **executed**: a call past the limit is answered as `max_uses_exceeded` without being sent, so it is not billed. The per-round call bound and the request-wide bound answer `unavailable` in the same way. None of these refused calls is counted in `usage.server_tool_use.web_search_requests`.
+
+## Billing
+
+Each model round is priced on its own usage through `ServerSearchQuota.AddRound`; each executed search is priced once through `PriceServerTool` and added with `quota.AddTool`. The request settles once, through `quota.Post`, which writes a single consume log. That log publishes `server_search_rounds` (one entry per model round) and `server_tool_charges` (one entry per executed search, naming the tool model and the channel that ran it). `PostTextConsumeQuota` is never called on this path, so the loop cannot write one log per round.
+
+A search that was not executed — degraded, or past `max_uses` — adds no tool charge.
+
+The retry loop is stopped for the whole request: `service.MarkServerSearchExecuted` is set by the search execution, and `DecideRelayRetry` reads that marker before any other branch. A channel error in a search round therefore ends the request instead of retrying onto another channel, which would run the search twice.
+
+## Configuration
+
+Nothing needs to be enabled. The channel that runs the searches is chosen by the ordinary tools-search routing (group policy, provider preferences, `selectChannelForRequest` on `tools-search`), exactly as `/v1/tools/search` chooses it. A group whose tools policy is `disabled` refuses the search, which surfaces as the abort case above.

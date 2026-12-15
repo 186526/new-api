@@ -147,6 +147,85 @@ func hostedSearch(id string) Provider {
 	return Provider{Provider: id, ManagesSearch: true, MappedSearchModel: true, PreparedSearch: true, endpointRule: restEndpoint}
 }
 
+// claudeWebSearchChannels names the channel types whose upstream runs the
+// Messages protocol's hosted web_search tool itself.
+//
+// The membership test is one question: does the endpoint this channel sends a
+// Messages request to execute web_search_20250305 and report it in
+// usage.server_tool_use.web_search_requests? Billing is not the test. A channel
+// that runs the tool keeps the client's bytes even when this tree prices the
+// answer under no key at all, because stripping the tool would take away a
+// search the upstream would have run.
+//
+// Anthropic is the reference implementation
+// (https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool).
+//
+// AWS Bedrock and Vertex AI are here for their Claude models: both serve the
+// Messages protocol and the tool is part of it. AWS is listed without a
+// provider registration because the catalog describes the tools contracts and
+// has no AWS entry to hang this flag on; a Nova model on the same channel does
+// not reach this branch, since endpoint support admits Claude only for the
+// models that speak it.
+//
+// Ali belongs here because DashScope's /apps/anthropic/v1/messages runs it
+// (https://help.aliyun.com/zh/model-studio/anthropic-api-messages):
+// relay/channel/ali/web_search.go injects the cc_entrypoint=cli system marker
+// precisely so search happens upstream, and relay/channel/ali/adaptor.go bills
+// the answer under search_strategy_agent.
+//
+// DeepSeek belongs here because its /anthropic/v1/messages runs it
+// (https://api-docs.deepseek.com/api/create-message/): the reference admits
+// web_search_20250305 in tools, returns server_tool_use and
+// web_search_tool_result, and counts the run in
+// usage.server_tool_use.web_search_requests. relay/channel/deepseek/adaptor.go
+// already sends Claude bodies there and sets WebSearchBillingKey to
+// deepseek_search, so the pass-through is also the only path that lets those
+// keys fire.
+//
+// MiniMax belongs here because its /anthropic/v1/messages runs it
+// (https://platform.minimax.io/docs/guides/server-tools): the server tools
+// guide names web_search_20250305 as the one server tool the Messages endpoint
+// executes, and documents the same block pair. relay/channel/minimax sends
+// Claude bodies to that endpoint.
+//
+// Moonshot is deliberately absent, and not for a billing reason. Its Messages
+// reference (https://platform.kimi.ai/docs/api/messages) documents client tools
+// only: the response block list is thinking, text and tool_use, with no
+// server_tool_use or web_search_tool_result, and tools has no hosted entry.
+// Third-party reports that the endpoint executes the tool do not agree with the
+// vendor reference, so the middle layer keeps serving it — that path answers the
+// search and is priced, which is the safe side of an unconfirmed capability.
+//
+// Zhipu GLM is absent as well. Its Anthropic-compatible endpoint accepts the
+// tool, but the blocks third parties report back (server_tool_use naming
+// web_search_prime, a tool_result carrying a Python-repr string) are not the
+// Anthropic pair, and other reports say the tool is ignored outright. Until the
+// vendor documents the behaviour, the middle layer serves the search through
+// the GLM Chat web_search encoder in relay/channel/zhipu_4v/web_search.go.
+//
+// VolcEngine, Ollama, Perplexity, Mistral, VLLM and SGLang all reach the
+// Messages protocol by conversion rather than by an upstream that speaks it:
+// Perplexity and Mistral turn the body into a chat request, and the rest hand it
+// to the Claude adaptor over a proxy address, so none of them can promise the
+// hosted tool runs. They stay on the middle layer.
+var claudeWebSearchChannels = map[int]struct{}{
+	constant.ChannelTypeAnthropic: {},
+	constant.ChannelTypeAws:       {},
+	constant.ChannelTypeVertexAi:  {},
+	constant.ChannelTypeAli:       {},
+	constant.ChannelTypeDeepSeek:  {},
+	constant.ChannelTypeMiniMax:   {},
+}
+
+// ServesClaudeWebSearch reports whether a channel type answers the Messages
+// protocol's hosted web_search tool on its own. It is decided by channel type,
+// never by the base URL a channel points at, so a Claude-compatible gateway
+// that is not one of these channels is served by the middle layer instead.
+func ServesClaudeWebSearch(channelType int) bool {
+	_, ok := claudeWebSearchChannels[channelType]
+	return ok
+}
+
 func IDs() []string {
 	ids := make([]string, 0, len(providers))
 	for _, entry := range providers {

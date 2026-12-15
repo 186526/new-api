@@ -128,8 +128,13 @@ func isHostedSearch(kind string) bool {
 	return false
 }
 
-func shouldUseServerSearch(info *relaycommon.RelayInfo, req *dto.GeneralOpenAIRequest) bool {
+func shouldUseServerSearch(c *gin.Context, info *relaycommon.RelayInfo, req *dto.GeneralOpenAIRequest) bool {
 	if info.RelayMode != relayconstant.RelayModeChatCompletions || info.RelayFormat != types.RelayFormatOpenAI || len(req.Messages) == 0 {
+		return false
+	}
+	// The other middle layer answers this request already, and a second loop
+	// must never drive the same tool calls.
+	if c != nil && c.GetBool(ginKeyServerSearchOwner) {
 		return false
 	}
 	// Run only one candidate at a time, and leave client tool execution to the

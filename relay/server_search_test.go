@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -29,6 +30,25 @@ import (
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
+
+// The two middle layers never drive one request: a request the Messages loop
+// already owns is not taken up by the Chat loop as well.
+func TestServerSearchDeclinesARequestTheClaudeLoopOwns(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	request := &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: "Weather?"}},
+		WebSearchOptions: &dto.WebSearchOptions{}}
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeChatCompletions, RelayFormat: types.RelayFormatOpenAI,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral}}
+
+	require.True(t, shouldUseServerSearch(c, info, request), "the hosted tool on a channel without it is served here")
+
+	c.Set(ginKeyServerSearchOwner, true)
+	require.False(t, shouldUseServerSearch(c, info, request), "the Messages loop already owns this request")
+
+	c.Set(ginKeyServerSearchOwner, false)
+	require.True(t, shouldUseServerSearch(c, info, request), "the key is the only reason it declined")
+}
 
 func TestMistralServerSearchSettlesOnce(t *testing.T) {
 	t.Run("JSON", func(t *testing.T) { testMistralServerSearch(t, false, false) })
