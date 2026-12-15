@@ -2564,8 +2564,47 @@ func findLocalContentRoots(doc *html.Node) []*html.Node {
 	// densest article wins over the container holding it and its chrome. Read over
 	// every article instead of the one, a page that marks its entries as articles
 	// keeps them all rather than the one that happens to hold the most text.
+	//
+	// A thread measures its posts as one list instead. On a forum, an issue page or
+	// a question page the opening post is the dense one and each answer runs to a
+	// few lines, so weighing an answer alone against the opening post put every
+	// answer under the gate and served the question with none of the replies. The
+	// siblings that share a parent are the discussion, and the gate is applied to
+	// their combined text. Membership is the extractor's own text floor rather than
+	// the gate, so a one-line note in the list does not ride in on the posts around
+	// it, and a run that does not qualify falls back to the per-article rule.
+	groups := localArticleGroups(articles)
+	kept := make(map[*html.Node][]*html.Node, len(articles))
+	inGroup := make(map[*html.Node]bool, len(articles))
+	for _, group := range groups {
+		members := localQualifyArticleGroup(group, enough, bestDensity)
+		if len(members) == 0 {
+			continue
+		}
+		// The run is answered at its first kept member, which is where it stands in
+		// document order.
+		kept[members[0]] = members
+		for _, member := range members {
+			if member != members[0] {
+				inGroup[member] = true
+			}
+		}
+	}
 	qualifying := make([]*html.Node, 0, len(articles))
 	for _, article := range articles {
+		if inGroup[article.node] {
+			continue
+		}
+		if members, ok := kept[article.node]; ok {
+			for _, node := range members {
+				// A member nested in a root already chosen would be written twice.
+				if localInsideQualifyingRoot(node, qualifying) {
+					continue
+				}
+				qualifying = append(qualifying, node)
+			}
+			continue
+		}
 		if !enough(article.density) {
 			continue
 		}
@@ -2602,6 +2641,79 @@ func findLocalContentRoots(doc *html.Node) []*html.Node {
 type localRootCandidate struct {
 	node    *html.Node
 	density int
+}
+
+// localArticleGroups splits the page's articles into runs of adjacent siblings.
+// A run shares a parent and no element stands between its members, which is how
+// a discussion list is written: one <article> per post, all of them children of
+// the same container. An article nested inside another starts a run of its own,
+// because its parent is the post rather than the list.
+func localArticleGroups(articles []localRootCandidate) [][]localRootCandidate {
+	groups := make([][]localRootCandidate, 0, len(articles))
+	open := make(map[*html.Node]int, len(articles))
+	for _, article := range articles {
+		parent := article.node.Parent
+		if index, ok := open[parent]; ok && localAdjacentSibling(groups[index][len(groups[index])-1].node, article.node) {
+			groups[index] = append(groups[index], article)
+			continue
+		}
+		groups = append(groups, []localRootCandidate{article})
+		if parent != nil {
+			open[parent] = len(groups) - 1
+		}
+	}
+	return groups
+}
+
+// localAdjacentSibling reports whether no element stands between two siblings,
+// so the pair is one run of the list rather than two lists with a block apart.
+func localAdjacentSibling(previous, current *html.Node) bool {
+	for node := current.PrevSibling; node != nil; node = node.PrevSibling {
+		if node == previous {
+			return true
+		}
+		if node.Type == html.ElementNode {
+			return false
+		}
+	}
+	return false
+}
+
+// localQualifyArticleGroup decides whether a run of sibling articles is one
+// discussion, and which members of it the reader gets.
+//
+// The gate is applied to the run's combined text rather than to each member,
+// because a reply is short by nature and a thread's opening post is not: the
+// 40% rule read over the members alone dropped every answer and served the
+// question with none of the replies. Membership is a different question, and it
+// stays the extractor's absolute floor rather than the group's share: a card or
+// a headline in the same run holds a line, and riding in on the neighbour's
+// density would put it back in the answer. The run has to hold at least two such
+// members, or there is no list and the single-article rule already covers it.
+func localQualifyArticleGroup(group []localRootCandidate, enough func(int) bool, bestDensity int) []*html.Node {
+	members := make([]localRootCandidate, 0, len(group))
+	combined := 0
+	for _, member := range group {
+		if member.density < localExtractMinChars {
+			continue
+		}
+		members = append(members, member)
+		combined += member.density
+	}
+	if len(members) < 2 {
+		return nil
+	}
+	if !enough(combined) {
+		return nil
+	}
+	if bestDensity > 0 && combined*10 < bestDensity*4 {
+		return nil
+	}
+	nodes := make([]*html.Node, 0, len(members))
+	for _, member := range members {
+		nodes = append(nodes, member.node)
+	}
+	return nodes
 }
 
 // localInsideQualifyingRoot reports whether a node sits inside one of the roots
