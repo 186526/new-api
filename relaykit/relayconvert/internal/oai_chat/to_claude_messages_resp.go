@@ -343,6 +343,9 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				if state.LastMessagesType != convmeta.LastMessageTypeThinking {
 					stopOpenBlocksAndAdvance()
 					idx := state.Index
+					// The block stays unsigned: a Chat upstream issues no
+					// Anthropic signature, and no signature_delta follows. See
+					// dto.ClaudeMediaMessage.Signature for why none is made up.
 					claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
 						Index: &idx,
 						Type:  "content_block_start",
@@ -467,6 +470,9 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 			textContent = stop.Text
 		}
 		if reasoningContent != "" {
+			// Unsigned by construction: the reasoning text came from a Chat
+			// upstream, which holds no Anthropic signature for it. See
+			// dto.ClaudeMediaMessage.Signature before adding one here.
 			claudeContent := dto.ClaudeMediaMessage{Type: "thinking"}
 			claudeContent.Thinking = kitutil.GetPointer(reasoningContent)
 			contents = append(contents, claudeContent)
