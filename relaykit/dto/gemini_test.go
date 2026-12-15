@@ -62,6 +62,19 @@ func TestNormalizeGeminiResponseSchemaTypesKeepsLowercaseBytes(t *testing.T) {
 	assert.Equal(t, string(schema), string(normalized))
 }
 
+// TestNormalizeGeminiResponseSchemaTypesKeepsEveryOtherByte pins that the
+// rewrite touches the type values and nothing else. The schema carries an
+// integer no float64 can hold and declares zz before aa, so re-encoding the
+// document would round the number and re-sort its members.
+func TestNormalizeGeminiResponseSchemaTypesKeepsEveryOtherByte(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","properties":{"zz":{"type":"INTEGER","maximum":9007199254740993},"aa":{"type":"NUMBER","enum":[12345678901234567890]}},"required":["zz"]}`)
+	want := `{"type":"object","properties":{"zz":{"type":"integer","maximum":9007199254740993},"aa":{"type":"number","enum":[12345678901234567890]}},"required":["zz"]}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+}
+
 // TestNormalizeGeminiResponseSchemaTypesLowersSubschemaLists covers the array
 // members and the type lists Gemini allows, including the null entry that
 // marks a nullable field.
@@ -108,6 +121,16 @@ func TestNormalizeGeminiResponseSchemaTypesRejectsUnknownType(t *testing.T) {
 			name:   "type is not a string",
 			schema: `{"type":"OBJECT","properties":{"count":{"type":7}}}`,
 			path:   "properties.count",
+		},
+		{
+			name:   "list holds a non-string entry",
+			schema: `{"type":["STRING",7]}`,
+			path:   "the schema root",
+		},
+		{
+			name:   "nested list holds a non-string entry",
+			schema: `{"type":"OBJECT","properties":{"value":{"type":["STRING",null,7]}}}`,
+			path:   "properties.value",
 		},
 	}
 

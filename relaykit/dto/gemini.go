@@ -1,11 +1,15 @@
 package dto
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -568,130 +572,328 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 // consumer such as the Chat Completions json_schema member accepts only these.
 var jsonSchemaTypeNames = []string{"object", "array", "string", "integer", "number", "boolean", "null"}
 
+// schemaSubschemaMembers name the schema members that hold a subschema. The
+// walker descends into each of them; any other member is carried verbatim.
+var schemaSubschemaMembers = []string{"items", "anyOf", "oneOf", "allOf"}
+
 // NormalizeGeminiResponseSchemaTypes rewrites every type in a Gemini
 // responseSchema to the lowercase spelling JSON Schema defines. Gemini's typed
 // Schema uses an uppercase enum (OBJECT, STRING, NUMBER, INTEGER, BOOLEAN,
 // ARRAY, NULL), and passing that spelling on to a JSON Schema consumer makes
-// the upstream reject the request. Schema bytes that already use the lowercase
-// spelling are returned untouched, so the client's member order survives. A
-// type naming no JSON Schema type is returned as an error naming its JSON
-// path relative to the schema root.
+// the upstream reject the request.
+//
+// The rewrite is done on the client's bytes: only the quoted type values are
+// replaced and every other byte is copied through, so a number wider than a
+// float64 keeps its digits and every object keeps the client's member order.
+// The schema is never decoded into a value and re-encoded. A schema that needs
+// no rewrite is returned as the bytes it arrived as.
 func NormalizeGeminiResponseSchemaTypes(schema json.RawMessage) (json.RawMessage, error) {
 	if len(schema) == 0 {
 		return schema, nil
 	}
-	var decoded any
-	if err := kitutil.Unmarshal(schema, &decoded); err != nil {
-		return nil, fmt.Errorf("the schema is not valid JSON: %w", err)
-	}
-	changed, err := lowerSchemaTypeNames(decoded, "")
-	if err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(schema))
+	// The walker never reads a number as a value; UseNumber keeps it from being
+	// parsed as a float64 on the way past.
+	decoder.UseNumber()
+	rewriter := schemaTypeRewriter{input: schema, decoder: decoder}
+	if err := rewriter.rewriteRoot(); err != nil {
 		return nil, err
 	}
-	if !changed {
+	if len(rewriter.replacements) == 0 {
 		return schema, nil
 	}
-	encoded, err := kitutil.Marshal(decoded)
+	return rewriter.apply(), nil
+}
+
+// replacement is one type value to overwrite, in input byte offsets.
+type replacement struct {
+	start int
+	end   int
+	value string
+}
+
+// schemaTypeRewriter walks the raw bytes of one schema. It reads tokens to
+// learn where each value sits and records the type values that need the
+// lowercase spelling, leaving every byte between them untouched.
+type schemaTypeRewriter struct {
+	input        json.RawMessage
+	decoder      *json.Decoder
+	replacements []replacement
+}
+
+// rewriteRoot consumes the whole schema and rejects trailing content, so a
+// malformed request is reported here rather than reaching the upstream.
+func (r *schemaTypeRewriter) rewriteRoot() error {
+	token, err := r.decoder.Token()
 	if err != nil {
-		return nil, fmt.Errorf("the schema could not be re-encoded: %w", err)
+		return fmt.Errorf("the schema is not valid JSON: %w", err)
 	}
-	return encoded, nil
+	if err := r.rewriteConsumed(token, ""); err != nil {
+		return err
+	}
+	if _, err := r.decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("the schema is not valid JSON: unexpected data after the schema")
+	}
+	return nil
 }
 
-// lowerSchemaTypeNames walks a decoded schema and reports whether it rewrote
-// any type. Only the members that hold a subschema are visited; a member that
-// carries other data is left to the upstream.
-func lowerSchemaTypeNames(schema any, path string) (bool, error) {
-	object, ok := schema.(map[string]any)
-	if !ok {
-		return false, nil
+// apply rebuilds the schema from the input bytes with each type value swapped.
+func (r *schemaTypeRewriter) apply() json.RawMessage {
+	output := make([]byte, 0, len(r.input)+len(r.replacements)*8)
+	copied := 0
+	for _, entry := range r.replacements {
+		output = append(output, r.input[copied:entry.start]...)
+		output = append(output, entry.value...)
+		copied = entry.end
 	}
-	changed := false
-	if rawType, exists := object["type"]; exists {
-		lowered, typeChanged, err := lowerSchemaType(rawType, responseSchemaPath(path))
+	return append(output, r.input[copied:]...)
+}
+
+// rewriteConsumed continues rewriting a value whose first token is already
+// read. Only an object can carry a schema member, so a scalar is left alone.
+func (r *schemaTypeRewriter) rewriteConsumed(token json.Token, path string) error {
+	delimiter, isDelimiter := token.(json.Delim)
+	if !isDelimiter {
+		return nil
+	}
+	switch delimiter {
+	case '{':
+		return r.rewriteObjectMembers(path)
+	case '[':
+		for index := 0; ; index++ {
+			element, err := r.decoder.Token()
+			if err != nil {
+				return fmt.Errorf("the schema is not valid JSON: %w", err)
+			}
+			if element == json.Delim(']') {
+				return nil
+			}
+			if err := r.rewriteConsumed(element, joinSchemaPath(path, "["+strconv.Itoa(index)+"]")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// rewriteObjectMembers visits the members of one schema object. A member that
+// holds a subschema is descended into; every other member is skipped, so the
+// walker never mistakes a property name for a schema member.
+func (r *schemaTypeRewriter) rewriteObjectMembers(path string) error {
+	for {
+		token, err := r.decoder.Token()
 		if err != nil {
-			return false, err
+			return fmt.Errorf("the schema is not valid JSON: %w", err)
 		}
-		if typeChanged {
-			object["type"] = lowered
-			changed = true
+		if token == json.Delim('}') {
+			return nil
 		}
-	}
-	subschemas := []struct {
-		member string
-		path   string
-	}{
-		{"items", "items"},
-		{"anyOf", "anyOf"},
-		{"oneOf", "oneOf"},
-		{"allOf", "allOf"},
-	}
-	if properties, isObject := object["properties"].(map[string]any); isObject {
-		for propertyName, property := range properties {
-			propertyChanged, err := lowerSchemaTypeNames(property, joinSchemaPath(path, "properties."+propertyName))
+		member, isString := token.(string)
+		if !isString {
+			return fmt.Errorf("the schema is not valid JSON: expected a member name at %s", responseSchemaPath(path))
+		}
+		switch {
+		case member == "type":
+			if err := r.rewriteTypeMember(path); err != nil {
+				return err
+			}
+		case member == "properties":
+			if err := r.rewriteProperties(path); err != nil {
+				return err
+			}
+		case slices.Contains(schemaSubschemaMembers, member):
+			value, err := r.decoder.Token()
 			if err != nil {
-				return false, err
+				return fmt.Errorf("the schema is not valid JSON: %w", err)
 			}
-			changed = changed || propertyChanged
-		}
-	}
-	for _, subschema := range subschemas {
-		switch value := object[subschema.member].(type) {
-		case map[string]any:
-			memberChanged, err := lowerSchemaTypeNames(value, joinSchemaPath(path, subschema.path))
-			if err != nil {
-				return false, err
+			if err := r.rewriteConsumed(value, joinSchemaPath(path, member)); err != nil {
+				return err
 			}
-			changed = changed || memberChanged
-		case []any:
-			for index, variant := range value {
-				variantChanged, err := lowerSchemaTypeNames(variant, joinSchemaPath(path, fmt.Sprintf("%s[%d]", subschema.path, index)))
-				if err != nil {
-					return false, err
-				}
-				changed = changed || variantChanged
+		default:
+			if err := r.skipValue(); err != nil {
+				return err
 			}
 		}
 	}
-	return changed, nil
 }
 
-// lowerSchemaType returns the lowercase spelling of one schema type and
-// whether it differs from the value the client sent. Gemini also allows a
-// list of types, where null marks a nullable field; JSON Schema carries the
-// same list, so each entry is lowered and a null entry is kept.
-func lowerSchemaType(rawType any, path string) (any, bool, error) {
-	switch typed := rawType.(type) {
+// rewriteProperties walks the property schemas. Their names are the client's,
+// so each value is a schema root of its own rather than a member of this one.
+func (r *schemaTypeRewriter) rewriteProperties(path string) error {
+	token, err := r.decoder.Token()
+	if err != nil {
+		return fmt.Errorf("the schema is not valid JSON: %w", err)
+	}
+	if token != json.Delim('{') {
+		return r.skipConsumed(token)
+	}
+	for {
+		token, err := r.decoder.Token()
+		if err != nil {
+			return fmt.Errorf("the schema is not valid JSON: %w", err)
+		}
+		if token == json.Delim('}') {
+			return nil
+		}
+		name, isString := token.(string)
+		if !isString {
+			return fmt.Errorf("the schema is not valid JSON: expected a property name at %s", responseSchemaPath(path))
+		}
+		value, err := r.decoder.Token()
+		if err != nil {
+			return fmt.Errorf("the schema is not valid JSON: %w", err)
+		}
+		if err := r.rewriteConsumed(value, joinSchemaPath(path, "properties."+name)); err != nil {
+			return err
+		}
+	}
+}
+
+// rewriteTypeMember validates the type value and records the spelling to write.
+func (r *schemaTypeRewriter) rewriteTypeMember(path string) error {
+	start := r.decoder.InputOffset()
+	token, err := r.decoder.Token()
+	if err != nil {
+		return fmt.Errorf("the schema is not valid JSON: %w", err)
+	}
+	end := r.decoder.InputOffset()
+
+	if name, isString := token.(string); isString {
+		return r.recordTypeValue(name, r.input[start:end], start, path)
+	}
+	if token != json.Delim('[') {
+		return fmt.Errorf("the type at %s must be a string or a list of strings, got %s",
+			responseSchemaPath(path), jsonTokenKind(token))
+	}
+	for index := 0; ; index++ {
+		entryStart := r.decoder.InputOffset()
+		entry, err := r.decoder.Token()
+		if err != nil {
+			return fmt.Errorf("the schema is not valid JSON: %w", err)
+		}
+		entryEnd := r.decoder.InputOffset()
+		if entry == json.Delim(']') {
+			return nil
+		}
+		name, isString := entry.(string)
+		if !isString {
+			return fmt.Errorf("the type at %s must be a list of strings, but entry %d is %s",
+				responseSchemaPath(path), index, jsonTokenKind(entry))
+		}
+		if err := r.recordTypeValue(name, r.input[entryStart:entryEnd], entryStart, path); err != nil {
+			return err
+		}
+	}
+}
+
+// recordTypeValue checks one type name and records the replacement when its
+// spelling has to change. span is the raw bytes the token was read from, which
+// still carry the colon or comma that preceded it.
+func (r *schemaTypeRewriter) recordTypeValue(name string, span []byte, offset int64, path string) error {
+	lowered := strings.ToLower(strings.TrimSpace(name))
+	if !slices.Contains(jsonSchemaTypeNames, lowered) {
+		return fmt.Errorf("the type at %s is %q, which is not one of %s",
+			responseSchemaPath(path), name, strings.Join(jsonSchemaTypeNames, ", "))
+	}
+	if lowered == name {
+		return nil
+	}
+	literalStart, literalEnd, found := stringLiteralSpan(span)
+	if !found {
+		return fmt.Errorf("the schema is not valid JSON: the type at %s is not a quoted string", responseSchemaPath(path))
+	}
+	r.replacements = append(r.replacements, replacement{
+		start: int(offset) + literalStart,
+		end:   int(offset) + literalEnd,
+		value: `"` + lowered + `"`,
+	})
+	return nil
+}
+
+// stringLiteralSpan locates the quoted string inside a token's raw bytes. The
+// token span starts at the colon or comma that preceded the value.
+func stringLiteralSpan(span []byte) (int, int, bool) {
+	for start := 0; start < len(span); start++ {
+		if span[start] != '"' {
+			continue
+		}
+		for end := start + 1; end < len(span); end++ {
+			switch span[end] {
+			case '\\':
+				end++
+			case '"':
+				return start, end + 1, true
+			}
+		}
+		return 0, 0, false
+	}
+	return 0, 0, false
+}
+
+// skipValue consumes a value this walker does not look inside.
+func (r *schemaTypeRewriter) skipValue() error {
+	token, err := r.decoder.Token()
+	if err != nil {
+		return fmt.Errorf("the schema is not valid JSON: %w", err)
+	}
+	return r.skipConsumed(token)
+}
+
+func (r *schemaTypeRewriter) skipConsumed(token json.Token) error {
+	delimiter, isDelimiter := token.(json.Delim)
+	if !isDelimiter {
+		return nil
+	}
+	switch delimiter {
+	case '{':
+		for {
+			key, err := r.decoder.Token()
+			if err != nil {
+				return fmt.Errorf("the schema is not valid JSON: %w", err)
+			}
+			if key == json.Delim('}') {
+				return nil
+			}
+			if err := r.skipValue(); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for {
+			element, err := r.decoder.Token()
+			if err != nil {
+				return fmt.Errorf("the schema is not valid JSON: %w", err)
+			}
+			if element == json.Delim(']') {
+				return nil
+			}
+			if err := r.skipConsumed(element); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func jsonTokenKind(token json.Token) string {
+	switch typed := token.(type) {
 	case string:
-		lowered := strings.ToLower(strings.TrimSpace(typed))
-		if !slices.Contains(jsonSchemaTypeNames, lowered) {
-			return nil, false, invalidSchemaTypeError(path, typed)
+		return "a string"
+	case json.Number:
+		return "a number"
+	case bool:
+		return "a boolean"
+	case nil:
+		return "null"
+	case json.Delim:
+		switch typed {
+		case '{':
+			return "an object"
+		case '[':
+			return "a list"
 		}
-		return lowered, lowered != typed, nil
-	case []any:
-		lowered := make([]any, 0, len(typed))
-		changed := false
-		for _, entry := range typed {
-			name, isString := entry.(string)
-			if !isString {
-				lowered = append(lowered, entry)
-				continue
-			}
-			lowerName := strings.ToLower(strings.TrimSpace(name))
-			if !slices.Contains(jsonSchemaTypeNames, lowerName) {
-				return nil, false, invalidSchemaTypeError(path, name)
-			}
-			lowered = append(lowered, lowerName)
-			changed = changed || lowerName != name
-		}
-		return lowered, changed, nil
-	default:
-		return nil, false, fmt.Errorf("the type at %s must be a string or a list of strings, got %T", path, rawType)
 	}
-}
-
-func invalidSchemaTypeError(path string, name string) error {
-	return fmt.Errorf("the type at %s is %q, which is not one of %s", path, name, strings.Join(jsonSchemaTypeNames, ", "))
+	return "an unsupported value"
 }
 
 func joinSchemaPath(path string, member string) string {

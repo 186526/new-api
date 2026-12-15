@@ -1,6 +1,7 @@
 package geminichat
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -153,4 +154,45 @@ func TestGeminiChatRequestRejectsUnknownSchemaType(t *testing.T) {
 	assert.Contains(t, err.Error(), "generationConfig.responseSchema")
 	assert.Contains(t, err.Error(), "properties.nested")
 	assert.Contains(t, err.Error(), `"BLANK"`)
+}
+
+// TestGeminiChatRequestKeepsSchemaBytesItDoesNotRewrite pins the byte-level
+// guarantee on the path the reviewer measured: the schema travels from the
+// client as responseJsonSchema bytes, and only its type values are rewritten.
+// Re-encoding the document would round the wide integer and re-sort members.
+func TestGeminiChatRequestKeepsSchemaBytesItDoesNotRewrite(t *testing.T) {
+	request, err := GeminiGenerateContentRequestToOpenAIChat(nil, &dto.GeminiChatRequest{
+		GenerationConfig: dto.GeminiChatGenerationConfig{
+			ResponseMimeType:   "application/json",
+			ResponseJsonSchema: []byte(`{"type":"OBJECT","properties":{"zz":{"type":"INTEGER","maximum":9007199254740993},"aa":{"type":"NUMBER","enum":[12345678901234567890]}},"required":["zz"]}`),
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, request.ResponseFormat)
+
+	var raw struct {
+		Name   string          `json:"name"`
+		Schema json.RawMessage `json:"schema"`
+	}
+	require.NoError(t, kitutil.Unmarshal(request.ResponseFormat.JsonSchema, &raw))
+	assert.Equal(t,
+		`{"type":"object","properties":{"zz":{"type":"integer","maximum":9007199254740993},"aa":{"type":"number","enum":[12345678901234567890]}},"required":["zz"]}`,
+		string(raw.Schema))
+}
+
+// TestGeminiChatRequestRejectsNonStringSchemaTypeEntry covers the list form:
+// a non-string entry inside type would reach the upstream as invalid JSON
+// Schema, so it is a client error naming the path.
+func TestGeminiChatRequestRejectsNonStringSchemaTypeEntry(t *testing.T) {
+	request, err := GeminiGenerateContentRequestToOpenAIChat(nil, &dto.GeminiChatRequest{
+		GenerationConfig: dto.GeminiChatGenerationConfig{
+			ResponseMimeType:   "application/json",
+			ResponseJsonSchema: []byte(`{"type":"OBJECT","properties":{"value":{"type":["STRING",7]}}}`),
+		},
+	}, nil)
+	require.Error(t, err)
+	assert.Nil(t, request)
+	assert.True(t, reasoning.IsClientError(err), "a non-string type entry must map to a 4xx, got %v", err)
+	assert.Contains(t, err.Error(), "generationConfig.responseJsonSchema")
+	assert.Contains(t, err.Error(), "properties.value")
 }
