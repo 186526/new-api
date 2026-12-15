@@ -1599,6 +1599,57 @@ func TestLocalFetchBoundsTheNestedTableDepthCost(t *testing.T) {
 	t.Logf("depth 20, %d MiB page: %s", len(page)>>20, elapsed)
 }
 
+// A table that names every cell a code gutter costs one pass over its cells.
+// localNearCodeSample asked each ancestor whether its subtree held a sample, and
+// the table collector asks it once per cell, so the whole table was read once per
+// cell. On the page this test builds — 24,000 rows of named cells, 1.1 MiB — that
+// scan took 48 s and the bounded rule takes about 80 ms. localFetchTimeout does
+// not cover it because the extraction runs after the body is read.
+//
+// The page carries one real sample in its last row, which is what makes the table
+// a sample's layout rather than a grid. The ceiling is the same quarter of the
+// fetch budget the two depth tests above use: a machine three times slower than
+// this one still finishes far inside it, where the subtree scan takes minutes.
+//
+// Unlike the two depth tests, this case runs under -short too: the bounded page
+// costs well under a second, so a short run has nothing to spare it from.
+func TestLocalFetchBoundsTheGutterTableScanCost(t *testing.T) {
+	page := localGutterTablePage(t)
+	start := time.Now()
+	got := fetchLocalBody(t, page)
+	elapsed := time.Since(start)
+
+	// The sample sits in the last row, so its text arriving is what says the walk
+	// read the whole table rather than giving up on it. The page's own 400k
+	// characters hold every row, so the tail is in the answer even at this size.
+	if !strings.Contains(got, "package main") {
+		t.Fatalf("the sample in the table's last row was not reached:\n%.200s", got)
+	}
+	if elapsed > localFetchTimeout/4 {
+		t.Errorf("a 24000-row gutter table, %d KiB page, took %s, over a quarter of the %s fetch budget",
+			len(page)>>10, elapsed, localFetchTimeout)
+	}
+	t.Logf("24000 rows, %d KiB page: %s", len(page)>>10, elapsed)
+}
+
+// localGutterTablePage builds the page the gutter-table ceiling is measured on: a
+// table of 24,000 rows whose every cell names itself a line-number column, the
+// way a highlighter that numbers each block writes one, at about 1.1 MiB. The one
+// row holding a sample comes last, so a walk that bounds its cost per cell still
+// has to reach the end of the table, and the sample's text is small enough to sit
+// inside the page's own character cap.
+func localGutterTablePage(t *testing.T) string {
+	t.Helper()
+	var table strings.Builder
+	for index := 0; index < 24000-1; index++ {
+		table.WriteString(`<tr><td class="line-number">x</td><td>y</td></tr>`)
+	}
+	head := `<html><body><article><h1>A gutter page</h1><table>`
+	tail := `<tr><td class="line-number">x</td><td><pre><code>package main</code></pre></td></tr>` +
+		`</table></article></body></html>`
+	return head + table.String() + tail
+}
+
 // localDeepNestedTablePage builds a page of about 2 MiB whose two-column tables
 // nest depth levels deep. No cell carries a heading, so the layout decision reads
 // the rows rather than taking the heading row's word, and the bulk of the page
