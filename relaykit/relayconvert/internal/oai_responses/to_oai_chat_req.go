@@ -67,6 +67,16 @@ const (
 	ResponsesInputTypeCustomToolOutput   = responsesInputTypeCustomToolOutput
 )
 
+// clientInputError marks a conversion failure caused by what the client sent.
+// The host answers such a failure as the client's own invalid request: the same
+// request fails the same way on every channel, so it is neither retried on
+// another channel nor counted against this one. The marker is the one
+// reasoning.IsClientError already reads, so a host handler keeps a single check
+// rather than a second classifier beside it.
+func clientInputError(err error) error {
+	return reasoning.AsClientError(err)
+}
+
 func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
@@ -131,11 +141,11 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 
 	out.FrequencyPenalty, err = responsesRawFloat(req.FrequencyPenalty)
 	if err != nil {
-		return nil, fmt.Errorf("invalid frequency_penalty: %w", err)
+		return nil, clientInputError(fmt.Errorf("invalid frequency_penalty: %w", err))
 	}
 	out.PresencePenalty, err = responsesRawFloat(req.PresencePenalty)
 	if err != nil {
-		return nil, fmt.Errorf("invalid presence_penalty: %w", err)
+		return nil, clientInputError(fmt.Errorf("invalid presence_penalty: %w", err))
 	}
 
 	reasoningIntent, diagnostics, err := reasoning.FromOpenAIResponses(req)
@@ -180,7 +190,7 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 		unsupported = append(unsupported, "context_management")
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
+		return clientInputError(fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", ")))
 	}
 	return nil
 }
@@ -194,7 +204,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	if rawJSONPresent(req.Instructions) {
 		instructions, err := responsesJSONString(req.Instructions)
 		if err != nil {
-			return nil, fmt.Errorf("invalid instructions: %w", err)
+			return nil, clientInputError(fmt.Errorf("invalid instructions: %w", err))
 		}
 		if strings.TrimSpace(instructions) != "" {
 			messages = append(messages, dto.Message{Role: "system", Content: instructions})
@@ -209,7 +219,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	case "string":
 		input, err := responsesJSONString(req.Input)
 		if err != nil {
-			return nil, fmt.Errorf("invalid input string: %w", err)
+			return nil, clientInputError(fmt.Errorf("invalid input string: %w", err))
 		}
 		messages = append(messages, dto.Message{Role: "user", Content: input})
 		return messages, nil
@@ -219,7 +229,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// even when the body did not pass the HTTP validators.
 		items, _, err := dto.ResponsesInputItems(req.Input)
 		if err != nil {
-			return nil, err
+			return nil, clientInputError(err)
 		}
 		// Chat Completions keeps one assistant turn as one message carrying both
 		// its text and its tool_calls, with that turn's tool messages directly
@@ -235,7 +245,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		messages = batch.flush(messages)
 		return messages, nil
 	default:
-		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
+		return nil, clientInputError(fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input)))
 	}
 }
 
@@ -521,7 +531,7 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 func responsesFunctionCallItemToChatToolCall(item map[string]any) (dto.ToolCallRequest, error) {
 	name := responsesCallName(item)
 	if name == "" {
-		return dto.ToolCallRequest{}, errors.New("function_call item is missing name")
+		return dto.ToolCallRequest{}, clientInputError(errors.New("function_call item is missing name"))
 	}
 	return dto.ToolCallRequest{
 		ID:   responsesCallID(item),
@@ -539,7 +549,7 @@ func responsesFunctionCallItemToChatToolCall(item map[string]any) (dto.ToolCallR
 func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCallRequest, error) {
 	name := responsesCallName(item)
 	if name == "" {
-		return dto.ToolCallRequest{}, errors.New("custom_tool_call item is missing name")
+		return dto.ToolCallRequest{}, clientInputError(errors.New("custom_tool_call item is missing name"))
 	}
 	arguments, err := kitutil.Marshal(map[string]string{
 		convmeta.CustomToolInputArgument: responsesArgumentsString(item["input"]),
@@ -564,7 +574,7 @@ func responsesRequestToolsToChat(ctx context.Context, raw json.RawMessage) ([]dt
 
 	var tools []json.RawMessage
 	if err := kitutil.Unmarshal(raw, &tools); err != nil {
-		return nil, false, fmt.Errorf("invalid tools: %w", err)
+		return nil, false, clientInputError(fmt.Errorf("invalid tools: %w", err))
 	}
 
 	out := make([]dto.ToolCallRequest, 0, len(tools))
@@ -572,7 +582,7 @@ func responsesRequestToolsToChat(ctx context.Context, raw json.RawMessage) ([]dt
 	for index, rawTool := range tools {
 		var tool map[string]any
 		if err := kitutil.Unmarshal(rawTool, &tool); err != nil {
-			return nil, false, fmt.Errorf("invalid tools: %w", err)
+			return nil, false, clientInputError(fmt.Errorf("invalid tools: %w", err))
 		}
 		toolType := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
 		if toolType == responsesToolTypeFunction {
@@ -676,14 +686,14 @@ func responsesRequestToolChoiceToChat(raw json.RawMessage) (any, error) {
 	if kitutil.GetJsonType(raw) == "string" {
 		var choice string
 		if err := kitutil.Unmarshal(raw, &choice); err != nil {
-			return nil, fmt.Errorf("invalid tool_choice: %w", err)
+			return nil, clientInputError(fmt.Errorf("invalid tool_choice: %w", err))
 		}
 		return choice, nil
 	}
 
 	var choice map[string]any
 	if err := kitutil.Unmarshal(raw, &choice); err != nil {
-		return nil, fmt.Errorf("invalid tool_choice: %w", err)
+		return nil, clientInputError(fmt.Errorf("invalid tool_choice: %w", err))
 	}
 	if kitutil.Interface2String(choice["type"]) == "function" {
 		name := strings.TrimSpace(kitutil.Interface2String(choice["name"]))
@@ -720,7 +730,7 @@ func responsesRequestTextToChatResponseFormat(raw json.RawMessage) (*dto.Respons
 
 	var textConfig map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &textConfig); err != nil {
-		return nil, fmt.Errorf("invalid text config: %w", err)
+		return nil, clientInputError(fmt.Errorf("invalid text config: %w", err))
 	}
 	format := textConfig["format"]
 	if kitutil.GetJsonType(format) != "object" {

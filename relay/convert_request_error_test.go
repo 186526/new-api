@@ -371,3 +371,88 @@ func TestImageHelperLocalFailuresAreRequestErrors(t *testing.T) {
 		})
 	}
 }
+
+// A converter rejects a request because of what the client sent: the frame the
+// client reads names that, and the rejection neither retries on another channel
+// nor counts against the channel it landed on.
+func TestClientInputConversionErrorAnswersInvalidRequestWithoutRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousDisable })
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{OriginModelName: "gpt-test", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"}}
+
+	convErr := kitreasoning.AsClientError(errors.New("responses to chat conversion does not support stateful fields: previous_response_id"))
+	require.True(t, kitreasoning.IsClientError(convErr))
+
+	apiErr := newConvertRequestFailedError(c, info, convErr)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Equal(t, types.ErrorCodeConvertRequestFailed, apiErr.GetErrorCode())
+	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type, "the client reads a request error, not an internal one")
+	assert.Contains(t, apiErr.Error(), "previous_response_id")
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.False(t, service.ShouldDisableChannel(apiErr), "a client input error must not count against the channel")
+	assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
+}
+
+// The same conversation through the real handler: the stateful field stops the
+// request before any channel is contacted, and the client reads a 400.
+func TestBridgedResponsesStatefulFieldAnswers400WithoutCallingUpstream(t *testing.T) {
+	bridgeTestBilling(t)
+	service.InitHttpClient()
+
+	var hits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl_1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	clientBody := `{"model":"` + mistralBridgeModel + `","input":"hi","previous_response_id":"resp_1"}`
+	c, _ := newMistralBridgeContext(t, &mistralBridgeUpstream{server: upstream}, "/v1/responses", clientBody)
+	request := &dto.OpenAIResponsesRequest{Model: mistralBridgeModel, Input: []byte(`"hi"`), PreviousResponseID: "resp_1"}
+	info := relaycommon.GenRelayInfoResponses(c, request)
+
+	apiErr := ResponsesHelper(c, info)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
+	assert.Contains(t, apiErr.Error(), "previous_response_id")
+	assert.Equal(t, types.ErrorCodeConvertRequestFailed, apiErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
+	assert.Zero(t, hits, "the client's own field stops the request before a channel is contacted")
+}
+
+// The contrast: an upstream failure of the same request keeps its own status
+// and stays retryable, so the classification above is not blanket-applied.
+func TestBridgedResponsesUpstreamFailureStaysUpstream(t *testing.T) {
+	bridgeTestBilling(t)
+	service.InitHttpClient()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":{"message":"fixture upstream failure","type":"upstream_error"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	clientBody := `{"model":"` + mistralBridgeModel + `","input":"hi"}`
+	c, _ := newMistralBridgeContext(t, &mistralBridgeUpstream{server: upstream}, "/v1/responses", clientBody)
+	request := &dto.OpenAIResponsesRequest{Model: mistralBridgeModel, Input: []byte(`"hi"`)}
+	info := relaycommon.GenRelayInfoResponses(c, request)
+
+	apiErr := ResponsesHelper(c, info)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	assert.NotEqual(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
+	assert.False(t, types.IsSkipRetryError(apiErr))
+	assert.Equal(t, "retry", service.DecideRelayRetry(c, apiErr, 3).Action)
+}
