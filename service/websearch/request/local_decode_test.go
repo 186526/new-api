@@ -94,13 +94,58 @@ func TestLocalHTMLFindsACharsetPastTheFirstKilobyte(t *testing.T) {
 		strings.Repeat(`<link rel="stylesheet" href="/static/app.css">`, 60) +
 		`<meta http-equiv="content-type" content="text/html; charset=gb2312"></head>` +
 		`<body><article><p>` + strings.Repeat(long, 40) + `</p></article></body></html>`
-	if index := strings.Index(longHead, "charset=gb2312"); index <= 1024 || index >= localSniffCharsetBytes {
+	body := encodeGBK(t, longHead)
+	// The declaration is past the prescan's 1024 bytes and inside the 64 KiB
+	// window. Both bounds are written as literal byte counts so that changing
+	// localSniffCharsetBytes moves this test rather than moving the check with it.
+	if index := bytes.Index(body, []byte("charset=gb2312")); index <= 1024 || index >= 64<<10 {
 		t.Fatalf("the fixture's declaration is at byte %d, not past the first kilobyte and inside the sniff window", index)
 	}
 
-	decoded := string(decodeLocalHTML(encodeGBK(t, longHead), "text/html"))
+	decoded := string(decodeLocalHTML(body, "text/html"))
 	if !strings.Contains(decoded, long) {
 		t.Errorf("a GB2312 page whose meta tag sits past the first kilobyte was read as mojibake:\n%s", decoded[:200])
+	}
+}
+
+// The sniff window has an upper bound, and a declaration past it is not the
+// page's statement of its encoding. The two fixtures below write the same
+// declaration just inside and just outside 64 KiB as literal byte counts rather
+// than reading the constant, so the bound is pinned from both sides: shrinking
+// the window below 64 KiB stops the inside page decoding, and growing it past
+// 64 KiB makes the outside page decode, which its fixture forbids.
+func TestLocalHTMLSniffWindowEndsAtSixtyFourKilobytes(t *testing.T) {
+	const (
+		text          = "这是页面的正文。"
+		meta          = `<meta charset="gbk">`
+		windowBytes   = 64 << 10
+		insideOffset  = 65512 // the tag ends at 65532, four bytes before the window does
+		outsideOffset = 65540 // the tag starts four bytes after the window ends
+	)
+	page := func(declarationOffset int) []byte {
+		prefix := `<html><head>`
+		padding := declarationOffset - len(prefix) - len(`<!--`) - len(`-->`)
+		head := prefix + `<!--` + strings.Repeat("x", padding) + `-->` + meta + `</head>`
+		return encodeGBK(t, head+`<body><p>`+strings.Repeat(text, 20)+`</p></body></html>`)
+	}
+	rawText := encodeGBK(t, text)
+
+	inside := page(insideOffset)
+	if index := bytes.Index(inside, []byte(meta)); index != insideOffset || index+len(meta) > windowBytes {
+		t.Fatalf("the inside fixture's declaration is at byte %d, not at %d entirely inside the window", index, insideOffset)
+	}
+	decoded := string(decodeLocalHTML(inside, "text/html"))
+	if !strings.Contains(decoded, text) || bytes.Contains([]byte(decoded), rawText) {
+		t.Errorf("a declaration at byte %d, inside the window, was not applied: %q", insideOffset, decoded[:200])
+	}
+
+	outside := page(outsideOffset)
+	if index := bytes.Index(outside, []byte(meta)); index != outsideOffset || index < windowBytes {
+		t.Fatalf("the outside fixture's declaration is at byte %d, not at %d past the window", index, outsideOffset)
+	}
+	decoded = string(decodeLocalHTML(outside, "text/html"))
+	if strings.Contains(decoded, text) || !bytes.Contains([]byte(decoded), rawText) {
+		t.Errorf("a declaration at byte %d, past the window, was applied: %q", outsideOffset, decoded[:200])
 	}
 }
 
