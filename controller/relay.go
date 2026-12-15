@@ -414,6 +414,27 @@ func CountClaudeTokens(c *gin.Context) {
 // CountClaudeTokens it counts the request locally and returns before any
 // channel is selected, pre-consumed or settled: a client calls it to size a
 // prompt, not to generate content.
+//
+// What totalTokens is: service.CountRequestToken runs the same counter the relay
+// pre-consumes with, so a prompt sized here carries the figure the same request
+// would be billed at, and the call reaches no upstream. The figure is an
+// estimate, not Gemini's tokenizer. For a Gemini model it comes from
+// tokenkit's family weights (tokenkit/tokenkit.go familyWeights), calibrated
+// against English agent traffic: Chinese text is counted at 0.93 tokens per
+// character, below what Gemini spends per character, so it is undercounted. An
+// image part is priced from a 1024×1024 assumption because a non-streaming
+// count does not read the image bytes (service/token_counter.go,
+// shouldFetchFiles), so a large image is undercounted and a small one
+// overcounted; Google documents its own image, video and audio counts as an
+// estimate that need not match the tokens billed. Google's CountTokensResponse
+// carries totalTokens, totalBillableCharacters, promptTokensDetails and
+// cacheTokensDetails, none of which marks an estimate, so the bound lives here
+// rather than in the body. A client may size a prompt with this number; it may
+// not settle a quota against it.
+//
+// What it does enforce: the route sits before Distribute, so the two checks
+// Distribute makes without a channel are made here — the token's model grants
+// and whether the gateway serves the model at all.
 func CountGeminiTokens(c *gin.Context) {
 	// Distribute names the model before the route runs; this route answers
 	// before Distribute, so the name is read from the path it was asked for.
@@ -426,9 +447,32 @@ func CountGeminiTokens(c *gin.Context) {
 	}
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
 
+	if message := geminiCountTokensTokenForbidden(c, modelName); message != "" {
+		writeGeminiCountTokensError(c, http.StatusForbidden, "PERMISSION_DENIED", message)
+		return
+	}
+	served, err := geminiCountTokensModelServed(c, modelName)
+	if err != nil {
+		writeGeminiCountTokensError(c, http.StatusInternalServerError, "INTERNAL", err.Error())
+		return
+	}
+	if !served {
+		writeGeminiCountTokensError(c, http.StatusNotFound, "NOT_FOUND",
+			i18n.T(c, i18n.MsgDistributorModelNotFound, map[string]any{"Model": modelName}))
+		return
+	}
+
 	request, err := helper.GetAndValidateGeminiRequest(c)
 	if err != nil {
 		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+		return
+	}
+	// GetTokenCountMeta reads Contents only, so a batch body would answer zero.
+	// countTokens has no batch form upstream, so the shape is refused rather
+	// than answered with a number that describes none of its elements.
+	if len(request.Requests) > 0 {
+		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT",
+			"batch requests are not supported by countTokens; send one prompt per call")
 		return
 	}
 
@@ -440,6 +484,40 @@ func CountGeminiTokens(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"totalTokens": totalTokens})
+}
+
+// geminiCountTokensTokenForbidden repeats the token model-limit check Distribute
+// performs (middleware/distributor.go), so a restricted token is refused here
+// with the same answer it gets from a relay that selects a channel. It returns
+// "" when the token may count modelName.
+func geminiCountTokensTokenForbidden(c *gin.Context, modelName string) string {
+	if !common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		return ""
+	}
+	value, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
+	if !ok {
+		return i18n.T(c, i18n.MsgDistributorTokenNoModelAccess)
+	}
+	limit, _ := value.(map[string]bool)
+	if limit == nil {
+		limit = map[string]bool{}
+	}
+	if middleware.TokenModelLimitAllows(limit, modelName) {
+		return ""
+	}
+	return i18n.T(c, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": modelName})
+}
+
+// geminiCountTokensModelServed reports whether any group this request can use
+// has the model configured on a channel, enabled or not. It uses the same
+// predicate the channel selector uses to tell a typo from a capacity problem,
+// so countTokens and generateContent agree on which names exist.
+func geminiCountTokensModelServed(c *gin.Context, modelName string) (bool, error) {
+	groups := []string{common.GetContextKeyString(c, constant.ContextKeyUsingGroup)}
+	if groups[0] == "auto" {
+		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	}
+	return model.IsModelConfiguredForGroups(groups, modelName)
 }
 
 // writeGeminiCountTokensError writes the Gemini error envelope: a numeric code

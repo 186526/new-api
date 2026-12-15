@@ -10,7 +10,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,7 +25,16 @@ func setupGeminiCountTokensGateway(t *testing.T) (*gin.Engine, model.Token, *ato
 	t.Helper()
 
 	setupRelayRouterTestDB(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+
+	// The fixture model is priced so that a request which escapes this endpoint
+	// and enters the generation lane reaches the upstream below instead of
+	// stopping on model_price_error: that is what makes the zero-hit assertion
+	// in each test describe the route and not the pricing table.
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gemini-3.6-flash":1}`))
 
 	var upstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -34,11 +45,15 @@ func setupGeminiCountTokensGateway(t *testing.T) (*gin.Engine, model.Token, *ato
 	}))
 	t.Cleanup(upstream.Close)
 
+	// The quota is large enough that a request which escapes this endpoint and
+	// enters the generation lane is admitted and reaches the upstream, so the
+	// zero-hit assertion in each test describes the route rather than the
+	// fixture's balance.
 	user := model.User{
 		Username: "gemini-count-tokens-user",
 		Status:   common.UserStatusEnabled,
 		Group:    "default",
-		Quota:    100,
+		Quota:    10_000_000,
 	}
 	require.NoError(t, model.DB.Create(&user).Error)
 	token := model.Token{
@@ -76,6 +91,35 @@ func postGeminiCountTokens(engine *gin.Engine, tokenKey string, modelName string
 	return recorder
 }
 
+// geminiCountTokensAnswer reads the totalTokens of a 200 answer.
+func geminiCountTokensAnswer(t *testing.T, recorder *httptest.ResponseRecorder) int {
+	t.Helper()
+
+	var payload struct {
+		TotalTokens *int `json:"totalTokens"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	require.NotNil(t, payload.TotalTokens, "the answer must carry totalTokens")
+	return *payload.TotalTokens
+}
+
+type geminiCountTokensErrorBody struct {
+	Error struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
+}
+
+// decodeGeminiCountTokensError reads the Gemini error envelope of a refusal.
+func decodeGeminiCountTokensError(t *testing.T, recorder *httptest.ResponseRecorder) geminiCountTokensErrorBody {
+	t.Helper()
+
+	var payload geminiCountTokensErrorBody
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	return payload
+}
+
 // TestGeminiCountTokensAnswersLocally pins the endpoint's contract: a Gemini
 // shape carrying totalTokens, answered from the request alone. The upstream is
 // counted so a regression that relays the path as generateContent fails here
@@ -87,38 +131,128 @@ func TestGeminiCountTokensAnswersLocally(t *testing.T) {
 		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var payload struct {
-		TotalTokens *int `json:"totalTokens"`
-	}
-	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
-	require.NotNil(t, payload.TotalTokens, "the answer must carry totalTokens")
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
 	// "Count this prompt." counts as four tokens under the Gemini family weights
 	// and five under the unknown family, so this pins that the route's model name
 	// reaches the counter.
-	assert.Equal(t, 4, *payload.TotalTokens)
+	assert.Equal(t, 4, geminiCountTokensAnswer(t, recorder))
+}
+
+// TestGeminiCountTokensCountsSystemInstructionAlone pins that a prompt whose
+// text lives only in systemInstruction is counted: contents carries an empty
+// part list, so the whole answer comes from that field. Dropping the
+// systemInstruction loop answers 0 here.
+func TestGeminiCountTokensCountsSystemInstructionAlone(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"systemInstruction":{"parts":[{"text":"You are terse."}]},"contents":[{"role":"user","parts":[]}]}`)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	// Pinned exactly: "You are terse." is four tokens under the Gemini family.
+	assert.Equal(t, 4, geminiCountTokensAnswer(t, recorder))
 	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
 }
 
-// TestGeminiCountTokensCountsSystemInstructionAndTools pins that the parts a
-// prompt can carry besides contents reach the counter: a request whose text
-// only lives in systemInstruction and a tool declaration must not count zero.
-func TestGeminiCountTokensCountsSystemInstructionAndTools(t *testing.T) {
+// TestGeminiCountTokensCountsToolDeclarationsAlone pins that the tool schema
+// reaches the counter on its own: contents is empty again, so the answer is the
+// serialized declarations. Dropping the tools append answers 0 here.
+func TestGeminiCountTokensCountsToolDeclarationsAlone(t *testing.T) {
 	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
 
-	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash", `{
-		"systemInstruction":{"parts":[{"text":"You are terse."}]},
-		"contents":[{"role":"user","parts":[{"text":"Hello, world!"}]}],
-		"tools":[{"functionDeclarations":[{"name":"lookup","description":"Look up a value"}]}]
-	}`)
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[]}],"tools":[{"functionDeclarations":[{"name":"lookup","description":"Look up a value"}]}]}`)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var payload struct {
-		TotalTokens *int `json:"totalTokens"`
-	}
-	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
-	require.NotNil(t, payload.TotalTokens)
-	assert.Greater(t, *payload.TotalTokens, 4, "systemInstruction and tools must be counted")
+	// Pinned exactly: the declarations serialize to 24 tokens under the Gemini
+	// family. A weights change in tokenkit is expected to move this number.
+	assert.Equal(t, 24, geminiCountTokensAnswer(t, recorder))
 	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+}
+
+// TestGeminiCountTokensCountsAnImagePart pins how an image is priced: a
+// non-streaming count does not read the image bytes, so the part is charged the
+// 1024×1024 tile rule (1120) on top of the text. The comment on
+// CountGeminiTokens states that bound; this keeps it measured.
+func TestGeminiCountTokensCountsAnImagePart(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, 1124, geminiCountTokensAnswer(t, recorder))
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+}
+
+// TestGeminiCountTokensEnforcesTokenModelLimit pins that the token's model
+// grants are checked here as they are by Distribute: this route answers before
+// Distribute runs, so a token restricted to one model must not count against
+// another. Without the check the same request answers 200.
+func TestGeminiCountTokensEnforcesTokenModelLimit(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token.Id).Updates(map[string]any{
+		"model_limits_enabled": true,
+		"model_limits":         "gpt-4o",
+	}).Error)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
+
+	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, http.StatusForbidden, payload.Error.Code)
+	assert.Equal(t, "PERMISSION_DENIED", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "gemini-3.6-flash",
+		"the answer names the model the token may not use")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensAllowsTheGrantedModel pins the other side of the check:
+// the same restricted token counts the model it was granted.
+func TestGeminiCountTokensAllowsTheGrantedModel(t *testing.T) {
+	engine, token, _ := setupGeminiCountTokensGateway(t)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token.Id).Updates(map[string]any{
+		"model_limits_enabled": true,
+		"model_limits":         "gemini-3.6-flash",
+	}).Error)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, 4, geminiCountTokensAnswer(t, recorder))
+}
+
+// TestGeminiCountTokensRejectsUnknownModel pins that a name the gateway does
+// not serve is refused instead of answered with a plausible number: a client
+// sizing a prompt for a typo would otherwise plan against a count for nothing.
+func TestGeminiCountTokensRejectsUnknownModel(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "no-such-model",
+		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
+
+	require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, "NOT_FOUND", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "no-such-model")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsBatchRequests pins that a body of several
+// prompts is refused rather than answered with a count of none of them: the
+// counter reads contents only, so this shape would answer zero.
+func TestGeminiCountTokensRejectsBatchRequests(t *testing.T) {
+	engine, token, _ := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"requests":[{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "batch")
 }
 
 // TestGeminiCountTokensRejectsMissingContents pins the error envelope: a request
@@ -155,16 +289,28 @@ func TestGeminiCountTokensRejectsMalformedBody(t *testing.T) {
 	assert.Zero(t, upstreamHits.Load(), "a rejected request must not reach the upstream")
 }
 
-// TestGeminiCountTokensNeedsNoChannel pins that the endpoint selects no channel:
-// with no channel in the database at all, a count still answers, while a
-// generateContent on the same model has nothing to relay to.
-func TestGeminiCountTokensNeedsNoChannel(t *testing.T) {
+// TestGeminiCountTokensSelectsNoChannel pins that the endpoint relays nothing:
+// the only channel serving the model is disabled, so a count answers while a
+// generateContent on the same model has no enabled channel to use.
+func TestGeminiCountTokensSelectsNoChannel(t *testing.T) {
 	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
 
-	user := model.User{Username: "gemini-count-no-channel", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+	user := model.User{Username: "gemini-count-disabled-channel", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
 	require.NoError(t, model.DB.Create(&user).Error)
-	token := model.Token{UserId: user.Id, Key: "gemincountnochannel", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	token := model.Token{UserId: user.Id, Key: "gemincountdisabled", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
 	require.NoError(t, model.DB.Create(&token).Error)
+
+	channel := model.Channel{
+		Name:   "gemini-count-tokens-disabled",
+		Type:   constant.ChannelTypeGemini,
+		Key:    "synthetic-key",
+		Group:  "default",
+		Models: "gemini-3.6-flash",
+		Status: common.ChannelStatusManuallyDisabled,
+	}
+	require.NoError(t, channel.Insert())
 
 	engine := gin.New()
 	SetRelayRouter(engine)
@@ -173,12 +319,7 @@ func TestGeminiCountTokensNeedsNoChannel(t *testing.T) {
 		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var payload struct {
-		TotalTokens *int `json:"totalTokens"`
-	}
-	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
-	require.NotNil(t, payload.TotalTokens)
-	assert.Equal(t, 4, *payload.TotalTokens)
+	assert.Equal(t, 4, geminiCountTokensAnswer(t, recorder))
 }
 
 // TestGeminiCountTokensDoesNotBillTheCaller pins the endpoint's billing

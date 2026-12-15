@@ -210,7 +210,9 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	// countTokens answers from the request alone: it counts locally and never
 	// reaches a channel, so it is answered before Distribute would select one
-	// for a model it does not need. It cannot be a route beside
+	// for a model it does not need. Distribute's channel-independent checks —
+	// the token's model grants and whether any group serves the model — are
+	// therefore repeated inside the controller. It cannot be a route beside
 	// /models/*path, because that handler relays every path it matches to
 	// generateContent (#7283).
 	relayGeminiRouter.Use(func(c *gin.Context) {
