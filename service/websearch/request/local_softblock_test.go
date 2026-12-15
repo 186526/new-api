@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"golang.org/x/net/html"
+
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
 
@@ -26,40 +28,116 @@ func serveGatePage(t *testing.T, status int, contentType, page string) (localReq
 	return localRequesterFor(server), server.URL, server.Close
 }
 
-// A 200 challenge is a gate, not the page. Every rule below detects a different
-// shape of the same answer: the gate's own sentence, a login wall whose only
-// heading asks for a credential, and a caption wrapped in a script payload.
+// localGateFiller is the script payload a challenge page carries around its
+// caption. It is large enough that any rule weighing markup against text would
+// fire on it alone, which is the point: none of the shapes below may be caught by
+// one signal, and the payload is the signal every one of them has.
+func localGateFiller() string {
+	return strings.Repeat("function t(e){return e.split('').reverse().join('')} ", 110)
+}
+
+// A 200 answer that is a gate must be refused, and each shape below is one a real
+// edge serves. The name of each case says which previous attempt at this rule
+// served it, so a regression reads as the shape it broke rather than as a test
+// name.
+//
+// None of them is refused by one signal: the Turnstile interstitial carries the
+// challenge script, a payload share of 92% and no document structure, Cloudflare's
+// 1020 page names itself in its heading and carries the marker, and the 4 KB gate
+// is 78% style and says nothing but the phrase.
 func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
-	filler := strings.Repeat("function t(e){return e.split('').reverse().join('')} ", 400)
+	style := strings.Repeat(".content{position:relative;display:grid}", 400)
+	filler := localGateFiller()
 	cases := []struct {
 		name string
+		why  string
 		page string
 	}{
 		{
-			name: "cloudflare interstitial",
+			name: "cloudflare interstitial with a footer link",
+			why: "a wall or gate carrying one footer link must still be refused: the link " +
+				"appendix writes a heading of its own, and counting headings over the " +
+				"finished page read that heading as a second one",
 			page: `<html><head><title>Just a moment...</title>` +
 				`<script>` + filler + `</script></head><body>` +
-				`<h1>Checking your browser before accessing example.test.</h1></body></html>`,
+				`<h1>Checking your browser before accessing example.test.</h1>` +
+				`<footer><a href="/contact">Contact</a></footer></body></html>`,
 		},
 		{
-			name: "login wall",
-			page: `<html><head><title>Sign in</title></head><body><main>` +
-				`<h1>Sign in</h1><form><label>Email <input type="email" autocomplete="username"></label>` +
-				`<label>Password <input type="password" autocomplete="current-password"></label>` +
-				`<button type="submit">Sign in</button></form></main></body></html>`,
+			name: "turnstile interstitial that names itself in a paragraph",
+			why: "Cloudflare's current interstitial writes its sentence in the body rather " +
+				"than in the title, and renders 175 characters: a rule that needs the phrase " +
+				"in the heading, or a page under 400 characters, served and billed it",
+			page: `<html><head><title>Just a moment...</title>` +
+				`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script></head>` +
+				`<body><main><h1>Verifying you are human. This may take a few seconds.</h1>` +
+				`<p>example.test needs to review the security of your connection before proceeding.</p>` +
+				`<div id="challenge-stage"><div class="cf-turnstile" data-sitekey="0x4AAAAAAAAjq6WYeRDKmebM"></div></div>` +
+				`</main><footer>Performance &amp; security by Cloudflare</footer>` +
+				`<script>window._cf_chl_opt={cvId:"3",cType:"managed"};` + filler + `</script></body></html>`,
 		},
 		{
-			name: "domestic waf",
+			name: "cloudflare 1020 block page with its paragraph",
+			why: "the 1020 page renders 436 characters and says \"you have been blocked\" in " +
+				"its heading: a 400-character bound served it, and the paragraph is the page " +
+				"a domestic WAF writes too",
+			page: `<html><head><title>Attention Required! | Cloudflare</title></head><body><main>` +
+				`<h1>Sorry, you have been blocked</h1>` +
+				`<p>You are unable to access example.test because this site is using a security service ` +
+				`to protect itself from online attacks. The action you just performed triggered the ` +
+				`security solution. There are several actions that could trigger this block including ` +
+				`submitting a certain word or phrase, a SQL command or malformed data.</p>` +
+				`<p>Cloudflare Ray ID: 8f2a05b1ce9d7a41 &bull; Your IP: 203.0.113.7</p>` +
+				`</main><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script></body></html>`,
+		},
+		{
+			name: "gate under 8 KiB of markup",
+			why: "a 4.7 KB gate is real: a markup floor of 8 KiB meant no rule could fire on " +
+				"it, so the caption was served as the page. Its weight is in <style>, which " +
+				"is what the payload share measures",
+			page: `<html><head><title>example.test</title><style>` + style + `</style></head><body>` +
+				`<div style="display:none">` + strings.Repeat("hidden filler text. ", 180) + `</div>` +
+				`<p>Just a moment... checking your browser</p></body></html>`,
+		},
+		{
+			name: "domestic waf that writes one paragraph",
+			why: "a 97-byte refusal under a title that names the site: no heading, no payload, " +
+				"and the phrase is the whole page",
+			page: `<html><head><title>安全</title></head><body><p>环境异常，请完成验证</p></body></html>`,
+		},
+		{
+			name: "domestic waf under a script payload",
+			why:  "the same refusal inside a JSONP payload, which is what a CDN-fronted site serves",
 			page: `<html><head><title>安全验证</title>` +
 				`<script>` + filler + `</script></head><body>` +
 				`<div>环境异常，请完成验证</div></body></html>`,
 		},
 		{
 			name: "caption under a script payload",
+			why:  "the recorded nowsecure.nl gate: two labels under 180 KB of challenge script",
 			page: `<html><head><title>nowsecure.nl</title>` +
-				`<style>` + strings.Repeat("body{margin:0}", 600) + `</style></head>` +
-				`<body><main><h2>NOWSECURE</h2><h3>by nodriver</h3></main>` +
+				`<style>` + style + `</style></head>` +
+				`<body><main><h2>NOWSECURE</h2><h3>by nodriver</h3>` +
+				`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div></main>` +
 				`<script>` + filler + `</script></body></html>`,
+		},
+		{
+			name: "login wall holding a visible password field",
+			why:  "the field is what a wall asks for; the heading above it is not a signal on its own",
+			page: `<html><head><title>Sign in</title></head><body><main>` +
+				`<h1>Sign in</h1><form><label>Email <input type="email" autocomplete="username"></label>` +
+				`<label>Password <input type="password" autocomplete="current-password"></label>` +
+				`<button type="submit">Sign in</button></form></main></body></html>`,
+		},
+		{
+			name: "login wall with a footer link",
+			why: "every real sign-in page has a footer, and the link appendix it produces " +
+				"used to switch the wall rule off",
+			page: `<html><head><title>Sign in</title></head><body><main>` +
+				`<h1>Sign in</h1><form action="/session">` +
+				`<label>Password <input type="password" name="password"></label>` +
+				`<button type="submit">Sign in</button></form></main>` +
+				`<footer><a href="/terms">Terms</a></footer></body></html>`,
 		},
 	}
 
@@ -70,7 +148,7 @@ func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
 
 			_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
 			if err == nil {
-				t.Fatal("a 200 gate was served as the page")
+				t.Fatalf("a 200 gate was served as the page. %s", testCase.why)
 			}
 			// The answer is an empty page rather than a gateway fault, so the
 			// caller that releases the reservation for an empty page still does.
@@ -82,81 +160,180 @@ func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
 				t.Fatalf("the refusal names no reason: blocked=%v reason=%q", blocked, reason)
 			}
 			// The gate's own words must not travel as the report either.
-			if strings.Contains(reason, filler[:20]) || strings.Contains(reason, "function t(e)") {
-				t.Fatalf("the reason carries the page's script: %q", reason)
+			if strings.Contains(reason, "function t(e)") || strings.Contains(reason, "hidden filler") {
+				t.Fatalf("the reason carries the page's script or filler: %q", reason)
 			}
+			t.Logf("%s", reason)
 		})
 	}
 }
 
-// Every rule refuses a page, so the shapes closest to a gate are the ones a rule
-// must not fire on. Each case below is a page a real site serves as its document:
-// a help page titled with the sign-in request, prose that quotes a gate's own
-// sentence, and content that lives outside the text nodes.
+// Every signal refuses a page when two agree, so the shapes below are the ones a
+// real site serves as its document. Each states the signal it is closest to: a
+// page with only one of them is never refused, and the two pairs that used to be
+// decided by page text are decided here by whether a reader would see the field.
 func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 	article := strings.Repeat("This paragraph belongs to the page itself. ", 12)
+	prose := strings.Repeat("The gateway answers a challenge with its own interstitial page. ", 30)
 	style := `<style>` + strings.Repeat(".a{color:red}", 500) + `</style>`
 	svg := `<svg viewBox="0 0 10 10">` + strings.Repeat(`<path d="M0 0 L10 10"/>`, 200) + `</svg>`
 	cases := []struct {
 		name string
+		why  string
 		page string
 	}{
 		{
+			name: "a tutorial that teaches a login form in a code sample",
+			why: "the form sits inside <pre><code>: a sample is not a field the reader can fill, " +
+				"and counting it refused the page that explains how to build one",
+			page: `<html><head><title>Login - Docs</title></head><body><div class="content"><h1>Login</h1>` +
+				`<p>This page shows how to build a sign-in form. The form posts to the session endpoint ` +
+				`and stores a cookie.</p><p>Start with the markup below, then wire the submit handler to your API.</p>` +
+				`<pre><code>&lt;form action="/session"&gt;&lt;input type="password" name="pw"&gt;&lt;/form&gt;</code></pre>` +
+				`<p>Finally, validate the response and redirect the reader to the dashboard.</p></div></body></html>`,
+		},
+		{
+			name: "a help page that ships a hidden login dialog",
+			why: "the password field is inside <div hidden>: a reader cannot fill a field that is " +
+				"not shown, and the markup carrying it refused the page",
+			page: `<html><head><title>Sign in</title></head><body><main><h1>Sign in</h1>` +
+				`<p>Open the dashboard, choose the workspace, and paste the code the CLI prints. ` +
+				`The session lasts one day.</p>` +
+				`<div class="modal" hidden><form><input type="password" name="pw"></form></div></main></body></html>`,
+		},
+		{
+			name: "a help page whose hidden dialog is styled away",
+			why:  "display:none reads the same to a visitor as hidden, and the extractor already knows it",
+			page: `<html><head><title>Sign in</title></head><body><main><h1>Sign in</h1>` +
+				`<p>Open the dashboard, choose the workspace, and paste the code the CLI prints. ` +
+				`The session lasts one day.</p>` +
+				`<div class="modal" style="display: none"><form><input type="password" name="pw"></form></div></main></body></html>`,
+		},
+		{
+			name: "a documentation page about security verification",
+			why: "the page is named with a gate phrase and its body says it too, but it keeps " +
+				"a paragraph of its own: the phrase alone must not refuse a page that explains it",
+			page: `<html><head><title>安全验证</title></head><body><h1>安全验证</h1>` +
+				`<p>本文介绍站点如何判断来访者是真人：服务端签发一个挑战，浏览器执行脚本后交回令牌，` +
+				`令牌通过校验才放行后续请求。挑战的有效期是五分钟，失败三次就需要重新获取。</p></body></html>`,
+		},
+		{
 			name: "a help page titled with the sign-in request",
+			why:  "the heading asks for a credential and the page holds no field",
 			page: `<html><body><h1>Sign in</h1><p>Open the dashboard, choose the workspace, ` +
 				`and paste the code the CLI prints. The session lasts one day.</p>` +
 				`<p><a href="/docs/cli">CLI reference</a></p></body></html>`,
 		},
 		{
 			name: "a short page whose heading is a sign-in request",
+			why:  "the heading matches a wall's, the page is one sentence of prose and holds no form",
 			page: `<html><body><h1>Log in</h1>` +
 				`<p>If your password stops working, reset it from the settings page.</p></body></html>`,
 		},
 		{
 			name: "a CJK page whose heading is a sign-in request",
+			why:  "the same page in the language of the targets the fetch reaches",
 			page: `<html><body><h1>登录</h1><p>忘记密码时，可以在设置页面重置密码。</p></body></html>`,
 		},
 		{
 			name: "a help page titled after login problems",
+			why:  "the heading is about signing in rather than a request to do it",
 			page: `<html><body><h1>Login issues</h1>` +
 				`<p>Reset your password from the settings page.</p></body></html>`,
 		},
 		{
 			name: "a help page titled after sign-in errors",
+			why:  "same, and the page holds a sentence of its own",
 			page: `<html><body><h1>Sign in errors</h1>` +
 				`<p>Clear the cookie for this site and try again.</p></body></html>`,
 		},
 		{
 			name: "a release note that says the service restarts in a moment",
+			why: "the phrase is in the prose and the page keeps its own sentence around it: a " +
+				"rule that matched a phrase anywhere in a short page refused this",
 			page: `<html><body><h1>v1.4.2</h1>` +
 				`<p>Wait just a moment while the service restarts after the upgrade.</p></body></html>`,
 		},
 		{
 			name: "a FAQ that quotes a WAF refusal",
+			why:  "the page writes about the sentence instead of saying it",
 			page: `<html><body><h1>FAQ</h1>` +
 				`<p>Why does the API say "You have been blocked"? Your key was revoked.</p></body></html>`,
 		},
 		{
 			name: "a deploy notice that says attention is required",
+			why:  "the phrase is the page's own heading, and the page keeps its sentence",
 			page: `<html><body><h1>Deploy notice</h1>` +
 				`<p>Attention required! Rotate the token before Friday.</p></body></html>`,
 		},
 		{
 			name: "a page that quotes a gate phrase as inline code",
+			why:  "a code span is a quotation, and the phrase is stripped as code before matching",
 			page: `<html><body><h1>Messages</h1>` +
 				`<p>Use the text <code>Sign in to continue</code> for the prompt.</p></body></html>`,
 		},
 		{
+			name: "a challenge quoted in a code sample",
+			why:  "the page is about challenges, and the phrase sits inside a fenced block",
+			page: `<html><body><article><h1>How Cloudflare challenges work</h1>` +
+				`<p>` + prose + `</p>` +
+				"<pre><code>HTTP/1.1 200 OK\n&lt;h1&gt;Just a moment...&lt;/h1&gt;\n</code></pre>" +
+				`</article></body></html>`,
+		},
+		{
+			name: "a sign-in heading above an article",
+			why:  "the heading is a wall's, and the page is an article: no field, and room for prose",
+			page: `<html><body><article><h1>Sign in</h1><p>` + prose + `</p>` +
+				`<p>` + prose + `</p></article></body></html>`,
+		},
+		{
+			name: "a short page with little markup",
+			why:  "a short page is all text, so its markup weighs nothing against its words",
+			page: `<html><body><article><h1>Changelog</h1>` +
+				`<p>Version 1.2 fixes the fetch timeout.</p></article></body></html>`,
+		},
+		{
+			name: "a short page with one paragraph of its own",
+			why: "500 characters of prose and a title that names the page: no article tag, no " +
+				"gate phrase, and a page short enough that a bound on length alone refused it",
+			page: `<html><head><title>Changelog</title></head><body><h1>Changelog</h1>` +
+				`<p>Version 1.2 fixes the fetch timeout and the paging offset. The offset is now ` +
+				`applied before the cap, so a page that asked for the second slice gets it, and a ` +
+				`page that asked for more than the target holds gets the last slice it has.</p></body></html>`,
+		},
+		{
 			name: "a short article inside inline styles and an inline svg",
+			why:  "the ratio is measured against the rendered text, so an inline payload does not refuse it",
 			page: `<html><head><title>Notes</title>` + style + `</head><body>` + svg +
 				`<article><h1>Notes</h1><p>` + article + `</p></article></body></html>`,
 		},
 		{
 			name: "an image journal whose text is in alt attributes and captions",
+			why:  "the page's text lives outside its text nodes, and it is a page all the same",
 			page: `<html><head><title>Journal</title></head><body><article><h1>Journal</h1>` +
 				strings.Repeat(`<figure><img src="/ridge.jpg" alt="A pine ridge above the fog at dawn">`+
 					`<figcaption>Morning light on the ridge</figcaption></figure>`, 40) +
 				`</article></body></html>`,
+		},
+		{
+			name: "a tiny page served through cloudflare",
+			why: "a short page laid out in one block with the marker Cloudflare injects into " +
+				"ordinary pages: the marker and the missing structure corroborate a finding but " +
+				"must not stand for one, so the two together cannot refuse it",
+			page: `<html><head><title>Example Domain</title></head><body><div>` +
+				`<h1>Example Domain</h1><p>This domain is for use in illustrative examples in documents.</p>` +
+				`<p><a href="https://www.iana.org/domains/example">More information...</a></p></div>` +
+				`<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script></body></html>`,
+		},
+		{
+			name: "a page served through cloudflare that carries its challenge script",
+			why: "a CDN injects the challenge script into ordinary pages: the marker alone must " +
+				"not refuse one, and this page renders thousands of characters with structure",
+			page: `<html><head><title>Servers</title>` +
+				`<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script></head>` +
+				`<body><main><h1>Servers</h1><ul>` +
+				strings.Repeat(`<li><a href="/server/1">A server with a description</a></li>`, 80) +
+				`</ul></main><script>` + localGateFiller() + `</script></body></html>`,
 		},
 	}
 
@@ -167,7 +344,7 @@ func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 
 			upstream, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
 			if err != nil {
-				t.Fatalf("an ordinary page was refused: %v", err)
+				t.Fatalf("an ordinary page was refused. %s\nerr = %v", testCase.why, err)
 			}
 			if strings.TrimSpace(string(upstream.Body)) == "" {
 				t.Fatal("the page answered no content")
@@ -176,14 +353,63 @@ func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
 	}
 }
 
-// A login wall is a page asking for a credential, not a page titled after one.
-// The two shapes differ by the field the document holds, which the rendering no
-// longer carries, so the wall has to be told from the markup.
+// A title that carries a gate phrase is not a gate: the phrase has to be in the
+// body as well, so a page named "Just a moment" whose text says something else is
+// served. The condition had no test, so it could be deleted without a failure.
+func TestLocalFetchKeepsAPageWhoseTitleSaysJustAMoment(t *testing.T) {
+	page := `<html><head><title>Just a moment</title></head><body><h1>Just a moment</h1>` +
+		`<p>This post is about the two seconds between a request and its answer. We spend ` +
+		`them badly: a cache lookup, a lock, a rendered page nobody asked for. Measure the gap ` +
+		`first, then remove the work.</p></body></html>`
+
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", page)
+	defer closeServer()
+
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+		t.Fatalf("a page titled with a gate phrase was refused: %v", err)
+	}
+}
+
+// The phrase signals are measured only on a page short enough to be a caption,
+// except where the page shows a credential field. The bound exists because
+// measuring the phrases costs a pass over the whole rendering, and a page that
+// fills the 400,000-character cap doubled the extraction cost and failed
+// TestLocalFetchBoundsTheNestedListDepthCost under -race; it changes no verdict on
+// its own (see localSoftBlockPhraseMaxRendered). A wall is never left to the bound,
+// because the field it shows is what a reader cannot answer. This test pins the
+// credential escape, which is the half of the condition that can be lost.
+func TestLocalFetchMeasuresGatePhrasesOnACaptionOrBehindAField(t *testing.T) {
+	wall := func(prose int) string {
+		return `<html><head><title>Just a moment</title></head><body><main>` +
+			`<h1>Just a moment</h1>` +
+			`<form action="/session"><label>Password <input type="password" autocomplete="current-password"></label></form>` +
+			`<p>` + strings.Repeat("A paragraph of the page's own writing. ", prose) + `</p></main></body></html>`
+	}
+
+	// Below the bound the credential and the gate phrase are two findings.
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", wall(4))
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err == nil {
+		closeServer()
+		t.Fatal("a login wall below the caption bound was served as the document")
+	}
+	closeServer()
+
+	// Above it the page renders too much prose for the bound, but the field it
+	// shows still buys the measurement, so the wall is refused as well.
+	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", wall(400))
+	defer closeServer()
+
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err == nil {
+		t.Fatal("a login wall rendering past the caption bound was served as the document")
+	}
+}
+
+// The same "Sign in" heading is a wall with a field and a help page without one.
+// The rendering no longer carries the field, so the wall has to be told from the
+// markup: this pins the extractor's own entry point, which Fetch calls.
 func TestLocalExtractTellsAWallFromAPageAboutSigningIn(t *testing.T) {
 	wall := []byte(`<html><head><title>Sign in</title></head><body><main>` +
-		`<h1>Sign in</h1><form action="/session"><label>Email <input type="email" autocomplete="username"></label>` +
-		`<label>Password <input type="password" autocomplete="current-password"></label>` +
-		`<button type="submit">Sign in</button></form></main></body></html>`)
+		`<h1>Sign in</h1><form action="/session"><label>Password <input type="password" autocomplete="current-password"></label></form></main></body></html>`)
 	help := []byte(`<html><head><title>Sign in</title></head><body><main>` +
 		`<h1>Sign in</h1><p>Open the dashboard, choose the workspace, and paste the code the CLI prints.</p></main></body></html>`)
 	pageURL, err := url.Parse("https://example.test/sign-in")
@@ -203,56 +429,10 @@ func TestLocalExtractTellsAWallFromAPageAboutSigningIn(t *testing.T) {
 	}
 }
 
-// The gate phrase is the page's own sentence, not the page's subject. A
-// documentation page that quotes a challenge inside a code sample is content,
-// and a page that says "sign in" above prose of its own is a page with a link.
-func TestLocalFetchKeepsAPageThatQuotesAGate(t *testing.T) {
-	prose := strings.Repeat("The gateway answers a challenge with its own interstitial page. ", 30)
-	cases := []struct {
-		name string
-		page string
-	}{
-		{
-			name: "a challenge quoted in a code sample",
-			page: `<html><body><article><h1>How Cloudflare challenges work</h1>` +
-				`<p>` + prose + `</p>` +
-				"<pre><code>HTTP/1.1 200 OK\n&lt;h1&gt;Just a moment...&lt;/h1&gt;\n</code></pre>" +
-				`</article></body></html>`,
-		},
-		{
-			name: "a sign-in heading above an article",
-			page: `<html><body><article><h1>Sign in</h1><p>` + prose + `</p>` +
-				`<p>` + prose + `</p></article></body></html>`,
-		},
-		{
-			name: "a short page with little markup",
-			page: `<html><body><article><h1>Changelog</h1>` +
-				`<p>Version 1.2 fixes the fetch timeout.</p></article></body></html>`,
-		},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
-			defer closeServer()
-
-			upstream, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
-			if err != nil {
-				t.Fatalf("an ordinary page was refused: %v", err)
-			}
-			if _, blocked := FetchBlocked(err); blocked {
-				t.Fatal("an ordinary page was reported as blocked")
-			}
-			if strings.TrimSpace(string(upstream.Body)) == "" {
-				t.Fatal("the page answered no content")
-			}
-		})
-	}
-}
-
 // A target that answers non-2xx reports that status, and the status survives the
 // error the cache and the relay layers wrap it in. It is the answer a fetch
-// contract relays to the model, so it has to read as the target's refusal.
+// contract relays to the model, so it has to read as the target's refusal. A
+// refusal status is not a gate, and must not be reported as one.
 func TestLocalFetchReportsTheTargetStatus(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusTooManyRequests} {
 		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
@@ -277,7 +457,7 @@ func TestLocalFetchReportsTheTargetStatus(t *testing.T) {
 
 // A guard placed only on a test helper is not a guard: the exported part of the
 // local fetch is what Fetch calls, so the file pins that part directly. The body
-// below is the recorded Turnstile gate in miniature: one caption under a large
+// below is the recorded Turnstile gate in miniature: two labels under a large
 // script payload.
 func TestLocalExtractRefusesTheRecordedGateShape(t *testing.T) {
 	gate := []byte(`<html><head><title>nowsecure.nl</title>` +
@@ -332,7 +512,7 @@ func TestLocalExtractServesAnOrdinaryPage(t *testing.T) {
 // the cache would come back on the second call as a 200 body holding the gate's
 // own words, and that body would be billed as the page.
 func TestLocalFetchRefusesAServedGateOnEveryRead(t *testing.T) {
-	filler := strings.Repeat("function t(e){return e.split('').reverse().join('')} ", 400)
+	filler := localGateFiller()
 	gate := `<html><head><title>Just a moment...</title>` +
 		`<script>` + filler + `</script></head><body>` +
 		`<h1>Checking your browser before accessing example.test.</h1></body></html>`
@@ -361,5 +541,84 @@ func TestLocalFetchRefusesAServedGateOnEveryRead(t *testing.T) {
 	}
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("the target was read %d times, want 2: a cached gate answers the second fetch", got)
+	}
+}
+
+// A gate names itself twice: the phrase is in the title or a heading and in the
+// body as well. A page titled "Just a moment" whose text is about something else
+// is a page with that title, and the condition that tells them apart had no test
+// of its own, so it could have been deleted without a failure.
+func TestLocalGatePhraseNeedsTheBodyToSayItToo(t *testing.T) {
+	body := "This post is about the two seconds between a request and its answer."
+	if phrase, named := localNamesItselfAGate("Just a moment", body); named {
+		t.Fatalf("a page titled with a gate phrase and saying something else named itself a gate: %q", phrase)
+	}
+	gate := "# Verifying you are human. This may take a few seconds.\n\nChecking your browser."
+	phrase, named := localNamesItselfAGate("Just a moment...", gate)
+	if !named || phrase != "verifying you are human" {
+		t.Fatalf("a gate page did not name itself: phrase=%q named=%v", phrase, named)
+	}
+}
+
+// A credential field counts only where a reader would see and fill it. The
+// extractor drops `<form>` as chrome, so the document shape is read from the
+// markup; this pins the two exclusions on their own, because the score refuses
+// nothing on one signal and a fetch-level test cannot reach them.
+func TestLocalDocumentShapeCountsOnlyAVisibleCredentialField(t *testing.T) {
+	cases := []struct {
+		name  string
+		page  string
+		field bool
+	}{
+		{
+			name:  "a password field a visitor fills",
+			page:  `<html><body><form><input type="password" name="pw"></form></body></html>`,
+			field: true,
+		},
+		{
+			name:  "a password field a browser fills from the credential store",
+			page:  `<html><body><form><input name="pw" autocomplete="current-password"></form></body></html>`,
+			field: true,
+		},
+		{
+			name:  "a password field inside a hidden dialog",
+			page:  `<html><body><div hidden><form><input type="password" name="pw"></form></div></body></html>`,
+			field: false,
+		},
+		{
+			name:  "a password field inside a dialog styled away",
+			page:  `<html><body><div style="display:none"><input type="password" name="pw"></div></body></html>`,
+			field: false,
+		},
+		{
+			name:  "a password field inside an aria-hidden subtree",
+			page:  `<html><body><div aria-hidden="true"><input type="password" name="pw"></div></body></html>`,
+			field: false,
+		},
+		{
+			// A sample is escaped on most sites, which leaves no element to count.
+			// This one is not: the page renders a demo form inside <pre> as markup,
+			// and the field it shows is not one a reader can fill.
+			name:  "a password field a page shows as a code sample",
+			page:  `<html><body><pre><input type="password" name="pw"></pre></body></html>`,
+			field: false,
+		},
+		{
+			name:  "a search box and an email field",
+			page:  `<html><body><input type="search" name="q"><input type="email" name="e"></body></html>`,
+			field: false,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(testCase.page))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readLocalDocumentShape(doc).credential; got != testCase.field {
+				t.Fatalf("credential = %v, want %v", got, testCase.field)
+			}
+		})
 	}
 }

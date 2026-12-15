@@ -6,9 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode/utf8"
-
-	"golang.org/x/net/html"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
@@ -20,48 +18,76 @@ import (
 // for the whole TTL and bills it as one, which is why a gate is reported as
 // blocked content rather than as a short page.
 //
-// Every rule below refuses a page, so a rule that fires on a real page costs the
-// reader the whole answer while a gate that slips through costs one piece of
-// noise. Each rule therefore needs a signal that a real document does not carry,
-// and is measured against the text the renderer actually produced rather than
-// against an estimate of what the page might show.
+// The first two attempts at this rule each asked one question about the page's
+// text and let one answer decide. Judging the text loosely refused real pages
+// that quote a gate ("wait just a moment while the service restarts"); judging
+// it tightly served real gates, because Cloudflare's current interstitial writes
+// its sentence in a paragraph rather than in its title. Both directions were
+// measured against the same recorded pages.
+//
+// The rule below reads the page's structure instead, takes six independent
+// signals, and refuses only when at least two of them agree *and* one of them is
+// a strong one: the challenge marker and the missing structure corroborate a
+// finding but never stand for one, because a real page served through Cloudflare
+// carries the marker and a short page laid out in a single block carries no
+// article. A tutorial page holding a demo password field has one signal, a real
+// page with Cloudflare's challenge script in it has one signal, and neither is
+// refused.
 
-// localSoftBlockMarkupFloor is the smallest document whose markup-to-text ratio
-// is judged. A genuinely short page is all text and only a few hundred bytes of
-// markup, so the ratio says nothing about it; a gate is a large script and style
-// payload wrapped around a caption.
-const localSoftBlockMarkupFloor = 8 << 10
+// localSoftBlockPayloadMin is the share of a page's markup that `<script>` and
+// `<style>` must hold before the page is read as a challenge program. A gate is a
+// program wrapped around a caption; a real page keeps its weight in attributes,
+// in structure or in prose. On the recorded corpus the heaviest real page is 79%
+// payload but renders 3,360 characters, and the icon index keeps 25% payload and
+// 71% attributes; the recorded Cloudflare gate is 97% payload and the two gates
+// measured elsewhere are 92% and 78%.
+const localSoftBlockPayloadMin = 0.5
 
-// localSoftBlockMaxRendered is the most text a page may render while its markup
-// is a hundred times larger, beyond which the page is read as a gate. A gate
-// renders its caption and nothing else: the recorded Cloudflare gate renders 60
-// runes from 180 KB, and the shapes the tests build render 10 to 69. The
-// shortest real page measured that carries an article is 323 runes (a short
-// article wrapped in inline CSS and SVG), the next is an image journal at 3,279.
-// The bound sits above every gate measured and below every real page that
-// renders one, so a page with a paragraph of its own is served whatever its
-// markup weighs.
-const localSoftBlockMaxRendered = 128
+// localSoftBlockPayloadMaxRendered bounds what a page that is mostly program may
+// render. A site that renders its page in the browser weighs the same as a gate
+// until the text is measured: the image index renders 3,360 characters from 79%
+// payload and is a page, while the Cloudflare gate renders 60 from 90% payload.
+const localSoftBlockPayloadMaxRendered = 2000
 
-// localSoftBlockMarkupMin is the markup-to-text ratio above which a page that
-// renders almost nothing is read as a gate. On the recorded corpus the widest
-// real page ratio is 67 (a Kubernetes page whose sidebar outweighs its body);
-// the narrowest gate measured is 395 and the recorded Cloudflare gate is 3000.
-// The bound sits in that gap.
-const localSoftBlockMarkupMin = 100
+// localSoftBlockPageMaxRendered bounds the page the structureless signal may
+// speak about, and bounds it low on purpose: a page that writes a paragraph has
+// structure whether or not it says `<article>`, and the signal exists for the
+// refusal so short that it never got one. The two shortest real pages measured
+// render 156 and 195 characters with a paragraph of their own, so the bound sits
+// just above them and below Cloudflare's 1020 page at 452, which the challenge
+// marker catches instead.
+const localSoftBlockPageMaxRendered = 200
 
-// localShortPageMaxText bounds the page a gate phrase or a login wall may
-// identify. A gate's whole text is the sentence challenging the visitor and a
-// wall's whole text is the heading above its form, while a documentation page
-// about bot gates runs to thousands of characters and quotes the same sentence as
-// its subject. Above this bound the page writes something of its own.
-const localShortPageMaxText = 400
+// localSoftBlockOnlyWordsMax is the most of its own writing a page may keep once
+// the gate phrases it carries are removed. A gate's whole text is the sentence
+// challenging the visitor; a release note that says "wait just a moment" keeps the
+// rest of its sentence, which is why the bound counts what is left rather than
+// what matched. The same bound decides whether a short page is structureless: a
+// page that keeps a sentence of its own has a document in it, whatever its markup.
+const localSoftBlockOnlyWordsMax = 24
+
+// localSoftBlockPhraseMaxRendered bounds the page the two phrase signals are
+// measured on, because measuring them costs a pass over the whole rendering and
+// the rendering is capped at 400,000 characters. Measuring them unconditionally
+// doubled the cost of extracting a page that fills that cap and failed
+// TestLocalFetchBoundsTheNestedListDepthCost under -race.
+//
+// The bound changes no verdict on the pages measured for it: with the bound
+// removed, the five gate fixtures, the nine pages that must be served and the
+// corpus snapshots all answer exactly as they do with it, because a gate title
+// alone and gate text alone are one signal each and two are required. It exists to
+// bound cost; a page whose verdict does depend on a phrase measured past it would
+// be one no measurement here has produced.
+//
+// A page showing a credential field is measured whatever its length. A wall needs
+// the phrase to corroborate the field it shows, and serving a page that asks for a
+// password is the failure this guard exists to prevent.
+const localSoftBlockPhraseMaxRendered = 2000
 
 // localSoftBlockPhrases are the sentences a gate or a WAF refusal page writes
 // where a page writes its article, in the languages of the targets this fetch
-// reaches. They are matched outside the page's code, and only where the page has
-// no text of its own (see localGatePhrase), so a phrase here reads as the gate's
-// own words rather than as the page's subject.
+// reaches. They are matched outside the page's code, and a phrase on its own
+// refuses nothing (see localPageSignals).
 //
 // Sentences that only ask for a credential ("sign in to continue") are not here:
 // a blog post about authentication quotes them, and a wall is recognised by the
@@ -71,6 +97,7 @@ var localSoftBlockPhrases = []string{
 	"checking your browser",
 	"verify you are human",
 	"verify you are a human",
+	"verifying you are human",
 	"verify you are not a robot",
 	"complete the security check",
 	"enable javascript and cookies to continue",
@@ -92,14 +119,17 @@ var localSoftBlockPhrases = []string{
 	"请开启 javascript",
 }
 
-// localLoginWallHeadings are the titles a login wall puts above its form. A wall
-// is titled with the request it makes, so its heading is the whole document; the
-// heading has to match one of these exactly, because "Login issues" is a help
-// page about logging in rather than a wall.
-var localLoginWallHeadings = []string{
-	"sign in", "log in", "login", "sign in to continue", "log in to continue",
-	"login required", "authentication required", "登录", "登录后继续", "请先登录",
-	"你需要先登录",
+// localChallengeMarkers name the artifacts Cloudflare's edge injects while it
+// decides about a visitor. A site's own captcha widget is deliberately absent: a
+// contact form that embeds reCAPTCHA is an ordinary page, and its marker is on
+// every one of them.
+var localChallengeMarkers = []string{
+	"challenge-platform",
+	"/cdn-cgi/challenge",
+	"cf_chl_opt",
+	"cf-browser-verification",
+	"cf-turnstile",
+	"cf_chl",
 }
 
 // localSoftBlockError reports a 200 answer that was a gate, a refusal page or a
@@ -154,127 +184,216 @@ func FetchBlocked(err error) (string, bool) {
 	return "", false
 }
 
+// localPageFacts is what deciding needs: the page as the reader would get it
+// before the link appendix is written, the markup it came from, and the shape read
+// from the parsed document.
+type localPageFacts struct {
+	page      localPage
+	markup    []byte
+	structure localDocumentShape
+}
+
 // localSoftBlock reports whether an extracted page is a gate, a refusal or a
 // login wall rather than the document the fetch asked for. It answers the reason
 // in a sentence the caller logs, and false when the page holds content.
 //
-// The document is passed beside the rendered page because two of the signals a
-// rule needs are gone from the rendering: a `<form>` is dropped as chrome, and
-// the credential field it holds only exists in the markup.
+// The decision needs the document as it was parsed, not only the rendering: a
+// `<form>` is dropped as chrome, and the credential field it holds exists only in
+// the markup. The page is the rendering before the link appendix is appended,
+// because the appendix writes headings of its own and a rule that counts headings
+// over the finished page reads the appendix instead of the page.
 //
-// The report is a sentence rather than the page's text: the gate's own words
-// must not reach a client, and the reason has to name what was found so an
-// operator reads why a page they can open in a browser came back blocked.
-func localSoftBlock(doc *html.Node, markup []byte, page localPage) (string, bool) {
-	text := page.Content
-	if utf8.RuneCountInString(text) <= localShortPageMaxText {
-		if phrase := localGatePhrase(page.Title, text); phrase != "" {
-			return "the page is a bot gate: it says " + strconv.Quote(phrase), true
+// The report is a sentence rather than the page's text: the gate's own words must
+// not reach a client, and the reason has to name what was found so an operator
+// reads why a page they can open in a browser came back blocked.
+func localSoftBlock(facts localPageFacts) (string, bool) {
+	signals := localReadPageSignals(facts)
+	// Two signals must agree, and one of them must be a strong one. The challenge
+	// marker and the missing structure are corroboration: a real page served
+	// through Cloudflare carries the marker, and a short page laid out in one block
+	// carries neither an article nor a paragraph of its own. Either may support a
+	// finding; neither may stand for one.
+	if signals.count() < 2 || !signals.strong() {
+		return "", false
+	}
+	return signals.describe(), true
+}
+
+// localPageSignals is the evidence one page carries. Each field is independent:
+// it is decided from a different part of the page, so two of them agreeing is two
+// findings rather than one measured twice.
+type localPageSignals struct {
+	// credential: the markup holds a password field a reader can see.
+	credential bool
+	// mostlyPayload: the page is a program with a caption, not a document.
+	mostlyPayload bool
+	// selfNaming: a gate phrase is in the page's title or one of its own
+	// headings, and in its body too.
+	selfNaming bool
+	// gateWordsOnly: once the gate phrases are removed, the page has no text of
+	// its own left.
+	gateWordsOnly bool
+	// challenge: the markup carries Cloudflare's challenge artifacts.
+	challenge bool
+	// structureless: the page keeps almost none of its own writing and renders only
+	// a short block, so it has no document in it whatever it says.
+	structureless bool
+
+	phrase   string
+	rendered int
+	markup   int
+}
+
+// localReadPageSignals measures one page. The order is the order a reader would
+// notice them, and it is the order the reason lists them in.
+func localReadPageSignals(facts localPageFacts) localPageSignals {
+	content := facts.page.Content
+	signals := localPageSignals{
+		rendered: len([]rune(content)),
+		markup:   len(facts.markup),
+	}
+	signals.credential = facts.structure.credential
+	signals.mostlyPayload = signals.rendered > 0 &&
+		signals.rendered <= localSoftBlockPayloadMaxRendered &&
+		payloadShareOf(facts.structure, signals.markup) >= localSoftBlockPayloadMin
+	signals.challenge = localHoldsChallengePayload(facts.markup)
+	// The two phrase signals are measured on a page short enough to be a caption,
+	// and on any page that shows a credential field: a wall needs the phrase to
+	// corroborate the field it shows, and a page that asks for a password is one the
+	// fetch cannot answer anyway, so paying for the pass there is worth it. Every
+	// other page leaves them unmeasured, because localOwnWords and
+	// localNamesItselfAGate each make a pass over the whole rendering and the
+	// rendering is capped at 400,000 characters (see localSoftBlockPhraseMaxRendered).
+	if signals.rendered <= localSoftBlockPhraseMaxRendered || signals.credential {
+		ownWords, phrase := localOwnWords(facts.page.Content, facts.page.Title)
+		signals.structureless = ownWords < localSoftBlockOnlyWordsMax &&
+			signals.rendered > 0 && signals.rendered <= localSoftBlockPageMaxRendered
+		if named, ok := localNamesItselfAGate(facts.page.Title, facts.page.Content); ok {
+			signals.selfNaming, signals.phrase = true, named
+		}
+		if phrase != "" {
+			signals.gateWordsOnly = ownWords < localSoftBlockOnlyWordsMax
+			if signals.phrase == "" {
+				signals.phrase = phrase
+			}
 		}
 	}
-	if heading := localLoginWall(doc, text); heading != "" {
-		return "the page is a login wall: its only heading is " + strconv.Quote(heading), true
+	return signals
+}
+
+// strong reports whether a page carries a finding that is about its content rather
+// than about the wrapper it was served in: a credential field, a caption under a
+// program, and a page that names itself a gate or says nothing but gate text. The
+// challenge marker and the missing structure only corroborate those.
+func (s localPageSignals) strong() bool {
+	return s.credential || s.mostlyPayload || s.selfNaming || s.gateWordsOnly
+}
+
+// count is how many independent findings the page carries. Two are required.
+func (s localPageSignals) count() int {
+	total := 0
+	for _, found := range []bool{
+		s.credential, s.mostlyPayload, s.selfNaming, s.gateWordsOnly, s.challenge, s.structureless,
+	} {
+		if found {
+			total++
+		}
 	}
-	rendered := utf8.RuneCountInString(text)
-	if len(markup) >= localSoftBlockMarkupFloor && rendered < localSoftBlockMaxRendered &&
-		len(markup) >= rendered*localSoftBlockMarkupMin {
-		return "the page renders " + strconv.Itoa(rendered) + " characters of text under " +
-			strconv.Itoa(len(markup)) + " bytes of markup", true
+	return total
+}
+
+// describe is the sentence a caller logs. It names the signals that fired, so a
+// page an operator can open in a browser is explained by what the fetch saw
+// rather than by a threshold.
+func (s localPageSignals) describe() string {
+	kind := "bot gate"
+	if s.credential {
+		kind = "login wall"
+	}
+	return "the page is a " + kind + ": " + strings.Join(s.observed(), ", and ")
+}
+
+// observed lists the signals that fired, in the order a reader would notice
+// them.
+func (s localPageSignals) observed() []string {
+	var found []string
+	if s.credential {
+		found = append(found, "a credential field a visitor can see")
+	}
+	if s.selfNaming {
+		found = append(found, "a gate phrase ("+strconv.Quote(s.phrase)+
+			") in its title or heading and in its text")
+	}
+	if s.gateWordsOnly {
+		found = append(found, "nothing but gate text ("+strconv.Quote(s.phrase)+")")
+	}
+	if s.mostlyPayload {
+		found = append(found, "a script or style payload holding most of its "+
+			strconv.Itoa(s.markup)+" bytes of markup, around "+strconv.Itoa(s.rendered)+
+			" characters of text")
+	}
+	if s.challenge {
+		found = append(found, "Cloudflare's challenge script")
+	}
+	if s.structureless {
+		found = append(found, "no document structure beyond one short block")
+	}
+	return found
+}
+
+// localNamesItselfAGate reports the first gate phrase the page names itself with,
+// and whether it did. The phrase has to be where the page names itself — its
+// title, or a heading of its own — and in its body as well: a page titled "Just a
+// moment" whose body says something else is a page with that title, while a
+// challenge page says nothing else.
+//
+// The headings are counted over the rendered body before the link appendix is
+// appended. The appendix writes `## Links` and `## Site navigation` of its own, so
+// reading the finished page turned one heading into three and switched this rule
+// off for every gate that carries a footer link.
+func localNamesItselfAGate(title, body string) (string, bool) {
+	text := strings.ToLower(localOutsideCode(body))
+	names := strings.ToLower(title)
+	for _, heading := range localHeadings(body) {
+		names += "\n" + heading
+	}
+	for _, phrase := range localSoftBlockPhrases {
+		if strings.Contains(text, phrase) && strings.Contains(names, phrase) {
+			return phrase, true
+		}
 	}
 	return "", false
 }
 
-// localGatePhrase reports the first gate phrase the page itself carries, or an
-// empty string. The phrase has to be where the page names itself — its title, or
-// the only heading of a page that has one — rather than a sentence somewhere in
-// its prose: a release note saying "wait just a moment while the service
-// restarts" is the page's own writing, while a challenge page says nothing else.
-func localGatePhrase(title, content string) string {
-	body := strings.ToLower(localOutsideCode(content))
-	title = strings.ToLower(title)
-	headings := localHeadings(content)
-	onlyHeading := ""
-	if len(headings) == 1 {
-		onlyHeading = headings[0]
-	}
-	for _, phrase := range localSoftBlockPhrases {
-		if !strings.Contains(body, phrase) {
-			continue
+// localOwnWords measures what a page has to say for itself: the letters left once
+// the gate phrases it carries and its own title are removed, and the first phrase
+// it carried. A gate leaves almost nothing, because its sentences are the phrases;
+// a release note that says "wait just a moment" keeps the rest of its sentence,
+// which is what tells the two apart. A page with no phrase at all keeps every
+// letter, which is how a short page of prose is told from a short refusal.
+//
+// The phrase may sit anywhere in the text, not only in a heading: a domestic WAF
+// writes its whole refusal as one paragraph under a title that names the site.
+func localOwnWords(content, title string) (int, string) {
+	rest := strings.ToLower(localOutsideCode(content))
+	phrase := ""
+	for _, candidate := range localSoftBlockPhrases {
+		if phrase == "" && strings.Contains(rest, candidate) {
+			phrase = candidate
 		}
-		if strings.Contains(title, phrase) || (onlyHeading != "" && strings.Contains(onlyHeading, phrase)) {
-			return phrase
-		}
+		rest = strings.ReplaceAll(rest, candidate, " ")
 	}
-	return ""
-}
-
-// localLoginWall reports the page's only heading when the page is a wall: the
-// heading asks for a credential and the document holds the field the visitor is
-// meant to fill. A short help page titled "Sign in" has the heading and no field,
-// which is what tells it from a form.
-func localLoginWall(doc *html.Node, content string) string {
-	if utf8.RuneCountInString(content) > localShortPageMaxText {
-		return ""
+	if title != "" {
+		rest = strings.ReplaceAll(rest, strings.ToLower(title), " ")
 	}
-	headings := localHeadings(content)
-	if len(headings) != 1 || !localAsksForCredential(headings[0]) {
-		return ""
-	}
-	if !localHoldsCredentialField(doc) {
-		return ""
-	}
-	return headings[0]
-}
-
-// localAsksForCredential reports whether a heading names a sign-in request. The
-// match is exact apart from trailing punctuation, so "Login issues" and "Sign in
-// errors" stay help pages.
-func localAsksForCredential(heading string) bool {
-	normalized := strings.TrimRight(strings.TrimSpace(strings.ToLower(heading)), " :：")
-	for _, candidate := range localLoginWallHeadings {
-		if normalized == candidate {
-			return true
+	rest = localWithoutLinkTargets(rest)
+	remaining := 0
+	for _, r := range rest {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			remaining++
 		}
 	}
-	return false
-}
-
-// localHoldsCredentialField reports whether the document holds a field that only
-// a page asking for a credential carries: a password input, or an input a browser
-// fills from the credential store. The extractor drops `<form>` as chrome, so the
-// rendered page cannot answer this.
-func localHoldsCredentialField(doc *html.Node) bool {
-	if doc == nil {
-		return false
-	}
-	var walk func(node *html.Node) bool
-	walk = func(node *html.Node) bool {
-		if node.Type == html.ElementNode && node.Data == "input" && localInputAsksForCredential(node) {
-			return true
-		}
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			if walk(child) {
-				return true
-			}
-		}
-		return false
-	}
-	return walk(doc)
-}
-
-// localInputAsksForCredential reports whether an input element is where a
-// credential is entered.
-func localInputAsksForCredential(node *html.Node) bool {
-	if strings.EqualFold(strings.TrimSpace(localAttrValue(node, "type")), "password") {
-		return true
-	}
-	for _, token := range strings.Fields(strings.ToLower(localAttrValue(node, "autocomplete"))) {
-		switch token {
-		case "current-password", "new-password", "one-time-code":
-			return true
-		}
-	}
-	return false
+	return remaining, phrase
 }
 
 // localHeadings lists the rendered page's headings in order, lowercased.
@@ -346,6 +465,27 @@ func localWithoutCodeSpans(line string) string {
 			continue
 		}
 		i += open + closing + open
+	}
+	return out.String()
+}
+
+// localWithoutLinkTargets drops the address of each rendered link and keeps its
+// label. A label is the page's writing, so it stays counted; the address is not.
+func localWithoutLinkTargets(content string) string {
+	var out strings.Builder
+	for i := 0; i < len(content); {
+		open := strings.Index(content[i:], "](")
+		if open < 0 {
+			out.WriteString(content[i:])
+			break
+		}
+		out.WriteString(content[i : i+open])
+		closeAt := strings.IndexByte(content[i+open:], ')')
+		if closeAt < 0 {
+			i += open
+			continue
+		}
+		i += open + closeAt + 1
 	}
 	return out.String()
 }
