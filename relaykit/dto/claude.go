@@ -27,9 +27,19 @@ type ClaudeMediaMessage struct {
 	Role         string               `json:"role,omitempty"`
 	Thinking     *string              `json:"thinking,omitempty"`
 	Data         string               `json:"data,omitempty"`
-	Signature    string               `json:"signature,omitempty"`
-	Delta        string               `json:"delta,omitempty"`
-	CacheControl json.RawMessage      `json:"cache_control,omitempty"`
+	// Signature is the Anthropic cryptographic signature of a thinking block.
+	// Only an Anthropic upstream issues one, so only a native Anthropic lane
+	// (the Claude channel, its Bedrock and Vertex respellings) round-trips it.
+	// A thinking block the gateway builds from an OpenAI Chat, OpenAI Responses
+	// or Gemini upstream is left unsigned on purpose, and no signature_delta is
+	// streamed for it: a fabricated value would be stored in the client
+	// transcript and later rejected by a native Anthropic turn, turning an
+	// absent field into a hard failure. The request side states the same policy
+	// where it drops a replayed thinking block
+	// (claude_messages/to_oai_chat_req.go, "a thinking block is signed state").
+	Signature    string          `json:"signature,omitempty"`
+	Delta        string          `json:"delta,omitempty"`
+	CacheControl json.RawMessage `json:"cache_control,omitempty"`
 
 	// Text blocks and citations_delta events.
 	Citations json.RawMessage `json:"citations,omitempty"`
@@ -531,7 +541,15 @@ type Thinking struct {
 	// Display controls whether thinking content is returned in the response.
 	// Used with adaptive thinking on Claude Opus 4.7+: "summarized" restores
 	// the visible summary that was default on Opus 4.6; "omitted" (default on
-	// 4.7) suppresses it. Pass-through field from upstream Anthropic API.
+	// 4.7) suppresses it.
+	//
+	// A native Claude channel forwards it unchanged. A converted request has no
+	// such field in OpenAI Chat, so reasoning.FromClaude maps the two known
+	// values onto the portable intent and only a target with a field of its own
+	// carries it there: OpenRouter's reasoning.exclude, Gemini's
+	// thinking_config.include_thoughts, and OpenAI Responses' reasoning.summary.
+	// Anywhere else the value is accepted and has no effect on the answer, and
+	// the gateway never suppresses reasoning text an upstream already returned.
 	Display string `json:"display,omitempty"`
 	// BlockBinding carries the client's preserved-thinking controls, such as
 	// {"prefix_mismatch_behavior":"drop_block"} (beta

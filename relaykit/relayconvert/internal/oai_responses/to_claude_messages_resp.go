@@ -34,6 +34,8 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 		switch output.Type {
 		case responsesOutputTypeReasoning:
 			if thinking := reasoningOutputText(&output); thinking != "" {
+				// Unsigned by construction: a Responses reasoning item carries
+				// no Anthropic signature. See dto.ClaudeMediaMessage.Signature.
 				claudeResponse.Content = append(claudeResponse.Content, dto.ClaudeMediaMessage{
 					Type:     "thinking",
 					Thinking: kitutil.GetPointer(thinking),

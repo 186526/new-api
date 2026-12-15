@@ -287,6 +287,8 @@ func (s *ResponsesToClaudeStreamState) startBlock(block *responsesClaudeStreamBl
 	case "text":
 		content = dto.ClaudeMediaMessage{Type: "text", Text: kitutil.GetPointer("")}
 	case "thinking":
+		// Opened unsigned; no signature_delta follows. See
+		// dto.ClaudeMediaMessage.Signature.
 		content = dto.ClaudeMediaMessage{Type: "thinking", Thinking: kitutil.GetPointer("")}
 	case "tool_use":
 		if block.Name == "" {
