@@ -195,15 +195,17 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 	// usage.output_tokens_details, a separate object from
 	// completion_tokens_details; Chat reports only the latter. Both are filled
 	// from one resolution so a Responses client sees the reasoning count its
-	// Chat upstream already reported. Without the mirror, output_tokens_details
-	// is absent and reasoning reads as zero no matter what arrived upstream.
+	// Chat upstream already reported. Without writing the breakdown into both
+	// members, output_tokens_details is absent and reasoning reads as zero no
+	// matter what arrived upstream.
 	//
 	// The Chat field is authoritative here, because this function's input is
 	// Chat shaped, and a native count already on the usage only fills a zero
-	// the Chat field left. usageFromResponsesUsage in package oairesponses
-	// applies the same rule in the opposite direction, where the Responses
-	// field is the input and the Chat field is derived, so both directions
-	// resolve a disagreement the same way.
+	// the Chat field left. The opposite direction decides the same disagreement
+	// in usageFromResponsesUsage, which is M107 (commit 6cfdbc2ce, branch
+	// feat/m107-responses-native-usage-output-token) and is not part of this
+	// branch, so no counterpart here mirrors the rule: this function alone
+	// holds the Chat-to-Responses priority.
 	outputDetails := mergeOutputTokenDetails(src.CompletionTokenDetails, src.OutputTokensDetails)
 	if outputDetails != (dto.OutputTokenDetails{}) {
 		usage.CompletionTokenDetails = outputDetails

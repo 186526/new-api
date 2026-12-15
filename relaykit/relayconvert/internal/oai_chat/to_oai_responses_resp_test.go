@@ -617,8 +617,9 @@ func TestUsageFromChatUsageOmitsAnEmptyOutputBreakdown(t *testing.T) {
 
 // One usage carries one dialect. The Chat field is this function's own input, so
 // it wins and a native count already on the usage only fills a zero. The
-// opposite direction, usageFromResponsesUsage, resolves the same disagreement
-// the same way, which keeps the two conversions explainable by one rule.
+// opposite direction, usageFromResponsesUsage, resolves the same disagreement the
+// same way; that code is M107 (commit 6cfdbc2ce, branch
+// feat/m107-responses-native-usage-output-token) and is not part of this branch.
 func TestUsageFromChatUsagePrefersChatCountsOverNativeOnes(t *testing.T) {
 	usage := UsageFromChatUsage(&dto.Usage{
 		CompletionTokens:       5,
