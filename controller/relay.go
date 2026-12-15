@@ -430,8 +430,12 @@ func CountClaudeTokens(c *gin.Context) {
 // what is behind it, so a request carrying one is refused rather than answered
 // with a number that omits it. Media in systemInstruction is refused in either
 // form, because that field is counted as text alone: neither the bytes nor a URI
-// there reaches the count. Google documents its own multimodal count as an
-// estimate that need not match what is billed, and its CountTokensResponse
+// there reaches the count. Both rules hold at the positions the counter reads —
+// a part at the top level and one level into a function response. Media replayed
+// deeper is neither counted nor refused, because the counter stops at that same
+// depth and a refusal there would name a position this endpoint never promised
+// to count. Google documents its own multimodal count as an estimate that need
+// not match what is billed, and its CountTokensResponse
 // (totalTokens, totalBillableCharacters, promptTokensDetails, cacheTokensDetails)
 // carries no field that marks an estimate, so the bound lives here. A client may
 // size a prompt with this number; it may not settle a quota against it.
