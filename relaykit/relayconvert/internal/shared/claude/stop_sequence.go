@@ -27,7 +27,11 @@ type StopSequenceResolution struct {
 // inferring one:
 //
 //  1. Text that still ends with a requested sequence was not stripped by the
-//     upstream. The match is measured, and the sequence is named.
+//     upstream. The match is measured, and the sequence is named. A model that
+//     writes the string as its own final tokens, without any stop having fired,
+//     lands here too; that attribution is the lesser error, because the client
+//     asked the upstream to stop on that string and the trimmed text with the
+//     named sequence is the outcome it asked for.
 //  2. No sequence ends the text, and exactly one was requested: the upstream
 //     strips the matched text, so the gateway cannot tell a hit from a natural
 //     end. It reports the hit because the client's stop strings were active for
