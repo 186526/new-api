@@ -155,3 +155,134 @@ func TestStreamResponseOpenAI2GeminiCarriesJSONFragmentsVerbatim(t *testing.T) {
 	}
 	assert.Equal(t, `{"result":"可用"}`, combined)
 }
+
+func geminiStreamChatChunk(content string, finishReason *string, usage *dto.Usage) *dto.ChatCompletionsStreamResponse {
+	chunk := &dto.ChatCompletionsStreamResponse{Usage: usage}
+	if content == "" && finishReason == nil {
+		return chunk
+	}
+	delta := dto.ChatCompletionsStreamResponseChoiceDelta{}
+	if content != "" {
+		delta.SetContentString(content)
+	}
+	chunk.Choices = []dto.ChatCompletionsStreamResponseChoice{{
+		Index:        0,
+		FinishReason: finishReason,
+		Delta:        delta,
+	}}
+	return chunk
+}
+
+// A frame that ends the choice reports the counts the stream accumulated, even
+// when its own chunk carries no usage. Middle frames report no counts at all.
+func TestChatToGeminiStreamStateTerminalFrameCarriesAccumulatedUsage(t *testing.T) {
+	info := &convmeta.Values{EstimatePromptTokens: 42}
+	state := NewChatToGeminiStreamState()
+
+	frames, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	assert.False(t, frames[0].HasUsageMetadata, "a middle frame must not claim a usage report")
+	assert.Zero(t, frames[0].UsageMetadata.PromptTokenCount)
+	assert.Zero(t, frames[0].UsageMetadata.CandidatesTokenCount)
+	assert.Zero(t, frames[0].UsageMetadata.TotalTokenCount)
+
+	// Usage arrives before the choice ends; nothing is emitted for it yet.
+	frames, err = state.ConvertChunk(geminiStreamChatChunk("", nil, &dto.Usage{
+		PromptTokens:     6,
+		CompletionTokens: 100,
+		TotalTokens:      106,
+	}), info)
+	require.NoError(t, err)
+	require.Empty(t, frames)
+
+	frames, err = state.ConvertChunk(geminiStreamChatChunk(" world", geminiRespPtr("stop"), nil), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	require.Len(t, frames[0].Candidates, 1)
+	require.NotNil(t, frames[0].Candidates[0].FinishReason)
+	assert.Equal(t, "STOP", *frames[0].Candidates[0].FinishReason)
+	assert.True(t, frames[0].HasUsageMetadata)
+	assert.Equal(t, 6, frames[0].UsageMetadata.PromptTokenCount)
+	assert.Equal(t, 100, frames[0].UsageMetadata.CandidatesTokenCount)
+	assert.Equal(t, 106, frames[0].UsageMetadata.TotalTokenCount)
+}
+
+// Upstreams that follow OpenAI send usage on a final chunk with no choices, so
+// that chunk becomes the last event the client sees.
+func TestChatToGeminiStreamStateTrailingUsageFrameEndsTheStream(t *testing.T) {
+	info := &convmeta.Values{EstimatePromptTokens: 42}
+	state := NewChatToGeminiStreamState()
+
+	_, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
+	require.NoError(t, err)
+	_, err = state.ConvertChunk(geminiStreamChatChunk("", geminiRespPtr("stop"), nil), info)
+	require.NoError(t, err)
+
+	frames, err := state.ConvertChunk(geminiStreamChatChunk("", nil, &dto.Usage{
+		PromptTokens:     6,
+		CompletionTokens: 100,
+		TotalTokens:      106,
+	}), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	assert.Empty(t, frames[0].Candidates)
+	assert.Equal(t, 6, frames[0].UsageMetadata.PromptTokenCount)
+	assert.Equal(t, 100, frames[0].UsageMetadata.CandidatesTokenCount)
+	assert.Equal(t, 106, frames[0].UsageMetadata.TotalTokenCount)
+
+	final, err := state.Finalize(info)
+	require.NoError(t, err)
+	assert.Empty(t, final)
+}
+
+// A later snapshot that omits a counter must not erase an earlier report.
+func TestChatToGeminiStreamStateMergesPartialUsageSnapshots(t *testing.T) {
+	state := NewChatToGeminiStreamState()
+	info := &convmeta.Values{}
+
+	_, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, &dto.Usage{
+		PromptTokens: 6,
+		TotalTokens:  6,
+	}), info)
+	require.NoError(t, err)
+
+	frames, err := state.ConvertChunk(geminiStreamChatChunk("", geminiRespPtr("stop"), &dto.Usage{
+		CompletionTokens: 100,
+		TotalTokens:      106,
+	}), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	assert.Equal(t, 6, frames[0].UsageMetadata.PromptTokenCount)
+	assert.Equal(t, 100, frames[0].UsageMetadata.CandidatesTokenCount)
+	assert.Equal(t, 106, frames[0].UsageMetadata.TotalTokenCount)
+}
+
+// With no usage from the upstream, no frame reports a count, and the host's
+// prompt estimate is never presented as one.
+func TestChatToGeminiStreamStateWithoutUsageReportsNoCounts(t *testing.T) {
+	info := &convmeta.Values{EstimatePromptTokens: 42}
+	state := NewChatToGeminiStreamState()
+
+	frames, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+
+	frames, err = state.ConvertChunk(geminiStreamChatChunk(" world", geminiRespPtr("stop"), nil), info)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	assert.Equal(t, "STOP", *frames[0].Candidates[0].FinishReason)
+
+	emitted := 2
+	final, err := state.Finalize(info)
+	require.NoError(t, err)
+	emitted += len(final)
+
+	assert.Equal(t, 2, emitted)
+	for _, response := range append(frames, final...) {
+		assert.False(t, response.HasUsageMetadata)
+		assert.Zero(t, response.UsageMetadata.PromptTokenCount)
+		assert.Zero(t, response.UsageMetadata.CandidatesTokenCount)
+		assert.Zero(t, response.UsageMetadata.TotalTokenCount)
+	}
+}

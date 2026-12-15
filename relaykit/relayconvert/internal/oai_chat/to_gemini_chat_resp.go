@@ -143,18 +143,12 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		return nil
 	}
 
-	estimatePromptTokens := 0
-	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
-	}
+	// A streaming chunk only reports usage when the upstream sends one. Until
+	// then every count stays at zero rather than borrowing the host's prompt
+	// estimate, which is not an upstream number.
 	geminiResponse := &dto.GeminiChatResponse{
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
 		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     estimatePromptTokens,
-			CandidatesTokenCount: 0, // 流式响应中可能没有完整的 usage 信息
-			TotalTokenCount:      estimatePromptTokens,
-		},
 	}
 
 	if openAIResponse.Usage != nil {
@@ -257,7 +251,9 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 		s.seenChoices = make(map[int]bool)
 	}
 	if openAIResponse.Usage != nil {
-		s.usage = UsageFromChatUsage(openAIResponse.Usage)
+		// Upstream streams send partial snapshots; a later one that omits a
+		// counter must not erase the count an earlier one reported.
+		s.usage = dto.MergeUsageNonZero(s.usage, UsageFromChatUsage(openAIResponse.Usage))
 	}
 
 	candidates := make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices))
@@ -309,16 +305,30 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 	}
 
 	if len(candidates) == 0 {
-		if openAIResponse.Usage != nil && len(s.finishedChoices) > 0 {
+		if s.usage != nil && len(s.finishedChoices) > 0 {
 			s.usageEmitted = true
-			return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage, info)}, nil
+			return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage)}, nil
 		}
 		return nil, nil
 	}
-	if openAIResponse.Usage != nil {
-		s.usageEmitted = true
+	// A frame that ends a choice reports the accumulated snapshot, so the last
+	// event carries the counts even when its own chunk has no usage. Earlier
+	// frames report only what their own chunk carried, because a middle frame
+	// that predates the upstream report does not know the totals yet.
+	terminal := false
+	for _, candidate := range candidates {
+		if candidate.FinishReason != nil {
+			terminal = true
+			break
+		}
 	}
-	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, openAIResponse.Usage, info)}, nil
+	if terminal {
+		if s.usage != nil {
+			s.usageEmitted = true
+		}
+		return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, s.usage)}, nil
+	}
+	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, openAIResponse.Usage)}, nil
 }
 
 // Finalize emits any calls left pending when an upstream closes without a
@@ -371,11 +381,11 @@ func (s *ChatToGeminiStreamState) Finalize(info convmeta.Meta) ([]*dto.GeminiCha
 			return nil, nil
 		}
 		s.usageEmitted = true
-		return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage, info)}, nil
+		return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage)}, nil
 	}
 	s.finalized = true
 	s.usageEmitted = s.usage != nil
-	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, s.usage, info)}, nil
+	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, s.usage)}, nil
 }
 
 func (s *ChatToGeminiStreamState) Usage() *dto.Usage {
@@ -475,21 +485,17 @@ func (s *ChatToGeminiStreamState) finishChoice(choiceIndex int) ([]dto.GeminiPar
 	return parts, nil
 }
 
-func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Usage, info convmeta.Meta) *dto.GeminiChatResponse {
+func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Usage) *dto.GeminiChatResponse {
 	if candidates == nil {
 		candidates = make([]dto.GeminiChatCandidate, 0)
 	}
-	estimatePromptTokens := 0
-	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
-	}
+	// usageMetadata is a non-optional member of the Gemini wire shape, so a
+	// frame without an upstream usage snapshot still carries the object — empty.
+	// HasUsageMetadata records that the counts are absent rather than reported
+	// as zero, so in-process readers can tell the two apart.
 	response := &dto.GeminiChatResponse{
 		Candidates:       candidates,
-		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount: estimatePromptTokens,
-			TotalTokenCount:  estimatePromptTokens,
-		},
+		HasUsageMetadata: usage != nil,
 	}
 	if usage == nil {
 		return response
