@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -55,8 +56,16 @@ func UpdateQuotaData() {
 var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
-func logQuotaDataCache(quotaData *QuotaData) {
-	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+// quotaDataFlushLock serialises the flushes: UpdateQuotaData's ticker and the
+// shutdown flush in main.go can overlap, and two flushes would write the rows they
+// each took into the same database rows.
+var quotaDataFlushLock = sync.Mutex{}
+
+// quotaDataCacheKey identifies the database row an accumulator belongs to. The
+// dimensions are joined with NUL rather than a printable character so a username
+// or model name cannot make two different rows produce the same key.
+func quotaDataCacheKey(quotaData *QuotaData) string {
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
 		quotaData.UserID,
 		quotaData.Username,
 		quotaData.ModelName,
@@ -66,6 +75,10 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		quotaData.ChannelID,
 		quotaData.NodeName,
 	)
+}
+
+func logQuotaDataCache(quotaData *QuotaData) {
+	key := quotaDataCacheKey(quotaData)
 	count := quotaData.Count
 	quota := quotaData.Quota
 	tokenUsed := quotaData.TokenUsed
@@ -105,37 +118,97 @@ func LogQuotaData(params QuotaDataLogParams) {
 	logQuotaDataCache(quotaData)
 }
 
+// SaveQuotaDataCache writes the accumulated rows to the database and returns them
+// to the cache if their write failed. The cache mutex is held only for the swap at
+// the start, so a slow database delays no request that calls LogQuotaData.
 func SaveQuotaDataCache() {
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
-		} else {
-			DB.Table("quota_data").Create(quotaData)
+	quotaDataFlushLock.Lock()
+	defer quotaDataFlushLock.Unlock()
+
+	quotaData, ok := takeQuotaDataCache()
+	if !ok {
+		return
+	}
+	failed := make(map[string]*QuotaData)
+	for key, entry := range quotaData {
+		if err := writeQuotaDataRow(entry); err != nil {
+			common.SysError(common.LogText("failed to save dashboard data for user %d model %s: %s", entry.UserID, entry.ModelName, err.Error()))
+			failed[key] = entry
 		}
 	}
-	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(common.LogText("saved dashboard data, %d records", size))
+	mergeQuotaDataCache(failed)
+	common.SysLog(common.LogText("saved dashboard data, %d records, %d kept for retry", len(quotaData), len(failed)))
 }
 
-func increaseQuotaData(quotaData *QuotaData) {
-	err := DB.Table("quota_data").
+// takeQuotaDataCache swaps the accumulated rows out of the cache and reports whether
+// there was anything to write. The returned map owns those rows from then on: a row
+// logged while the flush runs is accumulated into the fresh map that replaces it, so
+// the flush can only ever write the rows it took.
+func takeQuotaDataCache() (map[string]*QuotaData, bool) {
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	if len(CacheQuotaData) == 0 {
+		return nil, false
+	}
+	quotaData := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	return quotaData, true
+}
+
+// mergeQuotaDataCache puts the rows whose write failed back into the cache. A row
+// is summed into whatever the cache accumulated for the same dimensions during the
+// flush, because both amounts are still owed to the database row. The lock covers
+// this merge and nothing else; no database call happens inside it.
+func mergeQuotaDataCache(entries map[string]*QuotaData) {
+	if len(entries) == 0 {
+		return
+	}
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	for key, entry := range entries {
+		cached, ok := CacheQuotaData[key]
+		if !ok {
+			CacheQuotaData[key] = entry
+			continue
+		}
+		cached.Count += entry.Count
+		cached.Quota += entry.Quota
+		cached.TokenUsed += entry.TokenUsed
+		cached.CacheReadTokens += entry.CacheReadTokens
+		cached.CacheCreationTokens += entry.CacheCreationTokens
+	}
+}
+
+// writeQuotaDataRow adds one accumulated row to the row that already holds its
+// dimensions, and inserts it when no such row exists. It reports the error instead of
+// logging it: the caller keeps the row for the next flush, so a database that refuses
+// the write loses nothing.
+func writeQuotaDataRow(quotaData *QuotaData) error {
+	existing := &QuotaData{}
+	err := quotaDataRowQuery(quotaData).First(existing).Error
+	if err == nil {
+		return increaseQuotaData(quotaData)
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	// The insert works on a copy so the accumulator keeps Id unset: Create fills the
+	// primary key on success, and the entry may be merged back into the cache on a
+	// later failure.
+	row := *quotaData
+	return DB.Table("quota_data").Create(&row).Error
+}
+
+// quotaDataRowQuery selects the dashboard row that holds the same dimensions as the
+// accumulated entry.
+func quotaDataRowQuery(quotaData *QuotaData) *gorm.DB {
+	return DB.Table("quota_data").
 		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
+			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName)
+}
+
+func increaseQuotaData(quotaData *QuotaData) error {
+	return quotaDataRowQuery(quotaData).
 		Updates(map[string]any{
 			"count":                 gorm.Expr("count + ?", quotaData.Count),
 			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
@@ -143,9 +216,6 @@ func increaseQuotaData(quotaData *QuotaData) {
 			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
 			"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
 		}).Error
-	if err != nil {
-		common.SysLog(common.LogText("increaseQuotaData error: %s", err))
-	}
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
