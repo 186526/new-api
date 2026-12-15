@@ -41,6 +41,14 @@ var responsesHostedToolTypes = []string{
 	"apply_patch",
 }
 
+// ResponsesHostedToolTypes returns the hosted tool types this package strips.
+// The native Responses lane reads the same list: both lanes must agree on what
+// counts as hosted, or a type one lane removes still reaches an upstream
+// through the other.
+func ResponsesHostedToolTypes() []string {
+	return append([]string(nil), responsesHostedToolTypes...)
+}
+
 const (
 	responsesInputTypeFunctionCall       = "function_call"
 	responsesInputTypeFunctionCallOutput = "function_call_output"

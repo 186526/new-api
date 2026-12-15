@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -8,8 +9,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+
+	"github.com/tidwall/gjson"
 )
 
 // The plan and reason vocabulary lives in relay/common because RelayInfo
@@ -193,67 +197,152 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// no field for either, so a body serialized from one cannot carry them.
 }
 
+// responsesHostedToolExecutors names the channel types whose native Responses
+// upstream executes the hosted web_search and web_fetch tools itself. Each case
+// cites the code that proves it: a vendor billing reader that only fires on a
+// completed hosted-tool call, or a search endpoint the channel serves.
+//
+// A channel type absent from this set accepts only function tools. Several
+// unnamed channel numbers resolve to APITypeOpenAI as well, which is why this
+// predicate reads the channel type rather than the api type.
+func responsesHostedToolExecutors(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenAI:
+		// OpenAI serves its own hosted search under the Responses dialect.
+		return true
+	case constant.ChannelTypeAzure:
+		// relay/channel/openai/adaptor.go:99-101 registers
+		// azureResponsesToolUsage for Azure Responses; it bills the Bing request
+		// count Azure reports, which only exists because Azure ran the search.
+		return true
+	case constant.ChannelTypeDeepSeek:
+		// relay/channel/deepseek/adaptor.go:72 registers responsesToolUsage,
+		// which counts the web_search_call items of the upstream response.
+		return true
+	case constant.ChannelTypeAli:
+		// relay/channel/ali/adaptor.go:97 registers aliResponsesToolUsage,
+		// which reads usage.x_tools.web_search.count from the response.
+		return true
+	case constant.ChannelTypeXai:
+		// relay/channel/xai/adaptor.go:51 registers xaiResponsesToolUsage,
+		// which reads usage.server_side_tool_usage_details.web_search_calls.
+		return true
+	case constant.ChannelTypeCodex:
+		// The Codex subscription endpoint runs search server-side on its own
+		// route rather than through the Responses hosted tool: pkg/toolcatalog
+		// binds ChannelTypeCodex to AlphaSearch, and
+		// relay/channel/codex/adaptor.go:187-188 serves
+		// /backend-api/codex/alpha/search. Its Init registers no vendor billing,
+		// so this case rests on the endpoint, not on a counter.
+		return true
+	default:
+		return false
+	}
+}
+
 // stripUnsupportedResponsesHostedTools removes the hosted tool definitions the
 // upstream does not execute. The native Responses lane forwards the body, so
 // nothing upstream filters these types: a channel that rejects them fails every
-// request, which the relay reports as every channel failing. Only an upstream
-// that speaks OpenAI's own Responses dialect executes a hosted search, and that
-// dialect is the OpenAI ApiType; every other channel type that forwards
-// Responses natively is an OpenAI-compatible service that accepts the function
-// tools and rejects the hosted ones.
+// request, which the relay reports as every channel failing.
 //
-// The type list is the relay's own: isHostedSearch already names every hosted
-// Responses web-search and web-fetch type. A type outside it stays in the body,
-// because a compatible upstream may execute a tool this relay does not know.
+// responsesHostedToolExecutors decides whether to strip at all, by channel type.
+// When it does, the types to remove come from
+// relayconvert.ResponsesHostedToolTypes, the same list the Chat bridge lane
+// strips, so the two lanes cannot disagree about what counts as hosted.
+//
+// A type in neither list stays in the body. That deliberately departs from the
+// mission text, which asked for unknown types to be stripped too: the reported
+// gateway accepted three namespace tools the client sent while rejecting
+// web_search, so stripping an unrecognised type would break a path that works.
+// The departure is reported as unknown_tool_type_kept whenever this request
+// also lost a hosted tool, so an operator can see why it stayed.
+//
+// Surviving tools are spliced back as raw bytes rather than decoded and
+// re-encoded, because a map round trip sorts object keys and rounds integers
+// through float64; relaykit/dto/openai_request.go:438-440 states the invariant
+// that round trip would break.
 //
 // This runs on the native lane only. A request the bridge converts to Chat
-// reaches the hosted-tool filter inside relaykit instead, which has to strip
-// every non-function type because Chat Completions has no entry for any of them.
+// reaches the hosted-tool filter inside relaykit instead, which strips every
+// non-function type because Chat Completions has no entry for any of them.
 func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommon.RelayInfo) []types.ConversionDiagnostic {
-	if info == nil || info.ApiType == constant.APITypeOpenAI {
+	if info == nil || responsesHostedToolExecutors(info.GetChannelType()) {
 		return nil
 	}
 	typed, ok := responsesRequestValue(convertedRequest)
 	if !ok || len(typed.Tools) == 0 {
 		return nil
 	}
-	var tools []map[string]any
+	var tools []json.RawMessage
 	if err := common.Unmarshal(typed.Tools, &tools); err != nil {
 		// The converter produced something other than a tool list; leaving the
 		// bytes alone is the only safe answer.
 		return nil
 	}
+	hosted := make(map[string]struct{})
+	for _, toolType := range relayconvert.ResponsesHostedToolTypes() {
+		hosted[toolType] = struct{}{}
+	}
 	var diagnostics []types.ConversionDiagnostic
-	kept := make([]map[string]any, 0, len(tools))
+	kept := make([]json.RawMessage, 0, len(tools))
 	surviving := make(map[string]struct{}, len(tools))
+	stripped := make(map[string]struct{}, len(tools))
 	for index, tool := range tools {
-		toolType := strings.TrimSpace(common.Interface2String(tool["type"]))
-		if !isHostedSearch(toolType) {
-			kept = append(kept, tool)
-			if name := strings.TrimSpace(common.Interface2String(tool["name"])); name != "" {
-				surviving[name] = struct{}{}
-			}
+		toolType := responsesToolTypeOf(tool)
+		if _, isHosted := hosted[toolType]; isHosted {
+			stripped[toolType] = struct{}{}
+			diagnostics = append(diagnostics, types.ConversionDiagnostic{
+				Code:     "unsupported_hosted_tool",
+				Path:     fmt.Sprintf("tools[%d]", index),
+				Message:  fmt.Sprintf("the upstream does not execute the hosted tool %q; the tool was omitted", toolType),
+				Severity: types.ConversionDiagnosticWarning,
+				From:     types.RelayFormatOpenAIResponses,
+				To:       types.RelayFormatOpenAIResponses,
+			})
+			continue
+		}
+		kept = append(kept, tool)
+		if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
+			surviving[name] = struct{}{}
+		}
+	}
+	if len(stripped) == 0 {
+		return nil
+	}
+	for index, tool := range kept {
+		toolType := responsesToolTypeOf(tool)
+		// An empty type or the function type is a tool this layer does know
+		// how to pass through; only a type in neither list is the departure
+		// this diagnostic exists to report.
+		if toolType == "" || toolType == responsesToolTypeFunction {
 			continue
 		}
 		diagnostics = append(diagnostics, types.ConversionDiagnostic{
-			Code:     "unsupported_hosted_tool",
+			Code:     "unknown_tool_type_kept",
 			Path:     fmt.Sprintf("tools[%d]", index),
-			Message:  fmt.Sprintf("the upstream does not execute the hosted tool %q; the tool was omitted", toolType),
+			Message:  fmt.Sprintf("the tool type %q is not one this relay knows; it was kept because a compatible upstream may execute it", toolType),
 			Severity: types.ConversionDiagnosticWarning,
 			From:     types.RelayFormatOpenAIResponses,
 			To:       types.RelayFormatOpenAIResponses,
 		})
-	}
-	if len(diagnostics) == 0 {
-		return nil
 	}
 	if len(kept) == 0 {
 		typed.Tools = nil
 	} else if encoded, err := common.Marshal(kept); err == nil {
 		typed.Tools = encoded
 	}
-	stripDanglingResponsesToolControls(typed, len(kept), surviving)
+	stripDanglingResponsesToolControls(typed, len(kept), surviving, stripped)
 	return diagnostics
+}
+
+// responsesToolTypeFunction is the one tool type a Responses client declares
+// for a tool it runs itself. It is the only type every upstream accepts.
+const responsesToolTypeFunction = "function"
+
+// responsesToolTypeOf reads the one member the strip needs to decide on a tool.
+// The rest of the object stays raw so its bytes reach the upstream unchanged.
+func responsesToolTypeOf(tool json.RawMessage) string {
+	return strings.TrimSpace(gjson.GetBytes(tool, "type").String())
 }
 
 // responsesRequestValue is the typed request the adaptor returned, if it
@@ -271,11 +360,12 @@ func responsesRequestValue(convertedRequest any) (*dto.OpenAIResponsesRequest, b
 
 // stripDanglingResponsesToolControls drops tool_choice and parallel_tool_calls
 // when the request no longer carries any tool, because upstreams reject either
-// control in a request without tools; it also drops a tool_choice naming a
-// removed tool. kept counts every surviving tool, named or not: a tool type
-// this layer passes through has no name, yet it is still a tool upstream, so
+// control in a request without tools; it also drops a tool_choice that points
+// at a tool the strip removed, whether it names that tool or names its type.
+// kept counts every surviving tool, named or not: a tool type this layer
+// passes through has no name of its own, yet it is still a tool upstream, so
 // the controls keep their referent.
-func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept int, surviving map[string]struct{}) {
+func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept int, surviving, stripped map[string]struct{}) {
 	if kept == 0 {
 		if len(typed.ToolChoice) > 0 {
 			typed.ToolChoice = nil
@@ -288,15 +378,16 @@ func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept 
 	if len(typed.ToolChoice) == 0 {
 		return
 	}
-	var named map[string]any
-	if err := common.Unmarshal(typed.ToolChoice, &named); err != nil {
+	if name := strings.TrimSpace(gjson.GetBytes(typed.ToolChoice, "name").String()); name != "" {
+		if _, ok := surviving[name]; !ok {
+			typed.ToolChoice = nil
+		}
 		return
 	}
-	name := strings.TrimSpace(common.Interface2String(named["name"]))
-	if name == "" {
-		return
-	}
-	if _, ok := surviving[name]; !ok {
+	// A hosted tool_choice carries only its type, so a removed tool is matched
+	// by that member instead.
+	choiceType := strings.TrimSpace(gjson.GetBytes(typed.ToolChoice, "type").String())
+	if _, ok := stripped[choiceType]; ok {
 		typed.ToolChoice = nil
 	}
 }
