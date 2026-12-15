@@ -1,0 +1,18 @@
+{
+  "kind": "content",
+  "title": "Wireless audio connection lost | MacRumors Forums",
+  "must_contain": [
+    "Can anyone give me some advice to resolve the following problem",
+    "Does anyone have some advice on how to proceed?",
+    "How do you resolve the issue when it happens?",
+    "Usually I stop the Music App"
+  ],
+  "must_not_contain": [
+    "Click to expand...",
+    "Toggle sidebar"
+  ],
+  "structure": {
+    "headings": 6,
+    "links": 30
+  }
+}
