@@ -426,13 +426,19 @@ func handleLastResponse(lastStreamData string, responseId *string, createAt *int
 	if service.ValidUsage(lastStreamResponse.Usage) {
 		*containStreamUsage = true
 		*usage = dto.MergeUsageNonZero(*usage, lastStreamResponse.Usage)
-		if !info.ShouldIncludeUsage {
+		if !info.ShouldIncludeUsage && !info.BridgeDecodesStreamUsage() {
 			// A chunk that states the conclusion is the terminal frame, not a
 			// usage filler. Dropping it leaves the client without any finish
 			// reason, because this is the only chunk that carries one and
 			// nothing later replaces it. The usage it also carries is stripped
 			// before it is forwarded, so a client that did not ask for usage
 			// still reads none.
+			//
+			// A bridge that decodes usage is exempt: it is not a client that
+			// reads these chunks, it rebuilds its own frames from the usage, and
+			// a usage-only chunk is the last chance it has to receive the
+			// upstream's numbers. Dropping it here left the decoder with
+			// nothing but its request estimate.
 			*shouldSendLastResp = lo.SomeBy(lastStreamResponse.Choices, func(choice dto.ChatCompletionsStreamResponseChoice) bool {
 				return choice.Delta.GetContentString() != "" ||
 					choice.Delta.GetReasoningContent() != "" ||

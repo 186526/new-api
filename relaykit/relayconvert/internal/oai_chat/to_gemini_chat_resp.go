@@ -496,13 +496,21 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	if candidates == nil {
 		candidates = make([]dto.GeminiChatCandidate, 0)
 	}
-	// usageMetadata is a non-optional member of the Gemini wire shape, so a
-	// frame without an upstream usage snapshot still carries the object — empty.
-	// HasUsageMetadata records that the counts are absent rather than reported
-	// as zero, so in-process readers can tell the two apart.
+	// usageMetadata is a non-optional member of the Gemini wire shape, so every
+	// frame carries the object, and the counts stay at zero when the upstream
+	// reported none. The counts are never filled with the relay's own request
+	// estimate: that estimate is a local tokenizer pass over the request, so
+	// presenting it here told a Gemini client that the upstream had reported a
+	// prompt token count it never sent — the constant number a zero-reporting
+	// upstream produced.
+	//
+	// HasUsageMetadata stays true either way, because this client format has no
+	// way to say "the upstream reported none". The flag therefore cannot tell a
+	// frame the upstream left empty from one whose counts are all zero, and a
+	// frame whose counts are all zero reads as an empty usage object on the wire.
 	response := &dto.GeminiChatResponse{
 		Candidates:       candidates,
-		HasUsageMetadata: usage != nil,
+		HasUsageMetadata: true,
 	}
 	if usage == nil {
 		return response
