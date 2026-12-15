@@ -116,6 +116,55 @@ func TestLocalFetchDoesNotWriteANestedArticleTwice(t *testing.T) {
 	}
 }
 
+// A news page hands its article a share of a body it shares with the masthead,
+// the channel strip and the footer, and on a CJK page that body is short: every
+// character is one rune but two or three bytes, so a byte count saw three times
+// the page an equivalent English page would show. div.main of jxnews.com.cn holds
+// 561 runes of a 2,274-rune body, and the quarter the share test asks for came up
+// 1.3% short, so the whole page was served — masthead, advertising strip and 备案
+// footer, 37,935 characters where the article is 4,752. The container clears
+// localExtractMinStandalone, which is the size at which a container is the page
+// whatever share of the body it holds.
+//
+// The fixture keeps that shape: a 553-rune article in a 2,270-rune body, with the
+// text around it in blocks small enough to lose to it. The quarter test fails by
+// 58 runes and the standalone size is what makes the container the root.
+func TestLocalFetchChoosesACJKArticleUnderTheQuarterOfTheBody(t *testing.T) {
+	article := strings.Repeat("一年好景君须记，最是橙黄橘绿时。", 34) + "一年好景"
+	channel := "错峰秋假让淡季旅游升温 江西永修候鸟经济释放生态富民效能 赣韵越山海 胜友如云来 "
+	pad := func(runes int) string {
+		text := strings.Repeat(channel, runes/len([]rune(channel))+1)
+		return string([]rune(text)[:runes])
+	}
+	var page strings.Builder
+	page.WriteString(`<html><body><div id="masthead"><h1>大江网</h1><p>` + pad(160) + `</p></div>`)
+	for i := 0; i < 10; i++ {
+		page.WriteString(`<div class="card"><p>` + pad(155) + `</p></div>`)
+	}
+	page.WriteString(`<div class="main"><h2>时政新闻眼</h2><p>` + article + `</p></div>`)
+	page.WriteString(`<div id="footer"><a href="/about">关于我们</a> <a href="/law">版权声明</a></div></body></html>`)
+
+	doc, err := html.Parse(strings.NewReader(page.String()))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	roots := findLocalContentRoots(doc)
+	if len(roots) != 1 || localAttrValue(roots[0], "class") != "main" {
+		t.Fatalf("the resolver chose %d roots, want the article's container", len(roots))
+	}
+
+	got := fetchLocalBody(t, page.String())
+	if !strings.Contains(got, "一年好景君须记") {
+		t.Errorf("the article was dropped:\n%.400s", got)
+	}
+	// The strip and the footer are what the whole-body answer carried.
+	for _, leaked := range []string{"错峰秋假", "关于我们"} {
+		if strings.Contains(got, leaked) {
+			t.Errorf("the page's chrome reached the answer: %q present", leaked)
+		}
+	}
+}
+
 // A callout inside an article is the reader's text. Documentation sites put a
 // note or a warning in an aside in the middle of the body, and dropping every
 // aside inside an article took the note out and left the sentence that introduced

@@ -1761,15 +1761,26 @@ func findLocalContentRoots(doc *html.Node) []*html.Node {
 	if pageBody != nil {
 		pageDensity = localContentDensity(pageBody)
 	}
-	// A container is the page when it carries most of the document, or when it is
-	// large enough to stand on its own. The second reading keeps a short page
-	// whole: a sponsor banner of 162 characters beside a 404 message is a block,
-	// and taking it would answer with advertising.
+	// A container is the page when it is large enough to stand on its own, or when
+	// it is smaller but carries most of the document. The share test is the one
+	// that keeps a short page whole: a sponsor banner of 162 characters beside a
+	// 404 message is a block, and taking it would answer with advertising.
+	//
+	// The share is measured against the whole body, so a container holding the
+	// article of a news page shares it with the masthead, the app strip and the
+	// footer. On a CJK page the body is short in runes, which puts the article
+	// just under the quarter and served the whole page instead: div.main of
+	// jxnews.com.cn holds 561 runes of a 2,274-rune body, and 561*4 falls 1.3%
+	// short of it. A container at localExtractMinStandalone is the page whatever
+	// the body around it holds, and the share test only gates the smaller ones.
 	enough := func(density int) bool {
-		if density < localExtractMinChars || density*localExtractMinPageShare < pageDensity {
+		if density < localExtractMinChars {
 			return false
 		}
-		return density >= localExtractMinStandalone || density*10 >= pageDensity*6
+		if density >= localExtractMinStandalone {
+			return true
+		}
+		return density*localExtractMinPageShare >= pageDensity && density*10 >= pageDensity*6
 	}
 	// An article is the page when it carries a real share of the densest container
 	// beside it, which is the rule the single-article case already used: the
