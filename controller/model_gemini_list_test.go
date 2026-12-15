@@ -80,7 +80,7 @@ func TestListModelsGeminiNamesTheMethodsEachModelServes(t *testing.T) {
 	}{
 		{"gemini-2.5-pro", []any{"generateContent", "streamGenerateContent"}},
 		{"gemini-embedding-001", []any{"embedContent", "batchEmbedContents"}},
-		{"imagen-4.0-generate-001", []any{"predict"}},
+		{"imagen-4.0-generate-001", []any{}},
 	}
 	for _, tc := range cases {
 		entry := geminiModelByName(t, payload, tc.modelName)
@@ -88,8 +88,23 @@ func TestListModelsGeminiNamesTheMethodsEachModelServes(t *testing.T) {
 	}
 }
 
-// Every model the list offers is answered by generateContent or by an action
-// the adaptor maps from the model name, so the methods must never be absent.
+// An Imagen model is served by no /v1beta path, so its method list is an empty
+// array rather than a missing or null member: the client reads the empty list
+// as "this gateway offers none of its methods here" and skips the model.
+func TestListModelsGeminiAnswersImagenWithAnEmptyMethodList(t *testing.T) {
+	withSelfUseModeEnabled(t)
+
+	payload := listGeminiModels(t, []string{"imagen-4.0-generate-001"})
+	entry := geminiModelByName(t, payload, "imagen-4.0-generate-001")
+
+	methods, present := entry["supportedGenerationMethods"]
+	require.True(t, present, "imagen must keep the supportedGenerationMethods member")
+	require.NotNil(t, methods, "imagen must answer an empty list, not null")
+	assert.Equal(t, []any{}, methods, "imagen must claim no method")
+}
+
+// Every text model the list offers is answered by generateContent, so its
+// methods must never be absent and must keep that one name.
 func TestListModelsGeminiAlwaysWritesAGenerationMethod(t *testing.T) {
 	withSelfUseModeEnabled(t)
 
