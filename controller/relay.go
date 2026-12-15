@@ -422,14 +422,18 @@ func CountClaudeTokens(c *gin.Context) {
 // Gemini's tokenizer. For a Gemini model its text comes from tokenkit's family
 // weights (tokenkit/tokenkit.go familyWeights), calibrated against English
 // agent traffic: Chinese is counted at 0.93 tokens per character, below what
-// Gemini spends, so it is undercounted. An image is priced from its declared
-// media resolution when the model has one, and otherwise from a 1024×1024
-// assumption, so a larger image is undercounted and a smaller one overcounted.
-// Google documents its own multimodal count as an estimate that need not match
-// what is billed, and its CountTokensResponse (totalTokens,
-// totalBillableCharacters, promptTokensDetails, cacheTokensDetails) carries no
-// field that marks an estimate, so the bound lives here. A client may size a
-// prompt with this number; it may not settle a quota against it.
+// Gemini spends, so it is undercounted. An inline image is priced from its
+// declared media resolution when the model has one, and otherwise from a
+// 1024×1024 assumption, so a larger image is undercounted and a smaller one
+// overcounted. A part that addresses its media by fileData is not counted at
+// all, because the count never reads a file and a URI alone says nothing about
+// what is behind it, so a request carrying one is refused rather than answered
+// with a number that omits it. Google documents its own multimodal count as an
+// estimate that need not match what is billed, and its CountTokensResponse
+// (totalTokens, totalBillableCharacters, promptTokensDetails,
+// cacheTokensDetails) carries no field that marks an estimate, so the bound
+// lives here. A client may size a prompt with this number; it may not settle a
+// quota against it.
 //
 // What it does enforce: the route sits before Distribute, so the two checks
 // Distribute makes without a channel are made here — the token's model grants
@@ -472,6 +476,15 @@ func CountGeminiTokens(c *gin.Context) {
 	if len(request.Requests) > 0 {
 		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT",
 			"batch requests are not supported by countTokens; send one prompt per call")
+		return
+	}
+	// GetTokenCountMeta builds its media list from inlineData alone, so a
+	// fileData part reaches the upstream but contributes nothing to the count.
+	// The shape is refused for the same reason the batch form is: answering
+	// would describe less than the request holds.
+	if geminiCountTokensCarriesFileData(request) {
+		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT",
+			"fileData parts are not supported by countTokens; a file addressed by URI cannot be counted from the request, so send the bytes as inlineData")
 		return
 	}
 
@@ -525,6 +538,44 @@ func geminiCountTokensModelServed(c *gin.Context, modelName string) (bool, error
 		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 	}
 	return model.IsModelConfiguredForGroups(groups, modelName)
+}
+
+// geminiCountTokensCarriesFileData reports whether any part the counter would
+// read addresses its media by URI. Every position GetTokenCountMeta reads parts
+// from is checked: systemInstruction, the parts of contents, and the parts a
+// function response replays to the model, which that function expands into the
+// same media list. An image in systemInstruction is not counted either, because
+// that loop collects text alone, so the refusal covers it for the same reason.
+func geminiCountTokensCarriesFileData(request *dto.GeminiChatRequest) bool {
+	carries := func(parts []dto.GeminiPart) bool {
+		for _, part := range parts {
+			if part.FileData != nil {
+				return true
+			}
+			if part.FunctionResponse == nil || len(part.FunctionResponse.Parts) == 0 {
+				continue
+			}
+			var replayed []dto.GeminiPart
+			if err := common.Unmarshal(part.FunctionResponse.Parts, &replayed); err != nil {
+				continue
+			}
+			for _, replayedPart := range replayed {
+				if replayedPart.FileData != nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if request.SystemInstructions != nil && carries(request.SystemInstructions.Parts) {
+		return true
+	}
+	for _, content := range request.Contents {
+		if carries(content.Parts) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeGeminiCountTokensError writes the Gemini error envelope: a numeric code

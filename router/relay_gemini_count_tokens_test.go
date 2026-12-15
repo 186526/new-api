@@ -321,6 +321,102 @@ func TestGeminiCountTokensRejectsBatchRequests(t *testing.T) {
 	assert.Contains(t, payload.Error.Message, "batch")
 }
 
+// TestGeminiCountTokensRejectsFileData pins that a part addressing its media by
+// URI is refused rather than counted: the count never reads a file, so the
+// picture would contribute nothing and the answer would describe a prompt the
+// caller did not send. TestGeminiCountTokensStillCountsInlineDataBesideTheRefusal
+// pins the other side, that the same picture sent inline still answers 200.
+func TestGeminiCountTokensRejectsFileData(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/a.png"}}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, http.StatusBadRequest, payload.Error.Code)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "fileData")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsFileDataBesideText pins that a fileData part is
+// refused even when the request also carries text that would count: answering
+// four tokens here would look like a complete answer to a request whose image
+// went uncounted.
+func TestGeminiCountTokensRejectsFileDataBesideText(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/a.png"}}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsFileDataInAFunctionResponse pins the second part
+// position the counter reads: GetTokenCountMeta expands the parts a function
+// response replays into the same media list, so a fileData part nested there is
+// refused too. A check that walked contents alone answers 200 here.
+func TestGeminiCountTokensRejectsFileDataInAFunctionResponse(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"screenshot","response":{},"parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/a.png"}}]}}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
+// TestGeminiCountTokensStillCountsInlineDataBesideTheRefusal pins that the
+// refusal does not catch inline media: the same picture sent as inlineData
+// answers 200 and is priced, so the check reads fileData and not media in
+// general. The nested position is covered as well, since a function response
+// replaying an inline screenshot must keep counting.
+func TestGeminiCountTokensStillCountsInlineDataBesideTheRefusal(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	// The model without a media resolution prices the image by the 1024×1024
+	// rule, so an image on its own answers five 258-token tiles.
+	alone := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`)
+	require.Equal(t, http.StatusOK, alone.Code, alone.Body.String())
+	assert.Equal(t, 1290, geminiCountTokensAnswer(t, alone))
+
+	topLevel := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`)
+	require.Equal(t, http.StatusOK, topLevel.Code, topLevel.Body.String())
+	assert.Equal(t, 1124, geminiCountTokensAnswer(t, topLevel))
+
+	replayed := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"functionResponse":{"name":"screenshot","response":{},"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}]}]}`)
+	require.Equal(t, http.StatusOK, replayed.Code, replayed.Body.String())
+	// Two more than the top-level case: the function response also contributes
+	// its name and serialized response as text the model reads.
+	assert.Equal(t, 1126, geminiCountTokensAnswer(t, replayed))
+
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+}
+
+// TestGeminiCountTokensRejectsFileDataInSystemInstruction pins the third part
+// position the counter reads: the systemInstruction loop collects text alone, so
+// a fileData part there would answer 200 while the picture went uncounted.
+func TestGeminiCountTokensRejectsFileDataInSystemInstruction(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"systemInstruction":{"parts":[{"text":"You are terse."},{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/a.png"}}]},"contents":[{"role":"user","parts":[]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
 // TestGeminiCountTokensRejectsMissingContents pins the error envelope: a request
 // the endpoint cannot count answers 400 with the Gemini error object, not a 500
 // and not the OpenAI envelope.
