@@ -428,12 +428,13 @@ func CountClaudeTokens(c *gin.Context) {
 // overcounted. A part that addresses its media by fileData is not counted at
 // all, because the count never reads a file and a URI alone says nothing about
 // what is behind it, so a request carrying one is refused rather than answered
-// with a number that omits it. Google documents its own multimodal count as an
-// estimate that need not match what is billed, and its CountTokensResponse
-// (totalTokens, totalBillableCharacters, promptTokensDetails,
-// cacheTokensDetails) carries no field that marks an estimate, so the bound
-// lives here. A client may size a prompt with this number; it may not settle a
-// quota against it.
+// with a number that omits it. Media in systemInstruction is refused for the
+// same reason, inline or by URI: that field is counted as text alone. Google
+// documents its own multimodal count as an estimate that need not match what is
+// billed, and its CountTokensResponse (totalTokens, totalBillableCharacters,
+// promptTokensDetails, cacheTokensDetails) carries no field that marks an
+// estimate, so the bound lives here. A client may size a prompt with this
+// number; it may not settle a quota against it.
 //
 // What it does enforce: the route sits before Distribute, so the two checks
 // Distribute makes without a channel are made here — the token's model grants
@@ -476,6 +477,15 @@ func CountGeminiTokens(c *gin.Context) {
 	if len(request.Requests) > 0 {
 		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT",
 			"batch requests are not supported by countTokens; send one prompt per call")
+		return
+	}
+	// GetTokenCountMeta reads systemInstruction text alone, so media there is
+	// left out of the count however it is addressed: the bytes are never read
+	// and a URI says nothing about them. The shape is refused rather than
+	// answered with a number that omits the picture.
+	if geminiCountTokensSystemInstructionCarriesMedia(request) {
+		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT",
+			"media in systemInstruction cannot be counted by countTokens, which reads systemInstruction text alone; move the media into contents")
 		return
 	}
 	// GetTokenCountMeta builds its media list from inlineData alone, so a
@@ -540,12 +550,31 @@ func geminiCountTokensModelServed(c *gin.Context, modelName string) (bool, error
 	return model.IsModelConfiguredForGroups(groups, modelName)
 }
 
+// geminiCountTokensSystemInstructionCarriesMedia reports whether the system
+// prompt carries media. GetTokenCountMeta reads systemInstruction through a loop
+// that collects text alone, so a picture there contributes nothing to the count
+// whether it arrives as inlineData or as fileData: the bytes are never read, and
+// an image is otherwise priced from its resolution, which this loop never asks
+// for. The shape is refused rather than counted, and the answer says where to
+// put it.
+func geminiCountTokensSystemInstructionCarriesMedia(request *dto.GeminiChatRequest) bool {
+	if request.SystemInstructions == nil {
+		return false
+	}
+	for _, part := range request.SystemInstructions.Parts {
+		if part.InlineData != nil || part.FileData != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // geminiCountTokensCarriesFileData reports whether any part the counter would
-// read addresses its media by URI. Every position GetTokenCountMeta reads parts
-// from is checked: systemInstruction, the parts of contents, and the parts a
-// function response replays to the model, which that function expands into the
-// same media list. An image in systemInstruction is not counted either, because
-// that loop collects text alone, so the refusal covers it for the same reason.
+// read addresses its media by URI, in the positions GetTokenCountMeta expands
+// into its media list: the parts of contents, and the parts a function response
+// replays to the model. Inline media in those positions is counted, so only
+// fileData is refused here; systemInstruction is checked separately, where the
+// counter reads text alone.
 func geminiCountTokensCarriesFileData(request *dto.GeminiChatRequest) bool {
 	carries := func(parts []dto.GeminiPart) bool {
 		for _, part := range parts {
@@ -566,9 +595,6 @@ func geminiCountTokensCarriesFileData(request *dto.GeminiChatRequest) bool {
 			}
 		}
 		return false
-	}
-	if request.SystemInstructions != nil && carries(request.SystemInstructions.Parts) {
-		return true
 	}
 	for _, content := range request.Contents {
 		if carries(content.Parts) {

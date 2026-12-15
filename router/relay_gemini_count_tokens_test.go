@@ -417,6 +417,25 @@ func TestGeminiCountTokensRejectsFileDataInSystemInstruction(t *testing.T) {
 	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
 }
 
+// TestGeminiCountTokensRejectsInlineDataInSystemInstruction pins the other half
+// of the systemInstruction refusal: the counter's systemInstruction loop
+// collects text alone, so an inline picture there would answer 200 with the
+// picture left out, while the same picture in contents is priced. Media in
+// systemInstruction is refused whichever way it is addressed.
+func TestGeminiCountTokensRejectsInlineDataInSystemInstruction(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"systemInstruction":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+onePixelPNG+`"}}]},"contents":[{"role":"user","parts":[{"text":"Hello, world!"}]}]}`)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	payload := decodeGeminiCountTokensError(t, recorder)
+	assert.Equal(t, http.StatusBadRequest, payload.Error.Code)
+	assert.Equal(t, "INVALID_ARGUMENT", payload.Error.Status)
+	assert.Contains(t, payload.Error.Message, "systemInstruction")
+	assert.Zero(t, upstreamHits.Load(), "a refused request must not reach the upstream")
+}
+
 // TestGeminiCountTokensRejectsMissingContents pins the error envelope: a request
 // the endpoint cannot count answers 400 with the Gemini error object, not a 500
 // and not the OpenAI envelope.
