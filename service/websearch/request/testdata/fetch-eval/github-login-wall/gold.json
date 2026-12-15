@@ -1,0 +1,7 @@
+{
+  "kind": "refused",
+  "must_not_contain": [
+    "Sign in to GitHub",
+    "Forgot password"
+  ]
+}

@@ -1,9 +1,16 @@
 package request
 
 import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"io"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
 
 // The marker set was chosen from captures, so these fixtures replay the capture's
@@ -115,4 +122,76 @@ func TestLocalFetchServesACapturedDocumentAndRefusesACapturedAnswer(t *testing.T
 			t.Fatalf("the captured %s answer was served as the page", name)
 		}
 	}
+}
+
+// The captured live interstitials are replayed through the extractor itself, not
+// only through the fetch: the recorded stackoverflow answer carries the marker
+// set the rule was chosen from, and a marker set that moved must redden this test
+// whatever status the edge answered. The capture arrived with 403 and
+// `cf-mitigated: challenge` in 2026-12, so the corpus records it as an http_error;
+// the body is the same interstitial the edge has served as 200, which is the shape
+// the soft-block guard refuses.
+func TestLocalExtractRefusesTheCapturedCloudflareInterstitial(t *testing.T) {
+	markup := evalCaptureBody(t, "stackoverflow-challenge")
+	pageURL, err := url.Parse("https://stackoverflow.com/questions/11227809/")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := ExtractLocalHTML(markup, pageURL)
+	if err == nil {
+		t.Fatalf("the captured interstitial was served as a %d-character page", len([]rune(page.Content)))
+	}
+	if !errors.Is(err, abstract.ErrEmptyContent) {
+		t.Fatalf("err = %v, want it to wrap %v", err, abstract.ErrEmptyContent)
+	}
+	reason, blocked := FetchBlocked(err)
+	if !blocked || !strings.Contains(reason, "interstitial orchestration") {
+		t.Fatalf("the refusal does not name the orchestration: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+// The captured GitHub wall is the canonical `Sign in to <site>` shape, and it is
+// refused at the extractor so the prefix rule is defended by a real page rather
+// than by a fixture built for it.
+func TestLocalExtractRefusesTheCapturedLoginWall(t *testing.T) {
+	markup := evalCaptureBody(t, "github-login-wall")
+	pageURL, err := url.Parse("https://github.com/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := ExtractLocalHTML(markup, pageURL)
+	if err == nil {
+		t.Fatalf("the captured GitHub wall was served as a %d-character page", len([]rune(page.Content)))
+	}
+	if !errors.Is(err, abstract.ErrEmptyContent) {
+		t.Fatalf("err = %v, want it to wrap %v", err, abstract.ErrEmptyContent)
+	}
+	reason, blocked := FetchBlocked(err)
+	if !blocked || !strings.Contains(reason, "login wall") {
+		t.Fatalf("the refusal does not name the wall: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+// evalCaptureBody reads a corpus snapshot's body the way the replay does: the bytes
+// as they arrived, decompressed by the encoding named in meta.json. The snapshot
+// is recorded with a compressed body, so a reader that skipped the encoding would
+// be parsing the archive rather than the page.
+func evalCaptureBody(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/fetch-eval/" + name + "/body.raw")
+	if err != nil {
+		t.Fatalf("read the recorded %s body: %v", name, err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return raw
+	}
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("decompress the recorded %s body: %v", name, err)
+	}
+	return body
 }

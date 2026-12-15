@@ -1,0 +1,10 @@
+{
+  "url": "https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+  "final_url": "https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+  "status": 403,
+  "content_type": "text/html; charset=UTF-8",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "Stack Overflow question page",
+  "note": "A live Cloudflare managed challenge: 403 with cf-mitigated: challenge and a body carrying window._cf_chl_opt and a script under orchestrate/. The status is what the edge answered in 2026-12; the same interstitial has been served as 200 by other edges, which is the shape the soft-block guard refuses."
+}

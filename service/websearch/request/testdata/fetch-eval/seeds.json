@@ -54,6 +54,18 @@
     "source": "Cloudflare bot-gate test site"
   },
   {
+    "name": "stackoverflow-challenge",
+    "url": "https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+    "note": "A live Cloudflare managed challenge: 403 with cf-mitigated: challenge and an interstitial body carrying window._cf_chl_opt and orchestrate/.",
+    "source": "Stack Overflow question page"
+  },
+  {
+    "name": "github-login-wall",
+    "url": "https://github.com/login",
+    "note": "A login wall answered with 200: \u003ch1\u003eSign in to GitHub\u003c/h1\u003e above one visible password field.",
+    "source": "GitHub sign-in page"
+  },
+  {
     "name": "giphy-home",
     "url": "https://giphy.com/",
     "note": "An image grid: the captions beside each tile are the images' alt text, so the page's text lives in attributes rather than in text nodes.",
