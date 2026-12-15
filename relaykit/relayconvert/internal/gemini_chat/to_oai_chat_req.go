@@ -196,7 +196,10 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	if geminiRequest.GenerationConfig.CandidateCount != nil {
 		openaiRequest.N = kitutil.GetPointer(*geminiRequest.GenerationConfig.CandidateCount)
 	}
-	jsonObjectOnly := applyStructuredOutput(ctx, geminiRequest, openaiRequest)
+	jsonObjectOnly, err := applyStructuredOutput(ctx, geminiRequest, openaiRequest)
+	if err != nil {
+		return nil, reasoning.AsClientError(err)
+	}
 
 	if len(geminiRequest.GetTools()) > 0 {
 		var tools []dto.ToolCallRequest
@@ -273,9 +276,11 @@ const openAIChatStopLimit = 4
 // instruction that makes the model answer in JSON. responseJsonSchema wins over
 // responseSchema when both are present: it carries the client's exact JSON
 // Schema, and the model fills the properties in that order, so the bytes are
-// not re-encoded. The fields Chat Completions has no equivalent for are
-// reported rather than dropped silently.
-func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) bool {
+// not re-encoded. Every type is passed to the upstream in the lowercase
+// spelling JSON Schema defines, because Gemini's typed Schema uses an uppercase
+// enum the upstream rejects. The fields Chat Completions has no equivalent for
+// are reported rather than dropped silently.
+func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) (bool, error) {
 	config := geminiRequest.GenerationConfig
 	// Checked before the mime-type gate: responseModalities narrows what the
 	// model may return whether or not the client also asked for JSON, so a
@@ -303,43 +308,49 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(config.ResponseMimeType), "application/json") {
-		return false
+		return false, nil
 	}
 	rawSchema := config.ResponseJsonSchema
+	schemaPath := "generationConfig.responseJsonSchema"
 	if len(rawSchema) == 0 {
 		rawSchema = config.RawResponseSchema
+		schemaPath = "generationConfig.responseSchema"
 	}
 	if len(rawSchema) == 0 {
 		encoded, err := kitutil.Marshal(config.ResponseSchema)
 		if err != nil {
 			convdiag.Add(ctx, types.ConversionDiagnostic{
 				Code:     "unsupported_response_schema",
-				Path:     "generationConfig.responseSchema",
+				Path:     schemaPath,
 				Message:  fmt.Sprintf("the response schema could not be re-encoded: %s", err.Error()),
 				Severity: types.ConversionDiagnosticWarning,
 			})
 			openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-			return true
+			return true, nil
 		}
 		rawSchema = encoded
 	}
 	if len(rawSchema) == 0 || string(rawSchema) == "null" {
 		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-		return true
+		return true, nil
 	}
-	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: rawSchema})
+	normalizedSchema, err := dto.NormalizeGeminiResponseSchemaTypes(rawSchema)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", schemaPath, err)
+	}
+	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: normalizedSchema})
 	if err != nil {
 		convdiag.Add(ctx, types.ConversionDiagnostic{
 			Code:     "unsupported_response_schema",
-			Path:     "generationConfig.responseSchema",
+			Path:     schemaPath,
 			Message:  fmt.Sprintf("the response schema could not be wrapped for json_schema: %s", err.Error()),
 			Severity: types.ConversionDiagnosticWarning,
 		})
 		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-		return true
+		return true, nil
 	}
 	openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: jsonSchema}
-	return false
+	return false, nil
 }
 
 // chatImageMediaTypes are the image formats Chat Completions accepts.

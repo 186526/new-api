@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -560,6 +561,151 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	}
 
 	return nil
+}
+
+// jsonSchemaTypeNames are the type names JSON Schema defines. Gemini's typed
+// Schema spells the same names as an uppercase enum, and a JSON Schema
+// consumer such as the Chat Completions json_schema member accepts only these.
+var jsonSchemaTypeNames = []string{"object", "array", "string", "integer", "number", "boolean", "null"}
+
+// NormalizeGeminiResponseSchemaTypes rewrites every type in a Gemini
+// responseSchema to the lowercase spelling JSON Schema defines. Gemini's typed
+// Schema uses an uppercase enum (OBJECT, STRING, NUMBER, INTEGER, BOOLEAN,
+// ARRAY, NULL), and passing that spelling on to a JSON Schema consumer makes
+// the upstream reject the request. Schema bytes that already use the lowercase
+// spelling are returned untouched, so the client's member order survives. A
+// type naming no JSON Schema type is returned as an error naming its JSON
+// path relative to the schema root.
+func NormalizeGeminiResponseSchemaTypes(schema json.RawMessage) (json.RawMessage, error) {
+	if len(schema) == 0 {
+		return schema, nil
+	}
+	var decoded any
+	if err := kitutil.Unmarshal(schema, &decoded); err != nil {
+		return nil, fmt.Errorf("the schema is not valid JSON: %w", err)
+	}
+	changed, err := lowerSchemaTypeNames(decoded, "")
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return schema, nil
+	}
+	encoded, err := kitutil.Marshal(decoded)
+	if err != nil {
+		return nil, fmt.Errorf("the schema could not be re-encoded: %w", err)
+	}
+	return encoded, nil
+}
+
+// lowerSchemaTypeNames walks a decoded schema and reports whether it rewrote
+// any type. Only the members that hold a subschema are visited; a member that
+// carries other data is left to the upstream.
+func lowerSchemaTypeNames(schema any, path string) (bool, error) {
+	object, ok := schema.(map[string]any)
+	if !ok {
+		return false, nil
+	}
+	changed := false
+	if rawType, exists := object["type"]; exists {
+		lowered, typeChanged, err := lowerSchemaType(rawType, responseSchemaPath(path))
+		if err != nil {
+			return false, err
+		}
+		if typeChanged {
+			object["type"] = lowered
+			changed = true
+		}
+	}
+	subschemas := []struct {
+		member string
+		path   string
+	}{
+		{"items", "items"},
+		{"anyOf", "anyOf"},
+		{"oneOf", "oneOf"},
+		{"allOf", "allOf"},
+	}
+	if properties, isObject := object["properties"].(map[string]any); isObject {
+		for propertyName, property := range properties {
+			propertyChanged, err := lowerSchemaTypeNames(property, joinSchemaPath(path, "properties."+propertyName))
+			if err != nil {
+				return false, err
+			}
+			changed = changed || propertyChanged
+		}
+	}
+	for _, subschema := range subschemas {
+		switch value := object[subschema.member].(type) {
+		case map[string]any:
+			memberChanged, err := lowerSchemaTypeNames(value, joinSchemaPath(path, subschema.path))
+			if err != nil {
+				return false, err
+			}
+			changed = changed || memberChanged
+		case []any:
+			for index, variant := range value {
+				variantChanged, err := lowerSchemaTypeNames(variant, joinSchemaPath(path, fmt.Sprintf("%s[%d]", subschema.path, index)))
+				if err != nil {
+					return false, err
+				}
+				changed = changed || variantChanged
+			}
+		}
+	}
+	return changed, nil
+}
+
+// lowerSchemaType returns the lowercase spelling of one schema type and
+// whether it differs from the value the client sent. Gemini also allows a
+// list of types, where null marks a nullable field; JSON Schema carries the
+// same list, so each entry is lowered and a null entry is kept.
+func lowerSchemaType(rawType any, path string) (any, bool, error) {
+	switch typed := rawType.(type) {
+	case string:
+		lowered := strings.ToLower(strings.TrimSpace(typed))
+		if !slices.Contains(jsonSchemaTypeNames, lowered) {
+			return nil, false, invalidSchemaTypeError(path, typed)
+		}
+		return lowered, lowered != typed, nil
+	case []any:
+		lowered := make([]any, 0, len(typed))
+		changed := false
+		for _, entry := range typed {
+			name, isString := entry.(string)
+			if !isString {
+				lowered = append(lowered, entry)
+				continue
+			}
+			lowerName := strings.ToLower(strings.TrimSpace(name))
+			if !slices.Contains(jsonSchemaTypeNames, lowerName) {
+				return nil, false, invalidSchemaTypeError(path, name)
+			}
+			lowered = append(lowered, lowerName)
+			changed = changed || lowerName != name
+		}
+		return lowered, changed, nil
+	default:
+		return nil, false, fmt.Errorf("the type at %s must be a string or a list of strings, got %T", path, rawType)
+	}
+}
+
+func invalidSchemaTypeError(path string, name string) error {
+	return fmt.Errorf("the type at %s is %q, which is not one of %s", path, name, strings.Join(jsonSchemaTypeNames, ", "))
+}
+
+func joinSchemaPath(path string, member string) string {
+	if path == "" {
+		return member
+	}
+	return path + "." + member
+}
+
+func responseSchemaPath(path string) string {
+	if path == "" {
+		return "the schema root"
+	}
+	return path
 }
 
 type MediaResolution string
