@@ -53,49 +53,83 @@ func decodeLocalHTML(body []byte, contentTypeHeader string) []byte {
 			return decoded
 		}
 	}
-	headerCharset := localCharsetFromHeader(contentTypeHeader)
-	if localKeepsUTF8Bytes(body, headerCharset) {
-		return body
+	if decoded, ok := localDecodeDeclared(body, localCharsetFromHeader(contentTypeHeader)); ok {
+		return decoded
 	}
-	// The header names the encoding, and the page's meta tag is the second
-	// statement of it; a body the first one cannot read is retried with the second
-	// rather than handed back as the bytes it arrived as.
-	for _, name := range []string{headerCharset, localCharsetFromMeta(body)} {
-		if decoded, ok := localTranscode(body, name); ok {
-			return decoded
-		}
+	// The header's declaration could not be applied, so the page's meta tag is the
+	// next statement of the encoding. The head is read only now: tokenizing it walks
+	// up to 64 KiB, and a page the header already decoded needs no second opinion.
+	if decoded, ok := localDecodeDeclared(body, localMetaCharset(body)); ok {
+		return decoded
 	}
 	return body
 }
 
-// localKeepsUTF8Bytes reports whether a body that is already UTF-8 keeps its own
-// bytes instead of being read with the declared charset. A site that moved from
-// GBK to UTF-8 keeps the old label in its configuration, and trusting that label
-// turned a readable page into mojibake; a body genuinely in another charset is
-// almost never valid UTF-8, since its two-byte characters do not line up as UTF-8
-// sequences, so a correctly labelled page still reaches its decoder.
+// localMetaCharset reads the meta declaration of a page. It is a variable because
+// the scan is skipped entirely when the header already settled the encoding, and
+// only a test can see that a scan did not happen.
+var localMetaCharset = localCharsetFromMeta
+
+// localDecodeDeclared reads the body with one declared charset. Reporting false
+// leaves the body to the next declaration, or to the caller as it arrived: the
+// name may be missing, one the index does not hold, or a decoding these bytes do
+// not answer.
 //
-// A declared UTF-16 is exempt: ASCII text in UTF-16 is plain letters interleaved
-// with NULs, which is valid UTF-8, and the declaration is the only thing that
-// tells those bytes from a UTF-8 document.
-func localKeepsUTF8Bytes(body []byte, declared string) bool {
-	if !utf8.Valid(body) {
-		return false
+// A declaration is a claim about the bytes, and a site that moved from GBK to
+// UTF-8 keeps the old label in its configuration. That claim fails visibly: text
+// already in UTF-8 is rarely a sequence of the declared encoding's own units, so
+// the decoder answers what it cannot read with the replacement character, and a
+// body this decoder cannot read — one that is valid UTF-8 as it stands — keeps the
+// bytes it arrived with. A body the decoder does read is read with the
+// declaration, which is what keeps a correctly labelled page whole: the bytes of a
+// 7-bit encoding such as ISO-2022-JP are all below 0x80 and so are valid UTF-8 by
+// construction, and a short GBK label such as 系统通知 (cf b5 cd b3 cd a8 d6 aa)
+// likewise lines up as UTF-8, so a rule keyed on validity alone would answer such
+// a page with raw escape sequences and ϵͳ֪ͨ.
+//
+// A declared UTF-16 is exempt from the fallback: its bytes are a stream of units
+// whatever they hold, and a body the byte limit cut between two of them decodes
+// to the page's text followed by a replacement character, which the caller's trim
+// drops.
+func localDecodeDeclared(body []byte, name string) ([]byte, bool) {
+	// A body declared UTF-8 is already what the parser wants when it reads as
+	// UTF-8. One that does not is left to the next declaration rather than
+	// answered with bytes the caller cannot read.
+	if localCharsetIsUTF8(name) {
+		return body, utf8.Valid(body)
 	}
-	return !localCharsetIsUTF16(declared)
+	decoded, ok := localTranscode(body, name)
+	if !ok {
+		return nil, false
+	}
+	if bytes.Contains(decoded, localReplacementRune) && utf8.Valid(body) && !localCharsetIsUTF16(name) {
+		return body, true
+	}
+	return decoded, true
+}
+
+// localCharsetIsUTF8 reports whether the declared charset names UTF-8.
+func localCharsetIsUTF8(name string) bool {
+	return localCharsetCanonical(name) == "utf-8"
 }
 
 // localCharsetIsUTF16 reports whether the declared charset names UTF-16.
 func localCharsetIsUTF16(name string) bool {
+	return strings.HasPrefix(localCharsetCanonical(name), "utf-16")
+}
+
+// localCharsetCanonical names the encoding a charset label stands for, or an
+// empty string for one the index does not hold.
+func localCharsetCanonical(name string) string {
 	encoding, err := htmlindex.Get(strings.TrimSpace(name))
 	if err != nil {
-		return false
+		return ""
 	}
 	canonical, err := htmlindex.Name(encoding)
 	if err != nil {
-		return false
+		return ""
 	}
-	return strings.HasPrefix(canonical, "utf-16")
+	return canonical
 }
 
 // localCharsetFromHeader reads the charset parameter of a Content-Type value.
@@ -196,13 +230,10 @@ func decodeLocalText(body []byte, contentTypeHeader string) []byte {
 		return body
 	}
 	headerCharset := localCharsetFromHeader(contentTypeHeader)
-	// A text body that is already UTF-8 outranks a declaration saying otherwise,
-	// for the reason decodeLocalHTML gives. A text body has no meta tag, so the
-	// header is the only declaration there is to weigh.
-	if localKeepsUTF8Bytes(body, headerCharset) {
-		return body
-	}
-	if decoded, ok := localTranscode(body, headerCharset); ok {
+	// A text body has no meta tag, so the header is the only declaration there is
+	// to weigh, and a declaration this body cannot be read with is answered by the
+	// bytes as they arrived.
+	if decoded, ok := localDecodeDeclared(body, headerCharset); ok {
 		return decoded
 	}
 	return body

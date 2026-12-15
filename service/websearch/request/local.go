@@ -1629,9 +1629,15 @@ func localContentEncodings(header string) []string {
 	return encodings
 }
 
+// localOpenDecoder opens one Content-Encoding layer. It is a variable so a test
+// can watch the chain release the layers it opened, which a real decoder does not
+// report.
+var localOpenDecoder = localDecompress
+
 // localContentBody wraps the response body with one decoder per Content-Encoding
 // layer. The body's own reader is capped at the wire ceiling first, so the cap
-// applies to what any decoder pulls through it.
+// applies to what any decoder pulls through it. On failure the layers opened so
+// far are released before the error is returned.
 func localContentBody(resp *http.Response, limit int64) (io.Reader, []io.ReadCloser, error) {
 	encodings := localContentEncodings(resp.Header.Get("Content-Encoding"))
 	if len(encodings) > localMaxEncodingLayers {
@@ -1643,7 +1649,7 @@ func localContentBody(resp *http.Response, limit int64) (io.Reader, []io.ReadClo
 	// A response may name several encodings, each applied in turn; they are
 	// undone from the last one backwards.
 	for index := len(encodings) - 1; index >= 0; index-- {
-		decoded, err := localDecompress(encodings[index], body)
+		decoded, err := localOpenDecoder(encodings[index], body)
 		if err != nil {
 			localCloseDecoders(closers)
 			return nil, nil, fmt.Errorf("websearch: decode %s body: %w", encodings[index], err)

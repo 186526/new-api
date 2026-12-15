@@ -532,67 +532,135 @@ func TestLocalReadBodyBoundsTheCompressedBytesItReads(t *testing.T) {
 
 // A response naming more layers than the fetch undoes is refused rather than
 // decoded once per layer: each layer is another pass over the page.
+//
+// The body is genuinely folded once per declared layer. A body gzipped once and
+// declared five times would be refused by the second layer's own header whatever
+// the cap said, so the fixture would not pin the cap at all.
 func TestLocalReadBodyRefusesTooManyEncodingLayers(t *testing.T) {
+	const page = "<html><body>a page</body></html>"
+	fold := func(layers int) []byte {
+		folded := []byte(page)
+		for layer := 0; layer < layers; layer++ {
+			folded = localGzippedPage(t, string(folded))
+		}
+		return folded
+	}
+	declare := func(layers int) http.Header {
+		return http.Header{"Content-Encoding": {strings.TrimSuffix(strings.Repeat("gzip, ", layers), ", ")}}
+	}
+
+	beyond := &http.Response{Body: io.NopCloser(bytes.NewReader(fold(localMaxEncodingLayers + 1))),
+		Header: declare(localMaxEncodingLayers + 1)}
+	if _, err := readLocalBody(beyond, 1<<20); err == nil {
+		t.Fatalf("a body folded in %d layers was decoded", localMaxEncodingLayers+1)
+	}
+
+	// The same body one layer short of the cap decodes back to the page, which is
+	// what makes the refusal above the cap's doing rather than the body's.
+	within := &http.Response{Body: io.NopCloser(bytes.NewReader(fold(localMaxEncodingLayers))),
+		Header: declare(localMaxEncodingLayers)}
+	read, err := readLocalBody(within, 1<<20)
+	if err != nil {
+		t.Fatalf("a body folded in %d layers was refused: %v", localMaxEncodingLayers, err)
+	}
+	if string(read) != page {
+		t.Fatalf("a body folded in %d layers decoded to %q", localMaxEncodingLayers, string(read))
+	}
+}
+
+// localWatchDecoders replaces the decoder the chain opens with one that records
+// every close, and reports what was closed. The real decoders are still used, so
+// the body is decoded as it would be.
+func localWatchDecoders(t *testing.T) func() []bool {
+	t.Helper()
+	original := localOpenDecoder
+	var closed []bool
+	t.Cleanup(func() { localOpenDecoder = original })
+	localOpenDecoder = func(encoding string, body io.Reader) (io.ReadCloser, error) {
+		decoded, err := original(encoding, body)
+		if err != nil {
+			return nil, err
+		}
+		closed = append(closed, false)
+		index := len(closed) - 1
+		return localWatchedDecoder{ReadCloser: decoded, onClose: func() { closed[index] = true }}, nil
+	}
+	return func() []bool { return closed }
+}
+
+// localWatchedDecoder reports its own close while reading through the decoder it
+// wraps.
+type localWatchedDecoder struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (d localWatchedDecoder) Close() error {
+	d.onClose()
+	return d.ReadCloser.Close()
+}
+
+// localGzippedPage gzips the page once.
+func localGzippedPage(t *testing.T, page string) []byte {
+	t.Helper()
 	var gzipped bytes.Buffer
 	writer := gzip.NewWriter(&gzipped)
-	if _, err := writer.Write([]byte("<html><body>a page</body></html>")); err != nil {
+	if _, err := writer.Write([]byte(page)); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	encodings := strings.TrimSuffix(strings.Repeat("gzip, ", localMaxEncodingLayers+1), ", ")
-	resp := &http.Response{
-		Body:   io.NopCloser(bytes.NewReader(gzipped.Bytes())),
-		Header: http.Header{"Content-Encoding": {encodings}},
-	}
-	if _, err := readLocalBody(resp, 1<<20); err == nil {
-		t.Fatalf("a body naming %d encoding layers was decoded", localMaxEncodingLayers+1)
-	}
+	return gzipped.Bytes()
 }
 
-// Every decoder the chain opens is closed again. A flate window is live memory
-// until its reader is closed, and the chain left them all open.
-func TestLocalContentBodyClosesItsDecoders(t *testing.T) {
-	var gzipped bytes.Buffer
-	gzipWriter := gzip.NewWriter(&gzipped)
-	if _, err := gzipWriter.Write([]byte(strings.Repeat("a page of text. ", 100))); err != nil {
-		t.Fatal(err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatal(err)
-	}
+// Every decoder the chain opens is closed again, on the read path and on the path
+// that gives up partway. A flate window is live memory until its reader is closed,
+// and the chain left them all open.
+func TestLocalReadBodyClosesItsDecoders(t *testing.T) {
+	page := strings.Repeat("a page of text. ", 100)
+	// A body folded twice, so the chain holds two layers and both have to be
+	// released.
+	folded := localGzippedPage(t, string(localGzippedPage(t, page)))
+
+	closed := localWatchDecoders(t)
 	resp := &http.Response{
-		Body:   io.NopCloser(bytes.NewReader(gzipped.Bytes())),
-		Header: http.Header{"Content-Encoding": {"gzip"}},
+		Body:   io.NopCloser(bytes.NewReader(folded)),
+		Header: http.Header{"Content-Encoding": {"gzip, gzip"}},
 	}
-	_, closers, err := localContentBody(resp, 1<<20)
+	read, err := readLocalBody(resp, 1<<20)
 	if err != nil {
-		t.Fatalf("wrap the body: %v", err)
+		t.Fatalf("read: %v", err)
 	}
-	if len(closers) != 1 {
-		t.Fatalf("the chain holds %d closers for one encoding", len(closers))
+	if string(read) != page {
+		t.Fatalf("the layered body was not decoded")
 	}
-	for _, closer := range closers {
-		if closer == nil {
-			t.Fatal("a decoder in the chain has no closer")
+	got := closed()
+	if len(got) != 2 {
+		t.Fatalf("the chain opened %d decoders for two layers", len(got))
+	}
+	for index, wasClosed := range got {
+		if !wasClosed {
+			t.Errorf("decoder %d was left open after the read", index)
 		}
 	}
-	// Closing is what the read path does on its way out, and a second close is
-	// what a caller that defers one and fails early produces.
-	localCloseDecoders(closers)
-	localCloseDecoders(closers)
 
-	// The order is outermost first: the layer opened last is closed first, since it
-	// reads through the layers opened before it.
-	var order []int
-	localCloseDecoders([]io.ReadCloser{
-		localRecordingCloser{on: func() { order = append(order, 0) }},
-		localRecordingCloser{on: func() { order = append(order, 1) }},
-		localRecordingCloser{on: func() { order = append(order, 2) }},
-	})
-	if len(order) != 3 || order[0] != 2 || order[1] != 1 || order[2] != 0 {
-		t.Errorf("the decoders were closed in the order %v, want outermost first", order)
+	// A layer the chain cannot open releases what it already opened. The body is
+	// gzipped and declared twice, with the inner name one no decoder holds.
+	closed = localWatchDecoders(t)
+	resp = &http.Response{
+		Body:   io.NopCloser(bytes.NewReader(localGzippedPage(t, page))),
+		Header: http.Header{"Content-Encoding": {"zstd, gzip"}},
+	}
+	if _, err := readLocalBody(resp, 1<<20); err == nil {
+		t.Fatal("a body naming an encoding the fetch cannot read was decoded")
+	}
+	got = closed()
+	if len(got) != 1 {
+		t.Fatalf("the chain opened %d decoders before the failing layer", len(got))
+	}
+	if !got[0] {
+		t.Error("the decoder opened before the failing layer was left open")
 	}
 }
 
@@ -605,6 +673,20 @@ func (c localRecordingCloser) Read([]byte) (int, error) { return 0, io.EOF }
 func (c localRecordingCloser) Close() error {
 	c.on()
 	return nil
+}
+
+// The chain is released outermost first: the layer opened last reads through the
+// layers opened before it, so it is the first to go.
+func TestLocalCloseDecodersReleasesOutermostFirst(t *testing.T) {
+	var order []int
+	localCloseDecoders([]io.ReadCloser{
+		localRecordingCloser{on: func() { order = append(order, 0) }},
+		localRecordingCloser{on: func() { order = append(order, 1) }},
+		localRecordingCloser{on: func() { order = append(order, 2) }},
+	})
+	if len(order) != 3 || order[0] != 2 || order[1] != 1 || order[2] != 0 {
+		t.Errorf("the decoders were closed in the order %v, want outermost first", order)
+	}
 }
 
 // An encoding the fetch never asked for is reported. Handing the bytes to the

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/japanese"
 )
 
 // localUTF16Bytes writes the text as UTF-16 in the named byte order, which is what
@@ -163,8 +165,9 @@ func TestLocalHTMLIgnoresACommentedOutCharset(t *testing.T) {
 
 // A declaration is a claim about the bytes, and a site that moved from GBK to
 // UTF-8 keeps the old label in its configuration. Reading the body with the label
-// turned a readable page into mojibake.
-func TestLocalHTMLKeepsABodyThatIsAlreadyUTF8(t *testing.T) {
+// turned a readable page into mojibake, so a declaration the bytes do not answer
+// gives way to the bytes themselves.
+func TestLocalHTMLKeepsABodyItsDeclarationCannotRead(t *testing.T) {
 	const page = "<html><body><p>这是一份已经改用 UTF-8 的正文。</p></body></html>"
 	for name, contentType := range map[string]string{
 		"header": "text/html; charset=gbk",
@@ -176,11 +179,115 @@ func TestLocalHTMLKeepsABodyThatIsAlreadyUTF8(t *testing.T) {
 			}
 		})
 	}
-	// The same page declaring itself UTF-8 in its own meta tag is not decoded
-	// either.
+	// The same page declaring itself gbk in its own meta tag is not decoded either:
+	// the header names nothing, so the meta tag is the declaration that fails.
 	declared := `<html><head><meta charset="gbk"></head><body><p>这是一份正文。</p></body></html>`
 	if decoded := string(decodeLocalHTML([]byte(declared), "text/html")); decoded != declared {
 		t.Errorf("a UTF-8 body whose meta tag says gbk was decoded into %q", decoded)
+	}
+}
+
+// A correct declaration is not overruled by the bytes merely reading as UTF-8.
+// This is the case the earlier fallback got wrong in the other direction: every
+// byte of ISO-2022-JP is below 0x80, so the body is valid UTF-8 by construction and
+// handing it to the parser as UTF-8 answers with the raw escape sequences the
+// encoding uses.
+func TestLocalHTMLDecodesASeventBitEncoding(t *testing.T) {
+	const text = "システムメンテナンスのお知らせ"
+	page := "<html><head><meta charset=\"iso-2022-jp\"><title>" + text +
+		"</title></head><body><p>" + text + "</p></body></html>"
+	body, err := japanese.ISO2022JP.NewEncoder().Bytes([]byte(page))
+	if err != nil {
+		t.Fatalf("encode iso-2022-jp: %v", err)
+	}
+	if !utf8.Valid(body) {
+		t.Fatalf("the fixture is not the valid UTF-8 this case is about")
+	}
+
+	decoded := string(decodeLocalHTML(body, "text/html; charset=iso-2022-jp"))
+	if !strings.Contains(decoded, text) {
+		t.Errorf("a correctly labelled ISO-2022-JP page was read as UTF-8: %q", decoded)
+	}
+	if strings.Contains(decoded, "\x1b") {
+		t.Errorf("the answer holds the encoding's escape sequences: %q", decoded)
+	}
+}
+
+// A short body in a two-byte encoding can line up as UTF-8 by accident: GBK's
+// 系统通知 is cf b5 cd b3 cd a8 d6 aa, which is a valid UTF-8 sequence, and reading
+// it as UTF-8 answers with ϵͳ֪ͨ because the declaration was discarded. The
+// declaration that works is the one that is applied.
+func TestLocalHTMLDecodesAShortBodyWhoseBytesReadAsUTF8(t *testing.T) {
+	const label = "系统通知"
+	page := `<html><head><meta charset="gbk"><title>` + label +
+		`</title></head><body><p>` + label + `</p></body></html>`
+	body := encodeGBK(t, page)
+	if !utf8.Valid(body) {
+		t.Fatalf("the fixture is not the valid UTF-8 this case is about")
+	}
+
+	decoded := string(decodeLocalHTML(body, "text/html; charset=gbk"))
+	if !strings.Contains(decoded, label) {
+		t.Errorf("a correctly labelled short GBK page was read as UTF-8: %q", decoded)
+	}
+}
+
+// The same short body reaches the text path through a JSON content type, where the
+// header is the only declaration there is.
+func TestLocalTextDecodesAShortBodyWhoseBytesReadAsUTF8(t *testing.T) {
+	const label = "系统通知"
+	body := encodeGBK(t, `{"code":0,"msg":"`+label+`"}`)
+	if !utf8.Valid(body) {
+		t.Fatalf("the fixture is not the valid UTF-8 this case is about")
+	}
+
+	decoded := string(decodeLocalText(body, "application/json; charset=gbk"))
+	if !strings.Contains(decoded, label) {
+		t.Errorf("a correctly labelled short GBK body was read as UTF-8: %q", decoded)
+	}
+}
+
+// The head is tokenized only when the header's declaration could not be applied.
+// The scan walks up to 64 KiB, and a page the header already decoded paid for it
+// on every fetch.
+func TestLocalHTMLSkipsTheMetaScanWhenTheHeaderDecodes(t *testing.T) {
+	original := localMetaCharset
+	t.Cleanup(func() { localMetaCharset = original })
+	scanned := 0
+	localMetaCharset = func(body []byte) string {
+		scanned++
+		return original(body)
+	}
+
+	// The header names gbk and the body is in gbk, so the header settles it.
+	body := encodeGBK(t, "<html><body><p>"+strings.Repeat("这是页面的正文。", 10)+"</p></body></html>")
+	if decoded := string(decodeLocalHTML(body, "text/html; charset=gbk")); !strings.Contains(decoded, "这是页面的正文。") {
+		t.Fatalf("a declared GBK body was not decoded: %q", decoded)
+	}
+	if scanned != 0 {
+		t.Errorf("the head was tokenized %d times for a page the header decoded", scanned)
+	}
+
+	// A body already in UTF-8 needs no scan either: the header settles it and the
+	// page keeps its bytes.
+	const page = "<html><body><p>这是一份正文。</p></body></html>"
+	if decoded := string(decodeLocalHTML([]byte(page), "text/html; charset=utf-8")); decoded != page {
+		t.Fatalf("a UTF-8 page was changed: %q", decoded)
+	}
+	if scanned != 0 {
+		t.Errorf("the head was tokenized %d times for a page the header decoded", scanned)
+	}
+
+	// A header naming a charset that does not fit the bytes leaves the decision to
+	// the meta tag, and only then is the head read.
+	scanned = 0
+	byMeta := `<html><head><meta charset="gbk"></head><body><p>` +
+		strings.Repeat("这是页面的正文。", 10) + `</p></body></html>`
+	if decoded := string(decodeLocalHTML(encodeGBK(t, byMeta), "text/html; charset=bogus-charset")); !strings.Contains(decoded, "这是页面的正文。") {
+		t.Fatalf("the meta tag did not decode the page: %q", decoded)
+	}
+	if scanned != 1 {
+		t.Errorf("the head was tokenized %d times, want the one scan the failed header leaves", scanned)
 	}
 }
 
@@ -196,6 +303,27 @@ func TestLocalHTMLHonoursADeclaredUTF16WithoutAMark(t *testing.T) {
 	}
 	if decoded := string(decodeLocalHTML(body, "text/html; charset=utf-16le")); decoded != text {
 		t.Errorf("declared UTF-16 was read as UTF-8: %q", decoded)
+	}
+}
+
+// A UTF-16 body the byte limit cut between two units decodes to its text followed
+// by a replacement character, which is the decoder answering the cut rather than
+// the page writing one. That is not a failed declaration, so a declared UTF-16 is
+// not overruled by it: the earlier fallback read the bytes as UTF-8 and answered
+// with NULs between the letters.
+func TestLocalHTMLDoesNotOverruleADeclaredUTF16ThatEndsMidUnit(t *testing.T) {
+	marked := localUTF16Bytes("ab", false)
+	body := marked[2 : len(marked)-1]
+	if !utf8.Valid(body) {
+		t.Fatalf("the fixture is not the valid UTF-8 the test needs")
+	}
+
+	decoded := string(decodeLocalHTML(body, "text/html; charset=utf-16le"))
+	if strings.ContainsRune(decoded, '\x00') {
+		t.Errorf("a cut UTF-16 body was read as UTF-8: %q", decoded)
+	}
+	if trimmed := string(localTrimDecodedTail([]byte(decoded))); trimmed != "a" {
+		t.Errorf("the cut UTF-16 body decoded to %q, want the one whole character", trimmed)
 	}
 }
 
