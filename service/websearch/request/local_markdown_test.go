@@ -1199,6 +1199,130 @@ func TestLocalFetchKeepsAFenceAsAnItemsFirstChild(t *testing.T) {
 	}
 }
 
+// A <pre> and a sub-list in the same item are written in document order, and the
+// sample's fence is closed before the list so neither takes the other in. The
+// item's fence state carried across the run boundary: a run that ended inside a
+// fence wrote the nested list as its code, and markdown then read the item's
+// markers as sample lines. The sample is also kept whole whichever side of the
+// list the page put it on.
+func TestLocalFetchKeepsACodeSampleBesideASubListInOneItem(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list  string
+		lines []string
+	}{
+		"sample_after_list_bullet": {
+			list: "<ul><li><ul><li>step</li></ul><pre>a\n  b</pre></li></ul>",
+			lines: []string{
+				"-\n",
+				"  - step",
+				"  ```",
+				"  a",
+				"    b",
+				"  ```",
+			},
+		},
+		"sample_after_list_numbered": {
+			list: "<ol><li><ul><li>step</li></ul><pre>a\n  b</pre></li></ol>",
+			lines: []string{
+				"1.\n",
+				"   - step",
+				"   ```",
+				"   a",
+				"     b",
+				"   ```",
+			},
+		},
+		"sample_before_list_bullet": {
+			list: "<ul><li><pre>a\n  b</pre><ul><li>sub one</li></ul>After.</li></ul>",
+			lines: []string{
+				"- ```",
+				"  a",
+				"    b",
+				"  ```",
+				"  - sub one",
+				"  After.",
+			},
+		},
+		"sample_before_list_numbered": {
+			list: "<ol><li><pre>a\n  b</pre><ul><li>sub one</li></ul>After.</li></ol>",
+			lines: []string{
+				"1. ```",
+				"   a",
+				"     b",
+				"   ```",
+				"   - sub one",
+				"   After.",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			at := 0
+			for _, want := range fixture.lines {
+				index := strings.Index(got[at:], want)
+				if index < 0 {
+					t.Fatalf("%q is out of document order or missing:\n%s", want, got)
+				}
+				at += index + len(want)
+			}
+			// Every sample line carries the item's text column; a line that lost it
+			// starts at column zero instead.
+			for _, escaped := range []string{"\nb\n", "\nsub one\n", "\nAfter.\n"} {
+				if strings.Contains(got, escaped) {
+					t.Errorf("%q left its item's text column:\n%s", escaped, got)
+				}
+			}
+		})
+	}
+}
+
+// A run that leaves a fence open hands it to the nested list that follows, and
+// the list is written as sample lines: the item's markers land inside the fence.
+// The sample is closed at the run's own column before the list is written.
+func TestLocalFetchClosesAFenceBeforeANestedList(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		list string
+		item string
+	}{
+		"bullet_parent": {
+			list: `<ul><li>Fence it:<br>` + "```" + `<ul><li>step</li></ul>Done.</li></ul>`,
+			item: "  - step",
+		},
+		"numbered_parent": {
+			list: `<ol><li>Fence it:<br>` + "```" + `<ul><li>step</li></ul>Done.</li></ol>`,
+			item: "   - step",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `<html><body><article><h1>Steps</h1><p>` +
+				strings.Repeat("This is the body of the page. ", 10) + `</p>` + fixture.list + `</article></body></html>`
+
+			got := fetchLocalBody(t, page)
+			if !strings.Contains(got, fixture.item) {
+				t.Errorf("the nested item %q is missing:\n%s", fixture.item, got)
+			}
+			// Every fence the item opens is closed: an odd count means the sample
+			// swallowed the list that follows it, and markdown reads the item's
+			// markers as code.
+			fences := 0
+			for _, line := range strings.Split(got, "\n") {
+				if run, _, ok := localFenceLine(strings.TrimSpace(line)); ok && run != "" {
+					fences++
+				}
+			}
+			if fences%2 != 0 {
+				t.Errorf("the item left a fence open over the nested list (%d fence lines):\n%s", fences, got)
+			}
+			if !strings.Contains(got, "Done.") {
+				t.Errorf("the sentence after the list was dropped:\n%s", got)
+			}
+		})
+	}
+}
+
 // A page nested to the parser's own limit costs one pass over its body. The
 // nested-list writer used to render the subtree into a fresh builder and re-indent
 // every line on the way out, at every level, so cost was the product of depth and

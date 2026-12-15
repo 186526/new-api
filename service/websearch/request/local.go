@@ -2360,6 +2360,14 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		if child.Type == html.ElementNode && (child.Data == "ul" || child.Data == "ol" || child.Data == "menu") {
 			flush()
+			// A fence a run opened and did not close would take the list into the
+			// sample: markdown reads the item's markers as code and the list is gone.
+			// The sample is closed here so the list is written after it, at its own
+			// column.
+			if fence != "" {
+				out.WriteString(content + fence + "\n")
+				fence = ""
+			}
 			if first {
 				// An item that starts with a list has no text of its own, so the
 				// marker stands alone and markdown nests the list under it.
