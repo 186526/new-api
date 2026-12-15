@@ -1190,7 +1190,7 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	// caption. The guard sits in this function because it is the one step both
 	// the fetch and a replay of the stages meet, so the two cannot disagree
 	// about the same bytes.
-	if reason, blocked := localSoftBlock(body, page); blocked {
+	if reason, blocked := localSoftBlock(doc, body, page); blocked {
 		return localPage{}, localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
 	}
 	return page, nil

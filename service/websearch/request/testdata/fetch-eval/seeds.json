@@ -52,5 +52,17 @@
     "url": "https://nowsecure.nl/",
     "note": "A Cloudflare Turnstile challenge served as 200: the body is a bot gate, not a document.",
     "source": "Cloudflare bot-gate test site"
+  },
+  {
+    "name": "giphy-home",
+    "url": "https://giphy.com/",
+    "note": "An image grid: the captions beside each tile are the images' alt text, so the page's text lives in attributes rather than in text nodes.",
+    "source": "GIPHY"
+  },
+  {
+    "name": "feather-icons",
+    "url": "https://feathericons.com/",
+    "note": "An icon catalogue whose markup is almost all inline SVG and inline style, with little text of its own.",
+    "source": "Feather icons"
   }
 ]

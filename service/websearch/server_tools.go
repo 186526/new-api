@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -350,6 +351,12 @@ func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {
 	answer, err := Fetch(ctx, tool.channel, query)
 	if !errors.Is(err, ErrEmptyContent) {
 		return answer, err
+	}
+	// The model receives an empty page, which is the same answer for a gateway
+	// that refused this fetch and for a page that was a bot gate. The reason is
+	// the only record of which one it was, so it goes to the log here.
+	if reason, blocked := request.FetchBlocked(err); blocked {
+		logger.LogWarn(ctx, "websearch: fetch %s was refused as blocked content: %s", query.URL, reason)
 	}
 	body, err := response.For(query.Contract).RenderFetch(abstract.Fetch{})
 	return Answer{StatusCode: http.StatusOK, Body: body}, err

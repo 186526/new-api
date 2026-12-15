@@ -1,0 +1,10 @@
+{
+  "url": "https://giphy.com/",
+  "final_url": "https://giphy.com/",
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "GIPHY",
+  "note": "An image grid: the captions beside each tile are the images' alt text, so the page's text lives in attributes rather than in text nodes."
+}

@@ -44,7 +44,9 @@ func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
 		{
 			name: "login wall",
 			page: `<html><head><title>Sign in</title></head><body><main>` +
-				`<h1>Sign in</h1><p>Email</p><p>Password</p></main></body></html>`,
+				`<h1>Sign in</h1><form><label>Email <input type="email" autocomplete="username"></label>` +
+				`<label>Password <input type="password" autocomplete="current-password"></label>` +
+				`<button type="submit">Sign in</button></form></main></body></html>`,
 		},
 		{
 			name: "domestic waf",
@@ -84,6 +86,120 @@ func TestLocalFetchReportsAGateAsBlockedContent(t *testing.T) {
 				t.Fatalf("the reason carries the page's script: %q", reason)
 			}
 		})
+	}
+}
+
+// Every rule refuses a page, so the shapes closest to a gate are the ones a rule
+// must not fire on. Each case below is a page a real site serves as its document:
+// a help page titled with the sign-in request, prose that quotes a gate's own
+// sentence, and content that lives outside the text nodes.
+func TestLocalFetchServesPagesThatMerelyLookLikeAGate(t *testing.T) {
+	article := strings.Repeat("This paragraph belongs to the page itself. ", 12)
+	style := `<style>` + strings.Repeat(".a{color:red}", 500) + `</style>`
+	svg := `<svg viewBox="0 0 10 10">` + strings.Repeat(`<path d="M0 0 L10 10"/>`, 200) + `</svg>`
+	cases := []struct {
+		name string
+		page string
+	}{
+		{
+			name: "a help page titled with the sign-in request",
+			page: `<html><body><h1>Sign in</h1><p>Open the dashboard, choose the workspace, ` +
+				`and paste the code the CLI prints. The session lasts one day.</p>` +
+				`<p><a href="/docs/cli">CLI reference</a></p></body></html>`,
+		},
+		{
+			name: "a short page whose heading is a sign-in request",
+			page: `<html><body><h1>Log in</h1>` +
+				`<p>If your password stops working, reset it from the settings page.</p></body></html>`,
+		},
+		{
+			name: "a CJK page whose heading is a sign-in request",
+			page: `<html><body><h1>登录</h1><p>忘记密码时，可以在设置页面重置密码。</p></body></html>`,
+		},
+		{
+			name: "a help page titled after login problems",
+			page: `<html><body><h1>Login issues</h1>` +
+				`<p>Reset your password from the settings page.</p></body></html>`,
+		},
+		{
+			name: "a help page titled after sign-in errors",
+			page: `<html><body><h1>Sign in errors</h1>` +
+				`<p>Clear the cookie for this site and try again.</p></body></html>`,
+		},
+		{
+			name: "a release note that says the service restarts in a moment",
+			page: `<html><body><h1>v1.4.2</h1>` +
+				`<p>Wait just a moment while the service restarts after the upgrade.</p></body></html>`,
+		},
+		{
+			name: "a FAQ that quotes a WAF refusal",
+			page: `<html><body><h1>FAQ</h1>` +
+				`<p>Why does the API say "You have been blocked"? Your key was revoked.</p></body></html>`,
+		},
+		{
+			name: "a deploy notice that says attention is required",
+			page: `<html><body><h1>Deploy notice</h1>` +
+				`<p>Attention required! Rotate the token before Friday.</p></body></html>`,
+		},
+		{
+			name: "a page that quotes a gate phrase as inline code",
+			page: `<html><body><h1>Messages</h1>` +
+				`<p>Use the text <code>Sign in to continue</code> for the prompt.</p></body></html>`,
+		},
+		{
+			name: "a short article inside inline styles and an inline svg",
+			page: `<html><head><title>Notes</title>` + style + `</head><body>` + svg +
+				`<article><h1>Notes</h1><p>` + article + `</p></article></body></html>`,
+		},
+		{
+			name: "an image journal whose text is in alt attributes and captions",
+			page: `<html><head><title>Journal</title></head><body><article><h1>Journal</h1>` +
+				strings.Repeat(`<figure><img src="/ridge.jpg" alt="A pine ridge above the fog at dawn">`+
+					`<figcaption>Morning light on the ridge</figcaption></figure>`, 40) +
+				`</article></body></html>`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			upstream, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+			if err != nil {
+				t.Fatalf("an ordinary page was refused: %v", err)
+			}
+			if strings.TrimSpace(string(upstream.Body)) == "" {
+				t.Fatal("the page answered no content")
+			}
+		})
+	}
+}
+
+// A login wall is a page asking for a credential, not a page titled after one.
+// The two shapes differ by the field the document holds, which the rendering no
+// longer carries, so the wall has to be told from the markup.
+func TestLocalExtractTellsAWallFromAPageAboutSigningIn(t *testing.T) {
+	wall := []byte(`<html><head><title>Sign in</title></head><body><main>` +
+		`<h1>Sign in</h1><form action="/session"><label>Email <input type="email" autocomplete="username"></label>` +
+		`<label>Password <input type="password" autocomplete="current-password"></label>` +
+		`<button type="submit">Sign in</button></form></main></body></html>`)
+	help := []byte(`<html><head><title>Sign in</title></head><body><main>` +
+		`<h1>Sign in</h1><p>Open the dashboard, choose the workspace, and paste the code the CLI prints.</p></main></body></html>`)
+	pageURL, err := url.Parse("https://example.test/sign-in")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ExtractLocalHTML(wall, pageURL); err == nil {
+		t.Fatal("a page holding a password field was served as the document")
+	}
+	page, err := ExtractLocalHTML(help, pageURL)
+	if err != nil {
+		t.Fatalf("a help page titled with the sign-in request was refused: %v", err)
+	}
+	if !strings.Contains(page.Content, "dashboard") {
+		t.Fatalf("the help page answered %q", page.Content)
 	}
 }
 
