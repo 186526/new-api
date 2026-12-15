@@ -7973,8 +7973,6 @@
     "apiDocs.endpoint.alphaSearch": "Standalone search for Codex-style clients.",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "Protocol navigation",
-    "apiDocs.table.method": "Method",
-    "apiDocs.table.path": "Path",
     "apiDocs.table.description": "Description",
     "apiDocs.sample.keyHint": "Les exemples lisent votre clé API depuis",
     "apiDocs.field.baseUrl": "Base URL",
@@ -8236,6 +8234,18 @@
     "apiDocs.filter.all": "Tous les protocoles",
     "apiDocs.filter.model": "Protocoles de modèles",
     "apiDocs.filter.tools": "Points de terminaison d’outils",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "Méthode et chemin",
+    "apiDocs.table.streaming": "Diffusion en flux",
+    "apiDocs.table.auth": "Authentification",
+    "apiDocs.table.requestShape": "Forme de la requête",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "Non",
+    "apiDocs.stream.sseDescription": "Diffusé en flux quand la requête envoie stream: true",
+    "apiDocs.stream.noneDescription": "Un seul corps de réponse, sans flux",
+    "apiDocs.auth.modelFamily": "N’importe quelle clé ; les en-têtes de la requête choisissent la famille de modèles qui répond",
+    "apiDocs.auth.sameAsProtocol": "Identique à ce protocole",
+    "apiDocs.requestShape.none": "Aucun corps de requête",
+    "apiDocs.protocol.gemini.note": "La diffusion en flux envoie le même corps à :streamGenerateContent?alt=sse ; :generateContent renvoie un seul corps."
   }
 }

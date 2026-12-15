@@ -37,6 +37,18 @@ export type ApiProtocolFilter = 'all' | ApiProtocolGroupId
 /** Languages a section renders one runnable example in. */
 export type ApiSampleLanguage = 'curl' | 'python'
 
+/**
+ * How an endpoint answers a client that wants tokens as they are produced.
+ * `sse` is an event stream the request asks for; `none` answers one body.
+ */
+export type ApiEndpointStream = 'sse' | 'none'
+
+/**
+ * An endpoint whose credentials differ from its protocol's. Only endpoints the
+ * relay reads differently carry one; the rest answer the protocol default.
+ */
+export type ApiEndpointAuth = 'model-family'
+
 export type ApiEndpointDoc = {
   id: string
   method: 'GET' | 'POST'
@@ -47,6 +59,18 @@ export type ApiEndpointDoc = {
    * `path` when the backend reports one.
    */
   endpointType?: string
+  /**
+   * Whether this exact path answers an event stream. A path that streams only
+   * through another action of the same model, such as Gemini's
+   * `:streamGenerateContent`, is `none`; its protocol note names the action.
+   */
+  stream: ApiEndpointStream
+  /**
+   * Field names a minimal request carries, in the order a reader types them.
+   * Empty when the endpoint takes no body. Identifiers, never translated.
+   */
+  requestShape: readonly string[]
+  authOverride?: ApiEndpointAuth
 }
 
 export type ApiProtocolDoc = {
@@ -79,11 +103,17 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/v1/chat/completions',
         endpointType: 'openai',
+        stream: 'sse',
+        requestShape: ['model', 'messages[]', 'stream'],
       },
       {
         id: 'models',
         method: 'GET',
         path: '/v1/models',
+        stream: 'none',
+        requestShape: [],
+        // One path lists three families, and the request headers pick which.
+        authOverride: 'model-family',
       },
     ],
   },
@@ -98,12 +128,16 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/v1/responses',
         endpointType: 'openai-response',
+        stream: 'sse',
+        requestShape: ['model', 'input', 'previous_response_id', 'stream'],
       },
       {
         id: 'responses-compact',
         method: 'POST',
         path: '/v1/responses/compact',
         endpointType: 'openai-response-compact',
+        stream: 'none',
+        requestShape: ['model', 'input', 'previous_response_id'],
       },
     ],
   },
@@ -118,6 +152,8 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/v1/messages',
         endpointType: 'anthropic',
+        stream: 'sse',
+        requestShape: ['model', 'max_tokens', 'messages[]', 'stream'],
       },
     ],
   },
@@ -132,6 +168,8 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/v1beta/models/{model}:generateContent',
         endpointType: 'gemini',
+        stream: 'none',
+        requestShape: ['contents[]', 'parts[]'],
       },
     ],
   },
@@ -145,12 +183,16 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         id: 'systemone-models',
         method: 'GET',
         path: '/systemone/v1/models',
+        stream: 'none',
+        requestShape: [],
       },
       {
         id: 'systemone-decide',
         method: 'POST',
         path: '/systemone/v1/systemone',
         endpointType: 'systemone',
+        stream: 'none',
+        requestShape: ['model', 'state', 'questions'],
       },
     ],
   },
@@ -165,12 +207,16 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/moonshot.service/v1/search',
         endpointType: 'moonshot-service-search',
+        stream: 'none',
+        requestShape: ['text_query', 'num_results'],
       },
       {
         id: 'moonshot-fetch',
         method: 'POST',
         path: '/moonshot.service/v1/fetch',
         endpointType: 'moonshot-service-fetch',
+        stream: 'none',
+        requestShape: ['url'],
       },
     ],
   },
@@ -185,18 +231,24 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         method: 'POST',
         path: '/v1/tools/search',
         endpointType: 'deepseek-tools-search',
+        stream: 'none',
+        requestShape: ['query', 'count'],
       },
       {
         id: 'tools-fetch',
         method: 'POST',
         path: '/v1/tools/fetch',
         endpointType: 'deepseek-tools-fetch',
+        stream: 'none',
+        requestShape: ['url'],
       },
       {
         id: 'alpha-search',
         method: 'POST',
         path: '/v1/alpha/search',
         endpointType: ALPHA_SEARCH_ENDPOINT_TYPE,
+        stream: 'none',
+        requestShape: ['model', 'commands.search_query[]'],
       },
     ],
   },
@@ -205,7 +257,15 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
     group: 'service',
     fallbackModel: 'tools-search',
     modelEndpointType: 'deepseek-tools-search',
-    endpoints: [{ id: 'mcp', method: 'POST', path: '/mcp' }],
+    endpoints: [
+      {
+        id: 'mcp',
+        method: 'POST',
+        path: '/mcp',
+        stream: 'none',
+        requestShape: ['jsonrpc', 'id', 'method', 'params'],
+      },
+    ],
   },
 ]
 

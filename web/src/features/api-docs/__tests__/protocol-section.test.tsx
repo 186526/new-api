@@ -43,12 +43,13 @@ describe('ProtocolSection', () => {
     )
 
     const table = screen.getByRole('table', { name: 'MCP Server' })
+    const row = within(table).getByRole('rowheader', { name: /POST\s+\/mcp/ })
+    expect(within(row).getByText('POST')).toBeInTheDocument()
+    expect(within(row).getByText('/mcp')).toBeInTheDocument()
     expect(
-      within(table).getByRole('rowheader', { name: '/mcp' })
-    ).toBeInTheDocument()
-    expect(
-      within(table).getByRole('cell', { name: 'POST' })
-    ).toBeInTheDocument()
+      within(table).queryByRole('cell', { name: 'POST' }),
+      'the method lives in the row header, not in a column of its own'
+    ).not.toBeInTheDocument()
     expect(screen.queryByText('Example model')).not.toBeInTheDocument()
   })
 
@@ -129,7 +130,7 @@ describe('ProtocolSection', () => {
     )
   })
 
-  it('lets a long endpoint path wrap without losing its table row header', () => {
+  it('keeps a long endpoint path in one line that scrolls inside its row header', () => {
     const model = `gemini-${'long-'.repeat(16)}model`
     render(
       <ProtocolSection
@@ -143,11 +144,15 @@ describe('ProtocolSection', () => {
     expect(screen.getByRole('table', { name: /gemini/i })).toHaveClass(
       'table-fixed'
     )
-    expect(
-      screen.getByRole('rowheader', {
-        name: `/v1beta/models/${model}:generateContent`,
-      })
-    ).toHaveClass('whitespace-normal', 'wrap-anywhere')
+    const row = screen.getByRole('rowheader', {
+      name: new RegExp(`POST\\s+/v1beta/models/${model}:generateContent`),
+    })
+    expect(row).toHaveClass('whitespace-normal', 'wrap-anywhere')
+    const path = within(row).getByText(
+      `/v1beta/models/${model}:generateContent`
+    )
+    expect(path).toHaveClass('whitespace-nowrap')
+    expect(path.parentElement).toHaveClass('overflow-x-auto')
   })
 
   it('prefers the path the backend reports over the documented one', () => {
