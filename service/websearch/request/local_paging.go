@@ -69,6 +69,15 @@ const MaxPagingMaxChars = localExtractMaxChars
 // which keeps it inside that 17 KiB with room to spare.
 const maxPagedAnswerBytes = 47 << 10
 
+// FetchDocumentAddress is the address a paged read identifies its document by. A
+// bare #fragment is dropped because it names a place inside the same document:
+// two anchors of one page are one page, and one page read in ranges is one
+// document. The fetch cache keys on the same address, so a later range answers
+// from the copy the first range read.
+func FetchDocumentAddress(raw string) string {
+	return localFetchTarget(raw)
+}
+
 // PagedPage is one answer's worth of a page: the range of its text, with the
 // truncation footer when there is more to read, and the title, clamped to what
 // the answer's byte budget leaves room for.
@@ -247,7 +256,7 @@ func pageTruncationFooter(runes []rune, headings []pagedHeading, offset, end int
 	out.WriteString(" chars.]")
 	out.WriteString("\n\nNext: call web_fetch again with the same url and offset=")
 	out.WriteString(strconv.Itoa(end))
-	out.WriteString(" to read the rest of the page.")
+	out.WriteString(" to read the rest of the page. Reading on in the same document this way is a continuation, not a new call: it takes no server tool call slot and is not charged again.")
 	if outline := pageHeadingOutline(headings); outline != "" {
 		out.WriteString("\n\nHeading outline (offset | heading):\n")
 		out.WriteString(outline)

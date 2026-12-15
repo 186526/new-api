@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	websearchrequest "github.com/QuantumNous/new-api/service/websearch/request"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -36,6 +37,82 @@ const (
 	maxToolResultBytes      = 64 << 10
 	maxSearchReplyBytes     = 16 << 20
 )
+
+// searchCallBudget is what one search turn may spend on server tool calls. A
+// call that reads on in a document the turn already read continues that read
+// instead of starting a new one, so it takes no slot: the truncation footer asks
+// the model to page a long document, and a slot per range would end the document
+// after one or two of them. A call that reads a document for the first time, and
+// a call that reads no document at all, still cost a slot, so the number of
+// documents one turn can reach is what it was.
+type searchCallBudget struct {
+	calls     int
+	documents map[string]bool
+}
+
+func newSearchCallBudget() *searchCallBudget {
+	return &searchCallBudget{documents: make(map[string]bool)}
+}
+
+// exhausted reports whether the turn has spent every slot it has.
+func (budget *searchCallBudget) exhausted() bool {
+	return budget.calls >= maxServerToolCalls
+}
+
+// spend records one call and reports whether it fits the budget. The first read
+// of a document takes a slot and is remembered; reading that same document again
+// is a continuation and costs nothing.
+func (budget *searchCallBudget) spend(call dto.ToolCallRequest) bool {
+	document := fetchDocument(call)
+	if document != "" && budget.documents[document] {
+		return true
+	}
+	if budget.calls >= maxServerToolCalls {
+		return false
+	}
+	budget.calls++
+	if document != "" {
+		budget.documents[document] = true
+	}
+	return true
+}
+
+// fetchCharges is what one search request has paid a fetch for. A later range of
+// a document it already paid for is answered from the copy that read stored, so
+// charging it again would price one page once per range read.
+type fetchCharges struct {
+	paid map[string]bool
+}
+
+func newFetchCharges() *fetchCharges {
+	return &fetchCharges{paid: make(map[string]bool)}
+}
+
+// charging reports whether the request still has to pay for this call.
+func (charges *fetchCharges) charging(document string) bool {
+	return document == "" || !charges.paid[document]
+}
+
+func (charges *fetchCharges) markPaid(document string) {
+	if document != "" {
+		charges.paid[document] = true
+	}
+}
+
+// fetchDocument is the document a call reads, or "" for a call that reads none:
+// a search, a fetch carrying no address, or anything else. The address is the
+// normalised one the fetch cache keys on, so two anchors of one page and two
+// ranges of one page name the same document.
+func fetchDocument(call dto.ToolCallRequest) string {
+	if call.Function.Name != websearch.ServerFetchTool {
+		return ""
+	}
+	address := strings.TrimSpace(gjson.Get(call.Function.Arguments, "url").String())
+	if address == "" {
+		return ""
+	}
+	return websearchrequest.FetchDocumentAddress(address)
+}
 
 func isServerTool(name string) bool {
 	return name == websearch.ServerSearchTool || name == websearch.ServerFetchTool
@@ -88,7 +165,8 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 	clientStream := info.IsStream
 	expose := info.IsPlayground
 	trace := &serverTrace{}
-	var toolCalls int
+	budget := newSearchCallBudget()
+	charges := newFetchCharges()
 	originalUsage := info.ResponsesUsageInfo
 	originalEstimate := info.GetEstimatePromptTokens()
 	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
@@ -99,7 +177,7 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
 	}()
 	for index := 0; index < maxSearchRounds; index++ {
-		final := index == maxSearchRounds-1 || toolCalls >= maxServerToolCalls
+		final := index == maxSearchRounds-1 || budget.exhausted()
 		usage, output, apiErr := runSearchRound(c, info, request, round, body, final)
 		if apiErr != nil {
 			return apiErr
@@ -125,14 +203,13 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 		body.messages = append(body.messages, message)
 		for callIndex, call := range calls {
 			result := `{"error":"server tool call limit reached"}`
-			skipped := callIndex >= maxToolCallsPerRound || toolCalls >= maxServerToolCalls
+			skipped := callIndex >= maxToolCallsPerRound || !budget.spend(call)
 			if !skipped {
 				var apiErr *types.NewAPIError
-				result, apiErr = executeSearchCall(c, info, &quota, call)
+				result, apiErr = executeSearchCall(c, info, &quota, call, charges)
 				if apiErr != nil {
 					return apiErr
 				}
-				toolCalls++
 			}
 			if expose {
 				trace.Add(serverTraceEntry(call, result, skipped))
@@ -184,7 +261,7 @@ func serverTraceEntry(call dto.ToolCallRequest, result string, skipped bool) ser
 	return entry
 }
 
-func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call dto.ToolCallRequest) (string, *types.NewAPIError) {
+func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call dto.ToolCallRequest, charges *fetchCharges) (string, *types.NewAPIError) {
 	tool, apiErr := websearch.AuthorizeServerTool(c, call.Function.Name, json.RawMessage(call.Function.Arguments))
 	if apiErr != nil {
 		if apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized {
@@ -210,15 +287,23 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 		return serverToolErrorPayload(tool.Context, apiErr), nil
 	}
 	if tool.Billable(answer) {
-		price, err := service.PriceServerTool(tool.Context, tool.Info)
-		if err != nil {
-			return "", searchPricingError(err)
+		// The request already paid for this document when it read an earlier range
+		// or another anchor of it, and the copy that read stored is what answered
+		// this one. A read the cache could not answer went to the source again, so
+		// it is a second read and is charged like the first.
+		document := fetchDocument(call)
+		if charges.charging(document) || !answer.Cached {
+			price, err := service.PriceServerTool(tool.Context, tool.Info)
+			if err != nil {
+				return "", searchPricingError(err)
+			}
+			channelID := tool.Info.ChannelId
+			if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
+				channelID = 0
+			}
+			quota.AddTool(tool.Info, price, channelID)
+			charges.markPaid(document)
 		}
-		channelID := tool.Info.ChannelId
-		if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
-			channelID = 0
-		}
-		quota.AddTool(tool.Info, price, channelID)
 	}
 	return string(limitToolResult(answer.Body)), nil
 }
