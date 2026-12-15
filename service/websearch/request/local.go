@@ -34,10 +34,18 @@ const (
 	// headline or a teaser from being taken for the page.
 	localExtractMinChars = 120
 	// localExtractMinStandalone is the size at which a container is answered on
-	// its own even under the quarter share test. It still has to hold a fifth of
-	// the body: one card of an index, a trailing note and a licence block all
-	// clear it on size alone, and each of them would otherwise stand for the page.
+	// its own even under the quarter share test. It still has to hold 24% of the
+	// body: one card of an index, a trailing note, a licence block and a comments
+	// section all clear it on size alone, and each of them would otherwise stand
+	// for the page.
 	localExtractMinStandalone = 400
+	// localExtractMinStandaloneShare is the share of the body, in percent, that a
+	// container at or above localExtractMinStandalone must still hold. A fifth
+	// let through the 20%-24% window, where a five-card index or a post beside a
+	// comments section answered with that one block; the recorded jxnews page
+	// holds its article at 24.7% of the body, so the floor sits just under it and
+	// the CJK fixture clears it by 0.36 of a point.
+	localExtractMinStandaloneShare = 24
 	// localExtractMinPageShare divides the page's text to give the share a
 	// container must hold. A container that carries less is a block of the page
 	// rather than the page, and the whole body is rendered instead.
@@ -1770,17 +1778,24 @@ func findLocalContentRoots(doc *html.Node) []*html.Node {
 	// article of a news page shares it with the masthead, the app strip and the
 	// footer. On a CJK page the body is short in runes, which puts the article
 	// just under the quarter and served the whole page instead: div.main of
-	// jxnews.com.cn holds 561 runes of a 2,274-rune body, and 561*4 falls 1.3%
-	// short of it. A container at localExtractMinStandalone therefore gets the
-	// fifth instead of the quarter, and the share test still gates what smaller
-	// containers must hold. Without that fifth a single index card or a trailing
-	// note stands for the whole page as soon as it clears the size.
+	// jxnews.com.cn holds 561 runes of a 2,274-rune body, 24.7%, and the quarter
+	// falls 1.3% short of it. A container at localExtractMinStandalone therefore
+	// gets a 24% floor instead of the quarter, which is the same rule moved down
+	// by a point: it still asks for a real share, and a single index card or a
+	// trailing note cannot stand for the page.
+	//
+	// A share of the body's non-link text would separate the article from a list
+	// better in principle, and was measured against the recorded jxnews page: its
+	// div.main holds 15 of the body's 362 non-link runes, 4.1%, because almost
+	// every rune of that page sits inside a link. Any non-link threshold that
+	// keeps a listing page whole rejects that article, so the total-share floor
+	// is the rule that holds both.
 	enough := func(density int) bool {
 		if density < localExtractMinChars {
 			return false
 		}
 		if density >= localExtractMinStandalone {
-			return density*5 >= pageDensity
+			return density*100 >= pageDensity*localExtractMinStandaloneShare
 		}
 		return density*localExtractMinPageShare >= pageDensity && density*10 >= pageDensity*6
 	}

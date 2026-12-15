@@ -123,12 +123,12 @@ func TestLocalFetchDoesNotWriteANestedArticleTwice(t *testing.T) {
 // 561 runes of a 2,274-rune body, and the quarter the share test asks for came up
 // 1.3% short, so the whole page was served — masthead, advertising strip and 备案
 // footer, 37,935 characters where the article is 4,752. The container clears
-// localExtractMinStandalone, so the fifth applies instead of the quarter: 561*5
-// clears 2,274 by 537 runes and the article is the root.
+// localExtractMinStandalone, so the 24% floor applies instead of the quarter:
+// 561*100 clears 2,274*24 by 9,924, and the article is the root.
 //
 // The fixture keeps that shape: a 553-rune article in a 2,270-rune body, with the
 // text around it in blocks small enough to lose to it. The quarter test fails by
-// 58 runes and the standalone fifth is what makes the container the root.
+// 58 runes and the standalone floor is what makes the container the root.
 func TestLocalFetchChoosesACJKArticleUnderTheQuarterOfTheBody(t *testing.T) {
 	article := strings.Repeat("一年好景君须记，最是橙黄橘绿时。", 34) + "一年好景"
 	channel := "错峰秋假让淡季旅游升温 江西永修候鸟经济释放生态富民效能 赣韵越山海 胜友如云来 "
@@ -247,6 +247,80 @@ func TestLocalFetchChoosesAProseBodyOverATrailingNote(t *testing.T) {
 	}
 	if !strings.Contains(got, "Note text that trails the page.") {
 		t.Errorf("the trailing note was dropped:\n%.200s", got)
+	}
+}
+
+// A five-card index gives each card a fifth of the body, and a post followed by
+// a comments section puts about a fifth in the comments. Both are the window a
+// share floor leaves open from below: a rule that accepts any container at or
+// above localExtractMinStandalone holding a fifth of the body answers with one
+// card, or with the comments, and loses the page beside it. The floor sits at
+// localExtractMinStandaloneShare for exactly this, and both fixtures fail at a
+// fifth while the recorded jxnews article at 24.7% keeps passing.
+func TestLocalFetchKeepsAFiveCardIndexWhole(t *testing.T) {
+	const cards = 5
+	var page strings.Builder
+	page.WriteString(`<html><body>`)
+	headlines := make([]string, 0, cards)
+	for i := 0; i < cards; i++ {
+		headline := fmt.Sprintf("Card %02d headline", i)
+		headlines = append(headlines, headline)
+		page.WriteString(`<div class="entry"><h2>` + headline + `</h2><p>` +
+			localRepeatToRunes(fmt.Sprintf("Card %02d body text. ", i), 400) + `</p></div>`)
+	}
+	page.WriteString(`</body></html>`)
+
+	doc, err := html.Parse(strings.NewReader(page.String()))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	roots := findLocalContentRoots(doc)
+	if len(roots) != 1 || roots[0].Data != "body" {
+		t.Fatalf("the resolver chose %d roots, want the body holding the five cards", len(roots))
+	}
+
+	got := fetchLocalBody(t, page.String())
+	for _, headline := range headlines {
+		if !strings.Contains(got, headline) {
+			t.Errorf("the index lost a card: %q missing from a %d-rune answer\n%.200s", headline, len([]rune(got)), got)
+		}
+	}
+}
+
+// The same window from the other side: the post is bare paragraphs, so nothing
+// competes with the comments block except the body itself. A comments section
+// holding 21% of the body is a block of the page and must not answer alone.
+func TestLocalFetchKeepsAPostWholeBesideItsComments(t *testing.T) {
+	const paragraphs = 12
+	var page strings.Builder
+	page.WriteString(`<html><body><h1>The post</h1>`)
+	markers := make([]string, 0, paragraphs)
+	for i := 0; i < paragraphs; i++ {
+		marker := fmt.Sprintf("Paragraph %02d", i)
+		markers = append(markers, marker)
+		page.WriteString(`<p>` + localRepeatToRunes(marker+" of the post reads like this. ", 130) + `</p>`)
+	}
+	page.WriteString(`<div class="comments"><h2>Comments</h2><p>` +
+		localRepeatToRunes("This is a reader's comment. ", 470) + `</p></div>`)
+	page.WriteString(`</body></html>`)
+
+	doc, err := html.Parse(strings.NewReader(page.String()))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	roots := findLocalContentRoots(doc)
+	if len(roots) != 1 || roots[0].Data != "body" {
+		t.Fatalf("the resolver chose %d roots, want the body holding the post", len(roots))
+	}
+
+	got := fetchLocalBody(t, page.String())
+	for _, marker := range markers {
+		if !strings.Contains(got, marker) {
+			t.Errorf("the post lost a paragraph: %q missing from a %d-rune answer\n%.200s", marker, len([]rune(got)), got)
+		}
+	}
+	if !strings.Contains(got, "This is a reader's comment.") {
+		t.Errorf("the comments were dropped:\n%.200s", got)
 	}
 }
 
