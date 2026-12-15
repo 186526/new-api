@@ -39,9 +39,18 @@ const (
 // what the fetch is — one static GET of a public page, with no script run and no
 // login — and what to do with a long answer, because a model that does not know
 // a page continues reads a truncated body as the whole page.
+//
+// One paragraph is published to two surfaces: the injected tool of a chat request
+// and the MCP tool. They share the schema and this text but not the transport
+// that follows the call — the injected result is cut at 64 KiB by
+// relay.limitToolResult and the MCP result is not — so the cut is stated as what
+// happens to a result in a chat request rather than as a property of the tool,
+// which would be false for an MCP client. A model reading it on either surface is
+// told to name max_chars, which is the advice that holds on both.
 const serverFetchDescription = "Fetch a public HTTP(S) web page and return its text as Markdown. " +
 	"This is a static HTTP GET only: no JavaScript is run and no login is used, so a page that builds itself in the browser may return little. " +
-	"A call with url alone returns the page as the transport allows, so a page longer than one tool result is cut without a footer; pass max_chars on a long page to read a range, and offset to start it, both counted in characters. " +
+	"A call with url alone returns the page as the transport allows: in a chat request a result over the tool result limit is cut, with no footer in what remains, while an MCP client receives the page whole. " +
+	"Pass max_chars on a long page to read a range, and offset to start it, both counted in characters. " +
 	"offset alone reads on from that character. " +
 	"A range on a page whose characters take many bytes may be shorter than max_chars asked for; the footer names the range the answer holds. " +
 	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +

@@ -51,8 +51,11 @@ func TestServerFetchSchemaPublishesPagingMembers(t *testing.T) {
 
 // The description says what the fetch is and what to do with a long answer,
 // because a model that reads a truncated page as a whole one never asks for the
-// rest. It also has to say that a call with no max_chars is not paged, because a
-// long page answered that way is cut by the tool result limit with no footer.
+// rest. It also has to say who truncates: the same text is published to the
+// injected tool of a chat request, where relay.limitToolResult cuts a result over
+// 64 KiB, and to the MCP tool, which delivers the body whole. A sentence that
+// says the tool cuts would be false for an MCP client, so the two outcomes are
+// named separately and both are pinned here.
 func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T) {
 	var description string
 	for _, tool := range ServerToolDefinitions() {
@@ -60,10 +63,19 @@ func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T)
 			description = tool.Function.Description
 		}
 	}
-	for _, phrase := range []string{"static HTTP GET only", "offset", "max_chars", "truncation footer", "cut without a footer"} {
+	for _, phrase := range []string{
+		"static HTTP GET only", "offset", "max_chars", "truncation footer",
+		"in a chat request a result over the tool result limit is cut", "with no footer in what remains",
+		"an MCP client receives the page whole",
+	} {
 		if !contains(description, phrase) {
 			t.Errorf("the description does not mention %q: %s", phrase, description)
 		}
+	}
+	// The old wording stated the cut as a property of the tool, which no surface
+	// with a 64 KiB limit could satisfy alone.
+	if contains(description, "a page longer than one tool result is cut") {
+		t.Errorf("the description still attributes the cut to the tool: %s", description)
 	}
 }
 
@@ -98,6 +110,12 @@ func TestParseServerFetchReadsPagingArguments(t *testing.T) {
 	}
 	if _, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","max_chars":0}`)); err == nil {
 		t.Errorf("a zero max_chars was accepted")
+	}
+	// The schema publishes maximum = MaxPagingMaxChars and the documentation
+	// promises a larger value is refused rather than silently shortened, so the
+	// parser's own upper bound is what keeps that promise.
+	if _, _, _, err := parseServerTool(ServerFetchTool, json.RawMessage(`{"url":"https://example.test/page","max_chars":400001}`)); err == nil {
+		t.Errorf("a max_chars past %d was accepted", request.MaxPagingMaxChars)
 	}
 }
 

@@ -333,23 +333,27 @@ func TestPagingOutlineOffsetsOfAMultibytePageAreCharacters(t *testing.T) {
 	}
 }
 
-// The outline lists at most maxPagedHeadings headings and counts the rest, so a
-// listing page's hundreds of headings do not spend the answer's budget on the map.
+// The outline lists at most forty headings and counts the rest, so a listing
+// page's hundreds of headings do not spend the answer's budget on the map. The
+// fixture's 200 headings and the assertion's 40 are literals rather than the
+// constant, because a fixture built from maxPagedHeadings and an assertion
+// against maxPagedHeadings move together: raising the cap to 1<<20 left both
+// green.
 func TestPagingOutlineStopsAtTheHeadingCap(t *testing.T) {
 	var content strings.Builder
 	content.WriteString("# A listing page\n\n")
-	for index := 0; index < maxPagedHeadings+15; index++ {
+	for index := 0; index < 200; index++ {
 		content.WriteString("## Entry ")
 		content.WriteString(strconv.Itoa(index))
 		content.WriteString("\n\nshort entry\n\n")
 	}
 	cut := SlicePage("", content.String(), 0, 60).Content
 
-	if listed := strings.Count(cut, "- offset="); listed > maxPagedHeadings {
-		t.Errorf("the outline lists %d headings, past the cap of %d", listed, maxPagedHeadings)
+	if listed := strings.Count(cut, "- offset="); listed != 40 {
+		t.Errorf("the outline lists %d headings, want the 40 the cap allows:\n%s", listed, footerOf(cut))
 	}
-	if !strings.Contains(cut, " more headings") {
-		t.Errorf("the outline does not count the headings it left out:\n%s", footerOf(cut))
+	if !strings.Contains(cut, "- … 160 more headings") {
+		t.Errorf("the outline does not count the 160 headings it left out:\n%s", footerOf(cut))
 	}
 }
 
@@ -402,6 +406,34 @@ func TestPagingOutlineDropsTheClosingMarkersOfAHeading(t *testing.T) {
 	}
 	if strings.Contains(outline, "Configuration ##") {
 		t.Errorf("the outline keeps the heading's closing markers:\n%s", outline)
+	}
+}
+
+// A `#` that ends a heading's text is that text, not a closing marker: the
+// CommonMark closing run needs whitespace before it, so `C#` and `F#` are
+// section names a model navigates by. Stripping the run unconditionally listed
+// them as `C` and `F`.
+func TestPagingOutlineKeepsATrailingHashThatIsText(t *testing.T) {
+	page := `<html><head><title>A language page</title></head><body><article>` +
+		`<h1>A language page</h1>` +
+		`<h2>C#</h2><p>` + pagingBody() + `</p>` +
+		`<h2>F#</h2><p>` + pagingBody() + `</p>` +
+		`<h2>C# and .NET</h2><p>` + pagingBody() + `</p>` +
+		`</article></body></html>`
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(server.Close)
+
+	outline := footerOf(string(fetchPage(t, server, Query{MaxChars: 80}).Body))
+	for _, heading := range []string{"| C#", "| F#", "| C# and .NET"} {
+		if !strings.Contains(outline, heading) {
+			t.Errorf("the outline does not list %q:\n%s", strings.TrimPrefix(heading, "| "), outline)
+		}
+	}
+	if strings.Contains(outline, "| C\n") || strings.Contains(outline, "| F\n") {
+		t.Errorf("the outline dropped a trailing # that belongs to the heading's text:\n%s", outline)
 	}
 }
 

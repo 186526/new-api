@@ -350,8 +350,10 @@ func localHeadingIndent(line string) int {
 
 // localATXHeading reads one line as an ATX heading, returning its level and text.
 // A heading needs the space after its marker, which is what tells the `#include`
-// of a code sample apart from a heading. A closing run of markers is dropped, and
-// a heading left with no text is not one.
+// of a code sample apart from a heading. A closing run of markers is dropped only
+// when whitespace separates it from the heading's text, because `C#` is a name
+// rather than a heading that closes with a marker; a heading left with no text is
+// not one.
 func localATXHeading(line string) (int, string, bool) {
 	level := 0
 	for level < len(line) && line[level] == '#' {
@@ -363,7 +365,11 @@ func localATXHeading(line string) (int, string, bool) {
 	if level == len(line) || (line[level] != ' ' && line[level] != '\t') {
 		return 0, "", false
 	}
-	text := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(line[level:]), "#"))
+	text := strings.TrimSpace(line[level:])
+	if closing := strings.TrimRight(text, "#"); closing != text &&
+		(closing == "" || strings.HasSuffix(closing, " ") || strings.HasSuffix(closing, "\t")) {
+		text = strings.TrimSpace(closing)
+	}
 	if text == "" {
 		return 0, "", false
 	}
