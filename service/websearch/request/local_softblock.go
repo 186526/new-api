@@ -205,6 +205,17 @@ var localSignInHeadings = []string{
 	"로그인", "вход", "تسجيل الدخول",
 }
 
+// localSignInPrefixes are the openings a wall uses when its heading names the
+// site as well as the request. Most consoles write "Sign in to <site>" above the
+// form — the live github.com/login answers `<h1>Sign in to GitHub</h1>` — and the
+// whole-heading list cannot carry every site name. A prefix is read only when the
+// page shows a credential field, which is what keeps a subject title that opens the
+// same way a page; see localNamesSignIn.
+var localSignInPrefixes = []string{
+	"sign in to ",
+	"log in to ",
+}
+
 // localSoftBlockError reports a 200 answer that was a gate, a refusal page or a
 // login wall rather than the document. It carries ErrEmptyContent because that is
 // what the answer is: a page the fetch read and found no document in. A caller
@@ -357,7 +368,7 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 	// teaches the element and a signed-in page that changes the password both hold
 	// the field; a wall's byte-identical form in the measured fixtures is what
 	// forced the second half of the rule onto the words.
-	signals.signsIn = localNamesSignIn(facts.page.Title, content)
+	signals.signsIn = localNamesSignIn(facts.page.Title, content, signals.credential)
 	signals.loginWall = signals.credential && signals.signsIn
 	signals.challenge = localHoldsChallengePayload(facts.markup)
 	signals.turnstile = localHoldsScoredChallengeMarker(facts.markup)
@@ -468,11 +479,11 @@ func (s localPageSignals) observed() []string {
 }
 
 // localNamesSignIn reports whether the page is titled with the request to sign
-// in: one of its headings or its title *is* one of the wall's phrases, rather than
-// containing it. It is the second half of the login-wall rule, and it is read from
-// the words for a measured reason: a wall and a documentation page teaching the
-// field were built with byte-identical forms, so only the writing above the field
-// tells them apart.
+// in: one of its headings or its title names the sign-in, rather than naming a
+// subject or an action on an existing account. It is the second half of the
+// login-wall rule, and it is read from the words for a measured reason: a wall and
+// a documentation page teaching the field were built with byte-identical forms, so
+// only the writing above the field tells them apart.
 //
 // The match is on the whole heading because a wall's heading is the request, while
 // a page about signing in names a subject: "Login pages that work", "Login issues"
@@ -480,13 +491,37 @@ func (s localPageSignals) observed() []string {
 // wall. The prose is deliberately not read: trying it refused a documentation page
 // whose prose says the field is used on a sign-in form, and a settings page that
 // says the reader must sign in again afterwards.
-func localNamesSignIn(title, body string) bool {
+//
+// A wall that names the site accepts a prefix, because most consoles title theirs
+// "Sign in to <site>" or "Log in to <site>" — the live github.com/login answers
+// `<h1>Sign in to GitHub</h1>` above a visible password field. The prefix is only
+// accepted when the page shows a credential field, so a subject title carrying the
+// same opening keeps being served: "Sign in to learn more" on a blog post holds no
+// field and is not a wall.
+func localNamesSignIn(title, body string, credential bool) bool {
+	if localSignInNamesOneOfTheHeadings(title, body) {
+		return true
+	}
+	if !credential {
+		return false
+	}
 	names := []string{title}
 	names = append(names, localHeadings(body)...)
 	for _, name := range names {
-		normalized := strings.TrimSpace(strings.ToLower(name))
-		normalized = strings.TrimSuffix(normalized, "...")
-		normalized = strings.TrimSpace(normalized)
+		if localSignInPrefixesASite(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// localSignInNamesOneOfTheHeadings reports whether the title or a heading is one
+// of the wall's phrases as a whole.
+func localSignInNamesOneOfTheHeadings(title, body string) bool {
+	names := []string{title}
+	names = append(names, localHeadings(body)...)
+	for _, name := range names {
+		normalized := localNormalizeHeading(name)
 		for _, heading := range localSignInHeadings {
 			if normalized == heading {
 				return true
@@ -494,6 +529,31 @@ func localNamesSignIn(title, body string) bool {
 		}
 	}
 	return false
+}
+
+// localSignInPrefixesASite reports whether a name opens with a wall's request and
+// goes on to name the site. The site name has to follow the prefix, so "Sign in
+// to" ending the heading is not the wall's request and "Sign in to the docs" stays
+// a subject title.
+func localSignInPrefixesASite(name string) bool {
+	normalized := localNormalizeHeading(name)
+	for _, prefix := range localSignInPrefixes {
+		if !strings.HasPrefix(normalized, prefix) {
+			continue
+		}
+		if strings.TrimSpace(strings.TrimPrefix(normalized, prefix)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// localNormalizeHeading is the form a heading is compared in: lowercased, without
+// the ellipsis a wall ends its title with.
+func localNormalizeHeading(name string) string {
+	normalized := strings.TrimSpace(strings.ToLower(name))
+	normalized = strings.TrimSuffix(normalized, "...")
+	return strings.TrimSpace(normalized)
 }
 
 // localNamesItselfAGate reports the first gate phrase the page names itself with,

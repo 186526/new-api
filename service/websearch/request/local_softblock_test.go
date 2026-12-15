@@ -412,6 +412,83 @@ func TestLocalFetchKeepsAPageWhoseTitleSaysJustAMoment(t *testing.T) {
 	}
 }
 
+// A wall whose heading names the site is the shape most consoles use, and the
+// live github.com/login is it: `<h1>Sign in to GitHub</h1>` above a visible
+// password field. A whole-heading list cannot carry every site name, so the
+// request is accepted as a prefix — but only when the page shows a credential
+// field, which is what keeps a subject title that opens the same way a page.
+func TestLocalFetchRefusesALoginWallThatNamesTheSite(t *testing.T) {
+	cases := []struct {
+		name string
+		page string
+	}{
+		{
+			name: "github login",
+			page: `<html><head><title>Sign in to GitHub · GitHub</title></head><body><main>` +
+				`<h1>Sign in to GitHub</h1>` +
+				`<form action="/session"><label>Username or email address ` +
+				`<input type="text" name="login" autocomplete="username"></label>` +
+				`<label>Password <input type="password" name="password" autocomplete="current-password"></label>` +
+				`<button type="submit">Sign in</button></form></main></body></html>`,
+		},
+		{
+			name: "log in to a site",
+			page: `<html><head><title>Log in to Acme</title></head><body><main>` +
+				`<h1>Log in to Acme</h1><form><label>Password <input type="password" name="pw"></label></form>` +
+				`</main></body></html>`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+			if err == nil {
+				t.Fatal("a login wall that names the site in its heading was served as the document")
+			}
+			if _, blocked := FetchBlocked(err); !blocked {
+				t.Fatalf("the wall was reported as something other than blocked content: %v", err)
+			}
+		})
+	}
+}
+
+// The prefix is only read beside a credential field, so a page titled with the
+// same opening and holding no field is a page. Both fixtures below would be
+// refused if the prefix decided on its own.
+func TestLocalFetchServesAPageWhoseTitleOpensLikeAWall(t *testing.T) {
+	cases := []struct {
+		name string
+		page string
+	}{
+		{
+			name: "a blog post about signing in to a service",
+			page: `<html><head><title>Sign in to GitHub from the terminal</title></head><body><article>` +
+				`<h1>Sign in to GitHub from the terminal</h1>` +
+				`<p>Run the CLI, paste the code it prints into the browser, and the session is stored ` +
+				`under the account's own configuration directory.</p></article></body></html>`,
+		},
+		{
+			name: "a help page that explains logging in to a site",
+			page: `<html><body><h1>Log in to Acme</h1>` +
+				`<p>Open the dashboard and choose the workspace. The session lasts one day.</p></body></html>`,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", testCase.page)
+			defer closeServer()
+
+			if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+				t.Fatalf("a page whose title opens like a wall and holds no field was refused: %v", err)
+			}
+		})
+	}
+}
+
 // A wall is refused at any length, because the length no longer decides it: the
 // credential field and the page naming a sign-in above it are the rule. The
 // previous round bounded the wall by a caption size, and one sentence of the
