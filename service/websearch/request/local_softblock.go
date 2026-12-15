@@ -38,11 +38,13 @@ import (
 // byte-identical forms — so the heading and prose are what decide.
 //
 // A challenge is the page Cloudflare serves while it decides about a visitor.
-// Its orchestration script is loaded only into that answer; the detector script
-// named `jsd` is injected into ordinary pages and is not the same marker, which
-// is what let a real page served through Cloudflare be refused by an earlier
-// attempt. The language of the interstitial does not matter, which is why the
-// marker rather than the phrase list carries it.
+// Its orchestration is loaded only into that answer — `window._cf_chl_opt` and a
+// script under `orchestrate/` on the three captured interstitials — while the
+// detector script named `jsd` is injected into every page the edge serves and is
+// on the captured discord.com, Minecraft server list and twelve-word note. The
+// loader is therefore not a marker; reading it as one refused real pages. The
+// language of the interstitial does not matter, which is why the orchestration
+// rather than the phrase list carries it.
 //
 // Everything else is scored: a page is refused when two independent findings
 // agree and one of them is about the page's content. The remaining signals are
@@ -75,10 +77,9 @@ const localSoftBlockPayloadMaxRendered = 2000
 // the signals that read what it says, because a long page with no paragraph is a
 // layout choice rather than a refusal.
 //
-// Both directions are pinned by TestLocalFetchKeepsAStructurelessPagePastTheBound
-// and TestLocalFetchRefusesAStructurelessPageUnderTheBound, because a bound that
-// decides a verdict and no test notices is how the previous round's failure
-// survived.
+// Both directions are pinned by TestLocalFetchPinsTheStructurelessBoundFromBothSides,
+// because a bound that decides a verdict and no test notices is how the previous
+// round's failure survived.
 const localSoftBlockPageMaxRendered = 200
 
 // localSoftBlockOnlyWordsMax is the most of its own writing a page may keep once
@@ -299,7 +300,9 @@ type localPageSignals struct {
 	// gateWordsOnly: once the gate phrases are removed, the page has no text of
 	// its own left.
 	gateWordsOnly bool
-	// challenge: the markup carries the detector the edge injects around a visitor.
+	// challenge: the markup carries the orchestration the edge loads into the
+	// answer it serves while it decides, and not the detector it injects into
+	// every page.
 	challenge bool
 	// structureless: the page names no section of its own and keeps no sentence of
 	// its own writing, so it has no document in it whatever it says.
@@ -363,14 +366,15 @@ func localReadPageSignals(facts localPageFacts) localPageSignals {
 // strong reports whether a page carries a finding about its content rather than
 // about the wrapper it was served in: a caption under a program, a page that
 // names itself a gate, a page that says nothing but gate text, or the edge's
-// detector script. The missing structure only corroborates those.
+// interstitial orchestration. The missing structure only corroborates those.
 //
-// The detector counts because it is the only signal a challenge written in an
-// unlisted language carries, and its measured margin is the missing structure:
-// the interstitials keep 32 to 52 letters and name no section, while every page
-// measured that carries the same script and must be served names one. The
-// recorded corpus holds the detector only on the gate, so it is not decided by a
-// page that renders prose under a heading.
+// The orchestration counts because it is the only strong signal a challenge
+// written in an unlisted language carries; the missing structure is what
+// corroborates it, since the captured interstitials name no section. Both are
+// needed: with the structureless bound raised past a caption, or with the
+// orchestration removed from the marker set, the tests that decide these pages
+// redden (see TestLocalFetchRefusesAChallengeInAnyLanguage and
+// TestLocalFetchPinsTheStructurelessBoundFromBothSides).
 func (s localPageSignals) strong() bool {
 	return s.mostlyPayload || s.selfNaming || s.gateWordsOnly || s.challenge
 }
@@ -421,7 +425,7 @@ func (s localPageSignals) observed() []string {
 			" characters of text")
 	}
 	if s.challenge {
-		found = append(found, "Cloudflare's challenge detector")
+		found = append(found, "Cloudflare's interstitial orchestration")
 	}
 	if s.structureless {
 		found = append(found, "no document structure beyond one short block")

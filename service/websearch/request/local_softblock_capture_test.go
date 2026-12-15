@@ -1,0 +1,105 @@
+package request
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// The marker set was chosen from captures, so these fixtures replay the capture's
+// own bytes rather than a phrase list's. localCloudflareLoader is the detector
+// script exactly as discord.com, a Minecraft server list and a twelve-word note
+// carry it; localCloudflareInterstitial is the pair stackoverflow.com, medium.com
+// and a private host carry instead. The first must never be read as a challenge,
+// the second always must be, and the test states both on the marker alone so a
+// change to the list is visible without a full page deciding it.
+func TestLocalFetchReadsTheInterstitialMarkersAndNotTheLoader(t *testing.T) {
+	if localHoldsChallengePayload([]byte(localCloudflareLoader())) {
+		t.Fatal("the detector script Cloudflare injects into ordinary pages was read as a challenge")
+	}
+	for _, artifact := range []string{
+		`<script>window._cf_chl_opt = {cFPWv: 'b'};</script>`,
+		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a6a517e348519c94"></script>`,
+		`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script>`,
+		`<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`,
+	} {
+		if !localHoldsChallengePayload([]byte(artifact)) {
+			t.Fatalf("an artifact measured on a captured interstitial was not read as a challenge: %s", artifact)
+		}
+	}
+	// The word alone is prose or JSON, not the path the script is loaded from: a
+	// page about orchestration must not become a gate through its own writing.
+	for _, prose := range []string{`Orchestrate complex multi-step processes`, `{"path":"orchestrate"}`} {
+		if localHoldsChallengePayload([]byte(prose)) {
+			t.Fatalf("a page that writes the word was read as a challenge: %s", prose)
+		}
+	}
+}
+
+// The question the round turned on: a page the edge serves and a page the edge
+// withholds carry different orchestration, and the same page text decides
+// differently under each. Both cases are the same French caption; the control
+// carries the loader alone and is served, the answer carries the interstitial's
+// markers and is refused. Nothing else about the bytes changes, so the marker is
+// the only finding that moved.
+func TestLocalFetchKeepsTheSamePageServedUnderTheLoaderAlone(t *testing.T) {
+	caption := `<html><head><title>Un instant...</title>%s</head><body><div>` +
+		`<p>Verifiez votre navigateur avant d'acceder a example.test.</p></div></body></html>`
+	pageURL, err := url.Parse("https://example.test/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	served := strings.Replace(caption, "%s", localCloudflareLoader(), 1)
+	if _, err := ExtractLocalHTML([]byte(served), pageURL); err != nil {
+		t.Fatalf("a caption carrying the loader alone was refused: %v", err)
+	}
+
+	refused := strings.Replace(caption, "%s", localCloudflareInterstitial(), 1)
+	if _, err := ExtractLocalHTML([]byte(refused), pageURL); err == nil {
+		t.Fatal("the same caption carrying the interstitial's orchestration was served")
+	}
+}
+
+// A captured document is served and a captured answer is refused, each rebuilt
+// from its measurable facts: what the capture carries, what it renders, and
+// whether it names a section. The documents are discord.com (14 headings, 23k
+// characters), a Minecraft server list (28 headings, 16k characters) and a
+// twelve-word note (one heading, 79 characters); the answers are
+// stackoverflow.com and medium.com (`_cf_chl_opt` with `orchestrate/chl_page`,
+// one caption, no heading).
+func TestLocalFetchServesACapturedDocumentAndRefusesACapturedAnswer(t *testing.T) {
+	pageURL, err := url.Parse("https://example.test/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents := map[string]string{
+		"discord": `<html><head><title>Discord - Group Chat That is All Fun &amp; Games</title>` +
+			localCloudflareLoader() + `</head><body><main><h1>Group chat that is all fun and games</h1>` +
+			`<p>Discord is great for playing games and chilling with friends, or even building a worldwide community. ` +
+			`Customize your own space to talk, play, and hang out.</p></main></body></html>`,
+		"server list": `<html><head><title>Minecraft Servers</title>` + localCloudflareLoader() + `</head>` +
+			`<body><main><h2>Browse Minecraft Servers 2026</h2><ul>` +
+			strings.Repeat(`<li><a href="/server/1">Complex Gaming</a></li>`, 40) + `</ul></main></body></html>`,
+		"twelve-word note": `<html><head><title>Notes</title></head><body><div><h1>Notes</h1>` +
+			`<p>Short note about the release window and the migration done last night.</p></div>` +
+			localCloudflareLoader() + `</body></html>`,
+	}
+	for name, page := range documents {
+		if _, err := ExtractLocalHTML([]byte(page), pageURL); err != nil {
+			t.Fatalf("the captured %s document was refused: %v", name, err)
+		}
+	}
+
+	answers := map[string]string{
+		"stackoverflow": `<html><head><title>Just a moment...</title>` + localCloudflareInterstitial() +
+			`</head><body><main><div></div></main></body></html>`,
+		"medium": `<html><head><title>Just a moment...</title>` + localCloudflareInterstitial() +
+			`</head><body><div><p>This is taking longer than expected.</p></div></body></html>`,
+	}
+	for name, page := range answers {
+		if _, err := ExtractLocalHTML([]byte(page), pageURL); err == nil {
+			t.Fatalf("the captured %s answer was served as the page", name)
+		}
+	}
+}
