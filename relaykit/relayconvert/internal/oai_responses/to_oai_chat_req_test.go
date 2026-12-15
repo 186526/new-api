@@ -1071,3 +1071,54 @@ func TestResponsesRequestToChatCompletionsRequestLeavesPassingRequestUnmarked(t 
 	})
 	require.NoError(t, err)
 }
+
+// The three helpers below are called by the Claude and Gemini converters too,
+// so a body they reject reaches the client as a 500 unless the return carries
+// the client marker. Each shape is a well-formed JSON body the client can send.
+func TestResponsesHelpersMarkClientInputErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{
+			name: "stateful previous_response_id",
+			run: func() error {
+				return validateResponsesRequestChatUnsupportedFields(&dto.OpenAIResponsesRequest{PreviousResponseID: "resp_1"})
+			},
+			want: "does not support stateful fields: previous_response_id",
+		},
+		{
+			name: "stateful conversation",
+			run: func() error {
+				return validateResponsesRequestChatUnsupportedFields(&dto.OpenAIResponsesRequest{Conversation: json.RawMessage(`"conv_1"`)})
+			},
+			want: "does not support stateful fields: conversation",
+		},
+		{
+			name: "numeric tool_choice",
+			run: func() error {
+				_, err := responsesRequestToolChoiceToChat(json.RawMessage(`123`))
+				return err
+			},
+			want: "invalid tool_choice",
+		},
+		{
+			name: "truncated text config",
+			run: func() error {
+				_, err := responsesRequestTextToChatResponseFormat(json.RawMessage(`[1]`))
+				return err
+			},
+			want: "invalid text config",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+			assert.True(t, reasoning.IsClientError(err))
+		})
+	}
+}

@@ -2,11 +2,15 @@ package oairesponses
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -100,4 +104,74 @@ func TestOpenAIResponsesRequestToClaudeMessagesAcceptsReadableRequest(t *testing
 	})
 	require.NoError(t, err)
 	require.Len(t, converted.Tools, 1)
+}
+
+// A media read now reports two causes with one message. Inline base64 the
+// client encoded wrongly cannot be fixed by retrying, so it is the client's
+// invalid request; a URL that could not be fetched may work on another attempt
+// and must keep its internal status.
+func TestOpenAIResponsesRequestToClaudeMessagesMediaReadSplitsBase64FromFetch(t *testing.T) {
+	_, decodeErr := base64.StdEncoding.DecodeString("!!!")
+	require.Error(t, decodeErr)
+
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{
+		GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
+			if source.IsURL() {
+				return "", "", errors.New("dial tcp: connection refused")
+			}
+			return "", "", fmt.Errorf("failed to decode base64 data: %w", decodeErr)
+		},
+	})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+
+	maxTokens := uint(64)
+	body := func(imageURL string) *dto.OpenAIResponsesRequest {
+		return &dto.OpenAIResponsesRequest{
+			Model:           "test-model",
+			MaxOutputTokens: &maxTokens,
+			Input:           json.RawMessage(`[{"role":"user","content":[{"type":"input_image","image_url":"` + imageURL + `"}]}]`),
+		}
+	}
+
+	t.Run("malformed base64", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToClaudeMessages(context.Background(), &convmeta.Values{}, body("data:image/png;base64,!!!"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to decode base64 data")
+		assert.True(t, reasoning.IsClientError(err))
+	})
+
+	t.Run("url fetch failure", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToClaudeMessages(context.Background(), &convmeta.Values{}, body("https://example.com/a.png"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dial tcp")
+		assert.False(t, reasoning.IsClientError(err))
+	})
+}
+
+// Claude has no error for an unsupported mime: the block is dropped and the
+// request continues, so marking this path would hide work that still succeeds.
+// The diagnostic is the only trace, and it is checked so the behavior the
+// review asked about stays pinned.
+func TestOpenAIResponsesRequestToClaudeMessagesOmitsUnsupportedMimeWithDiagnostic(t *testing.T) {
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{
+		GetBase64Data: func(context.Context, types.FileSource, ...string) (string, string, error) {
+			return "AAAA", "image/bmp", nil
+		},
+	})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+
+	ctx, collector := convdiag.WithCollector(context.Background())
+	maxTokens := uint(64)
+	converted, err := OpenAIResponsesRequestToClaudeMessages(ctx, &convmeta.Values{}, &dto.OpenAIResponsesRequest{
+		Model:           "claude-test",
+		MaxOutputTokens: &maxTokens,
+		Input: json.RawMessage(
+			`[{"role":"user","content":[{"type":"input_image","image_url":"data:image/bmp;base64,AAAA"}]}]`),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, converted)
+
+	diagnostics := collector.Diagnostics()
+	require.NotEmpty(t, diagnostics)
+	assert.Equal(t, "unsupported_media_type", diagnostics[0].Code)
 }

@@ -2,7 +2,9 @@ package oairesponses
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -300,4 +302,17 @@ func responsesPartDataAndMime(part map[string]any, keys ...string) (string, stri
 		}
 	}
 	return "", mimeType
+}
+
+// responsesMediaReadError splits a media read failure by what can fix it.
+// Malformed base64 is decided by the body alone: no retry of the same request
+// can decode it, so the client is told it sent something unreadable. Every
+// other failure, including a URL fetch that may succeed later, keeps its
+// internal status and stays retryable.
+func responsesMediaReadError(err error) error {
+	var corrupt base64.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return reasoning.AsClientError(err)
+	}
+	return err
 }
