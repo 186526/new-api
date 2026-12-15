@@ -117,7 +117,7 @@ export function QuickStart(props: QuickStartProps) {
           <span className='text-muted-foreground text-sm'>
             {t('apiDocs.field.baseUrl', { defaultValue: 'Base URL' })}
           </span>
-          <code className='min-w-0 flex-1 basis-36 font-mono text-sm wrap-anywhere'>
+          <code className='min-w-0 flex-1 basis-36 font-mono text-[13px] wrap-anywhere'>
             {props.baseUrl}
           </code>
           <CopyButton
