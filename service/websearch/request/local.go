@@ -1626,7 +1626,7 @@ func localKeepsTableBesideTheBody(table *html.Node, roots []*html.Node, base *ur
 	if localInsideDropped(table) || localInsideChromeNamed(table, roots) {
 		return false
 	}
-	if localIsLayoutTable(table, base) {
+	if localIsLayoutTable(table) {
 		return false
 	}
 	return len(localTableRows(table, base)) >= localTableMinRows
@@ -2081,7 +2081,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		// A table is a layout device on many pages, not a data grid. Rendering the
 		// whole of news.ycombinator.com as one turned its front page into a single
 		// `| --- |` row holding every story, so a layout table is walked as blocks.
-		if localIsLayoutTable(node, base) {
+		if localIsLayoutTable(node) {
 			writeChildNodes()
 		} else {
 			writeLocalTable(out, node, base)
@@ -2391,7 +2391,7 @@ func writeLocalListItem(out *strings.Builder, node *html.Node, base *url.URL, li
 // cells are a rank digit, an empty vote arrow and the title: judging by column
 // count alone made every story a `| --- |` row. A table nesting another table is
 // a layout wrapper too, since the outer one exists to place the inner one.
-func localIsLayoutTable(node *html.Node, base *url.URL) bool {
+func localIsLayoutTable(node *html.Node) bool {
 	// A grid past localMaxTableGridCells is walked as blocks whatever its cells
 	// hold. The writer pays one cell per column of every row, so expanding such a
 	// table is the page choosing the allocation rather than the table's own shape.
