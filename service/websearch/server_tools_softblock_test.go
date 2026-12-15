@@ -2,10 +2,12 @@ package websearch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -85,6 +87,26 @@ func TestServerFetchExecutionReportsAGateAsEmpty(t *testing.T) {
 	}
 	if tool.Billable(answer) {
 		t.Fatal("a gate was billed as a page")
+	}
+	// The answer keeps the title/content shape a page answers with, and the
+	// content carries the reason the fetch was refused instead of being blank:
+	// a model reading an empty page cannot tell a gate from a blank one and
+	// fetches the same URL again.
+	var page struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(answer.Body, &page); err != nil {
+		t.Fatalf("the refused answer is not the page shape: %v", err)
+	}
+	if page.Title != "" {
+		t.Fatalf("a refused fetch named a page: %q", page.Title)
+	}
+	if !strings.Contains(page.Content, "the page is a bot gate") {
+		t.Fatalf("the answer does not name the block the detector found: %q", page.Content)
+	}
+	if !strings.Contains(page.Content, "Fetching the same URL again returns the same answer") {
+		t.Fatalf("the answer does not tell the model the retry is wasted: %q", page.Content)
 	}
 }
 

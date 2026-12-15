@@ -137,11 +137,26 @@ func runServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.G
 			if expose {
 				trace.Add(serverTraceEntry(call, result, skipped))
 			}
-			entry, _ := json.Marshal(dto.Message{Role: "tool", Content: result, ToolCallId: call.ID})
+			entry, _ := marshalJSON(dto.Message{Role: "tool", Content: result, ToolCallId: call.ID})
 			body.messages = append(body.messages, entry)
 		}
 	}
 	return nil
+}
+
+// marshalJSON writes a value the way every tool-result document is written: with
+// "<", ">" and "&" as themselves. encoding/json escapes those three by default,
+// which would spend the model's byte budget on escapes and hand it a page whose
+// markup differs from the one the fetch rendered.
+func marshalJSON(value any) ([]byte, error) {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	// Encode terminates the document with a newline Marshal does not write.
+	return bytes.TrimSuffix(body.Bytes(), []byte("\n")), nil
 }
 
 // serverTraceEntry names the call the way the playground renders it: what was
@@ -266,7 +281,7 @@ func limitSingleHit(document map[string]json.RawMessage, hits []json.RawMessage)
 	if len(hits) == 0 {
 		return nil, false
 	}
-	raw, err := json.Marshal(hits[:1])
+	raw, err := marshalJSON(hits[:1])
 	if err != nil {
 		return nil, false
 	}
@@ -282,12 +297,16 @@ func limitSingleHit(document map[string]json.RawMessage, hits []json.RawMessage)
 // encodeResults writes the kept hits into the document and reports the encoded
 // form only when it fits the budget.
 func encodeResults(document map[string]json.RawMessage, results []json.RawMessage) ([]byte, bool) {
-	raw, err := json.Marshal(results)
+	// The hits are the tool result the model reads, so the array is written with
+	// the same literal characters the rest of the result carries. A raw message
+	// is compacted as it is embedded, so escapes written into the array would
+	// survive the document around it.
+	raw, err := marshalJSON(results)
 	if err != nil {
 		return nil, false
 	}
 	document["results"] = raw
-	encoded, err := json.Marshal(document)
+	encoded, err := marshalJSON(document)
 	if err != nil || len(encoded) > maxToolResultBytes {
 		return nil, false
 	}
@@ -298,7 +317,7 @@ func encodeResults(document map[string]json.RawMessage, results []json.RawMessag
 // still fits the budget. The cut lands on a rune boundary, so the document stays
 // valid JSON and valid UTF-8.
 func shortenMember(document map[string]json.RawMessage, path string) ([]byte, bool) {
-	raw, err := json.Marshal(document)
+	raw, err := marshalJSON(document)
 	if err != nil {
 		return nil, false
 	}
@@ -336,7 +355,7 @@ func serverToolErrorPayload(c *gin.Context, apiErr *types.NewAPIError) string {
 	if code := apiErr.GetErrorCode(); code != "" {
 		payload["code"] = code
 	}
-	encoded, err := json.Marshal(payload)
+	encoded, err := marshalJSON(payload)
 	if err != nil {
 		return `{"error":"server tool failed"}`
 	}
@@ -414,8 +433,11 @@ func (body *searchBody) encode(final bool) ([]byte, error) {
 	} else {
 		fields["tools"], _ = json.Marshal(tools)
 	}
-	fields["messages"], _ = json.Marshal(body.messages)
-	return json.Marshal(fields)
+	// The conversation carries the tool results the model reads, so it is written
+	// with the same literal "<", ">" and "&" the results themselves were written
+	// with. Marshalling it here with the default escaping would undo that.
+	fields["messages"], _ = marshalJSON(body.messages)
+	return marshalJSON(fields)
 }
 
 func runSearchRound(c *gin.Context, info *relaycommon.RelayInfo, original *dto.GeneralOpenAIRequest, round textRound, body *searchBody, final bool) (*dto.Usage, *searchReply, *types.NewAPIError) {
