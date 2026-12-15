@@ -22,6 +22,16 @@ const maxPagedOutlineBytes = 8 << 10
 // written as a paragraph cannot fill the outline by itself.
 const maxPagedHeadingChars = 100
 
+// maxPagedTitleChars bounds the document title a paged answer carries. The title
+// is a member of the same document as the body and the page writes it, so a page
+// that names itself in a paragraph could spend the answer's whole budget before
+// the first character of its text: measured, a 17,000-character <title> pushed a
+// paged answer past the tool result limit and the footer was cut. The bound sits
+// far above a real title — a search result shows about 60 characters, and the
+// recorded corpus titles are all under 100 — so paging a normal page carries its
+// title whole.
+const maxPagedTitleChars = 512
+
 // DefaultPagingMaxChars is how many characters of a page one paged answer asks
 // for when the caller names an offset but no max_chars. It is a character count
 // rather than a byte count because that is the unit offset is expressed in, so
@@ -42,8 +52,10 @@ const DefaultPagingMaxChars = 24_000
 // maximum can never cut the footer off.
 const MaxPagingMaxChars = localExtractMaxChars
 
-// maxPagedAnswerBytes is what one paged answer may spend on the text it shows and
-// its own footer, counted as the JSON-encoded bytes they take.
+// maxPagedAnswerBytes is what one paged answer may spend on the document it
+// returns: the text it shows, its own truncation footer, and the page title that
+// sits beside them in the same JSON document. Everything is counted as the
+// JSON-encoded bytes it takes.
 //
 // The injected web_fetch result is cut by relay.limitToolResult at 64 KiB of
 // serialized bytes, and that cut keeps the head of the content: a longer answer
@@ -52,21 +64,36 @@ const MaxPagingMaxChars = localExtractMaxChars
 // for the JSON envelope, the page title, and any escaping the title needs. It is
 // counted in encoded bytes rather than runes because three bytes per character
 // is ordinary for CJK text, and 24,000 characters of it measured 72,282 bytes.
+//
+// That 17 KiB is a real bound rather than an assumption: maxPagedTitleChars
+// clamps the title the page writes, and the widest a clamped title can encode is
+// six bytes per character, which leaves the document under the tool result limit
+// with room to spare.
 const maxPagedAnswerBytes = 47 << 10
 
-// pageSlice is the part of a page one answer carries: the requested range, with
-// the truncation footer appended when the range does not reach the end of the
-// page.
-type pageSlice struct {
+// PagedPage is one answer's worth of a page: the range of its text, with the
+// truncation footer when there is more to read, and the title, clamped to what
+// the answer's byte budget leaves room for.
+type PagedPage struct {
+	Title   string
 	Content string
 }
 
-// SlicePageContent answers offset..offset+max_chars of an extracted page, with
-// the truncation footer appended when the range does not reach the end. It is
-// the request layer's own slice, exported so a caller that holds a page already
-// rendered into its contract cuts it the same way the local fetcher does.
+// SlicePage answers offset..offset+max_chars of an extracted page. The title
+// travels in the same document as the text and the page writes it, so it is
+// clamped to maxPagedTitleChars; a caller that holds no title can use
+// SlicePageContent instead.
+//
+// It is the request layer's own slice, exported so a caller that holds a page
+// already rendered into its contract cuts it the same way the local fetcher does.
+func SlicePage(title, content string, offset, maxChars int) PagedPage {
+	return pagedPage(localPage{Title: title, Content: content}, offset, maxChars)
+}
+
+// SlicePageContent answers the content half of SlicePage for a caller that holds
+// no title to clamp.
 func SlicePageContent(content string, offset, maxChars int) string {
-	return pagedPage(localPage{Content: content}, offset, maxChars).Content
+	return SlicePage("", content, offset, maxChars).Content
 }
 
 // pagedPage slices one extracted page for the range a caller asked for. The page
@@ -76,10 +103,11 @@ func SlicePageContent(content string, offset, maxChars int) string {
 // A max_chars of zero is no request at all: the whole page is returned exactly
 // as the extractor wrote it, which is what every caller that predates paging
 // receives. Paging is asked for by naming max_chars, or by naming an offset.
-func pagedPage(page localPage, offset, maxChars int) pageSlice {
+func pagedPage(page localPage, offset, maxChars int) PagedPage {
 	if offset <= 0 && maxChars <= 0 {
-		return pageSlice{Content: page.Content}
+		return PagedPage{Title: page.Title, Content: page.Content}
 	}
+	title := clipText(page.Title, maxPagedTitleChars)
 	runes := []rune(page.Content)
 	total := len(runes)
 	if maxChars <= 0 {
@@ -105,10 +133,10 @@ func pagedPage(page localPage, offset, maxChars int) pageSlice {
 	if end >= total {
 		// The range reaches the end of the page: there is no rest to name and no
 		// outline to read, so the answer is the page's own text.
-		return pageSlice{Content: string(runes[offset:end])}
+		return PagedPage{Title: title, Content: string(runes[offset:end])}
 	}
 	shown := string(runes[offset:end])
-	return pageSlice{Content: shown + "\n\n" + pageTruncationFooter(runes, headings, offset, end)}
+	return PagedPage{Title: title, Content: shown + "\n\n" + pageTruncationFooter(runes, headings, offset, end)}
 }
 
 // pagedAnswerEnd trims a range so the text it shows and its own footer fit
@@ -122,6 +150,11 @@ func pagedPage(page localPage, offset, maxChars int) pageSlice {
 // loses the very part that says where the rest of the page is. The trimmed range
 // ends before the page does, so the answer carries a footer naming what it showed
 // and the offset that continues it.
+//
+// The title is not subtracted here because it is already clamped to
+// maxPagedTitleChars, which keeps its encoded bytes well inside the 17 KiB this
+// budget leaves over; TestPagingTitleCostFitsTheEnvelopeRemainder holds the two
+// bounds together.
 func pagedAnswerEnd(runes []rune, headings []pagedHeading, offset, end int) int {
 	total := len(runes)
 	// Each pass shrinks the range and re-measures the footer for the range it chose,
@@ -249,7 +282,7 @@ func pageHeadingOutline(headings []pagedHeading) string {
 			out.WriteString(" more headings\n")
 			break
 		}
-		line := "- offset=" + strconv.Itoa(heading.offset) + " | " + clipHeadingText(heading.text) + "\n"
+		line := "- offset=" + strconv.Itoa(heading.offset) + " | " + clipText(heading.text, maxPagedHeadingChars) + "\n"
 		if out.Len()+len(line) > maxPagedOutlineBytes {
 			out.WriteString("- … ")
 			out.WriteString(strconv.Itoa(len(headings) - index))
@@ -261,13 +294,13 @@ func pageHeadingOutline(headings []pagedHeading) string {
 	return strings.TrimRight(out.String(), "\n")
 }
 
-// clipHeadingText shortens one heading to maxPagedHeadingChars characters,
-// marking the cut so the outline does not read as the heading's whole text.
-func clipHeadingText(text string) string {
-	if utf8.RuneCountInString(text) <= maxPagedHeadingChars {
+// clipText shortens text to maxChars characters, marking the cut with an ellipsis
+// so the answer does not read as the text's whole value.
+func clipText(text string, maxChars int) string {
+	if utf8.RuneCountInString(text) <= maxChars {
 		return text
 	}
-	return string([]rune(text)[:maxPagedHeadingChars-1]) + "…"
+	return string([]rune(text)[:maxChars-1]) + "…"
 }
 
 // pagedHeading is one outline entry: the rune offset the heading starts at and

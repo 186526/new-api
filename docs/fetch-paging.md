@@ -42,6 +42,15 @@ applies to a caller who asks for the 400000 maximum on such a page. Following th
 `Next` offset always continues from where the answer stopped, so a trimmed range
 costs more calls, never a gap.
 
+The page title is written into the same JSON document as the text, and the page
+chooses it through `<title>`. It is therefore clamped at 512 characters: a page
+that names itself in a paragraph would otherwise spend the answer's budget on its
+name and push the footer past the same 64 KiB limit. A real title — a search
+result shows about 60 characters, and every title in the recorded corpus is
+shorter than 100 — is carried whole. A call that names neither `offset` nor
+`max_chars` is answered with the page untouched, so it keeps the title exactly as
+the page wrote it; a paged answer carries the clamped title.
+
 ## The truncation footer
 
 A range that does not reach the end of the page ends with a footer that names the

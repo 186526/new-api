@@ -185,6 +185,41 @@ func TestPagedAnswerLeavesTheLocalSliceAlone(t *testing.T) {
 	}
 }
 
+// A provider's page can write its own title, and a paged answer of it is written
+// into the same document. The title is clamped, so a page that names itself in a
+// paragraph cannot push the footer past the tool result limit.
+func TestPagedAnswerClampsAProviderTitle(t *testing.T) {
+	content := strings.Repeat("The body of the page. ", 2000)
+	long := strings.Repeat("T", 30_000)
+	body, err := json.Marshal(map[string]string{"title": long, "content": content})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	paged := pageServerToolAnswer(body, "exa", request.Query{
+		Contract: abstract.ContractToolsFetch, MaxChars: request.DefaultPagingMaxChars,
+	})
+	var decoded struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(paged, &decoded); err != nil {
+		t.Fatalf("the paged answer is not JSON: %v", err)
+	}
+	if len(decoded.Title) >= len(long) {
+		t.Errorf("the paged answer kept a %d-character title whole", len(decoded.Title))
+	}
+	if decoded.Title == "" {
+		t.Errorf("the paged answer dropped its title instead of shortening it")
+	}
+	if !strings.Contains(decoded.Content, "[TRUNCATED: showing chars 0..") {
+		t.Errorf("the paged answer carries no footer under a long title:\n%s", decoded.Content[max(0, len(decoded.Content)-200):])
+	}
+	if len(paged) > 64<<10 {
+		t.Errorf("a long provider title takes %d bytes, past the 64 KiB a tool result holds", len(paged))
+	}
+}
+
 // An answer from a provider that pages nothing is cut by the server tool layer,
 // so paging works the same whichever provider answered.
 func TestPagedAnswerSlicesAProviderBody(t *testing.T) {

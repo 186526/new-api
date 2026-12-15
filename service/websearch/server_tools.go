@@ -283,11 +283,15 @@ func pageServerToolAnswer(body []byte, provider string, query request.Query) []b
 	if err := json.Unmarshal(body, &page); err != nil {
 		return body
 	}
-	sliced := request.SlicePageContent(page.Content, query.Offset, query.MaxChars)
-	if sliced == page.Content {
+	sliced := request.SlicePage(page.Title, page.Content, query.Offset, query.MaxChars)
+	if sliced.Content == page.Content && sliced.Title == page.Title {
 		return body
 	}
-	page.Content = sliced
+	// The title is written into the same document as the text and the page chooses
+	// it, so it is clamped here too: a long one would otherwise push the footer past
+	// the tool result limit.
+	page.Title = sliced.Title
+	page.Content = sliced.Content
 	paged, err := marshalLiteralFetchPage(page)
 	if err != nil {
 		return body

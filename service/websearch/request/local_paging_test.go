@@ -273,7 +273,7 @@ func TestLocalFetchKeepsTheFooterOfADenseCJKDefaultRange(t *testing.T) {
 	}
 	// The budget is checked on the serialized answer, because that is the form the
 	// tool result limit measures.
-	if size := fetchPageEnvelopeBytes(t, cut); size > maxToolResultBytesForTest {
+	if size := fetchPageEnvelopeBytes(t, "A long page", cut); size > maxToolResultBytesForTest {
 		t.Errorf("the default range of a dense CJK page takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
 	}
 }
@@ -291,7 +291,7 @@ func TestLocalFetchTrimsARangeAboveTheByteBudget(t *testing.T) {
 	if shown := utf8.RuneCountInString(cut); shown >= utf8.RuneCountInString(page) {
 		t.Errorf("the largest range answered the whole page: %d of %d characters", shown, utf8.RuneCountInString(page))
 	}
-	if size := fetchPageEnvelopeBytes(t, cut); size > maxToolResultBytesForTest {
+	if size := fetchPageEnvelopeBytes(t, "A long page", cut); size > maxToolResultBytesForTest {
 		t.Errorf("the largest range takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
 	}
 	// The next offset the footer names is where the next range starts, so a caller
@@ -405,9 +405,138 @@ func TestPagingOutlineDropsTheClosingMarkersOfAHeading(t *testing.T) {
 	}
 }
 
+// A page writes its own <title>, and a long one is written into the same JSON
+// document as the text. It is clamped, because an unbudgeted title measured
+// 99,151 serialized bytes at 17,000 characters and pushed the truncation footer
+// past the tool result limit.
+func TestLocalFetchKeepsTheFooterUnderALongTitle(t *testing.T) {
+	var body strings.Builder
+	for index := 0; index < 300; index++ {
+		body.WriteString("## 第")
+		body.WriteString(string(rune('一' + index%40)))
+		body.WriteString("部分 认证与令牌\n\n")
+		body.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长以进入下一页。", 12))
+		body.WriteString("\n\n")
+	}
+	page := strings.ReplaceAll(body.String(), "\n", "<br>")
+	// Well past any real title and past the length at which an unbudgeted title
+	// pushed the answer over the limit.
+	title := strings.Repeat("T", 40_000)
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>` + title + `</title></head><body><article><h1>A page</h1><p>` + page + `</p></article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream := fetchPage(t, server, Query{Offset: 1, MaxChars: DefaultPagingMaxChars - 1})
+	if !strings.Contains(string(upstream.Body), "[TRUNCATED: showing chars 1..") {
+		t.Fatalf("the range carries no footer under a long title:\n%s", string(upstream.Body)[max(0, len(upstream.Body)-200):])
+	}
+	if !strings.Contains(string(upstream.Body), "Heading outline (offset | heading):") {
+		t.Errorf("the range carries no heading outline under a long title")
+	}
+	if runes := utf8.RuneCountInString(upstream.Title); runes > maxPagedTitleChars {
+		t.Errorf("the answer carries a %d-character title, past the %d it clamps to", runes, maxPagedTitleChars)
+	}
+	if runes := utf8.RuneCountInString(upstream.Title); runes == 0 {
+		t.Errorf("the answer dropped its title instead of shortening it")
+	}
+	if size := fetchPageEnvelopeBytes(t, upstream.Title, string(upstream.Body)); size > maxToolResultBytesForTest {
+		t.Errorf("a long title takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
+	}
+}
+
+// The title is clamped, not budgeted against the content, so the clamp has to
+// keep the title small enough that the content budget's 17 KiB remainder still
+// covers it. The widest a clamped title can encode is six bytes per character, and
+// this checks that against the room the answer leaves.
+func TestPagingTitleCostFitsTheEnvelopeRemainder(t *testing.T) {
+	widest := jsonEncodedLen(strings.Repeat("\x01", maxPagedTitleChars))
+	remainder := maxToolResultBytesForTest - maxPagedAnswerBytes
+	if widest >= remainder {
+		t.Fatalf("a clamped title can take %d bytes, past the %d the answer leaves for it", widest, remainder)
+	}
+	// The clamp is above a real title: a search result shows about 60 characters,
+	// and the recorded corpus titles are all shorter than 100.
+	if maxPagedTitleChars < 100 {
+		t.Errorf("the title clamp %d cuts titles a real page writes", maxPagedTitleChars)
+	}
+}
+
+// A title a real page writes is carried whole: the clamp only guards against a
+// page that names itself in a paragraph, not against ordinary document names.
+func TestPagedTitleKeepsARealisticTitleWhole(t *testing.T) {
+	title := "AS47778 - Authentication, tokens and the deployment of a self-hosted gateway"
+	if got := SlicePage(title, strings.Repeat("The body of the page. ", 40), 0, 60).Title; got != title {
+		t.Errorf("a %d-character title was cut to %q", utf8.RuneCountInString(title), got)
+	}
+	if got := clipText(
+		strings.Repeat("T", maxPagedTitleChars+10), maxPagedTitleChars,
+	); utf8.RuneCountInString(got) != maxPagedTitleChars || !strings.HasSuffix(got, "…") {
+		t.Errorf("a long title is %d characters %q, want %d ending in an ellipsis", utf8.RuneCountInString(got), got[max(0, len(got)-3):], maxPagedTitleChars)
+	}
+}
+
+// The outline is capped at maxPagedOutlineBytes, so a page of very long headings
+// cannot spend the answer on its map and leave the text it describes out. The cap
+// is what makes the body of a heading-heavy page longer than its outline.
+func TestPagingOutlineStopsAtTheByteCap(t *testing.T) {
+	// Multibyte headings: each line clips to maxPagedHeadingChars characters, which
+	// is three bytes per character here, so forty of them would take about 12 KiB —
+	// past the cap, while the heading count alone stays inside its own bound.
+	var content strings.Builder
+	for index := 0; index < maxPagedHeadings; index++ {
+		content.WriteString("## ")
+		content.WriteString(strings.Repeat("章节的标题写得像一个段落一样长", 10))
+		content.WriteString("\n\n短条目\n\n")
+	}
+	cut := SlicePageContent(content.String(), 0, 60)
+	outline := footerOf(cut)
+	outline = outline[strings.Index(outline, "Heading outline"):]
+
+	if len(outline) > maxPagedOutlineBytes+200 {
+		t.Errorf("the outline takes %d bytes, past the %d it may spend", len(outline), maxPagedOutlineBytes)
+	}
+	if !strings.Contains(outline, " more headings") {
+		t.Errorf("the outline does not count the headings the byte cap left out:\n%s", outline[:min(400, len(outline))])
+	}
+	// The body survives the outline: the answer still carries the text it shows.
+	if !strings.HasPrefix(cut, "## 章") {
+		t.Errorf("the answer does not start with the page's text: %q", cut[:min(20, len(cut))])
+	}
+}
+
+// maxPagedHeadingChars bounds one outline line, so a heading written as a
+// paragraph takes one line rather than filling the outline by itself.
+func TestPagingOutlineShortensALongHeading(t *testing.T) {
+	heading := strings.Repeat("A heading written as a paragraph. ", 20)
+	content := "## " + heading + "\n\n" + strings.Repeat("The body of the page. ", 40)
+	cut := SlicePageContent(content, 0, 40)
+	outline := footerOf(cut)
+
+	line := ""
+	for _, candidate := range strings.Split(outline, "\n") {
+		if strings.Contains(candidate, "| ") {
+			line = candidate
+		}
+	}
+	if line == "" {
+		t.Fatalf("the outline has no heading line:\n%s", outline)
+	}
+	if listed := strings.SplitN(line, "| ", 2)[1]; utf8.RuneCountInString(listed) > maxPagedHeadingChars {
+		t.Errorf("the outline lists a %d-character heading, past the %d it keeps", utf8.RuneCountInString(listed), maxPagedHeadingChars)
+	}
+	if !strings.HasSuffix(line, "…") {
+		t.Errorf("the shortened heading is not marked as cut: %q", line)
+	}
+	if strings.Contains(line, heading) {
+		t.Errorf("the outline kept the heading whole")
+	}
+}
+
 // fetchPageEnvelopeBytes is the size the answer takes once written into the
 // fetch document, which is the form the server tool result limit measures.
-func fetchPageEnvelopeBytes(t *testing.T, content string) int {
+func fetchPageEnvelopeBytes(t *testing.T, title, content string) int {
 	t.Helper()
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
@@ -415,7 +544,7 @@ func fetchPageEnvelopeBytes(t *testing.T, content string) int {
 	if err := encoder.Encode(struct {
 		Title   string `json:"title"`
 		Content string `json:"content"`
-	}{Title: "A long page", Content: content}); err != nil {
+	}{Title: title, Content: content}); err != nil {
 		t.Fatalf("encode the answer: %v", err)
 	}
 	return buffer.Len()
@@ -486,18 +615,45 @@ func TestLocalFetchCacheInvalidationAcceptsAFragment(t *testing.T) {
 	}
 }
 
-// An unpaged answer is the page itself, without the rune copy paging needs: the
-// callers that predate paging answer every fetch, and a 400,000-character page
-// copied to runes and back is 1.6 MB spent to return the identical string.
-func TestLocalFetchUnpagedAnswerDoesNotCopyThePage(t *testing.T) {
-	page := strings.Repeat("The body of the page. ", 1000)
-	allocs := testing.AllocsPerRun(100, func() {
-		if got := SlicePageContent(page, 0, 0); got != page {
-			t.Fatalf("an unpaged answer differs from the page")
+// An unpaged answer is the page itself, answered from the cache entry without
+// copying it: the callers that predate paging answer every fetch, and copying a
+// page through a string cost 165,793 bytes at 80 KB and 1.6 MB at 800 KB for the
+// identical bytes back. The pin runs the real Fetch, because the conversions this
+// guards against lived in Fetch rather than in the slice, and it compares two page
+// sizes rather than fixing an allocation count: a copy grows with the page, while
+// the answer's own work does not. The allocation count is not compared because the
+// race detector's own bookkeeping moves it by one.
+func TestLocalFetchUnpagedAnswerSpendsNoPageSizedCopy(t *testing.T) {
+	// spent answers one page of the given size from the cache, repeatedly, and
+	// reports what one cached fetch costs.
+	spent := func(words int) int64 {
+		body := strings.Repeat("The body of the page. ", words)
+		server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><body><article><h1>A page</h1><p>` + body + `</p></article></body></html>`))
+		}))
+		t.Cleanup(server.Close)
+		if _, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL}); err != nil {
+			t.Fatalf("the warm fetch: %v", err)
 		}
-	})
-	if allocs != 0 {
-		t.Errorf("an unpaged answer allocates %v times per call, so it copies the page it returns", allocs)
+		result := testing.Benchmark(func(b *testing.B) {
+			for index := 0; index < b.N; index++ {
+				upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+				if err != nil || !upstream.Cached || len(upstream.Body) == 0 {
+					t.Fatalf("the cached fetch: cached=%v body=%d err=%v", upstream.Cached, len(upstream.Body), err)
+				}
+			}
+		})
+		return result.AllocedBytesPerOp()
+	}
+	// The page grows sixtyfold; a per-page copy would make the spend grow with it.
+	// The fixed path spends about 2 KB per cached fetch at either size — the tree
+	// before paging spent 1,392 bytes, and this path does its own cache-key work on
+	// top of that — while a copy of the larger page alone is 660 KB.
+	smallBytes := spent(500)
+	largeBytes := spent(30_000)
+	if largeBytes > smallBytes+(64<<10) {
+		t.Errorf("a 60x larger page spends %d bytes per fetch against %d, so the answer copies the page", largeBytes, smallBytes)
 	}
 }
 

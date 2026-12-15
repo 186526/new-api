@@ -797,12 +797,24 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 	if err != nil {
 		return Upstream{}, err
 	}
-	sliced := pagedPage(localPage{Content: string(entry.Body)}, query.Offset, query.MaxChars)
+	if query.Offset <= 0 && query.MaxChars <= 0 {
+		// The whole page is the answer, so it is handed over as the cache holds it:
+		// converting it to a string and back would copy a page this call does not
+		// slice, which is every caller that predates paging.
+		return Upstream{
+			Family:     websearch_setting.ProviderLocal,
+			StatusCode: entry.StatusCode,
+			Body:       entry.Body,
+			Title:      entry.Title,
+			Cached:     cached,
+		}, nil
+	}
+	sliced := pagedPage(localPage{Title: entry.Title, Content: string(entry.Body)}, query.Offset, query.MaxChars)
 	return Upstream{
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
 		Body:       []byte(sliced.Content),
-		Title:      entry.Title,
+		Title:      sliced.Title,
 		Cached:     cached,
 	}, nil
 }
