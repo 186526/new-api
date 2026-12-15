@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -64,7 +65,7 @@ func StartRegionLeaseMaintenance() {
 	}
 	region := common.Region
 	if common.RunsAdmin() {
-		go runRegionAdminLoop()
+		go runRegionAdminLoop(context.Background(), regionGrantInterval, regionApplyInterval)
 	}
 	if common.RunsRelay() {
 		go runRegionReportLoop(region)
@@ -111,7 +112,7 @@ func reportRegionPending(region string) {
 			common.SysLog(common.LogText("failed to report region quota batch %s/%d: %s", entry.SubjectType, entry.Seq, err.Error()))
 			continue
 		}
-		if err := model.ClearPendingRegionReport(region, entry.SubjectType, entry.SubjectID); err != nil {
+		if err := model.ClearPendingRegionReport(region, entry.SubjectType, entry.SubjectID, entry.Seq); err != nil {
 			common.SysLog(common.LogText("failed to clear reported region batch: %s", err.Error()))
 		}
 	}
@@ -218,30 +219,25 @@ func postJSONToAdminWithReply(path string, body []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func runRegionAdminLoop() {
-	go applyRegionEventsLoop()
-	leaseTicker := time.NewTicker(regionGrantInterval)
-	applyTicker := time.NewTicker(regionApplyInterval)
+// runRegionAdminLoop tops leases up and folds reported spend into the central
+// balance. Both run in one goroutine on their own tickers: a second
+// applyRegionEvents loop used to run beside this one on the same interval, so
+// every due row of region_quota_events was read and locked twice per cycle
+// without folding anything the first pass had missed.
+func runRegionAdminLoop(ctx context.Context, grantEvery time.Duration, applyEvery time.Duration) {
+	leaseTicker := time.NewTicker(grantEvery)
 	defer leaseTicker.Stop()
+	applyTicker := time.NewTicker(applyEvery)
 	defer applyTicker.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-leaseTicker.C:
 			topUpRegionLeases()
 		case <-applyTicker.C:
 			applyRegionEvents()
 		}
-	}
-}
-
-// applyRegionEventsLoop folds reported spend on its own cadence: the events
-// arrive from another region, so waiting for the lease ticker would add a
-// minute of lag to every balance the dashboard shows.
-func applyRegionEventsLoop() {
-	ticker := time.NewTicker(regionApplyInterval)
-	defer ticker.Stop()
-	for range ticker.C {
-		applyRegionEvents()
 	}
 }
 
