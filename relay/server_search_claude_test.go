@@ -318,6 +318,51 @@ func TestClaudeHostedSearchChannelSet(t *testing.T) {
 	}
 }
 
+// A stop sequence ends the answer the same way whether this layer served the
+// search or let the plain relay answer: the client that asked the upstream to
+// stop on "END" reads stop_reason "stop_sequence" with stop_sequence "END" in
+// both cases, and never a reason without the sequence that caused it.
+func TestClaudeHostedSearchKeepsTheStopSequence(t *testing.T) {
+	const stopped = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","stop_reason":"stop_sequence",` +
+		`"stop_sequence":"END","content":[{"type":"text","text":"It will be sunny."}],` +
+		`"usage":{"input_tokens":21,"output_tokens":5}}`
+	serve := func(t *testing.T, tools string) string {
+		t.Helper()
+		fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(int) string { return stopped })
+		client, _, apiErr := fixture.run(t, claudeSearchRequest(false, tools))
+		require.Nil(t, apiErr)
+		return client.Body.String()
+	}
+	// The same request body either declares the hosted tool, which this layer
+	// serves, or declares none, which leaves the plain relay to answer it.
+	intercepted := serve(t, hostedClaudeSearchTool)
+	plain := serve(t, `[]`)
+
+	require.Equal(t, "END", gjson.Get(intercepted, "stop_sequence").String())
+	require.Equal(t, "END", gjson.Get(plain, "stop_sequence").String())
+	require.Equal(t, gjson.Get(plain, "stop_sequence").Raw, gjson.Get(intercepted, "stop_sequence").Raw,
+		"the served answer names the sequence its stop_reason reports, exactly as the plain one does")
+	require.Equal(t, gjson.Get(plain, "stop_reason").String(), gjson.Get(intercepted, "stop_reason").String())
+}
+
+// The streaming delta carries the same sequence the non-streaming document
+// does, because the final frame is the only place a streamed client can read
+// why the answer ended.
+func TestClaudeHostedSearchStreamsTheStopSequence(t *testing.T) {
+	const stopped = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","stop_reason":"stop_sequence",` +
+		`"stop_sequence":"END","content":[{"type":"text","text":"It will be sunny."}],` +
+		`"usage":{"input_tokens":21,"output_tokens":5}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(int) string { return stopped })
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(true, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	events := claudeSearchEvents(t, client.Body.String())
+	delta := gjson.Parse(claudeSearchEventData(t, events, "message_delta"))
+	require.Equal(t, "stop_sequence", delta.Get("delta.stop_reason").String())
+	require.Equal(t, "END", delta.Get("delta.stop_sequence").String())
+}
+
 // Ali serves the Messages protocol through DashScope's Anthropic-compatible
 // endpoint and runs the hosted search there, so the request must reach it with
 // the hosted tool and the cc_entrypoint marker the endpoint needs.

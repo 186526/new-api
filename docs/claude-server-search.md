@@ -81,7 +81,11 @@ Non-streaming:
 }
 ```
 
-One `server_tool_use` and one `web_search_tool_result` pair is written per search that **ran**, in the order they ran, ahead of the blocks the final round answered with. A result row carries only `type`, `url`, and `title`; `page_age` and `encrypted_content` are omitted. A search a bound refused still gets its pair, carrying a `web_search_tool_result_error`, but does not count toward `web_search_requests`.
+One `server_tool_use` and one `web_search_tool_result` pair is written per search that **ran**, in the order they ran, ahead of the blocks the final round answered with. A search a bound refused still gets its pair, carrying a `web_search_tool_result_error`, but does not count toward `web_search_requests`.
+
+A result row carries only `type`, `url`, and `title`, and the two members it leaves out are left out for different reasons. `encrypted_content` cannot be produced at all: it is the vendor's opaque continuation state for a search this layer never sent, so there is nothing to carry. `page_age` is omitted because the value available is in the wrong format: Anthropic's `page_age` is a human-readable relative time such as `2 days ago`, while the tools-search answer this layer reads supplies a calendar date such as `2026-12-15` (`Date` in `service/websearch/response/tools_search.go`). Copying that date into `page_age` would state something the field does not mean, which is worse than leaving it out.
+
+`stop_sequence` is the upstream answer's own member, forwarded as it was written. The final round's answer is a complete Messages document in both modes, so the sequence the upstream reported travels unchanged and agrees with the `stop_reason` beside it: an answer that ended on a requested sequence names that sequence here exactly as the plain relay does.
 
 Streaming writes the same message as Messages events with strictly increasing block indices:
 
@@ -91,7 +95,7 @@ Streaming writes the same message as Messages events with strictly increasing bl
 | 2.. | `content_block_start` / `content_block_delta` (`input_json_delta`) / `content_block_stop` | one `server_tool_use` block per search |
 | .. | `content_block_start` / `content_block_stop` | the matching `web_search_tool_result` block, no deltas |
 | .. | one triple per block | the model's own `text` and `tool_use` blocks, text as one `text_delta` and tool input as one `input_json_delta` |
-| last-1 | `message_delta` | `stop_reason`, `usage.server_tool_use.web_search_requests` |
+| last-1 | `message_delta` | `stop_reason`, `stop_sequence`, `usage.server_tool_use.web_search_requests` |
 | last | `message_stop` | — |
 
 The client never sees `__newapi_web_search`: a block naming it is dropped from the answer, and the search it asked for is rebuilt as the `web_search` pair. That holds for a round that mixed a client call with a search too — the client's own blocks travel, the injected one does not.

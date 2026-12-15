@@ -243,6 +243,7 @@ type claudeSearchAnswer struct {
 	id           string
 	model        string
 	stopReason   string
+	stopSequence *string
 	usage        *dto.ClaudeUsage
 	content      []json.RawMessage
 	calls        []claudeSearchCall
@@ -277,11 +278,12 @@ func (answer *claudeSearchAnswer) clientContent() []json.RawMessage {
 
 func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, error) {
 	var document struct {
-		Id         string            `json:"id"`
-		Model      string            `json:"model"`
-		StopReason string            `json:"stop_reason"`
-		Content    []json.RawMessage `json:"content"`
-		Usage      *dto.ClaudeUsage  `json:"usage"`
+		Id           string            `json:"id"`
+		Model        string            `json:"model"`
+		StopReason   string            `json:"stop_reason"`
+		StopSequence *string           `json:"stop_sequence"`
+		Content      []json.RawMessage `json:"content"`
+		Usage        *dto.ClaudeUsage  `json:"usage"`
 	}
 	if err := common.Unmarshal(raw, &document); err != nil {
 		return nil, errors.New("upstream did not return a Messages answer")
@@ -293,6 +295,7 @@ func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, 
 		id:            document.Id,
 		model:         document.Model,
 		stopReason:    document.StopReason,
+		stopSequence:  document.StopSequence,
 		usage:         document.Usage,
 		content:       document.Content,
 		injectedBlock: make(map[int]bool, len(document.Content)),
@@ -690,7 +693,7 @@ func claudeSearchDocument(answer *claudeSearchAnswer, content []json.RawMessage,
 	}
 	return map[string]any{
 		"id": answer.id, "type": "message", "role": "assistant", "model": answer.model,
-		"content": blocks, "stop_reason": answer.stopReason, "stop_sequence": nil,
+		"content": blocks, "stop_reason": answer.stopReason, "stop_sequence": answer.stopSequence,
 		"usage": claudeSearchUsage(answer.usage, session.executed),
 	}
 }
@@ -794,7 +797,7 @@ func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer
 	if err := write("message_delta", map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
-			"stop_reason": answer.stopReason, "stop_sequence": nil,
+			"stop_reason": answer.stopReason, "stop_sequence": answer.stopSequence,
 		},
 		"usage": claudeSearchUsage(answer.usage, session.executed),
 	}); err != nil {
