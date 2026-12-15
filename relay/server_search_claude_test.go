@@ -280,6 +280,31 @@ func TestClaudeHostedSearchPassesThroughOnANativeChannel(t *testing.T) {
 	require.Equal(t, answer, client.Body.String())
 }
 
+// Ali serves the Messages protocol through DashScope's Anthropic-compatible
+// endpoint and runs the hosted search there, so the request must reach it with
+// the hosted tool and the cc_entrypoint marker the endpoint needs.
+func TestClaudeHostedSearchPassesThroughOnAli(t *testing.T) {
+	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"qwen3-max","stop_reason":"end_turn",` +
+		`"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"weather"}},` +
+		`{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeAli, func(int) string { return answer })
+
+	// qwen3-max is in DashScope's Anthropic-compatible family list, so the
+	// request goes to /apps/anthropic/v1/messages.
+	body := strings.Replace(claudeSearchRequest(false, hostedClaudeSearchTool), `"model":"claude-test"`, `"model":"qwen3-max"`, 1)
+	client, _, apiErr := fixture.run(t, body)
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw)
+	require.False(t, gjson.Get(sent, "tools.#(name==\"__newapi_web_search\")").Exists())
+	require.Contains(t, gjson.Get(sent, "system").Raw, "cc_entrypoint=cli",
+		"DashScope runs web search only when the client marker is present")
+	require.Empty(t, fixture.toolRequests)
+
+	require.Equal(t, answer, client.Body.String())
+}
+
 // A channel that cannot serve tools-search at all keeps the request untouched
 // too: the middle layer has no way to run the search for it.
 func TestClaudeHostedSearchPassesThroughWithoutTheToolsCapability(t *testing.T) {
@@ -343,6 +368,123 @@ func TestClaudeHostedSearchHonoursMaxUses(t *testing.T) {
 	require.Equal(t, "web_search_result", content[1].Get("content.0.type").String())
 	require.Equal(t, "web_search_tool_result_error", content[3].Get("content.type").String())
 	require.Equal(t, "max_uses_exceeded", content[3].Get("content.error_code").String())
+	require.Equal(t, int64(1), gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int(),
+		"a refused call is not counted as a search")
+}
+
+// A round that asks for a client tool and a search at once must still run the
+// search and must never hand the client a tool name it did not declare.
+func TestClaudeHostedSearchMixedRoundKeepsTheInjectedNameOut(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
+			`"content":[{"type":"tool_use","id":"toolu_client_1","name":"read_file","input":{"path":"a.txt"}},` +
+			`{"type":"tool_use","id":"toolu_search_1","name":"__newapi_web_search","input":{"query":"weather tomorrow"}}],` +
+			`"usage":{"input_tokens":12,"output_tokens":6}}`
+	})
+	const clientTool = `{"name":"read_file","description":"Read a file.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}`
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, `[{"type":"web_search_20250305","name":"web_search"},`+clientTool+`]`))
+	require.Nil(t, apiErr)
+
+	require.Len(t, fixture.toolRequests, 1, "the injected search of a mixed round still runs")
+	require.Contains(t, <-fixture.toolRequests, `{"query":"weather tomorrow"}`)
+
+	require.NotContains(t, client.Body.String(), "__newapi_web_search",
+		"the client never declared the injected tool, so its name must not reach the answer")
+
+	content := gjson.Get(client.Body.String(), "content").Array()
+	require.Equal(t, "server_tool_use", content[0].Get("type").String())
+	require.Equal(t, "web_search_tool_result", content[1].Get("type").String())
+	require.Equal(t, "tool_use", content[2].Get("type").String())
+	require.Equal(t, "read_file", content[2].Get("name").String())
+	require.Len(t, content, 3, "only the search pair and the client's own call travel")
+}
+
+// A tool_choice that forces the hosted tool leaves the round body: the round
+// offers a function tool the choice cannot select.
+func TestClaudeHostedSearchStripsAForcedHostedToolChoice(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+	body := strings.Replace(claudeSearchRequest(false, hostedClaudeSearchTool),
+		`"tools":`, `"tool_choice":{"type":"tool","name":"web_search"},"tools":`, 1)
+
+	_, _, apiErr := fixture.run(t, body)
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.False(t, gjson.Get(sent, "tool_choice").Exists(),
+		"an upstream must not be told to force a tool it was not given")
+}
+
+// One round may not fan out more billable searches than the chat middle layer
+// allows, and the client's search count reports only what ran.
+func TestClaudeHostedSearchBoundsSearchesPerRound(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchManyCalls(maxToolCallsPerRound + 3)
+		}
+		return claudeSearchFinalAnswer
+	})
+	// No max_uses, so the only bound in play is the per-round call limit.
+	const unbounded = `[{"type":"web_search_20250305","name":"web_search"}]`
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, unbounded))
+	require.Nil(t, apiErr)
+
+	require.Len(t, fixture.toolRequests, maxToolCallsPerRound,
+		"a round executes at most %d searches", maxToolCallsPerRound)
+	require.Equal(t, int64(maxToolCallsPerRound),
+		gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int(),
+		"the client is told how many searches ran, not how many were asked for")
+}
+
+// A hosted fetch tool cannot be served by this path, so it is refused instead of
+// being dropped from the round body.
+func TestClaudeHostedSearchRefusesAHostedFetchTool(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(int) string { return claudeSearchFinalAnswer })
+	const withFetch = `[{"type":"web_search_20250305","name":"web_search"},{"type":"web_fetch_20250910","name":"web_fetch"}]`
+
+	_, _, apiErr := fixture.run(t, claudeSearchRequest(false, withFetch))
+	require.NotNil(t, apiErr, "a hosted fetch is refused rather than silently dropped")
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Contains(t, apiErr.Error(), "web_fetch_20250910")
+	require.Empty(t, fixture.chatRequests, "the request never reaches the upstream")
+}
+
+// The start frame carries the prompt and no completion, which is what a client
+// reads before message_delta replaces the values.
+func TestClaudeHostedSearchStartsTheStreamWithoutOutput(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(true, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	events := claudeSearchEvents(t, client.Body.String())
+	start := claudeSearchEventData(t, events, "message_start")
+	require.Equal(t, int64(21), gjson.Get(start, "message.usage.input_tokens").Int())
+	require.Equal(t, int64(0), gjson.Get(start, "message.usage.output_tokens").Int(),
+		"nothing has been generated when the message opens")
+	require.False(t, gjson.Get(start, "message.usage.server_tool_use").Exists())
+}
+
+// claudeSearchManyCalls is a round asking for many searches at once.
+func claudeSearchManyCalls(count int) string {
+	blocks := make([]string, 0, count)
+	for index := 0; index < count; index++ {
+		blocks = append(blocks, fmt.Sprintf(
+			`{"type":"tool_use","id":"toolu_search_%d","name":"__newapi_web_search","input":{"query":"weather %d"}}`, index+1, index+1))
+	}
+	return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use","content":[` +
+		strings.Join(blocks, ",") + `],"usage":{"input_tokens":14,"output_tokens":9}}`
 }
 
 // claudeSearchEvents splits an SSE answer into its event names and payloads.

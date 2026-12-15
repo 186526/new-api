@@ -16,9 +16,11 @@ The code lives in `relay/server_search_claude.go`, the interception point is in 
 - `common.EndpointSupportFor(channelType).Claude` is true, so the Messages protocol can reach the upstream at all.
 - No other middle layer already owns this request (`server_search_owner`).
 
-A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, or Vertex AI. The decision is made from the channel type, never from the base URL, so a Claude-compatible gateway that is not one of those channels is served by the middle layer.
+A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, Vertex AI, or Ali. Ali's DashScope endpoint runs the tool on `/apps/anthropic/v1/messages` and needs the `cc_entrypoint=cli` marker the adaptor adds, so it must keep the client's bytes. The decision is made from the channel type, never from the base URL, so a Claude-compatible gateway that is not one of those channels is served by the middle layer.
 
-There is no "off" value for this interception. `dto.ChannelSettings.ServerSearch` admits only the empty string, `fallback`, and `always`; the hosted tool on a channel that cannot run it is always intercepted. To obtain the upstream's own behaviour, put the request on a channel of one of the three types above, or turn on pass-through body for that channel.
+Moonshot is not in that set. It forwards the Messages protocol to the Claude adaptor but declares no hosted-search billing key, so a search its upstream ran would go unbilled; the middle layer runs it through the tools-search channel instead, where it is priced.
+
+There is no "off" value for this interception. `dto.ChannelSettings.ServerSearch` admits only the empty string, `fallback`, and `always`; the hosted tool on a channel that cannot run it is always intercepted. To obtain the upstream's own behaviour, put the request on a channel of one of the four types above, or turn on pass-through body for that channel.
 
 ## The request a round sends
 
@@ -44,7 +46,9 @@ The schema offers only `query`, because the arguments are read with `DisallowUnk
 
 History inside the loop uses the ordinary tool shapes: the assistant turn carries the `tool_use` blocks the model wrote, and the next user turn carries one `tool_result` per call, addressed by `tool_use_id`. Every round is non-streaming (`stream: false`) and every round's prompt is estimated when `CountToken` is on. The client's own `stream` value is restored before the answer is written.
 
-A round stops the loop when it asks for no `__newapi_web_search` call, or when it asks for any other tool at all: the client owns that call, so the answer goes out as it is. At most three rounds run, so a model that keeps searching is cut off with `bad_response_body` rather than looping.
+A round stops the loop when it asks for no `__newapi_web_search` call, or when it asks for any other tool at all: the client owns that call, so the answer goes out as it is. A round that asks for a client tool and a search together still has its search executed; the answer carries the search pair first and then the client's own blocks, and the injected block itself is always dropped, because the client never declared that tool. At most three rounds run, and a single round executes at most four searches (the whole request at most six), the same bounds the chat middle layer applies, so a model that keeps searching is cut off with `bad_response_body` rather than fanning out unbounded billable searches.
+
+A request that also declares a hosted fetch tool (`web_fetch_20250910`) is refused with `400 invalid_request` instead of silently losing that tool: this path offers only a search, and an upstream told to run a fetch would answer a call the client never made.
 
 ## The answer the client reads
 
@@ -69,7 +73,7 @@ Non-streaming:
 }
 ```
 
-One `server_tool_use` and one `web_search_tool_result` pair is written per search that **ran**, in the order they ran, ahead of the blocks the final round answered with. A result row carries only `type`, `url`, and `title`; `page_age` and `encrypted_content` are omitted.
+One `server_tool_use` and one `web_search_tool_result` pair is written per search that **ran**, in the order they ran, ahead of the blocks the final round answered with. A result row carries only `type`, `url`, and `title`; `page_age` and `encrypted_content` are omitted. A search a bound refused still gets its pair, carrying a `web_search_tool_result_error`, but does not count toward `web_search_requests`.
 
 Streaming writes the same message as Messages events with strictly increasing block indices:
 
@@ -82,7 +86,9 @@ Streaming writes the same message as Messages events with strictly increasing bl
 | last-1 | `message_delta` | `stop_reason`, `usage.server_tool_use.web_search_requests` |
 | last | `message_stop` | — |
 
-The client never sees `__newapi_web_search`: the interior tool name is rewritten to the hosted `web_search` name in both block shapes.
+The client never sees `__newapi_web_search`: a block naming it is dropped from the answer, and the search it asked for is rebuilt as the `web_search` pair. That holds for a round that mixed a client call with a search too — the client's own blocks travel, the injected one does not.
+
+`message_start` carries the start frame's usage: the prompt the last round sent, no completion, and no search count, because nothing has been generated when the message opens. The finished counts, including `usage.server_tool_use.web_search_requests`, arrive with `message_delta`.
 
 ## Failures
 
@@ -95,7 +101,7 @@ A failed search does not fail the request unless authorization was refused. The 
 
 `error_code` is one of `unavailable` (any other failure), `too_many_requests` (upstream 429), `invalid_tool_input` (upstream 400), or `max_uses_exceeded` when the client's `max_uses` is reached. The model receives the degraded tool result and can answer without it. A 401 or 403 from the authorization step aborts the request instead, because the caller is not allowed to run the tool at all.
 
-`max_uses` bounds the number of searches **executed**: a call past the limit is answered as `max_uses_exceeded` without being sent, so it is not billed.
+`max_uses` bounds the number of searches **executed**: a call past the limit is answered as `max_uses_exceeded` without being sent, so it is not billed. The per-round call bound and the request-wide bound answer `unavailable` in the same way. None of these refused calls is counted in `usage.server_tool_use.web_search_requests`.
 
 ## Billing
 

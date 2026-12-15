@@ -148,14 +148,27 @@ func hostedSearch(id string) Provider {
 }
 
 // claudeWebSearchChannels names the channel types whose upstream runs the
-// Messages protocol's hosted web_search tool itself. AWS Bedrock is listed
-// here rather than registered as a provider: it serves the Messages protocol
-// for its Claude models, but the tool-routing catalog describes the tools
+// Messages protocol's hosted web_search tool itself.
+//
+// Ali belongs here because DashScope's /apps/anthropic/v1/messages runs it:
+// relay/channel/ali/web_search.go injects the cc_entrypoint=cli system marker
+// precisely so search happens upstream, and relay/channel/ali/adaptor.go bills
+// the answer under search_strategy_agent. Intercepting Ali removed a working
+// search path that master serves.
+//
+// Moonshot is deliberately absent. It delegates the Messages protocol to the
+// Claude adaptor, but declares no hosted-search billing key, so a search its
+// upstream ran would go unbilled; the middle layer runs it through the
+// tools-search channel instead, where it is priced.
+//
+// AWS Bedrock is listed without a provider registration: it serves the
+// Messages protocol for its Claude models, but the catalog describes the tools
 // contracts and has no AWS entry to hang this flag on.
 var claudeWebSearchChannels = map[int]struct{}{
 	constant.ChannelTypeAnthropic: {},
 	constant.ChannelTypeAws:       {},
 	constant.ChannelTypeVertexAi:  {},
+	constant.ChannelTypeAli:       {},
 }
 
 // ServesClaudeWebSearch reports whether a channel type answers the Messages

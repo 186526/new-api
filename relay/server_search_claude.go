@@ -247,6 +247,10 @@ type claudeSearchAnswer struct {
 	content      []json.RawMessage
 	calls        []claudeSearchCall
 	clientBlocks bool
+	// injectedBlock marks content indices carrying a tool_use named after the
+	// injected tool. Those blocks name a tool the client never declared, so they
+	// are never delivered to it.
+	injectedBlock map[int]bool
 }
 
 // assistantMessage is the turn the round's own answer becomes inside the loop.
@@ -254,6 +258,21 @@ type claudeSearchAnswer struct {
 // tool_result of the next message answers exactly those ids.
 func (answer *claudeSearchAnswer) assistantMessage() dto.ClaudeMessage {
 	return dto.ClaudeMessage{Role: "assistant", Content: answer.content}
+}
+
+// clientContent is the blocks the client reads: every block of the final round
+// except the ones naming the injected tool. A round that mixed a client call
+// with an injected one therefore hands back only the client's own blocks, since
+// the search blocks are rebuilt from what ran.
+func (answer *claudeSearchAnswer) clientContent() []json.RawMessage {
+	content := make([]json.RawMessage, 0, len(answer.content))
+	for index, block := range answer.content {
+		if answer.injectedBlock[index] {
+			continue
+		}
+		content = append(content, block)
+	}
+	return content
 }
 
 func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, error) {
@@ -271,13 +290,14 @@ func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, 
 		return nil, errors.New("upstream did not return Messages content blocks")
 	}
 	answer := &claudeSearchAnswer{
-		id:         document.Id,
-		model:      document.Model,
-		stopReason: document.StopReason,
-		usage:      document.Usage,
-		content:    document.Content,
+		id:            document.Id,
+		model:         document.Model,
+		stopReason:    document.StopReason,
+		usage:         document.Usage,
+		content:       document.Content,
+		injectedBlock: make(map[int]bool, len(document.Content)),
 	}
-	for _, block := range document.Content {
+	for index, block := range document.Content {
 		if gjson.GetBytes(block, "type").String() != "tool_use" {
 			continue
 		}
@@ -286,6 +306,7 @@ func parseClaudeSearchAnswer(raw []byte, toolName string) (*claudeSearchAnswer, 
 			answer.clientBlocks = true
 			continue
 		}
+		answer.injectedBlock[index] = true
 		call := claudeSearchCall{
 			id:    gjson.GetBytes(block, "id").String(),
 			query: gjson.GetBytes(block, "input.query").String(),
@@ -314,11 +335,16 @@ type claudeSearchSession struct {
 }
 
 // execute runs one hosted search through the same authorized entry the five
-// tool routes use, and returns the result the model reads.
-func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call claudeSearchCall) (string, *types.NewAPIError) {
-	if session.maxUses > 0 && session.executed >= session.maxUses {
-		session.runs = append(session.runs, claudeSearchRun{id: call.id, query: call.query, errorCode: "max_uses_exceeded"})
-		return `{"error":"max_uses_exceeded"}`, nil
+// tool routes use, and returns the result the model reads. A call the bounds
+// refuse is answered as the hosted tool answers it, and is not counted as a
+// search.
+func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call claudeSearchCall, refused string) (string, *types.NewAPIError) {
+	if refused == "" && session.maxUses > 0 && session.executed >= session.maxUses {
+		refused = "max_uses_exceeded"
+	}
+	if refused != "" {
+		session.runs = append(session.runs, claudeSearchRun{id: call.id, query: call.query, errorCode: refused})
+		return `{"error":"` + refused + `"}`, nil
 	}
 	result, apiErr := executeSearchCall(c, info, quota, call.request)
 	if apiErr != nil {
@@ -332,6 +358,16 @@ func (session *claudeSearchSession) execute(c *gin.Context, info *relaycommon.Re
 		errorCode: claudeSearchErrorCode(result),
 	})
 	return result, nil
+}
+
+// roundRefusal reports the bound a call of this round is past, if any. The chat
+// middle layer bounds a round the same way, so one model answer cannot fan out
+// unbounded billable searches.
+func (session *claudeSearchSession) roundRefusal(callIndex int) string {
+	if callIndex >= maxToolCallsPerRound || session.executed >= maxServerToolCalls {
+		return "unavailable"
+	}
+	return ""
 }
 
 // claudeSearchRows is the search result a client reads, one row per hit. Only
@@ -375,8 +411,8 @@ func claudeSearchErrorCode(result string) string {
 // executes the searches the model asks for, and renders only the final answer as
 // the Messages protocol the client reads.
 func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest, round claudeRound, hosted *dto.ClaudeWebSearchTool) *types.NewAPIError {
-	if err := installClaudeSearchTool(request, hosted); err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	if apiErr := installClaudeSearchTool(request, hosted); apiErr != nil {
+		return apiErr
 	}
 	var quota service.ServerSearchQuota
 	session := claudeSearchSession{maxUses: hosted.MaxUses}
@@ -410,8 +446,20 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
 		if len(answer.calls) == 0 || answer.clientBlocks {
+			if len(answer.calls) > 0 {
+				// The round asked for a client tool and a search at once. The client
+				// owns its call and must still receive it, but the injected block
+				// names a tool it never declared, so the search is executed here and
+				// only the client's own blocks travel; the loop ends because the
+				// client has to run the tool it was handed.
+				for callIndex, call := range answer.calls {
+					if _, apiErr := session.execute(c, info, &quota, call, session.roundRefusal(callIndex)); apiErr != nil {
+						return apiErr
+					}
+				}
+			}
 			info.IsStream = clientStream
-			if apiErr := writeClaudeSearchReply(c, info, reply, answer, session.runs); apiErr != nil {
+			if apiErr := writeClaudeSearchReply(c, info, reply, answer, session); apiErr != nil {
 				return apiErr
 			}
 			quota.Post(c, info)
@@ -422,8 +470,8 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 		}
 		request.Messages = append(request.Messages, answer.assistantMessage())
 		results := make([]dto.ClaudeMediaMessage, 0, len(answer.calls))
-		for _, call := range answer.calls {
-			result, apiErr := session.execute(c, info, &quota, call)
+		for callIndex, call := range answer.calls {
+			result, apiErr := session.execute(c, info, &quota, call, session.roundRefusal(callIndex))
 			if apiErr != nil {
 				return apiErr
 			}
@@ -453,27 +501,51 @@ func runClaudeSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round cla
 }
 
 // installClaudeSearchTool rewrites the request into a round body: the client's
-// hosted search tools leave, every client function tool stays, and the search
-// becomes a function tool whose arguments the middle layer reads.
-func installClaudeSearchTool(request *dto.ClaudeRequest, hosted *dto.ClaudeWebSearchTool) error {
+// hosted search tools leave, the search becomes a function tool whose arguments
+// the middle layer reads, and every other tool stays. A hosted fetch tool cannot
+// be served here, so it is refused instead of being dropped silently: the round
+// offers only a search, and an upstream told to run a fetch it was not given
+// would answer a call the client never asked for.
+func installClaudeSearchTool(request *dto.ClaudeRequest, hosted *dto.ClaudeWebSearchTool) *types.NewAPIError {
 	tools, err := claudeToolFragments(request)
 	if err != nil {
-		return err
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	kept := make([]any, 0, len(tools)+1)
 	for _, fragment := range tools {
-		if isHostedSearch(gjson.GetBytes(fragment, "type").String()) {
+		kind := gjson.GetBytes(fragment, "type").String()
+		// isHostedSearch covers the fetch kinds as well, so the fetch is named
+		// first or it would be dropped as if it were a search.
+		if isHostedFetch(kind) {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("hosted tool %q cannot be served through the middle layer; this request is served for its hosted web search", kind),
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if isHostedSearch(kind) {
 			continue
 		}
 		kept = append(kept, fragment)
 	}
 	tool, err := claudeSearchToolFragment(hosted)
 	if err != nil {
-		return err
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	kept = append(kept, tool)
 	request.Tools = kept
-	return stripClaudeHostedToolChoice(request)
+	if err := stripClaudeHostedToolChoice(request); err != nil {
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	return nil
+}
+
+// isHostedFetch names the hosted fetch tools, which no channel serves through
+// the middle layer.
+func isHostedFetch(kind string) bool {
+	switch kind {
+	case "web_fetch", "web_fetch_20250910":
+		return true
+	}
+	return false
 }
 
 func claudeToolFragments(request *dto.ClaudeRequest) ([]json.RawMessage, error) {
@@ -528,8 +600,10 @@ func claudeSearchToolFragment(hosted *dto.ClaudeWebSearchTool) (json.RawMessage,
 	})
 }
 
-// stripClaudeHostedToolChoice drops a tool_choice that names a hosted search
+// stripClaudeHostedToolChoice drops a tool_choice that selects a hosted search
 // tool: the tool the round offers is a function tool the choice cannot select.
+// A client forces the hosted tool as {"type":"tool","name":"web_search"}, whose
+// type alone looks like any other forced tool, so the name is matched too.
 func stripClaudeHostedToolChoice(request *dto.ClaudeRequest) error {
 	if request.ToolChoice == nil {
 		return nil
@@ -538,7 +612,9 @@ func stripClaudeHostedToolChoice(request *dto.ClaudeRequest) error {
 	if err != nil {
 		return err
 	}
-	if isHostedSearch(gjson.GetBytes(raw, "type").String()) {
+	choiceType := gjson.GetBytes(raw, "type").String()
+	hosted := isHostedSearch(choiceType) || isHostedSearch(gjson.GetBytes(raw, "name").String())
+	if hosted {
 		request.ToolChoice = nil
 	}
 	return nil
@@ -547,11 +623,12 @@ func stripClaudeHostedToolChoice(request *dto.ClaudeRequest) error {
 // writeClaudeSearchReply delivers the final round as the Messages protocol the
 // client reads: the searches it executed as server_tool_use and
 // web_search_tool_result blocks, followed by the blocks the model answered with.
-func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, answer *claudeSearchAnswer, runs []claudeSearchRun) *types.NewAPIError {
+func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, answer *claudeSearchAnswer, session claudeSearchSession) *types.NewAPIError {
 	if answer.id == "" {
 		answer.id = "msg_" + common.NewRequestId()
 	}
-	document, err := common.Marshal(claudeSearchDocument(answer, runs))
+	content := answer.clientContent()
+	document, err := common.Marshal(claudeSearchDocument(answer, content, session))
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
 	}
@@ -565,29 +642,29 @@ func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *
 		service.IOCopyBytesGracefully(c, &http.Response{Header: header, StatusCode: http.StatusOK}, document)
 		return nil
 	}
-	return writeClaudeSearchStream(c, info, answer, runs)
+	return writeClaudeSearchStream(c, info, answer, content, session)
 }
 
 // claudeSearchDocument is the non-streaming answer: the searches of this request
 // and the model's own blocks in one message.
-func claudeSearchDocument(answer *claudeSearchAnswer, runs []claudeSearchRun) map[string]any {
-	content := make([]any, 0, len(runs)*2+len(answer.content))
-	for _, run := range runs {
-		content = append(content, run.toolUseBlock(), run.resultBlock())
+func claudeSearchDocument(answer *claudeSearchAnswer, content []json.RawMessage, session claudeSearchSession) map[string]any {
+	blocks := make([]any, 0, len(session.runs)*2+len(content))
+	for _, run := range session.runs {
+		blocks = append(blocks, run.toolUseBlock(), run.resultBlock())
 	}
-	for _, block := range answer.content {
-		content = append(content, block)
+	for _, block := range content {
+		blocks = append(blocks, block)
 	}
 	return map[string]any{
 		"id": answer.id, "type": "message", "role": "assistant", "model": answer.model,
-		"content": content, "stop_reason": answer.stopReason, "stop_sequence": nil,
-		"usage": claudeSearchUsage(answer.usage, len(runs)),
+		"content": blocks, "stop_reason": answer.stopReason, "stop_sequence": nil,
+		"usage": claudeSearchUsage(answer.usage, session.executed),
 	}
 }
 
 // claudeSearchUsage is the usage a client reads. The search count is what the
 // hosted tool reports as web_search_requests, so a client that prices searches
-// by it sees the ones that ran.
+// by it sees the ones that ran, not the ones a bound refused.
 func claudeSearchUsage(usage *dto.ClaudeUsage, searches int) map[string]any {
 	document := map[string]any{"input_tokens": 0, "output_tokens": 0}
 	if usage != nil {
@@ -602,11 +679,24 @@ func claudeSearchUsage(usage *dto.ClaudeUsage, searches int) map[string]any {
 	return document
 }
 
+// claudeSearchStartUsage is the usage of the start frame: the prompt the last
+// round sent, and no completion, because nothing has been generated when the
+// message opens. Message_delta carries the finished counts.
+func claudeSearchStartUsage(usage *dto.ClaudeUsage) map[string]any {
+	document := map[string]any{"input_tokens": 0, "output_tokens": 0}
+	if usage != nil {
+		document["input_tokens"] = usage.InputTokens
+		document["cache_creation_input_tokens"] = usage.CacheCreationInputTokens
+		document["cache_read_input_tokens"] = usage.CacheReadInputTokens
+	}
+	return document
+}
+
 // writeClaudeSearchStream writes the same answer as Messages events. Block
 // indices increase across the whole message, which is the one invariant a
 // streaming client relies on: each search is a server_tool_use block followed by
 // its result block, and the model's own blocks follow them.
-func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer *claudeSearchAnswer, runs []claudeSearchRun) *types.NewAPIError {
+func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer *claudeSearchAnswer, content []json.RawMessage, session claudeSearchSession) *types.NewAPIError {
 	helper.SetEventStreamHeaders(c)
 	info.SetFirstResponseTime()
 	write := func(event string, payload any) *types.NewAPIError {
@@ -616,18 +706,21 @@ func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer
 		}
 		return claudeSearchFrame(c, event, raw)
 	}
-	start := claudeSearchUsage(answer.usage, 0)
+	// message_start carries the start frame's usage, which is the input side of
+	// the last round and no output: a Messages client reads those values before
+	// the final usage in message_delta replaces them.
 	if err := write("message_start", map[string]any{
 		"type": "message_start",
 		"message": map[string]any{
 			"id": answer.id, "type": "message", "role": "assistant", "model": answer.model,
-			"content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": start,
+			"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
+			"usage": claudeSearchStartUsage(answer.usage),
 		},
 	}); err != nil {
 		return err
 	}
 	index := 0
-	for _, run := range runs {
+	for _, run := range session.runs {
 		block := index
 		if err := write("content_block_start", map[string]any{
 			"type": "content_block_start", "index": block, "content_block": run.toolUseBlock(),
@@ -659,7 +752,7 @@ func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer
 		}
 		index++
 	}
-	for _, block := range answer.content {
+	for _, block := range content {
 		if err := writeClaudeSearchBlock(c, write, index, block); err != nil {
 			return err
 		}
@@ -670,7 +763,7 @@ func writeClaudeSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer
 		"delta": map[string]any{
 			"stop_reason": answer.stopReason, "stop_sequence": nil,
 		},
-		"usage": claudeSearchUsage(answer.usage, len(runs)),
+		"usage": claudeSearchUsage(answer.usage, session.executed),
 	}); err != nil {
 		return err
 	}
