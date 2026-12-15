@@ -76,6 +76,10 @@ type ServerToolExecution struct {
 	Info    *relaycommon.RelayInfo
 	query   request.Query
 	channel abstract.ChannelContext
+	// blockedPage reports that the fetch answered with the reason it was refused
+	// rather than with a page. The body carries that reason so the model can read
+	// why the fetch failed, and the call is still not billable: nothing was read.
+	blockedPage bool
 }
 
 func AuthorizeServerTool(c *gin.Context, name string, arguments json.RawMessage) (*ServerToolExecution, *types.NewAPIError) {
@@ -352,18 +356,36 @@ func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {
 	if !errors.Is(err, ErrEmptyContent) {
 		return answer, err
 	}
-	// The model receives an empty page, which is the same answer for a gateway
-	// that refused this fetch and for a page that was a bot gate. The reason is
-	// the only record of which one it was, so it goes to the log here.
+	refused := abstract.Fetch{}
 	if reason, blocked := request.FetchBlocked(err); blocked {
 		logger.LogWarn(ctx, "websearch: fetch %s was refused as blocked content: %s", query.URL, reason)
+		// The model reads this answer, so the reason travels with it. An empty
+		// page reads the same whether the target refused the fetch or the page
+		// was blank, and a model that cannot tell them apart fetches the same URL
+		// again. The reason is the detector's own sentence, so it names the kind
+		// of block without adding anything the detector did not find.
+		refused.Page.Content = blockedFetchNote(reason)
+		tool.blockedPage = true
 	}
-	body, err := response.For(query.Contract).RenderFetch(abstract.Fetch{})
+	body, err := response.For(query.Contract).RenderFetch(refused)
 	return Answer{StatusCode: http.StatusOK, Body: body}, err
+}
+
+// blockedFetchNote is the content a refused fetch answers with. It carries the
+// reason the detector reported and what to do instead, because a model that
+// reads only an empty page repeats the same call.
+func blockedFetchNote(reason string) string {
+	return "web_fetch did not receive the page. The target served a block instead, because " + reason + ". " +
+		"Fetching the same URL again returns the same answer, so read this page through a search result summary instead, or fetch a different source."
 }
 
 func (tool *ServerToolExecution) Billable(answer Answer) bool {
 	if answer.StatusCode < 200 || answer.StatusCode >= 300 {
+		return false
+	}
+	// A refused fetch carries its reason instead of a page, so the content it
+	// answers with is not something a caller pays for.
+	if tool.query.Contract == abstract.ContractToolsFetch && tool.blockedPage {
 		return false
 	}
 	if tool.query.Contract.IsSearch() {

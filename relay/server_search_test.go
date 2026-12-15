@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -886,4 +887,220 @@ func TestServerSearchStreamSettlesWhenTheClientAlreadyLeft(t *testing.T) {
 
 	require.Nil(t, apiErr, "a client that left is not a failed search")
 	require.Zero(t, recorder.Body.Len(), "nothing reached the client")
+}
+
+// TestServerFetchToolResultCarriesTheBlockReason pins the sentence a refused
+// fetch leaves for the model. The target answers 200 with a bot gate, which the
+// detector reads as an empty page rather than a page, and the answer used to be
+// the empty document alone: a model reading it could not tell a gate from a blank
+// page and fetched the same URL again. The reason the detector reported now
+// travels in the content, in the same title/content shape, and the call is still
+// not billed.
+func TestServerFetchToolResultCarriesTheBlockReason(t *testing.T) {
+	target := startBlockedFetchTarget(t)
+	fixture := serveFetchThroughTheBuiltinFallback(t, func(round int) string {
+		if round == 0 {
+			return serverFetchToolReply(t, target)
+		}
+		return serverSearchFinalReply(round)
+	})
+
+	_, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Read that page?"}]}`)
+	require.Nil(t, apiErr, "a refused fetch is not a failed request")
+	require.Empty(t, fixture.toolRequests, "the builtin fallback serves the fetch, so no channel is called")
+
+	_ = <-fixture.chatRequests
+	content := toolResultContent(t, <-fixture.chatRequests)
+	require.Equal(t, "", gjson.Get(content, "title").String(), "a refused fetch names no page")
+	note := gjson.Get(content, "content").String()
+	require.NotEmpty(t, note, "the model reads an empty page again")
+	require.Contains(t, note, "the page is a bot gate", "the reason the detector reported is missing")
+	require.Contains(t, note, "Fetching the same URL again returns the same answer", "the model is not told the retry is wasted")
+	require.Contains(t, note, "search result summary", "the model is not told what to read instead")
+
+	var logs []model.Log
+	require.NoError(t, fixture.db.Find(&logs).Error)
+	require.NotEmpty(t, logs)
+	require.Equal(t, "null", gjson.Get(logs[0].Other, "server_tool_charges").Raw,
+		"a refused fetch was charged as a tool call")
+	rounds := int64(0)
+	for _, round := range gjson.Get(logs[0].Other, "server_search_rounds.#.quota").Array() {
+		rounds += round.Int()
+	}
+	require.EqualValues(t, rounds, logs[0].Quota, "a refused fetch added a charge beside the rounds it ran")
+}
+
+// TestServerFetchBlockReasonNamesTheKindOfBlock pins the other two kinds of
+// block. The note quotes the detector's own sentence, so each kind reaches the
+// model under the name the detector gave it instead of one generic sentence that
+// would hide which one happened.
+func TestServerFetchBlockReasonNamesTheKindOfBlock(t *testing.T) {
+	for _, test := range []struct{ name, page, kind string }{
+		{
+			name: "login wall",
+			page: `<html><head><title>Sign in to GitHub</title></head><body><main>` +
+				`<h1>Sign in to GitHub</h1><form><input type="text" name="login">` +
+				`<input type="password" name="password"></form></main></body></html>`,
+			kind: "the page is a login wall",
+		},
+		{
+			name: "waf refusal",
+			page: `<html><head><title>Request blocked</title></head><body>` +
+				`<p>This request was blocked by the Web Application Firewall.</p>` +
+				`<p>Request ID: 1234567890</p></body></html>`,
+			kind: "the page is a refusal page",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := startHTMLTarget(t, test.page)
+			fixture := serveFetchThroughTheBuiltinFallback(t, func(round int) string {
+				if round == 0 {
+					return serverFetchToolReply(t, target)
+				}
+				return serverSearchFinalReply(round)
+			})
+
+			_, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Read that page?"}]}`)
+			require.Nil(t, apiErr)
+			_ = <-fixture.chatRequests
+			note := gjson.Get(toolResultContent(t, <-fixture.chatRequests), "content").String()
+			require.Contains(t, note, test.kind, "the note does not name the block the detector found")
+		})
+	}
+}
+
+// TestServerToolResultKeepsMarkupWhenShortened pins the escaping on the two
+// paths a short result never reaches. encoding/json writes "<", ">" and "&" as
+// \u003c, \u003e and \u0026 by default, so a result large enough to be trimmed
+// used to reach the model that way: bytes spent on escapes, and a page whose
+// markup differs from the one the fetch rendered. A result that already fits is
+// forwarded as it arrived, which is why the loss was invisible on short answers.
+func TestServerToolResultKeepsMarkupWhenShortened(t *testing.T) {
+	t.Run("one long hit is cut to fit", func(t *testing.T) {
+		page := "a <b>bold</b> & <i>x</i> " + strings.Repeat("page text ", 20_000)
+		fixture := newServerSearchFixture(t, func(round int) string {
+			if round == 0 {
+				return serverSearchToolReply(t, round, 1, false)
+			}
+			return serverSearchFinalReply(round)
+		})
+		*fixture.toolReply = `{"results":[{"url":"https://weather.example/",` +
+			`"title":"Forecast <em>today</em>","content":` + quoteJSON(page) + `}]}`
+
+		_, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+		require.Nil(t, apiErr)
+		_ = <-fixture.chatRequests
+
+		content := toolResultContent(t, <-fixture.chatRequests)
+		require.LessOrEqual(t, len(content), maxToolResultBytes, "the result was not shortened")
+		require.NotContains(t, content, `\u003c`, "a shortened result escaped its markup")
+		require.NotContains(t, content, `\u0026`, "a shortened result escaped its markup")
+		require.Contains(t, content, "Forecast <em>today</em>", "the model does not read the title the search returned")
+		require.Contains(t, content, "a <b>bold</b> & <i>x</i>",
+			"the model does not read the markup the page carried")
+	})
+
+	t.Run("the hits that fit keep their markup", func(t *testing.T) {
+		kept := `{"url":"https://weather.example/0","title":"First <em>hit</em>",` +
+			`"content":"a <b>bold</b> & <i>x</i> lead paragraph"}`
+		dropped := `{"url":"https://weather.example/1","title":"Second","content":` +
+			quoteJSON(strings.Repeat("page text ", 20_000)) + `}`
+		fixture := newServerSearchFixture(t, func(round int) string {
+			if round == 0 {
+				return serverSearchToolReply(t, round, 1, false)
+			}
+			return serverSearchFinalReply(round)
+		})
+		*fixture.toolReply = `{"results":[` + kept + `,` + dropped + `]}`
+
+		_, _, apiErr := fixture.run(t, `{"model":"mistral-test","messages":[{"role":"user","content":"Forecast?"}]}`)
+		require.Nil(t, apiErr)
+		_ = <-fixture.chatRequests
+
+		content := toolResultContent(t, <-fixture.chatRequests)
+		require.LessOrEqual(t, len(content), maxToolResultBytes, "the result was not shortened")
+		require.Equal(t, `["https://weather.example/0"]`, gjson.Get(content, "results.#.url").Raw,
+			"the hit that fits was not the one kept")
+		require.NotContains(t, content, `\u003c`, "a trimmed result escaped its markup")
+		require.NotContains(t, content, `\u0026`, "a trimmed result escaped its markup")
+		require.Contains(t, content, "First <em>hit</em>", "the model does not read the title the search returned")
+		require.Contains(t, content, "a <b>bold</b> & <i>x</i>",
+			"the model does not read the markup the page carried")
+	})
+}
+
+// toolResultContent is the content of the last tool message the model was sent.
+func toolResultContent(t *testing.T, outbound string) string {
+	t.Helper()
+	content := ""
+	for _, message := range gjson.Get(outbound, "messages").Array() {
+		if message.Get("role").String() == "tool" {
+			content = message.Get("content").String()
+		}
+	}
+	require.NotEmpty(t, content, "the model was sent no tool result")
+	return content
+}
+
+func serverFetchToolReply(t *testing.T, target string) string {
+	t.Helper()
+	arguments, err := json.Marshal(struct {
+		URL string `json:"url"`
+	}{URL: target})
+	require.NoError(t, err)
+	return `{"id":"fetch-id","model":"mistral-test","choices":[{"index":0,"message":{"role":"assistant","content":null,` +
+		`"tool_calls":[{"id":"f0001","type":"function","function":{"name":"web_fetch","arguments":` +
+		quoteJSON(string(arguments)) + `}}]},"finish_reason":"tool_calls"}]}`
+}
+
+// quoteJSON writes a string as the JSON literal an upstream would send. It
+// leaves "<", ">" and "&" as themselves, so a test's own input does not arrive
+// already escaped and hide what the code under test does with it.
+func quoteJSON(value string) string {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return `""`
+	}
+	return string(bytes.TrimSuffix(body.Bytes(), []byte("\n")))
+}
+
+// serveFetchThroughTheBuiltinFallback leaves the fetch to the in-process
+// fetcher, so the target a test starts on a loopback address is what answers.
+func serveFetchThroughTheBuiltinFallback(t *testing.T, reply func(int) string) serverSearchFixture {
+	t.Helper()
+	fixture := newServerSearchFixture(t, reply)
+	require.NoError(t, fixture.db.Where("model = ?", constant.ToolsFetchModel).Delete(&model.Ability{}).Error)
+	settings := config.GlobalConfig.Get("websearch_setting").(*websearch_setting.WebSearchSetting)
+	previous := *settings
+	t.Cleanup(func() {
+		*settings = previous
+		require.NoError(t, websearch_setting.UpdateAndSync())
+	})
+	settings.BuiltinFallbackEnabled = true
+	settings.ExaAPIKey = ""
+	require.NoError(t, websearch_setting.UpdateAndSync())
+	fetchSetting := system_setting.GetFetchSetting()
+	previousSSRF := fetchSetting.EnableSSRFProtection
+	fetchSetting.EnableSSRFProtection = false
+	t.Cleanup(func() { fetchSetting.EnableSSRFProtection = previousSSRF })
+	return fixture
+}
+
+// startBlockedFetchTarget answers with the Cloudflare interstitial a bot gate is.
+func startBlockedFetchTarget(t *testing.T) string {
+	t.Helper()
+	return startHTMLTarget(t, `<html><head><title>Just a moment...</title></head>`+
+		`<body><h1>Checking your browser before accessing the site.</h1></body></html>`)
+}
+
+func startHTMLTarget(t *testing.T, page string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(writer, page)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
