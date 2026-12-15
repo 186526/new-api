@@ -20,12 +20,12 @@ func UsageFromOpenAI(usage *dto.Usage) *dto.ClaudeUsage {
 	if billingUsage == nil {
 		billingUsage = dto.NewOpenAIChatBillingUsage(usage)
 	}
+	cacheCreationTokens := usage.PromptTokensDetails.CacheCreationTokensTotal()
 	cacheCreation5m, cacheCreation1h := NormalizeCacheCreationSplit(
-		usage.PromptTokensDetails.CachedCreationTokens,
+		cacheCreationTokens,
 		usage.ClaudeCacheCreation5mTokens,
 		usage.ClaudeCacheCreation1hTokens,
 	)
-	cacheCreationTokens := usage.PromptTokensDetails.CacheCreationTokensTotal()
 	inputTokens := usage.PromptTokens
 	if usage.UsageSemantic != dto.BillingUsageSemanticAnthropic {
 		// OpenAI-style prompt/input totals include cache reads and writes, while
@@ -42,6 +42,9 @@ func UsageFromOpenAI(usage *dto.Usage) *dto.ClaudeUsage {
 		CacheReadInputTokens:     usage.PromptTokensDetails.CachedTokens,
 		BillingUsage:             billingUsage,
 	}
+	if thinkingTokens := claudeThinkingTokens(usage.CompletionTokenDetails.ReasoningTokens, usage.CompletionTokens); thinkingTokens > 0 {
+		result.OutputTokensDetails = &dto.ClaudeOutputTokensDetails{ThinkingTokens: thinkingTokens}
+	}
 	if cacheCreation5m > 0 || cacheCreation1h > 0 {
 		result.CacheCreation = &dto.ClaudeCacheCreationUsage{
 			Ephemeral5mInputTokens: cacheCreation5m,
@@ -49,4 +52,11 @@ func UsageFromOpenAI(usage *dto.Usage) *dto.ClaudeUsage {
 		}
 	}
 	return result
+}
+
+// claudeThinkingTokens keeps the reported reasoning tokens a subset of
+// output_tokens, the same bound GetThinkingTokens applies, because the client
+// reads output_tokens_details.thinking_tokens directly instead of the getter.
+func claudeThinkingTokens(reasoningTokens int, outputTokens int) int {
+	return min(max(reasoningTokens, 0), max(outputTokens, 0))
 }
