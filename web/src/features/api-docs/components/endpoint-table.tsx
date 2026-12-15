@@ -27,10 +27,21 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useMediaQuery } from '@/hooks'
 
-type EndpointRow = {
-  id: string
-  method: string
+import type { ApiEndpointDoc } from '../constants'
+import {
+  endpointAuthLabel,
+  endpointRequestShapeLabel,
+  endpointStreamDescription,
+  endpointStreamLabel,
+} from '../lib/copy'
+
+/** Below this width five columns no longer fit side by side. */
+const STACKED_MATRIX_QUERY = '(max-width: 767px)'
+
+type EndpointRow = ApiEndpointDoc & {
+  /** Path with the chosen model filled in and the reported path preferred. */
   path: string
   description: string
 }
@@ -41,10 +52,65 @@ type EndpointTableProps = {
 }
 
 /**
- * The path / method / description table of one protocol section. Paths are
- * rendered as code so a reader can copy them without the surrounding prose.
+ * One protocol's endpoint matrix: method and path, purpose, streaming support,
+ * authentication difference and request shape.
+ *
+ * The browser's own find reaches a table, so the matrix stays a table for as
+ * long as its five columns fit. Under 768px the same endpoints render as one
+ * card each, where every field keeps its own label instead of being squeezed
+ * into a narrower column, and a long path scrolls inside its own cell.
  */
 export function EndpointTable(props: EndpointTableProps) {
+  const stacked = useMediaQuery(STACKED_MATRIX_QUERY)
+
+  if (stacked) {
+    return (
+      <StackedEndpointList rows={props.rows} labelledBy={props.labelledBy} />
+    )
+  }
+  return <EndpointMatrixTable rows={props.rows} labelledBy={props.labelledBy} />
+}
+
+function EndpointPath(props: { row: EndpointRow }) {
+  return (
+    <div className='flex min-w-0 items-start gap-2'>
+      <Badge
+        variant={props.row.method === 'GET' ? 'secondary' : 'outline'}
+        className='mt-0.5'
+      >
+        {props.row.method}
+      </Badge>
+      <div className='min-w-0 flex-1 overflow-x-auto'>
+        <code className='font-mono text-[13px] whitespace-nowrap'>
+          {props.row.path}
+        </code>
+      </div>
+    </div>
+  )
+}
+
+function StreamCell(props: { row: EndpointRow }) {
+  const { t } = useTranslation()
+  const streams = props.row.stream === 'sse'
+  const description = endpointStreamDescription(t, props.row.stream)
+
+  return (
+    <div className='flex flex-wrap items-center gap-1.5'>
+      <Badge
+        variant={streams ? 'secondary' : 'outline'}
+        aria-label={description}
+      >
+        {endpointStreamLabel(t, props.row.stream)}
+      </Badge>
+      <span className='text-muted-foreground text-xs'>{description}</span>
+    </div>
+  )
+}
+
+function EndpointMatrixTable(props: {
+  rows: EndpointRow[]
+  labelledBy: string
+}) {
   const { t } = useTranslation()
 
   return (
@@ -57,41 +123,113 @@ export function EndpointTable(props: EndpointTableProps) {
         <TableRow className='transition-none'>
           <TableHead
             scope='col'
-            className='w-17 wrap-anywhere whitespace-normal sm:w-20'
+            className='w-[26%] wrap-anywhere whitespace-normal'
           >
-            {t('apiDocs.table.method', { defaultValue: 'Method' })}
+            {t('apiDocs.table.endpoint', {
+              defaultValue: 'Method and path',
+            })}
           </TableHead>
           <TableHead scope='col' className='wrap-anywhere whitespace-normal'>
-            {t('apiDocs.table.path', { defaultValue: 'Path' })}
+            {t('apiDocs.table.description', { defaultValue: 'Description' })}
           </TableHead>
           <TableHead
             scope='col'
-            className='w-2/5 wrap-anywhere whitespace-normal'
+            className='w-40 wrap-anywhere whitespace-normal'
           >
-            {t('apiDocs.table.description', { defaultValue: 'Description' })}
+            {t('apiDocs.table.streaming', { defaultValue: 'Streaming' })}
+          </TableHead>
+          <TableHead
+            scope='col'
+            className='w-[18%] wrap-anywhere whitespace-normal'
+          >
+            {t('apiDocs.table.auth', { defaultValue: 'Authentication' })}
+          </TableHead>
+          <TableHead
+            scope='col'
+            className='w-[20%] wrap-anywhere whitespace-normal'
+          >
+            {t('apiDocs.table.requestShape', {
+              defaultValue: 'Request shape',
+            })}
           </TableHead>
         </TableRow>
       </TableHeader>
       <TableBody className='[&>tr]:h-auto'>
         {props.rows.map((row) => (
           <TableRow key={row.id} className='transition-none'>
-            <TableCell className='align-top'>
-              <Badge variant={row.method === 'GET' ? 'secondary' : 'outline'}>
-                {row.method}
-              </Badge>
-            </TableCell>
             <TableHead
               scope='row'
-              className='h-auto py-2 align-top wrap-anywhere whitespace-normal'
+              className='h-auto py-2 align-top text-sm font-medium wrap-anywhere whitespace-normal'
             >
-              <code className='font-mono!'>{row.path}</code>
+              <EndpointPath row={row} />
             </TableHead>
-            <TableCell className='text-muted-foreground align-top wrap-anywhere whitespace-normal'>
+            <TableCell className='text-muted-foreground py-2 align-top wrap-anywhere whitespace-normal'>
               {row.description}
+            </TableCell>
+            <TableCell className='py-2 align-top'>
+              <StreamCell row={row} />
+            </TableCell>
+            <TableCell className='text-muted-foreground py-2 align-top wrap-anywhere whitespace-normal'>
+              {endpointAuthLabel(t, row.authOverride)}
+            </TableCell>
+            <TableCell className='py-2 align-top wrap-anywhere whitespace-normal'>
+              <code className='font-mono text-xs'>
+                {endpointRequestShapeLabel(t, row.requestShape)}
+              </code>
             </TableCell>
           </TableRow>
         ))}
       </TableBody>
     </Table>
+  )
+}
+
+function StackedEndpointList(props: {
+  rows: EndpointRow[]
+  labelledBy: string
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <ul
+      aria-labelledby={props.labelledBy}
+      className='divide-border flex flex-col divide-y border-y'
+    >
+      {props.rows.map((row) => (
+        <li
+          key={row.id}
+          className='flex min-w-0 flex-col gap-2 py-3 first:pt-2'
+        >
+          <EndpointPath row={row} />
+          <p className='text-muted-foreground text-sm leading-relaxed'>
+            {row.description}
+          </p>
+          <dl className='grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm'>
+            <dt className='text-muted-foreground'>
+              {t('apiDocs.table.streaming', { defaultValue: 'Streaming' })}
+            </dt>
+            <dd className='min-w-0'>
+              <StreamCell row={row} />
+            </dd>
+            <dt className='text-muted-foreground'>
+              {t('apiDocs.table.auth', { defaultValue: 'Authentication' })}
+            </dt>
+            <dd className='min-w-0 wrap-anywhere'>
+              {endpointAuthLabel(t, row.authOverride)}
+            </dd>
+            <dt className='text-muted-foreground'>
+              {t('apiDocs.table.requestShape', {
+                defaultValue: 'Request shape',
+              })}
+            </dt>
+            <dd className='min-w-0 wrap-anywhere'>
+              <code className='font-mono text-xs'>
+                {endpointRequestShapeLabel(t, row.requestShape)}
+              </code>
+            </dd>
+          </dl>
+        </li>
+      ))}
+    </ul>
   )
 }

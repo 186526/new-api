@@ -8232,6 +8232,18 @@
     "apiDocs.filter.all": "All protocols",
     "apiDocs.filter.model": "Model protocols",
     "apiDocs.filter.tools": "Tool endpoints",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "Method and path",
+    "apiDocs.table.streaming": "Streaming",
+    "apiDocs.table.auth": "Authentication",
+    "apiDocs.table.requestShape": "Request shape",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "No",
+    "apiDocs.stream.sseDescription": "Streams when the request sets stream: true",
+    "apiDocs.stream.noneDescription": "One JSON body, no stream",
+    "apiDocs.auth.modelFamily": "Any key; the request headers pick which model family answers",
+    "apiDocs.auth.sameAsProtocol": "Same as this protocol",
+    "apiDocs.requestShape.none": "No request body",
+    "apiDocs.protocol.gemini.note": "Streaming is the same body at :streamGenerateContent?alt=sse; :generateContent answers one body."
   }
 }

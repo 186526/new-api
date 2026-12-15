@@ -8226,6 +8226,18 @@
     "apiDocs.filter.all": "全部",
     "apiDocs.filter.model": "模型協定",
     "apiDocs.filter.tools": "工具端點",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "方法與路徑",
+    "apiDocs.table.streaming": "串流支援",
+    "apiDocs.table.auth": "驗證差異",
+    "apiDocs.table.requestShape": "核心請求形態",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "不支援",
+    "apiDocs.stream.sseDescription": "請求內容設定 stream: true 時串流回傳",
+    "apiDocs.stream.noneDescription": "只回傳一個 JSON 內容",
+    "apiDocs.auth.modelFamily": "任意金鑰皆可；由請求標頭決定哪個模型系列回應",
+    "apiDocs.auth.sameAsProtocol": "與所屬協定相同",
+    "apiDocs.requestShape.none": "無請求內容",
+    "apiDocs.protocol.gemini.note": "串流請求把同一個請求內容送到 :streamGenerateContent?alt=sse；:generateContent 只回傳一個內容。"
   }
 }

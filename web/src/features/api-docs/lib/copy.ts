@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type {
+  ApiEndpointAuth,
+  ApiEndpointStream,
   ApiProtocolFilter,
   ApiProtocolGroupId,
   ApiProtocolId,
@@ -186,6 +188,11 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
         defaultValue:
           'Send all MCP messages to POST /mcp. GET /mcp returns 405.',
       })
+    case 'gemini':
+      return t('apiDocs.protocol.gemini.note', {
+        defaultValue:
+          'Streaming is the same body at :streamGenerateContent?alt=sse; :generateContent answers one body.',
+      })
     default:
       return ''
   }
@@ -272,4 +279,66 @@ export function endpointDescription(t: TFunction, id: string): string {
     default:
       return ''
   }
+}
+
+/** What the streaming column says for one endpoint. */
+export function endpointStreamLabel(
+  t: TFunction,
+  stream: ApiEndpointStream
+): string {
+  switch (stream) {
+    case 'sse':
+      return t('apiDocs.stream.sse', { defaultValue: 'SSE' })
+    case 'none':
+      return t('apiDocs.stream.none', { defaultValue: 'No' })
+  }
+}
+
+/** What a stream does, in a sentence: `SSE` alone says little on its own. */
+export function endpointStreamDescription(
+  t: TFunction,
+  stream: ApiEndpointStream
+): string {
+  switch (stream) {
+    case 'sse':
+      return t('apiDocs.stream.sseDescription', {
+        defaultValue: 'Streams when the request sets stream: true',
+      })
+    case 'none':
+      return t('apiDocs.stream.noneDescription', {
+        defaultValue: 'One JSON body, no stream',
+      })
+  }
+}
+
+/** The authentication column: the protocol default or the endpoint's own. */
+export function endpointAuthLabel(
+  t: TFunction,
+  auth: ApiEndpointAuth | undefined
+): string {
+  switch (auth) {
+    case 'model-family':
+      return t('apiDocs.auth.modelFamily', {
+        defaultValue:
+          'Any key; the request headers pick which model family answers',
+      })
+    case undefined:
+      return t('apiDocs.auth.sameAsProtocol', {
+        defaultValue: 'Same as this protocol',
+      })
+  }
+}
+
+/**
+ * A minimal request written as field names, e.g. `model · messages[]`. Field
+ * names are identifiers and stay untranslated; only the empty state is copied.
+ */
+export function endpointRequestShapeLabel(
+  t: TFunction,
+  fields: readonly string[]
+): string {
+  if (fields.length === 0) {
+    return t('apiDocs.requestShape.none', { defaultValue: 'No request body' })
+  }
+  return fields.join(' · ')
 }

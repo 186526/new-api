@@ -8226,6 +8226,18 @@
     "apiDocs.filter.all": "Tất cả giao thức",
     "apiDocs.filter.model": "Giao thức mô hình",
     "apiDocs.filter.tools": "Điểm cuối công cụ",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "Phương thức và đường dẫn",
+    "apiDocs.table.streaming": "Phát trực tuyến",
+    "apiDocs.table.auth": "Xác thực",
+    "apiDocs.table.requestShape": "Dạng yêu cầu",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "Không",
+    "apiDocs.stream.sseDescription": "Phát trực tuyến khi yêu cầu đặt stream: true",
+    "apiDocs.stream.noneDescription": "Một thân JSON, không phát trực tuyến",
+    "apiDocs.auth.modelFamily": "Khóa nào cũng được; tiêu đề yêu cầu quyết định họ mô hình nào trả lời",
+    "apiDocs.auth.sameAsProtocol": "Giống giao thức này",
+    "apiDocs.requestShape.none": "Không có thân yêu cầu",
+    "apiDocs.protocol.gemini.note": "Yêu cầu phát trực tuyến gửi cùng thân đến :streamGenerateContent?alt=sse; :generateContent trả về một thân."
   }
 }

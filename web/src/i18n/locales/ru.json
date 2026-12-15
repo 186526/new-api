@@ -8240,6 +8240,18 @@
     "apiDocs.filter.all": "Все протоколы",
     "apiDocs.filter.model": "Протоколы моделей",
     "apiDocs.filter.tools": "Конечные точки инструментов",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "Метод и путь",
+    "apiDocs.table.streaming": "Потоковая передача",
+    "apiDocs.table.auth": "Аутентификация",
+    "apiDocs.table.requestShape": "Форма запроса",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "Нет",
+    "apiDocs.stream.sseDescription": "Поток, когда в запросе указано stream: true",
+    "apiDocs.stream.noneDescription": "Одно тело JSON, без потока",
+    "apiDocs.auth.modelFamily": "Подходит любой ключ; заголовки запроса выбирают, какое семейство моделей отвечает",
+    "apiDocs.auth.sameAsProtocol": "Как у этого протокола",
+    "apiDocs.requestShape.none": "Без тела запроса",
+    "apiDocs.protocol.gemini.note": "Потоковый запрос отправляет то же тело на :streamGenerateContent?alt=sse; :generateContent возвращает одно тело."
   }
 }

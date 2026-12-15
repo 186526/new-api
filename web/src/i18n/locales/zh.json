@@ -8226,6 +8226,18 @@
     "apiDocs.filter.all": "全部",
     "apiDocs.filter.model": "模型协议",
     "apiDocs.filter.tools": "工具端点",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "方法与路径",
+    "apiDocs.table.streaming": "流式支持",
+    "apiDocs.table.auth": "鉴权差异",
+    "apiDocs.table.requestShape": "核心请求形态",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "不支持",
+    "apiDocs.stream.sseDescription": "请求体设置 stream: true 时流式返回",
+    "apiDocs.stream.noneDescription": "只返回一个 JSON 响应体",
+    "apiDocs.auth.modelFamily": "任意密钥均可；由请求头决定哪个模型系列应答",
+    "apiDocs.auth.sameAsProtocol": "与所属协议相同",
+    "apiDocs.requestShape.none": "无请求体",
+    "apiDocs.protocol.gemini.note": "流式请求把同一个请求体发到 :streamGenerateContent?alt=sse；:generateContent 只返回一个响应体。"
   }
 }

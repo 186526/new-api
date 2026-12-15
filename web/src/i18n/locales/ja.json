@@ -8226,6 +8226,18 @@
     "apiDocs.filter.all": "すべて",
     "apiDocs.filter.model": "モデルプロトコル",
     "apiDocs.filter.tools": "ツールエンドポイント",
-    "apiDocs.filter.service": "MCP"
+    "apiDocs.filter.service": "MCP",
+    "apiDocs.table.endpoint": "メソッドとパス",
+    "apiDocs.table.streaming": "ストリーミング",
+    "apiDocs.table.auth": "認証の違い",
+    "apiDocs.table.requestShape": "リクエストの形",
+    "apiDocs.stream.sse": "SSE",
+    "apiDocs.stream.none": "なし",
+    "apiDocs.stream.sseDescription": "リクエストで stream: true を指定するとストリーミングで返します",
+    "apiDocs.stream.noneDescription": "JSON のボディを 1 つ返すだけで、ストリーミングはしません",
+    "apiDocs.auth.modelFamily": "どのキーでも可。リクエストヘッダーで応答するモデル系列が決まります",
+    "apiDocs.auth.sameAsProtocol": "このプロトコルと同じ",
+    "apiDocs.requestShape.none": "リクエストボディなし",
+    "apiDocs.protocol.gemini.note": ":streamGenerateContent?alt=sse に同じボディを送るとストリーミングになり、:generateContent はボディを 1 つ返します。"
   }
 }
