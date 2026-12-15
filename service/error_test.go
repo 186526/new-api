@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,4 +159,78 @@ func withDebugEnabled(t *testing.T, enabled bool) {
 	t.Cleanup(func() {
 		common.DebugEnabled = oldDebug
 	})
+}
+
+// TestClaudeErrorWrapperClassifiesItsType covers the wrapper the relay builds a
+// Claude refusal with: the type is one of the five Anthropic defines, decided by
+// the status and code it is given, and the message-rewriting guard for a failed
+// image download is untouched.
+func TestClaudeErrorWrapperClassifiesItsType(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		message    string
+		code       string
+		statusCode int
+		wantType   string
+		wantText   string
+	}{
+		{
+			name:       "an unknown model",
+			message:    "model not found",
+			code:       "model_not_found",
+			statusCode: http.StatusNotFound,
+			wantType:   types.ClaudeErrorTypeNotFound,
+			wantText:   "model not found",
+		},
+		{
+			name:       "a rejected request",
+			message:    "the body could not be parsed",
+			code:       "invalid_request",
+			statusCode: http.StatusBadRequest,
+			wantType:   types.ClaudeErrorTypeInvalidRequest,
+			wantText:   "the body could not be parsed",
+		},
+		{
+			name:       "a failed upstream",
+			message:    "the upstream failed",
+			code:       "bad_response",
+			statusCode: http.StatusInternalServerError,
+			wantType:   types.ClaudeErrorTypeAPI,
+			wantText:   "the upstream failed",
+		},
+		{
+			name:       "a failed image download keeps its address",
+			message:    "get file base64 from url failed: dial tcp 10.0.0.1:443: connect: connection refused",
+			code:       "count_token_failed",
+			statusCode: http.StatusInternalServerError,
+			wantType:   types.ClaudeErrorTypeAPI,
+			wantText:   "get file base64 from url failed: dial tcp 10.0.0.1:443: connect: connection refused",
+		},
+		{
+			name:       "another network failure hides the address",
+			message:    "post https://example.com/v1: dial tcp 10.0.0.1:443: connect: connection refused",
+			code:       "do_request_failed",
+			statusCode: http.StatusBadGateway,
+			wantType:   types.ClaudeErrorTypeAPI,
+			wantText:   "request to the upstream address failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := ClaudeErrorWrapper(errors.New(tc.message), tc.code, tc.statusCode)
+			require.NotNil(t, wrapped)
+			assert.Equal(t, tc.statusCode, wrapped.StatusCode)
+			assert.Equal(t, tc.wantType, wrapped.Error.Type)
+			assert.Equal(t, tc.wantText, wrapped.Error.Message)
+			assert.NotEqual(t, string(types.ErrorTypeNewAPIError), wrapped.Error.Type)
+		})
+	}
+}
+
+// TestClaudeErrorWrapperLocalKeepsTheClassifiedType covers the local variant,
+// which shares the wrapper and only marks the error as raised here.
+func TestClaudeErrorWrapperLocalKeepsTheClassifiedType(t *testing.T) {
+	wrapped := ClaudeErrorWrapperLocal(errors.New("the model is not served"), "model_not_found", http.StatusNotFound)
+	require.NotNil(t, wrapped)
+	assert.True(t, wrapped.LocalError)
+	assert.Equal(t, types.ClaudeErrorTypeNotFound, wrapped.Error.Type)
 }
