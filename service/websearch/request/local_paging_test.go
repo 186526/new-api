@@ -377,20 +377,65 @@ func TestPagingOutlineLeavesOutTheDocumentTitle(t *testing.T) {
 }
 
 // A `#` line inside a fenced code block is a comment in the page's own code, so it
-// is not a section and the outline does not list it.
+// is not a section and the outline does not list it. CommonMark closes a fence on
+// the same character with at least the opening run's length, so a longer close
+// ends the block and a shorter one or another character leaves it open. Reading
+// only an equal close left every heading after a four-backtick close inside the
+// fenced block, and the outline of such a page named no section past it.
 func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
-	content := "## Real section\n\n" + strings.Repeat("The body of the page. ", 20) + "\n\n" +
-		"```\n# a shell comment\n## another comment\n```\n\n" +
-		"## Second real section\n\n" + strings.Repeat("The body of the page. ", 20)
-	cut := SlicePage("", content, 0, 40).Content
+	body := strings.Repeat("The body of the page. ", 20)
+	for _, test := range []struct {
+		name, open, inside, close string
+		listed, skipped           []string
+	}{
+		{
+			name: "an equal close ends the block", open: "```", close: "```",
+			inside:  "# a shell comment\n## another comment",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"a shell comment", "another comment"},
+		},
+		{
+			name: "a longer backtick close ends the block", open: "```", close: "````",
+			inside:  "# a shell comment\n## another comment",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"a shell comment", "another comment"},
+		},
+		{
+			name: "a longer tilde close ends the block", open: "~~~", close: "~~~~",
+			inside:  "# a shell comment\n## another comment",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"a shell comment", "another comment"},
+		},
+		{
+			name: "a shorter close leaves the block open", open: "````", close: "```",
+			inside:  "# a shell comment",
+			listed:  []string{"Real section"},
+			skipped: []string{"a shell comment", "Second real section"},
+		},
+		{
+			name: "another character leaves the block open", open: "```", close: "```",
+			inside:  "~~~\n# still a fenced comment",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"still a fenced comment"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			content := "## Real section\n\n" + body + "\n\n" +
+				test.open + "\n" + test.inside + "\n" + test.close + "\n\n" +
+				"## Second real section\n\n" + body
+			cut := SlicePage("", content, 0, 40).Content
 
-	if strings.Contains(cut, "a shell comment") || strings.Contains(cut, "another comment") {
-		t.Errorf("the outline lists a heading from inside a fence:\n%s", footerOf(cut))
-	}
-	for _, section := range []string{"| Real section", "| Second real section"} {
-		if !strings.Contains(cut, section) {
-			t.Errorf("the outline does not list %q:\n%s", strings.TrimPrefix(section, "| "), footerOf(cut))
-		}
+			for _, section := range test.listed {
+				if !strings.Contains(cut, "| "+section) {
+					t.Errorf("the outline does not list %q:\n%s", section, footerOf(cut))
+				}
+			}
+			for _, heading := range test.skipped {
+				if strings.Contains(cut, heading) {
+					t.Errorf("the outline lists %q from inside a fence:\n%s", heading, footerOf(cut))
+				}
+			}
+		})
 	}
 }
 

@@ -52,23 +52,21 @@ const DefaultPagingMaxChars = 24_000
 // maximum can never cut the footer off.
 const MaxPagingMaxChars = localExtractMaxChars
 
-// maxPagedAnswerBytes is what one paged answer may spend on the document it
-// returns: the text it shows, its own truncation footer, and the page title that
-// sits beside them in the same JSON document. Everything is counted as the
-// JSON-encoded bytes it takes.
+// maxPagedAnswerBytes is what one paged answer may spend on the text it shows and
+// its own truncation footer. Everything is counted as the JSON-encoded bytes it
+// takes.
 //
 // The injected web_fetch result is cut by relay.limitToolResult at 64 KiB of
 // serialized bytes, and that cut keeps the head of the content: a longer answer
 // loses its truncation footer, its Next line and its heading outline, which is
 // the one thing paging exists to keep. This budget leaves the remaining 17 KiB
-// for the JSON envelope, the page title, and any escaping the title needs. It is
-// counted in encoded bytes rather than runes because three bytes per character
-// is ordinary for CJK text, and 24,000 characters of it encode as 72,002 bytes.
+// for the JSON envelope and the page title. It is counted in encoded bytes rather
+// than runes because three bytes per character is ordinary for CJK text, and
+// 24,000 characters of it encode as 72,002 bytes.
 //
-// That 17 KiB is a real bound rather than an assumption: maxPagedTitleChars
-// clamps the title the page writes, and the widest a clamped title can encode is
-// six bytes per character, which leaves the document under the tool result limit
-// with room to spare.
+// The title is not subtracted here: maxPagedTitleChars clamps the title the page
+// writes, and the widest a clamped title can encode is six bytes per character,
+// which keeps it inside that 17 KiB with room to spare.
 const maxPagedAnswerBytes = 47 << 10
 
 // PagedPage is one answer's worth of a page: the range of its text, with the
@@ -325,7 +323,7 @@ func pageHeadings(runes []rune) []pagedHeading {
 			switch {
 			case fence == "":
 				fence = marker
-			case marker == fence:
+			case marker[0] == fence[0] && len(marker) >= len(fence):
 				fence = ""
 			}
 		} else if fence == "" {
