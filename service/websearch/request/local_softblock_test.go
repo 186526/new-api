@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
 )
 
 // serveGatePage answers one page with the given status and content type, which
@@ -209,27 +209,41 @@ func TestLocalExtractServesAnOrdinaryPage(t *testing.T) {
 		t.Fatalf("page = %+v, want the article", got)
 	}
 }
-func localFetchCacheKey(target string) string {
-	limit := websearch_setting.Get().LocalFetchMaxBytes
-	return CacheKeyFor(websearch_setting.ProviderLocal, fmt.Sprintf("%d\x00%s", limit, strings.TrimSpace(target)))
-}
 
-// The cache key separates the pages a fetch must not confuse, and today it
-// separates two addresses that differ only by their fragment. The fragment names
-// a place inside one document, so the browser sends the same request for both and
-// the target answers the same bytes twice: the second read is the first one's
-// page. Dropping it is the cache-key change M89 owns; until it lands this test
-// pins the current shape so a later edit cannot silently widen or narrow it.
-func TestLocalFetchCacheKeyShape(t *testing.T) {
-	page := localFetchCacheKey("https://example.test/page")
+// A gate is not the page, so it must not become the cached answer either. Fetch
+// stores an answer only when the read succeeded, so a second fetch of the same
+// address reads the target again and is refused again. A gate that had reached
+// the cache would come back on the second call as a 200 body holding the gate's
+// own words, and that body would be billed as the page.
+func TestLocalFetchRefusesAServedGateOnEveryRead(t *testing.T) {
+	filler := strings.Repeat("function t(e){return e.split('').reverse().join('')} ", 400)
+	gate := `<html><head><title>Just a moment...</title>` +
+		`<script>` + filler + `</script></head><body>` +
+		`<h1>Checking your browser before accessing example.test.</h1></body></html>`
 
-	if got := localFetchCacheKey("  https://example.test/page  "); got != page {
-		t.Fatal("surrounding whitespace changed the key")
+	var reads atomic.Int32
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(gate))
+	}))
+	t.Cleanup(server.Close)
+
+	requester := localRequesterFor(server)
+	query := Query{URL: server.URL + "/gate"}
+	for attempt := 1; attempt <= 2; attempt++ {
+		upstream, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, query)
+		if err == nil {
+			t.Fatalf("fetch %d served the gate as a %d-byte page", attempt, len(upstream.Body))
+		}
+		if !errors.Is(err, abstract.ErrEmptyContent) {
+			t.Fatalf("fetch %d: err = %v, want it to wrap %v", attempt, err, abstract.ErrEmptyContent)
+		}
+		if _, blocked := FetchBlocked(err); !blocked {
+			t.Fatalf("fetch %d: the gate was not reported as blocked: %v", attempt, err)
+		}
 	}
-	if got := localFetchCacheKey("https://example.test/other"); got == page {
-		t.Fatal("two different pages produced the same key")
-	}
-	if got := localFetchCacheKey("https://example.test/page#section"); got == page {
-		t.Fatal("the fragment is dropped already; delete this case and record the new shape")
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("the target was read %d times, want 2: a cached gate answers the second fetch", got)
 	}
 }
