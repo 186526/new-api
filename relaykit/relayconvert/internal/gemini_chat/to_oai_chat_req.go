@@ -196,7 +196,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	if geminiRequest.GenerationConfig.CandidateCount != nil {
 		openaiRequest.N = kitutil.GetPointer(*geminiRequest.GenerationConfig.CandidateCount)
 	}
-	applyStructuredOutput(ctx, geminiRequest, openaiRequest)
+	jsonObjectOnly := applyStructuredOutput(ctx, geminiRequest, openaiRequest)
 
 	if len(geminiRequest.GetTools()) > 0 {
 		var tools []dto.ToolCallRequest
@@ -226,10 +226,29 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		}
 	}
 
-	if geminiRequest.SystemInstructions != nil {
+	systemText := ""
+	hasSystemMessage := geminiRequest.SystemInstructions != nil
+	if hasSystemMessage {
+		systemText = extractTextFromGeminiParts(geminiRequest.SystemInstructions.Parts)
+	}
+	if jsonObjectOnly {
+		// Chat's json_object only constrains the document, not its shape and not
+		// its subject, so an upstream left to choose answers with whatever JSON
+		// is plausible: the echoed conversation, {"text": ...}, or {}. Gemini's
+		// application/json means the model answers the user in JSON, so the
+		// instruction states that and leaves the answer shape to the model. It
+		// constrains the answer only; a request that also declares tools can
+		// still call them, as Gemini 3 allows.
+		if systemText != "" {
+			systemText = "\n" + systemText
+		}
+		systemText = jsonOutputInstruction + systemText
+		hasSystemMessage = true
+	}
+	if hasSystemMessage {
 		systemMessage := dto.Message{
 			Role:    "system",
-			Content: extractTextFromGeminiParts(geminiRequest.SystemInstructions.Parts),
+			Content: systemText,
 		}
 		openaiRequest.Messages = append([]dto.Message{systemMessage}, openaiRequest.Messages...)
 	}
@@ -237,17 +256,26 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	return openaiRequest, nil
 }
 
+// jsonOutputInstruction is the instruction prepended to the system message of a
+// schema-less application/json request. Gemini's mime type asks that the model
+// answer in JSON; without a schema nothing else says so, and an upstream left to
+// choose answers with whatever document is plausible.
+const jsonOutputInstruction = `Answer the user's latest message with a single valid JSON document. The document holds your answer to that message; never restate the conversation.`
+
 // openAIChatStopLimit is the most stop sequences Chat Completions defines.
 const openAIChatStopLimit = 4
 
 // applyStructuredOutput carries Gemini's structured-output configuration onto
-// the Chat request. An application/json mime type with a schema becomes
-// json_schema; without one it becomes json_object, which is as much as Gemini
-// said. responseJsonSchema wins over responseSchema when both are present: it
-// carries the client's exact JSON Schema, and the model fills the properties
-// in that order, so the bytes are not re-encoded. The fields Chat Completions
-// has no equivalent for are reported rather than dropped silently.
-func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) {
+// the Chat request and reports whether the request ended up as Chat's
+// schema-less json_object mode. An application/json mime type with a schema
+// becomes json_schema, which already tells the model which document to write;
+// without one it becomes json_object, which does not, and the caller adds the
+// instruction that makes the model answer in JSON. responseJsonSchema wins over
+// responseSchema when both are present: it carries the client's exact JSON
+// Schema, and the model fills the properties in that order, so the bytes are
+// not re-encoded. The fields Chat Completions has no equivalent for are
+// reported rather than dropped silently.
+func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatRequest, openaiRequest *dto.GeneralOpenAIRequest) bool {
 	config := geminiRequest.GenerationConfig
 	// Checked before the mime-type gate: responseModalities narrows what the
 	// model may return whether or not the client also asked for JSON, so a
@@ -275,7 +303,7 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(config.ResponseMimeType), "application/json") {
-		return
+		return false
 	}
 	rawSchema := config.ResponseJsonSchema
 	if len(rawSchema) == 0 {
@@ -291,13 +319,13 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 				Severity: types.ConversionDiagnosticWarning,
 			})
 			openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-			return
+			return true
 		}
 		rawSchema = encoded
 	}
 	if len(rawSchema) == 0 || string(rawSchema) == "null" {
 		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-		return
+		return true
 	}
 	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: rawSchema})
 	if err != nil {
@@ -308,9 +336,10 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 			Severity: types.ConversionDiagnosticWarning,
 		})
 		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
-		return
+		return true
 	}
 	openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: jsonSchema}
+	return false
 }
 
 // chatImageMediaTypes are the image formats Chat Completions accepts.

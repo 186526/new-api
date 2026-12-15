@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -109,4 +110,48 @@ func TestStreamResponseOpenAI2GeminiMapsToolCallFinishReasonAndUsage(t *testing.
 
 func geminiRespPtr[T any](value T) *T {
 	return &value
+}
+
+// TestResponseOpenAI2GeminiCarriesTheAnswerVerbatim pins that a JSON answer
+// reaches the Gemini candidate exactly as the model wrote it. The candidate
+// text is the model's answer document, never a re-wrapped envelope or an echo
+// of the conversation, which is what an application/json client parses.
+func TestResponseOpenAI2GeminiCarriesTheAnswerVerbatim(t *testing.T) {
+	const answer = `{"result":"可用"}`
+	resp := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{{
+			Message:      dto.Message{Role: "assistant", Content: answer},
+			FinishReason: "stop",
+		}},
+	}, nil)
+
+	require.Len(t, resp.Candidates, 1)
+	require.Len(t, resp.Candidates[0].Content.Parts, 1)
+	assert.Equal(t, answer, resp.Candidates[0].Content.Parts[0].Text)
+
+	encoded, err := kitutil.Marshal(resp.Candidates[0].Content.Parts[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"text":"{\"result\":\"可用\"}"}`, string(encoded), "the part holds the answer string once, not a second JSON layer")
+	assert.NotContains(t, string(encoded), `\"messages\"`)
+	assert.NotContains(t, string(encoded), `只回复两个字`)
+}
+
+// TestStreamResponseOpenAI2GeminiCarriesJSONFragmentsVerbatim pins the stream
+// half: Gemini concatenates a candidate's part texts, so each fragment is
+// forwarded unchanged and the client receives one parseable document.
+func TestStreamResponseOpenAI2GeminiCarriesJSONFragmentsVerbatim(t *testing.T) {
+	fragments := []string{`{"result":`, `"可用"`, `}`}
+	combined := ""
+	for _, fragment := range fragments {
+		resp := StreamResponseOpenAI2Gemini(&dto.ChatCompletionsStreamResponse{
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Content: geminiRespPtr(fragment)},
+			}},
+		}, nil)
+		require.NotNil(t, resp)
+		require.Len(t, resp.Candidates, 1)
+		require.Len(t, resp.Candidates[0].Content.Parts, 1)
+		combined += resp.Candidates[0].Content.Parts[0].Text
+	}
+	assert.Equal(t, `{"result":"可用"}`, combined)
 }
