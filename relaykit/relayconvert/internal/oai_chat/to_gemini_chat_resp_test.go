@@ -8,6 +8,7 @@ import (
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestResponseOpenAI2GeminiMapsTextToolFinishReasonAndUsage(t *testing.T) {
@@ -187,6 +188,18 @@ func TestChatToGeminiStreamStateTerminalFrameCarriesAccumulatedUsage(t *testing.
 	assert.Zero(t, frames[0].UsageMetadata.CandidatesTokenCount)
 	assert.Zero(t, frames[0].UsageMetadata.TotalTokenCount)
 
+	// usageMetadata is a required member of the Gemini wire shape (the field has
+	// no omitempty and HasUsageMetadata is json:"-"), so a middle frame still
+	// serializes the object — pinned here so a future change cannot start
+	// writing counts into it unnoticed.
+	middleJSON, err := kitutil.Marshal(frames[0])
+	require.NoError(t, err)
+	middle := gjson.ParseBytes(middleJSON)
+	require.True(t, middle.Get("usageMetadata").Exists(), "the member stays on the wire:\n%s", middleJSON)
+	for _, count := range []string{"promptTokenCount", "candidatesTokenCount", "totalTokenCount"} {
+		assert.Zero(t, middle.Get("usageMetadata."+count).Int(), "%s of a middle frame stays zero:\n%s", count, middleJSON)
+	}
+
 	// Usage arrives before the choice ends; nothing is emitted for it yet.
 	frames, err = state.ConvertChunk(geminiStreamChatChunk("", nil, &dto.Usage{
 		PromptTokens:     6,
@@ -258,9 +271,18 @@ func TestChatToGeminiStreamStateMergesPartialUsageSnapshots(t *testing.T) {
 	assert.Equal(t, 106, frames[0].UsageMetadata.TotalTokenCount)
 }
 
-// With no usage from the upstream, no frame reports a count, and the host's
-// prompt estimate is never presented as one.
-func TestChatToGeminiStreamStateWithoutUsageReportsNoCounts(t *testing.T) {
+// Renamed from ...WithoutUsageReportsNoCounts, which claimed more than this test
+// covers. It calls ConvertChunk directly and never goes through SetUsage, so it
+// proves only the converter's own behaviour: given a nil usage it writes no
+// counts and does not substitute the host's prompt estimate.
+//
+// The production path is not covered here. When a stream carries no usage,
+// relay/channel/openai/helper.go calls state.SetUsage with an estimate that
+// relay/channel/openai/relay-openai.go builds from info.GetEstimatePromptTokens(),
+// so the terminal frame a real client reads still carries that estimate. M120
+// owns that source (scope: this file, relay-openai.go, relay_info.go) and lands
+// after M118.
+func TestChatToGeminiStreamStateWritesNoCountsForANilUsage(t *testing.T) {
 	info := &convmeta.Values{EstimatePromptTokens: 42}
 	state := NewChatToGeminiStreamState()
 
