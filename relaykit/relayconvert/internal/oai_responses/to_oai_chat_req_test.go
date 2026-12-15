@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -624,6 +626,232 @@ func TestResponsesRequestToChatCompletionsRequestKeepsToolTurnOrder(t *testing.T
 		assert.Equal(t, dto.Message{Role: "tool", ToolCallId: "call_2", Content: "two"}, got.Messages[2])
 		assert.Equal(t, dto.Message{Role: "assistant", Content: "done"}, got.Messages[3])
 	})
+}
+
+func TestResponsesRequestToChatCompletionsRequestKeepsFunctionToolsOnly(t *testing.T) {
+	// A Codex request carries function tools and the hosted web_search tool
+	// together. Chat Completions rejects a tools[] entry whose type is not
+	// "function", and one rejected entry fails the whole request.
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Tools: mustRawMessage(t, []map[string]any{
+			{"type": "function", "name": "lookup", "parameters": map[string]any{"type": "object"}},
+			{"type": "web_search", "external_web_access": false},
+		}),
+	})
+	require.NoError(t, err)
+
+	require.Len(t, got.Tools, 1)
+	assert.Equal(t, "function", got.Tools[0].Type)
+	assert.Equal(t, "lookup", got.Tools[0].Function.Name)
+	assert.Empty(t, got.Tools[0].Custom, "a non-function tool must not reach the upstream as a raw object")
+}
+
+func TestResponsesRequestToChatCompletionsRequestPreservesFunctionToolShape(t *testing.T) {
+	// The function-only request converts exactly as before: same tool count,
+	// same type, name, description, schema bytes and strict flag.
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Tools: mustRawMessage(t, []map[string]any{
+			{
+				"type":        "function",
+				"name":        "lookup",
+				"description": "Lookup data",
+				"strict":      true,
+				"parameters":  map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}},
+			},
+		}),
+	})
+	require.NoError(t, err)
+
+	require.Len(t, got.Tools, 1)
+	assert.Equal(t, "function", got.Tools[0].Type)
+	assert.Equal(t, "lookup", got.Tools[0].Function.Name)
+	assert.Equal(t, "Lookup data", got.Tools[0].Function.Description)
+	assert.JSONEq(t, `{"type":"object","properties":{"q":{"type":"string"}}}`, string(got.Tools[0].Function.Parameters))
+	require.NotNil(t, got.Tools[0].Function.Strict)
+	assert.True(t, *got.Tools[0].Function.Strict)
+}
+
+// A Responses function tool carries strict on the tool object while Chat
+// carries it inside function, so a conversion that only copies name,
+// description and parameters silently drops the signal that makes Codex's
+// tool arguments conform to its schema.
+func TestResponsesRequestToChatCompletionsRequestCarriesFunctionStrict(t *testing.T) {
+	tests := []struct {
+		name       string
+		tool       map[string]any
+		wantStrict *bool
+	}{
+		{
+			name:       "strict true is carried",
+			tool:       map[string]any{"type": "function", "name": "lookup", "strict": true},
+			wantStrict: lo.ToPtr(true),
+		},
+		{
+			name:       "strict false is carried",
+			tool:       map[string]any{"type": "function", "name": "lookup", "strict": false},
+			wantStrict: lo.ToPtr(false),
+		},
+		{
+			name:       "absent strict stays unset",
+			tool:       map[string]any{"type": "function", "name": "lookup"},
+			wantStrict: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+				Model: "gpt-test",
+				Input: mustRawMessage(t, "hello"),
+				Tools: mustRawMessage(t, []map[string]any{tt.tool}),
+			})
+			require.NoError(t, err)
+
+			require.Len(t, got.Tools, 1)
+			assert.Equal(t, tt.wantStrict, got.Tools[0].Function.Strict)
+
+			encoded, err := kitutil.Marshal(got.Tools[0])
+			require.NoError(t, err)
+			if tt.wantStrict == nil {
+				assert.False(t, gjson.GetBytes(encoded, "function.strict").Exists())
+				return
+			}
+			assert.Equal(t, *tt.wantStrict, gjson.GetBytes(encoded, "function.strict").Bool())
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestStripsHostedToolsWithDiagnostics(t *testing.T) {
+	tests := []struct {
+		name     string
+		toolType string
+		wantCode string
+	}{
+		{name: "web_search", toolType: "web_search", wantCode: "unsupported_hosted_tool"},
+		{name: "web_search_preview", toolType: "web_search_preview", wantCode: "unsupported_hosted_tool"},
+		{name: "file_search", toolType: "file_search", wantCode: "unsupported_hosted_tool"},
+		{name: "code_interpreter", toolType: "code_interpreter", wantCode: "unsupported_hosted_tool"},
+		{name: "image_generation", toolType: "image_generation", wantCode: "unsupported_hosted_tool"},
+		{name: "computer_use_preview", toolType: "computer_use_preview", wantCode: "unsupported_hosted_tool"},
+		{name: "mcp", toolType: "mcp", wantCode: "unsupported_hosted_tool"},
+		{name: "unknown type", toolType: "frobnicate", wantCode: "unsupported_tool_type"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, collector := convdiag.WithCollector(context.Background())
+			got, err := ResponsesRequestToChatCompletionsRequest(ctx, &dto.OpenAIResponsesRequest{
+				Model: "gpt-test",
+				Input: mustRawMessage(t, "hello"),
+				Tools: mustRawMessage(t, []map[string]any{
+					{"type": "function", "name": "lookup", "parameters": map[string]any{"type": "object"}},
+					{"type": tt.toolType},
+				}),
+			})
+			require.NoError(t, err)
+
+			require.Len(t, got.Tools, 1)
+			assert.Equal(t, "lookup", got.Tools[0].Function.Name)
+
+			diagnostics := collector.Diagnostics()
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, tt.wantCode, diagnostics[0].Code)
+			assert.Equal(t, "tools[1]", diagnostics[0].Path)
+			assert.Equal(t, types.ConversionDiagnosticWarning, diagnostics[0].Severity)
+			assert.Contains(t, diagnostics[0].Message, tt.toolType)
+
+			encoded, err := kitutil.Marshal(got)
+			require.NoError(t, err)
+			assert.Equal(t, 1.0, gjson.GetBytes(encoded, "tools.#").Float(), "only the function tool reaches the upstream")
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestOmitsEmptyTools(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	got, err := ResponsesRequestToChatCompletionsRequest(ctx, &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Tools: mustRawMessage(t, []map[string]any{{"type": "web_search"}}),
+	})
+	require.NoError(t, err)
+
+	assert.Nil(t, got.Tools)
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.False(t, gjson.GetBytes(encoded, "tools").Exists(), "an empty tools array must not be sent")
+
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_hosted_tool", diagnostics[0].Code)
+}
+
+// A tool_choice that names a stripped tool, or requires a tool the request no
+// longer carries, is rejected by Chat just as the stripped tool itself was.
+func TestResponsesRequestToChatCompletionsRequestDropsUnsatisfiedToolChoice(t *testing.T) {
+	tests := []struct {
+		name       string
+		tools      []map[string]any
+		toolChoice any
+		wantChoice any
+		wantCode   string
+	}{
+		{
+			name:       "named hosted tool",
+			tools:      []map[string]any{{"type": "web_search"}},
+			toolChoice: map[string]any{"type": "web_search"},
+			wantChoice: nil,
+			wantCode:   "tool_choice_without_tools",
+		},
+		{
+			name:       "required without surviving tools",
+			tools:      []map[string]any{{"type": "web_search"}},
+			toolChoice: "required",
+			wantChoice: nil,
+			wantCode:   "tool_choice_without_tools",
+		},
+		{
+			name:       "named surviving function",
+			tools:      []map[string]any{{"type": "function", "name": "lookup"}, {"type": "web_search"}},
+			toolChoice: map[string]any{"type": "function", "name": "lookup"},
+			wantChoice: map[string]any{"type": "function", "function": map[string]any{"name": "lookup"}},
+		},
+		{
+			name:       "required with a surviving function",
+			tools:      []map[string]any{{"type": "function", "name": "lookup"}, {"type": "web_search"}},
+			toolChoice: "required",
+			wantChoice: "required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, collector := convdiag.WithCollector(context.Background())
+			got, err := ResponsesRequestToChatCompletionsRequest(ctx, &dto.OpenAIResponsesRequest{
+				Model:      "gpt-test",
+				Input:      mustRawMessage(t, "hello"),
+				Tools:      mustRawMessage(t, tt.tools),
+				ToolChoice: mustRawMessage(t, tt.toolChoice),
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantChoice, got.ToolChoice)
+			codes := make([]string, 0, len(collector.Diagnostics()))
+			for _, diagnostic := range collector.Diagnostics() {
+				codes = append(codes, diagnostic.Code)
+			}
+			assert.Contains(t, codes, "unsupported_hosted_tool")
+			if tt.wantCode == "" {
+				assert.NotContains(t, codes, "tool_choice_without_tools")
+				return
+			}
+			assert.Contains(t, codes, tt.wantCode)
+		})
+	}
 }
 
 func mustRawMessage(t *testing.T, value any) []byte {
