@@ -55,7 +55,8 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `model/log.go` | settlement and task-billing metrics; resolves the user and channel names |
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |
-| `relay/responses_compaction_chat.go`, `relaykit/dto/openai_compaction_items.go` | answers `POST /v1/responses/compact` on a channel without a compact endpoint with one Chat completion, and expands the `newapi:v1:` summary blob into a user message before any conversion |
+| `relay/responses_compaction_chat.go`, `relaykit/dto/openai_compaction_items.go` | answers `POST /v1/responses/compact` on a channel without a compact endpoint with one Chat completion; expands the `newapi:v2:` compaction blob (AES-256-GCM, written by this relay) and the legacy cleartext `newapi:v1:` blob (read only) into a user message before any conversion. The encryption protects the return path, not the answer: the same summary also travels in a cleartext message item |
+| `relay/responses_compaction_trigger.go`, `docs/responses-compaction.md` | answers a `POST /v1/responses` whose `input` ends with a `compaction_trigger` item by summarizing the conversation through the compact path and publishing one message item plus one compaction item; keeps the trigger out of the upstream body and the answer |
 | `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
 | `Dockerfile` | exposes port 9090; the `web` stage serves the dashboard from OpenResty |
 | `docker/web-nginx.conf` | OpenResty config for the dashboard: hides `Server`, and answers writes to paths the ingress did not route with JSON 404 instead of nginx's HTML 405 |

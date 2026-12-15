@@ -24,13 +24,23 @@ const compactionSummaryInstruction = "Summarize the conversation above so work c
 	"what is finished, what is still open, and the next step. " +
 	"Drop pleasantries and repeated tool output. Reply with the summary body only."
 
+// compactionInputMissing reports a compact request that carries no conversation
+// to summarize.
+func compactionInputMissing(req *dto.OpenAIResponsesCompactionRequest) bool {
+	switch strings.TrimSpace(string(req.Input)) {
+	case "", "null", `""`:
+		return true
+	}
+	return false
+}
+
 // responsesCompactionViaChat answers POST /v1/responses/compact on a channel whose
 // upstream has no compaction endpoint. The conversation is summarized by one Chat
 // completion and the answer is published in the compact envelope, so a client that
 // only speaks compact keeps working. Billing is that Chat call's own settlement:
 // this path never reprices from the compact estimate.
 func responsesCompactionViaChat(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesCompactionRequest) *types.NewAPIError {
-	if len(req.Input) == 0 || string(req.Input) == "null" || string(req.Input) == `""` {
+	if compactionInputMissing(req) {
 		return types.NewErrorWithStatusCode(
 			fmt.Errorf("compaction requires input: this channel cannot read server-side history, send the full conversation in input"),
 			types.ErrorCodeInvalidRequest,
@@ -39,11 +49,23 @@ func responsesCompactionViaChat(c *gin.Context, info *relaycommon.RelayInfo, req
 		)
 	}
 
-	chatReq, apiErr := compactionChatRequest(c, info, req)
+	summary, usage, apiErr := runCompactionChatSummary(c, info, req)
 	if apiErr != nil {
 		return apiErr
 	}
-	return sendCompactionChatAndReply(c, info, chatReq)
+	envelope, err := buildCompactionEnvelope(summary, usage)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+	}
+	writeCompactionJSON(c, envelope)
+	return nil
+}
+
+// writeCompactionJSON publishes one compaction answer as a single JSON document.
+func writeCompactionJSON(c *gin.Context, body []byte) {
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	service.IOCopyBytesGracefully(c, &http.Response{Header: header, StatusCode: http.StatusOK}, body)
 }
 
 // compactionChatRequest converts the compaction input into the Chat request that
@@ -70,23 +92,33 @@ func compactionChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto
 	return chatReq, nil
 }
 
-// sendCompactionChatAndReply runs the Chat round through the normal relay path,
-// captures its answer instead of forwarding it, and publishes the compact
-// envelope built from it.
-func sendCompactionChatAndReply(c *gin.Context, info *relaycommon.RelayInfo, chatReq *dto.GeneralOpenAIRequest) *types.NewAPIError {
+// runCompactionChatSummary runs the summarization Chat round through the normal
+// relay path and returns the summary body instead of forwarding an answer: the
+// caller publishes it in whichever envelope its endpoint speaks.
+func runCompactionChatSummary(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesCompactionRequest) (string, *dto.Usage, *types.NewAPIError) {
+	chatReq, apiErr := compactionChatRequest(c, info, req)
+	if apiErr != nil {
+		return "", nil, apiErr
+	}
+
 	savedRelayMode := info.RelayMode
 	savedRequestURLPath := info.RequestURLPath
 	savedRequest := info.Request
+	savedStream := info.IsStream
 	defer func() {
 		info.RelayMode = savedRelayMode
 		info.RequestURLPath = savedRequestURLPath
 		info.Request = savedRequest
+		info.IsStream = savedStream
 	}()
 	// The upstream URL is built from the mode and path, so the Chat shape has to
 	// be in place before the adaptor runs; a compact mode would append /compact.
+	// The summary is read out of one document even when the client asked its own
+	// answer to be a stream, because the caller writes that stream itself.
 	info.RelayMode = relayconstant.RelayModeChatCompletions
 	info.RequestURLPath = "/v1/chat/completions"
 	info.Request = chatReq
+	info.IsStream = false
 
 	// The adaptor may read the stored body instead of the parsed request (Mistral
 	// forwards a chat body byte for byte to keep the upstream prompt cache
@@ -95,39 +127,32 @@ func sendCompactionChatAndReply(c *gin.Context, info *relaycommon.RelayInfo, cha
 	// no messages array and fails with "unexpected end of JSON input".
 	chatBody, err := common.Marshal(chatReq)
 	if err != nil {
-		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+		return "", nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed)
 	}
 	restoreBody, err := installRequestBody(c, chatBody)
 	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed)
+		return "", nil, types.NewError(err, types.ErrorCodeConvertRequestFailed)
 	}
 	defer restoreBody()
 
+	// The Chat answer must not reach the client: it is input for the envelope the
+	// caller builds, so the round writes into a buffer. TextHelper settles the
+	// Chat quota on its own, so this path never reprices from a compact estimate.
 	buffered := newBufferedResponseWriter(c.Writer, 0)
 	c.Writer = buffered
-	restoreWriter := func() { c.Writer = buffered.ResponseWriter }
-	defer restoreWriter()
+	defer func() { c.Writer = buffered.ResponseWriter }()
 
 	if apiErr := TextHelper(c, info); apiErr != nil {
-		return apiErr
+		return "", nil, apiErr
 	}
 
 	summary, usage, err := summaryFromChatReply(buffered.Bytes())
 	if err != nil {
-		return types.NewError(err, types.ErrorCodeBadResponseBody)
+		return "", nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	envelope, err := buildCompactionEnvelope(summary, usage)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
-	}
-
-	// The Chat answer stayed in the buffer, so the client connection is still
-	// untouched; put the real writer back before publishing the envelope.
+	// The buffer has to leave before the caller writes, or the answer lands in it.
 	c.Writer = buffered.ResponseWriter
-	header := http.Header{}
-	header.Set("Content-Type", "application/json")
-	service.IOCopyBytesGracefully(c, &http.Response{Header: header, StatusCode: http.StatusOK}, envelope)
-	return nil
+	return summary, usage, nil
 }
 
 // summaryFromChatReply reads the assistant text out of a buffered Chat answer and

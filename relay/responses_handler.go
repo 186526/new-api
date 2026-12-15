@@ -40,6 +40,17 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		)
 	}
 
+	// A Responses input that ends with a compaction_trigger item asks for the
+	// conversation to be summarized, not answered. The compact endpoint (or the
+	// Chat fallback on a channel without one) produces that summary, and this
+	// handler publishes it as a Responses answer. Only the Responses shape carries
+	// a trigger, so the derived request of a compact call is skipped.
+	if compactionReq == nil {
+		if handled, apiErr := responsesCompactionTriggerAnswer(c, info, responsesReq); handled {
+			return apiErr
+		}
+	}
+
 	// A channel without a compact endpoint can still answer one by summarizing the
 	// conversation with a Chat completion. The setting is off by default, so a
 	// channel keeps the native endpoint (and its 400) unless an administrator
@@ -47,6 +58,17 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	// channel meta, which the handler attaches before reading them.
 	if compactionReq != nil {
 		info.InitChannelMeta(c)
+		// The compact endpoint is answered as one document, so a client that asked
+		// for a stream is told rather than silently given a single body it would
+		// misread as an event sequence.
+		if compactionReq.IsStream(c.Request) {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("/v1/responses/compact does not support streaming; send stream:false"),
+				types.ErrorCodeInvalidRequest,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
 		if info.ChannelSetting.UsesChatCompaction() && !common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
 			return responsesCompactionViaChat(c, info, compactionReq)
 		}
