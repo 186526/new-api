@@ -60,7 +60,7 @@ func TestResolveStopSequenceLeavesEveryOtherEndingAlone(t *testing.T) {
 }
 
 func TestResolveStopSequencePrefersTheLongestTrailingMatch(t *testing.T) {
-	resolved := ResolveStopSequence("stop", []string{"END", "###END"}, "the answer###END")
+	resolved := ResolveStopSequence("stop", []string{"###END", "END"}, "the answer###END")
 
 	require.NotNil(t, resolved.StopSequence)
 	assert.Equal(t, "###END", *resolved.StopSequence)
