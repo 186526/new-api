@@ -3,6 +3,7 @@ package relayconvert
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -12,6 +13,19 @@ import (
 )
 
 const compactionFixtureSummary = "目标：修复登录超时。已改 relay/login.go:42。"
+
+// TestCompactionFixturesAreEncodedWithThePinnedSecret guards the pin TestMain
+// sets. The digest fixtures record bytes, so a blob encoded under any other
+// CRYPTO_SECRET (an exported variable, a renamed one) would change them; this
+// fails loudly instead of leaving a digest test that only passes on one machine.
+func TestCompactionFixturesAreEncodedWithThePinnedSecret(t *testing.T) {
+	assert.True(t, strings.HasPrefix(compactionFixtureBlob(), dto.CompactionContentPrefix),
+		"the compaction fixtures must be encrypted, which needs TestMain's CRYPTO_SECRET pin")
+}
+
+func compactionFixtureBlob() string {
+	return dto.EncodeCompactionContent(compactionFixtureSummary)
+}
 
 func compactionFixtureInput(t *testing.T) []byte {
 	t.Helper()

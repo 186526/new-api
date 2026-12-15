@@ -25,9 +25,17 @@ import (
 var updateGolden = flag.Bool("update", false, "update golden files")
 
 // TestMain installs a deterministic media resolver so image-bearing fixtures
-// convert without network access.
+// convert without network access, and pins the key the compaction fixtures are
+// encoded with. Without the pin, a developer shell or CI that exports
+// CRYPTO_SECRET would move every recorded decode digest: the encrypted blob is
+// forty bytes longer than the legacy one, so the padding that sizes each fixture
+// to the exact byte shrinks and the converted padding message changes with it.
+// The name is written out because the kit reads the deployment variable itself;
+// TestCompactionFixturesAreEncodedWithThePinnedSecret fails if it ever stops
+// matching.
 func TestMain(m *testing.M) {
 	flag.Parse()
+	os.Setenv("CRYPTO_SECRET", "relayconvert-test-secret")
 	SetMediaResolver(MediaResolver{
 		GetBase64Data: func(c context.Context, source types.FileSource, reason ...string) (string, string, error) {
 			return "aGVsbG8=", "image/png", nil

@@ -82,14 +82,16 @@ func renderResponsesDecodeFixture(spec responsesDecodeFixtureSpec, padLen int) [
 	var items []string
 	if spec.compactionItems > 0 {
 		// One blob this relay wrote reaches the converter as a user message, the
-		// same blob again is dropped as a duplicate, a corrupt blob is dropped,
-		// and an upstream blob is forwarded unchanged.
+		// same blob again is dropped as a duplicate, and an upstream blob is
+		// forwarded unchanged. A blob this relay wrote but cannot open is not
+		// built here on purpose: it aborts the request instead of being dropped,
+		// which a conversion fixture has no answer for. That refusal is covered by
+		// TestExpandResponsesInputRefusesUnreadableBlob in the dto package.
 		items = append(items, responsesDecodeCompactionItem("cmp_1", dto.EncodeCompactionContent(responsesDecodeSummary)))
 	}
 	if spec.compactionItems > 1 {
 		items = append(items,
 			responsesDecodeCompactionItem("cmp_2", "gAAAAABpM0Yj-upstream"),
-			responsesDecodeCompactionItem("cmp_3", dto.CompactionContentPrefix+"not-base64!!"),
 			responsesDecodeCompactionItem("cmp_4", dto.EncodeCompactionContent(responsesDecodeSummary)),
 		)
 	}
