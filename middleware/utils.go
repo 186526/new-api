@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -25,6 +26,14 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 	}) {
 		if common.AnswersInTypeSafeShape(c) {
 			common.WriteTypeSafeError(c, statusCode, message)
+		} else if answersInClaudeShape(c) {
+			c.JSON(statusCode, gin.H{
+				"type": "error",
+				"error": types.ClaudeError{
+					Type:    types.ClaudeErrorTypeOf(statusCode, types.ErrorCode(codeStr)),
+					Message: common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
+				},
+			})
 		} else {
 			c.JSON(statusCode, gin.H{
 				"error": gin.H{
@@ -37,6 +46,19 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 	}
 	c.Abort()
 	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
+}
+
+// claudeMessagesPathPrefix is the path the router serves the Claude Messages
+// contract on. Authentication and channel selection refuse a request before
+// controller.Relay reads its relay format, so every early refusal has to tell
+// the two envelopes apart by the path alone.
+const claudeMessagesPathPrefix = "/v1/messages"
+
+// answersInClaudeShape reports whether the request is answered in the Claude
+// error envelope. The console playground relays under its own namespace, so the
+// path is mapped onto the API path it relays before the prefix is compared.
+func answersInClaudeShape(c *gin.Context) bool {
+	return strings.HasPrefix(common.NormalizeRelayPath(c.Request.URL.Path), claudeMessagesPathPrefix)
 }
 
 // invalidRequestStatus is the status of a request whose body could not be

@@ -206,3 +206,88 @@ func TestWithOpenAIErrorKeepsMetadataOutOfTheClientSentence(t *testing.T) {
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.Error())
 	assert.Equal(t, "the request failed with status 502 (Bad Gateway)", apiErr.ToClaudeError().Message, "the Claude envelope reads the same sentence, not the metadata")
 }
+
+// TestClaudeErrorTypeOfClassifiesEachFailure covers the five types Anthropic
+// defines and the two signals that pick between them. A Messages client reads
+// error.type to decide whether to retry, so every failure new-api raises itself
+// has to land on one of the five.
+func TestClaudeErrorTypeOfClassifiesEachFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		code       ErrorCode
+		want       string
+	}{
+		{name: "a rejected request", statusCode: http.StatusBadRequest, want: ClaudeErrorTypeInvalidRequest},
+		{name: "a request the gateway refuses", statusCode: http.StatusForbidden, want: ClaudeErrorTypeInvalidRequest},
+		{name: "a payload over the body limit", statusCode: http.StatusRequestEntityTooLarge, want: ClaudeErrorTypeInvalidRequest},
+		{name: "an unknown model", statusCode: http.StatusNotFound, want: ClaudeErrorTypeNotFound},
+		{name: "an unknown model answered with another status", statusCode: http.StatusServiceUnavailable, code: ErrorCodeModelNotFound, want: ClaudeErrorTypeNotFound},
+		{name: "a rate limit", statusCode: http.StatusTooManyRequests, want: ClaudeErrorTypeRateLimit},
+		{name: "an overloaded upstream", statusCode: 529, want: ClaudeErrorTypeOverloaded},
+		{name: "a local overload by code", statusCode: http.StatusServiceUnavailable, code: "system_cpu_overloaded", want: ClaudeErrorTypeOverloaded},
+		{name: "a gateway failure", statusCode: http.StatusInternalServerError, want: ClaudeErrorTypeAPI},
+		{name: "a failed upstream", statusCode: http.StatusBadGateway, want: ClaudeErrorTypeAPI},
+		{name: "an unset status", statusCode: 0, want: ClaudeErrorTypeAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ClaudeErrorTypeOf(tc.statusCode, tc.code))
+		})
+	}
+}
+
+// TestToClaudeErrorNeverWritesANewAPIErrorType pins the failure this mission
+// fixes: an error new-api raises itself used to be published as the type
+// new_api_error, which no Messages client reads.
+func TestToClaudeErrorNeverWritesANewAPIErrorType(t *testing.T) {
+	for _, apiErr := range []*NewAPIError{
+		NewError(errors.New("something failed"), ErrorCodeBadResponse),
+		NewErrorWithStatusCode(errors.New("no price"), ErrorCodeModelPriceError, http.StatusBadRequest),
+		NewOpenAIError(errors.New("bad response status code 400"), ErrorCodeBadResponseStatusCode, http.StatusBadRequest),
+		&NewAPIError{Err: errors.New("built by hand"), StatusCode: http.StatusInternalServerError},
+	} {
+		claudeError := apiErr.ToClaudeError()
+		assert.NotEqual(t, string(ErrorTypeNewAPIError), claudeError.Type)
+		assert.Contains(t, []string{
+			ClaudeErrorTypeInvalidRequest, ClaudeErrorTypeNotFound, ClaudeErrorTypeRateLimit,
+			ClaudeErrorTypeOverloaded, ClaudeErrorTypeAPI,
+		}, claudeError.Type, "the type is one Anthropic defines")
+	}
+}
+
+// TestToOpenAIErrorStillWritesTheNewAPIErrorType keeps the OpenAI envelope as
+// it was: this mission changes the Claude envelope only, and a client of the
+// OpenAI format reads the internal type it always read.
+func TestToOpenAIErrorStillWritesTheNewAPIErrorType(t *testing.T) {
+	apiErr := NewErrorWithStatusCode(errors.New("something failed"), ErrorCodeModelPriceError, http.StatusBadRequest)
+	assert.Equal(t, string(ErrorTypeNewAPIError), apiErr.ToOpenAIError().Type)
+	assert.Equal(t, ErrorCode("model_price_error"), apiErr.ToOpenAIError().Code)
+}
+
+// TestToClaudeErrorClassifiesAnUpstreamRefusalFromItsStatus covers the failure
+// this relay writes itself when an upstream refuses a request without naming a
+// code: bad_response_status_code names nothing a client can act on, so the
+// status decides. A refused image URL is such a refusal.
+func TestToClaudeErrorClassifiesAnUpstreamRefusalFromItsStatus(t *testing.T) {
+	refused := WithOpenAIError(OpenAIError{
+		Message: "failed to download file from https://example.com/a.png",
+		Type:    string(ErrorCodeBadResponseStatusCode),
+		Code:    string(ErrorCodeBadResponseStatusCode),
+	}, http.StatusBadRequest)
+	assert.Equal(t, ClaudeErrorTypeInvalidRequest, refused.ToClaudeError().Type)
+
+	upstream := WithOpenAIError(OpenAIError{
+		Message: "the upstream is unreachable",
+		Type:    string(ErrorCodeBadResponseStatusCode),
+		Code:    string(ErrorCodeBadResponseStatusCode),
+	}, http.StatusBadGateway)
+	assert.Equal(t, ClaudeErrorTypeAPI, upstream.ToClaudeError().Type)
+}
+
+// TestToClaudeErrorKeepsTheTypeAnUpstreamClaudeErrorCarries keeps the envelope
+// an Anthropic upstream wrote as it was written: the type is the upstream's
+// answer, and rewriting it would hide the refusal the client has to read.
+func TestToClaudeErrorKeepsTheTypeAnUpstreamClaudeErrorCarries(t *testing.T) {
+	apiErr := WithClaudeError(ClaudeError{Type: "image_count_exceeded", Message: "too many images"}, http.StatusBadRequest)
+	assert.Equal(t, "image_count_exceeded", apiErr.ToClaudeError().Type)
+}

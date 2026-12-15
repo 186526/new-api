@@ -787,15 +787,16 @@ func TestRelayTranslatesAClaudeEnvelopeImageCeiling(t *testing.T) {
 // the ceiling: a Claude envelope that names no ceiling is read the way the relay
 // read it before the envelope reader existed, on both paths. The status stays
 // the 400 the upstream answered with and the message is the one the envelope
-// carries; the type keeps the code the status handler settled on, not the type
-// the envelope named.
+// carries.
 //
-// That code is the local bad_response_status_code: RelayErrorHandler decodes
-// the envelope's `error` into types.OpenAIError, whose fields are Message and a
-// Code any with no Type, so the envelope's type lands in Code and Code is empty
-// for a body that names none; WithOpenAIError therefore writes the local code
-// of the failure onto the object rather than publishing a nil code, and
-// NewAPIError.ToClaudeError writes error.type from that code. An error of
+// service.RelayErrorHandler decodes the envelope's `error` into
+// types.OpenAIError, which keeps the type and the message of the document and
+// finds no code in a body that names none; WithOpenAIError therefore writes the
+// local bad_response_status_code onto the object rather than publishing a nil
+// code. The Claude error is read from that same code, and claudeErrorTypeOf
+// treats the local placeholder as no code at all, so the failure is classified
+// from the 400 it is answered with and reaches a Messages client as
+// invalid_request_error instead of the internal type new_api_error. An error of
 // another kind is not translated, not retried and not disabled, so the upstream
 // is attempted once.
 func TestRelayKeepsAClaudeEnvelopeErrorOfAnotherKind(t *testing.T) {
@@ -825,7 +826,7 @@ func TestRelayKeepsAClaudeEnvelopeErrorOfAnotherKind(t *testing.T) {
 			statusCode, payload := postImageCeiling(t, gateway.URL, types.RelayFormatClaude, tc.body(t))
 
 			code, message := imageCeilingEnvelope(t, types.RelayFormatClaude, statusCode, payload)
-			assert.Equal(t, "bad_response_status_code", code, "an envelope that names no ceiling keeps the code the status handler settled on: %s", payload)
+			assert.Equal(t, "invalid_request_error", code, "an envelope that names no ceiling is classified from the 400 it is answered with: %s", payload)
 			assert.Equal(t, "max_tokens: field required (request id: )", message)
 			assert.Equal(t, int32(1), upstream.attempts.Load(), "an envelope of another kind is never retried")
 

@@ -35,6 +35,18 @@ const (
 	ErrorTypeUpstreamError   ErrorType = "upstream_error"
 )
 
+// Claude error types. Anthropic defines exactly these five, and a client of the
+// Messages API reads error.type to decide whether to retry and how to explain
+// the failure. new-api's own ErrorType values and its error codes are not among
+// them, so a failure is classified here before it is written as a Claude error.
+const (
+	ClaudeErrorTypeInvalidRequest = "invalid_request_error"
+	ClaudeErrorTypeNotFound       = "not_found_error"
+	ClaudeErrorTypeRateLimit      = "rate_limit_error"
+	ClaudeErrorTypeOverloaded     = "overloaded_error"
+	ClaudeErrorTypeAPI            = "api_error"
+)
+
 type ErrorCode string
 
 const (
@@ -253,7 +265,9 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 	return result
 }
 
-// ToClaudeError masks the upstream addresses like ToOpenAIError.
+// ToClaudeError masks the upstream addresses like ToOpenAIError, and writes
+// error.type as one of the five types Anthropic defines for a failure new-api
+// raised itself. See ClaudeErrorTypeOf.
 func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 	var result ClaudeError
 	switch e.errorType {
@@ -261,7 +275,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
 			result = ClaudeError{
 				Message: e.Error(),
-				Type:    claudeErrorTypeOf(openAIError.Code),
+				Type:    claudeErrorTypeOf(openAIError.Code, e.StatusCode),
 			}
 		}
 	case ErrorTypeClaudeError:
@@ -269,9 +283,13 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 			result = claudeError
 		}
 	default:
+		// Every other type is new-api's own label for the failure, and none of
+		// them is a type a Claude client reads: an empty errorType on an error
+		// built by hand is classified too, so no code path publishes the unset
+		// value or the internal name.
 		result = ClaudeError{
 			Message: e.Error(),
-			Type:    string(e.errorType),
+			Type:    ClaudeErrorTypeOf(e.StatusCode, e.errorCode),
 		}
 	}
 	if e.errorCode != ErrorCodeCountTokenFailed {
@@ -285,15 +303,61 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 
 // claudeErrorTypeOf names the Claude error type of an OpenAI error's code. The
 // code is what a client of that format reads as the type, so a code the relay
-// never received leaves the type empty rather than spelling out the unset value.
-func claudeErrorTypeOf(code any) string {
-	switch value := code.(type) {
+// never received leaves the type empty rather than spelling out the unset
+// value.
+//
+// The one code the relay writes itself is bad_response_status_code: it stands
+// in for an object whose own code was missing, and it names nothing a client
+// can act on. Such a failure is classified from its status instead, so a
+// refusal of the request the client sent reads invalid_request_error and a
+// failure of the gateway or the upstream reads api_error.
+func claudeErrorTypeOf(code any, statusCode int) string {
+	var value string
+	switch typed := code.(type) {
 	case string:
-		return value
+		value = typed
 	case nil:
 		return ""
 	default:
-		return fmt.Sprintf("%v", value)
+		value = fmt.Sprintf("%v", typed)
+	}
+	if ErrorCode(value) == ErrorCodeBadResponseStatusCode {
+		return ClaudeErrorTypeOf(statusCode, ErrorCodeBadResponseStatusCode)
+	}
+	return value
+}
+
+// ClaudeErrorTypeOf classifies a failure the relay raises itself as one of the
+// five types Anthropic defines, writing the type its Messages API answers with.
+// A client reads error.type to decide whether to retry and how to explain the
+// failure, so new-api's own labels (new_api_error, the error codes) are never
+// written there.
+//
+// The status the failure is answered with decides, and the code refines it
+// where the status alone would be too coarse:
+//
+//   - a model the gateway does not serve, by status 404 or by the
+//     model_not_found code, is not_found_error;
+//   - status 429 is rate_limit_error;
+//   - status 529, or a code ending in _overloaded, is overloaded_error;
+//   - every other 4xx is invalid_request_error: the request the client sent is
+//     what failed, and sending it again unchanged cannot help;
+//   - everything else is api_error: the gateway or the upstream failed.
+//
+// An error whose status is unset is a failure the relay raised before it knew
+// how to answer, which is api_error.
+func ClaudeErrorTypeOf(statusCode int, code ErrorCode) string {
+	switch {
+	case statusCode == http.StatusNotFound || code == ErrorCodeModelNotFound:
+		return ClaudeErrorTypeNotFound
+	case statusCode == http.StatusTooManyRequests:
+		return ClaudeErrorTypeRateLimit
+	case statusCode == 529 || strings.HasSuffix(string(code), "_overloaded"):
+		return ClaudeErrorTypeOverloaded
+	case statusCode >= http.StatusBadRequest && statusCode <= 499:
+		return ClaudeErrorTypeInvalidRequest
+	default:
+		return ClaudeErrorTypeAPI
 	}
 }
 

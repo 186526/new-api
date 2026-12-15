@@ -19,6 +19,7 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 		if strings.HasPrefix(path, "/v1/messages") {
 			if err := checkSystemPerformance(); err != nil {
 				c.JSON(err.StatusCode, gin.H{
+					"type":  "error",
 					"error": err.ToClaudeError(),
 				})
 				c.Abort()
