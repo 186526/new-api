@@ -33,10 +33,18 @@ func InitChannelCache() {
 		appmetrics.SetPriceModels(GetEnabledModels())
 		return
 	}
+	var channels []*Channel
+	if err := DB.Find(&channels).Error; err != nil {
+		common.SysError(common.LogText("channel cache refresh could not load the channels table: %s; keeping the previous snapshot", err.Error()))
+		return
+	}
+	var abilities []*Ability
+	if err := DB.Find(&abilities).Error; err != nil {
+		common.SysError(common.LogText("channel cache refresh could not load the abilities table: %s; keeping the previous snapshot", err.Error()))
+		return
+	}
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
-	var channels []*Channel
-	DB.Find(&channels)
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
@@ -45,8 +53,6 @@ func InitChannelCache() {
 			}
 		}
 	}
-	var abilities []*Ability
-	DB.Find(&abilities)
 	newGroup2model2channels, enabledModels := indexEnabledChannelAbilities(newChannelId2channel, abilities)
 
 	// sort by priority
