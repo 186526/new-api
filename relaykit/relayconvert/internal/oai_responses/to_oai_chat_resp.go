@@ -267,8 +267,14 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	// only thing replaced here. Downstream Chat-shaped readers and
 	// UsageFromOpenAI read completion_tokens_details, so the native count is
 	// mirrored there.
+	//
+	// The native object also keeps its own place on the shared usage, as a
+	// copy rather than the source pointer: a later mutation of the parsed
+	// upstream body must not rewrite a usage already handed downstream.
 	if src.OutputTokensDetails != nil {
-		usage.CompletionTokenDetails = *src.OutputTokensDetails
+		outputDetails := *src.OutputTokensDetails
+		usage.CompletionTokenDetails = outputDetails
+		usage.OutputTokensDetails = &outputDetails
 	}
 	usage.ClaudeCacheCreation5mTokens = src.ClaudeCacheCreation5mTokens
 	usage.ClaudeCacheCreation1hTokens = src.ClaudeCacheCreation1hTokens
