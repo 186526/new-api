@@ -268,63 +268,79 @@ func TestNativeResponsesTreatsCustomAsAKnownToolType(t *testing.T) {
 		"custom is a known type, so only the hosted removal may be reported")
 }
 
-// TestHostedToolExecutorsCoverTheChannelsThatProveIt pins the gate on concrete
-// channels, each with the fact that puts it where it is. The gate is not read
-// from pkg/toolcatalog: a registration there states that this gateway can proxy
-// a search for the channel, not that the channel's own Responses endpoint
-// accepts a hosted tool definition. A channel is kept only on a vendor billing
-// reader that counts a call the upstream reports running, or on this relay
-// sending the same tool definition to that endpoint (see
-// responsesHostedToolExecutors for both lists, with file and line).
-//
-// The strip rows are the channels the registry names as searching, which is
-// exactly why they need naming here: Zhipu, Moonshot, Perplexity, Codex and the
-// two new-api aggregates are all reached through a side REST search endpoint or
-// an unchanged forward, and neither proves anything about the Responses
-// endpoint. An expectation written out per channel reddens this test when the
-// gate moves, rather than letting a registry edit move it silently.
-func TestHostedToolExecutorsCoverTheChannelsThatProveIt(t *testing.T) {
-	for _, testCase := range []struct {
-		channelType int
-		name        string
-		executes    bool
-	}{
-		{constant.ChannelTypeAzure, "Azure registers azureResponsesToolUsage on the Responses mode", true},
-		{constant.ChannelTypeDeepSeek, "DeepSeek registers responsesToolUsage on the Responses mode", true},
-		{constant.ChannelTypeAli, "Ali registers aliResponsesToolUsage on the Responses mode", true},
-		{constant.ChannelTypeXai, "xAI registers xaiResponsesToolUsage on the Responses mode", true},
-		{constant.ChannelTypeOpenAI, "OpenAI has no reader but responsesSearch sends the tool to its own endpoint", true},
-		{constant.ChannelTypeZhipu_v4, "Zhipu maps search onto the GLM Chat tool, never the Responses endpoint", false},
-		{constant.ChannelTypeMoonshot, "Moonshot's /v1/tools/search is a separate endpoint", false},
-		{constant.ChannelTypePerplexity, "Perplexity's /search is a separate endpoint", false},
-		{constant.ChannelTypeCodex, "Codex's alpha/search is a separate endpoint", false},
-		{constant.ChannelTypeNewAPI, "an aggregate over another new-api proves nothing about that peer", false},
-		{constant.ChannelTypeSub2API, "Sub2API embeds the new-api adaptor and proves nothing about its peer", false},
-		{constant.ChannelTypeBaiduV2, "BaiduV2 rejects the Responses endpoint outright", false},
-		{constant.ChannelTypeOllama, "Ollama registers no reader and has no search endpoint", false},
-		{constant.ChannelTypeVolcEngine, "VolcEngine registers no reader and has no search endpoint", false},
-		{constant.ChannelTypeCustom, "Custom registers no reader and has no search endpoint", false},
-		{constant.ChannelTypeAdvancedCustom, "AdvancedCustom registers no reader and has no search endpoint", false},
-		{constant.ChannelTypeOpenRouter, "OpenRouter registers no reader and has no search endpoint", false},
-		{constant.ChannelCloudflare, "Cloudflare registers no reader and has no search endpoint", false},
-		{constant.ChannelTypeMistral, "Mistral rejects the hosted member and is bridged to Chat", false},
-		{constant.ChannelTypeXinference, "Xinference is an inference server with no hosted tool", false},
-		// These three convert to a Claude or Gemini request, so
-		// responsesRequestValue does not match and the strip cannot see them.
-		// The gate answers false and the answer is a no-op either way; the rows
-		// are here so the table states that, instead of implying a strip.
-		{constant.ChannelTypeAnthropic, "Anthropic converts to a Claude Messages request, so the strip is unreachable", false},
-		{constant.ChannelTypeGemini, "Gemini converts to a Gemini request, so the strip is unreachable", false},
-		{constant.ChannelTypeAntigravity, "Antigravity converts to a Gemini request, so the strip is unreachable", false},
-	} {
-		assert.Equal(t, testCase.executes, responsesHostedToolExecutors(testCase.channelType),
-			"channel %d: %s", testCase.channelType, testCase.name)
-	}
+// hostedToolExpectation is one row of the channel table below. evidence names
+// which accepted kind of proof put the channel there, so a reviewer checks the
+// citation rather than the code: a readerBilling row points at the Init line that
+// registers a vendor billing reader, a vendorDoc row at the vendor document that
+// states the endpoint runs the tool. testCaseWithoutEvidence is the absence of
+// both, and the strip follows.
+type hostedToolExpectation struct {
+	channelType int
+	evidence    string
+	// executes is the hosted vocabulary the row expects the channel to run, and
+	// it is written here rather than read from the production table: a test that
+	// took its expectation from the code would agree with a wrong row.
+	executes []string
+}
 
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"web_search"}]}`
-	for _, channelType := range []int{constant.ChannelTypeDeepSeek, constant.ChannelTypeAli, constant.ChannelTypeXai, constant.ChannelTypeAzure} {
-		capture, _ := runResponsesAttempt(t, channelType, payload)
-		assert.Contains(t, capture.body, `"web_search"`, "channel %d executes the tool, so the strip must leave it", channelType)
+const (
+	readerBilling           = "vendor billing reader"
+	vendorDoc               = "vendor documentation"
+	testCaseWithoutEvidence = "no positive evidence"
+)
+
+// TestHostedToolTableCoversTheChannelsThatProveIt pins the channel table against
+// an expectation written out here, one row per channel, so a wrong row reddens
+// this test instead of agreeing with itself. Each retained row states which kind
+// of positive evidence it rests on and where to check it; each stripped row
+// states that neither kind exists.
+//
+// Three rows are unreachable rather than stripped and say so: Anthropic, Gemini
+// and Antigravity convert a Responses request into their own request type, so
+// responsesRequestValue finds nothing and the strip returns before reading a
+// tool. TestStripCannotReachAChannelThatConvertsAwayFromResponses covers the
+// mechanism.
+func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
+	webSearch := []string{"web_search"}
+	fullDialect := []string{
+		"web_search", "web_search_2025_08_26", "web_search_preview",
+		"web_search_preview_2025_03_11", "web_fetch", "web_fetch_20250910",
+		"file_search", "code_interpreter", "image_generation", "computer_use",
+		"computer_use_preview", "mcp", "local_shell", "apply_patch",
+	}
+	for _, testCase := range []hostedToolExpectation{
+		{constant.ChannelTypeAzure, readerBilling + ": relay/channel/openai/adaptor.go:101 registers azureResponsesToolUsage", fullDialect},
+		{constant.ChannelTypeDeepSeek, readerBilling + ": relay/channel/deepseek/adaptor.go:72 registers responsesToolUsage, whose open_page action counts a fetch", []string{"web_search", "web_fetch"}},
+		{constant.ChannelTypeAli, readerBilling + ": relay/channel/ali/adaptor.go:97 registers aliResponsesToolUsage", webSearch},
+		{constant.ChannelTypeXai, readerBilling + ": relay/channel/xai/adaptor.go:51 registers xaiResponsesToolUsage", webSearch},
+		{constant.ChannelTypeOpenAI, vendorDoc + ": platform.openai.com Responses reference lists the tool set, and service/websearch/hosted_tools.go:21 sends web_search to it", fullDialect},
+		{constant.ChannelTypeMoonshot, vendorDoc + ": platform.kimi.ai/docs/api/responses lists web_search as server-run; relay/channel/moonshot/adaptor.go:119 forwards to that endpoint", webSearch},
+		{constant.ChannelTypeZhipu_v4, vendorDoc + ": docs.bigmodel.cn Response API lists web_search as server-run; relay/channel/zhipu_4v/adaptor.go:85 builds that endpoint", webSearch},
+		{constant.ChannelTypeCodex, vendorDoc + ": OpenAI Codex serialises ToolSpec::WebSearch into each Responses request (codex-rs/tools/src/tool_spec.rs); codex2api PR #970 records the backend accepting it", fullDialect},
+		{constant.ChannelTypePerplexity, testCaseWithoutEvidence + ": /search is a side REST endpoint", nil},
+		{constant.ChannelTypeNewAPI, testCaseWithoutEvidence + ": an aggregate over another new-api leaves the peer to decide", nil},
+		{constant.ChannelTypeSub2API, testCaseWithoutEvidence + ": Sub2API embeds the new-api adaptor and leaves the peer to decide", nil},
+		{constant.ChannelTypeBaiduV2, testCaseWithoutEvidence + ": the Responses endpoint is refused outright", nil},
+		{constant.ChannelTypeOllama, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelTypeVolcEngine, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelTypeCustom, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelTypeAdvancedCustom, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelTypeOpenRouter, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelCloudflare, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
+		{constant.ChannelTypeMistral, testCaseWithoutEvidence + ": the hosted member is rejected and the lane is bridged to Chat", nil},
+		{constant.ChannelTypeXinference, testCaseWithoutEvidence + ": an inference server with no hosted tool", nil},
+		{constant.ChannelTypeAnthropic, "not applicable: converts to a Claude request, so the strip never reads a tool", nil},
+		{constant.ChannelTypeGemini, "not applicable: converts to a Gemini request, so the strip never reads a tool", nil},
+		{constant.ChannelTypeAntigravity, "not applicable: encodes the upstream body, so the strip never reads a tool", nil},
+	} {
+		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
+			assert.Equal(t, len(testCase.executes) > 0, len(responsesHostedToolsFor(testCase.channelType)) > 0,
+				"channel %d: %s", testCase.channelType, testCase.evidence)
+			for _, toolType := range testCase.executes {
+				assert.Contains(t, responsesHostedToolsFor(testCase.channelType), toolType,
+					"channel %d runs %q: %s", testCase.channelType, toolType, testCase.evidence)
+			}
+		})
 	}
 }
 
@@ -333,7 +349,7 @@ func TestHostedToolExecutorsCoverTheChannelsThatProveIt(t *testing.T) {
 // "stripped". Each adaptor converts a Responses request into its own request
 // type, so responsesRequestValue finds no OpenAIResponsesRequest and the strip
 // returns before reading a tool: the converted value is a Claude or Gemini
-// request. The gate answers false and the answer changes nothing on the wire,
+// request. The table answers empty and the answer changes nothing on the wire,
 // which is why the three are recorded as unreachable rather than as a strip.
 func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"}]}`
@@ -345,7 +361,7 @@ func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 		{constant.ChannelTypeGemini, (*dto.GeminiChatRequest)(nil)},
 	} {
 		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
-			require.False(t, responsesHostedToolExecutors(testCase.channelType), "the gate names neither channel")
+			assert.Empty(t, responsesHostedToolsFor(testCase.channelType), "the table names neither channel")
 
 			converted := convertResponsesForTest(t, testCase.channelType, payload)
 
@@ -360,7 +376,7 @@ func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 	// converts to a Gemini request and then encodes the whole upstream body, so
 	// what it hands onward carries no tools field a strip could read.
 	t.Run(constant.ChannelTypeNames[constant.ChannelTypeAntigravity], func(t *testing.T) {
-		require.False(t, responsesHostedToolExecutors(constant.ChannelTypeAntigravity), "the gate does not name it")
+		assert.Empty(t, responsesHostedToolsFor(constant.ChannelTypeAntigravity), "the table does not name it")
 
 		converted := convertResponsesForTest(t, constant.ChannelTypeAntigravity, payload)
 
@@ -368,6 +384,75 @@ func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 		_, reachable := responsesRequestValue(converted)
 		assert.False(t, reachable, "the encoded body is not a Responses request, so the strip cannot remove a tool")
 	})
+}
+
+// TestChannelsThatProveItKeepTheToolsTheyDocument pins the wire result on each
+// retained channel: the type the vendor documents must survive the strip, and
+// nothing may be reported as removed. A channel-level gate that answered true
+// while an empty type set stripped everything would pass the table test above
+// and fail here.
+func TestChannelsThatProveItKeepTheToolsTheyDocument(t *testing.T) {
+	for _, testCase := range []struct {
+		channelType int
+		toolType    string
+	}{
+		{constant.ChannelTypeOpenAI, "web_search"},
+		{constant.ChannelTypeAzure, "web_search"},
+		{constant.ChannelTypeAli, "web_search"},
+		{constant.ChannelTypeXai, "web_search"},
+		{constant.ChannelTypeDeepSeek, "web_search"},
+		{constant.ChannelTypeMoonshot, "web_search"},
+		{constant.ChannelTypeZhipu_v4, "web_search"},
+		{constant.ChannelTypeCodex, "web_search"},
+	} {
+		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
+			payload := `{"model":"fixture-model","input":"hi","tools":[{"type":"` + testCase.toolType + `"}]}`
+
+			capture, info := runResponsesAttempt(t, testCase.channelType, payload)
+
+			assert.Contains(t, capture.body, `"`+testCase.toolType+`"`, "the vendor documents this tool, so it must reach the wire")
+			assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
+		})
+	}
+}
+
+// TestRetainedChannelsStripTheHostedTypesTheyDoNotRun pins the per-type rule
+// that a channel-level gate left open. xAI documents functions and web search
+// alone and answers an unrecognised tools[].type with HTTP 400, so a documented
+// channel still has to lose the types outside its set — otherwise one stray type
+// fails the whole request, which is the failure this strip exists to prevent.
+// The counterpart holds too: a type the channel does run stays.
+func TestRetainedChannelsStripTheHostedTypesTheyDoNotRun(t *testing.T) {
+	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"},{"type":"file_search"},{"type":"code_interpreter"},{"type":"local_shell"}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeXai, payload)
+
+	assert.Contains(t, capture.body, `"web_search"`, "xAI documents web search, so it stays")
+	for _, unsupported := range []string{"file_search", "code_interpreter", "local_shell"} {
+		assert.NotContains(t, capture.body, `"`+unsupported+`"`, "xAI documents functions and web search only, so this type must not reach the wire")
+	}
+	// The diagnostics name each removed tool at the index the client wrote it.
+	paths := make(map[string][]string)
+	for _, diagnostic := range info.ConversionDiagnostics() {
+		paths[diagnostic.Code] = append(paths[diagnostic.Code], diagnostic.Path)
+	}
+	assert.Equal(t, []string{"tools[1]", "tools[2]", "tools[3]"}, paths["unsupported_hosted_tool"],
+		"each stripped type answers to its original index")
+}
+
+// TestRetainedChannelStillReportsAnUnknownToolType pins the other half of the
+// same gap: keeping an unrecognised type is the departure, whether or not the
+// channel runs some hosted tool, so a channel that runs a hosted tool must
+// report a type it kept but does not know. Without this the comment on the
+// diagnostic would describe behaviour the code did not have.
+func TestRetainedChannelStillReportsAnUnknownToolType(t *testing.T) {
+	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"},{"type":"frobnicate"}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeOpenAI, payload)
+
+	assert.Contains(t, capture.body, `"web_search"`)
+	assert.Contains(t, capture.body, `"frobnicate"`, "an unknown type is left for the upstream to judge")
+	assert.Contains(t, diagnosticCodes(info), "unknown_tool_type_kept", "keeping it is a departure on any channel")
 }
 
 // convertResponsesForTest runs the channel's own Responses conversion and
@@ -463,26 +548,26 @@ func TestNativeResponsesAllToolsStrippedLeavesNoToolsMember(t *testing.T) {
 	assert.False(t, present, "an all-stripped request must carry no tools member")
 }
 
-// TestMoonshotStripsTheHostedToolOnTheNativeResponsesLane pins the gate where it
+// TestMoonshotKeepsTheHostedToolOnTheNativeResponsesLane pins the gate where it
 // is hardest to see: the adaptor's own test,
 // TestResponsesRequestPassesThroughToV1Responses, calls
-// ConvertOpenAIResponsesRequest directly and asserts the tool survives, which is
-// why a strip keyed on "the bytes were forwarded unchanged" left it on the wire.
-// Moonshot's search and fetch live at /v1/tools/search and /v1/tools/fetch,
-// which are separate endpoints: they show the gateway can proxy a search for
-// Kimi, not that Kimi's /v1/responses accepts a hosted tool definition. Nothing
-// in the tree reads a Kimi billing counter for one either, so the definition is
-// removed and the removal reported.
-func TestMoonshotStripsTheHostedToolOnTheNativeResponsesLane(t *testing.T) {
+// ConvertOpenAIResponsesRequest directly and asserts the tool survives. That
+// passthrough is not by itself proof the endpoint accepts the tool, but Kimi's
+// Responses API reference is: it lists function, namespace, custom and
+// web_search, and states web_search runs on the server and puts a
+// web_search_call item first in output. relay/channel/moonshot/adaptor.go:119
+// forwards to that very {base}/v1/responses, so the definition must reach the
+// wire and nothing may be reported as removed.
+func TestMoonshotKeepsTheHostedToolOnTheNativeResponsesLane(t *testing.T) {
 	const payload = `{"model":"kimi-k3","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}],"stream":false}`
 
 	capture, info := runResponsesAttempt(t, constant.ChannelTypeMoonshot, payload)
 
 	assert.Empty(t, info.ProtocolBridgeApplied, "Moonshot serves Responses natively; a bridge would be a different path")
 	assert.Equal(t, "/v1/responses", capture.path, "the body belongs on the native Responses endpoint")
-	assert.NotContains(t, capture.body, `"web_search"`, "nothing proves the endpoint accepts the definition, so it must not reach the wire")
+	assert.Contains(t, capture.body, `{"type":"web_search"}`, "the vendor documents web_search, so it must reach the wire")
 	assert.Contains(t, capture.body, `"lookup"`)
-	assert.Contains(t, diagnosticCodes(info), "unsupported_hosted_tool", "the drop must be reported, not silent")
+	assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
 }
 
 // TestMistralBridgeOmitsTheWebSearchOptionsItRejects is the reported failure:
