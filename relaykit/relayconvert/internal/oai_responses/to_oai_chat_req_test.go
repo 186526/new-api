@@ -984,6 +984,16 @@ func TestResponsesRequestToChatCompletionsRequestMarksClientInputErrors(t *testi
 			want: "context_management",
 		},
 		{
+			name: "malformed instructions",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Instructions: json.RawMessage(`"a\q"`), Input: mustRawMessage(t, "hi")},
+			want: "invalid instructions",
+		},
+		{
+			name: "malformed input string",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: json.RawMessage(`"a\q"`)},
+			want: "invalid input string",
+		},
+		{
 			name: "unsupported input type",
 			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, 123)},
 			want: "unsupported responses input type",
@@ -1006,6 +1016,11 @@ func TestResponsesRequestToChatCompletionsRequestMarksClientInputErrors(t *testi
 		{
 			name: "malformed tool choice",
 			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), ToolChoice: mustRawMessage(t, 123)},
+			want: "invalid tool_choice",
+		},
+		{
+			name: "malformed tool choice string",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), ToolChoice: json.RawMessage(`"a\q"`)},
 			want: "invalid tool_choice",
 		},
 		{

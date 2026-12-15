@@ -191,7 +191,12 @@ func TestUnknownModelModifierIsBadRequestWithoutRetry(t *testing.T) {
 	apiErr := newConvertRequestFailedError(c, info, err)
 	require.NotNil(t, apiErr)
 	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-	assert.Equal(t, types.ErrorCodeConvertRequestFailed, apiErr.GetErrorCode())
+	// The code doubles as the Anthropic type, so a Claude client reads a type
+	// Anthropic defines instead of the internal convert_request_failed code.
+	assert.Equal(t, "invalid_request_error", string(apiErr.GetErrorCode()))
+	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
+	assert.Equal(t, "invalid_request_error", apiErr.ToClaudeError().Type,
+		"a Claude client must read a type Anthropic defines")
 	assert.True(t, types.IsSkipRetryError(apiErr))
 }
 
@@ -391,8 +396,14 @@ func TestClientInputConversionErrorAnswersInvalidRequestWithoutRetry(t *testing.
 	apiErr := newConvertRequestFailedError(c, info, convErr)
 	require.NotNil(t, apiErr)
 	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-	assert.Equal(t, types.ErrorCodeConvertRequestFailed, apiErr.GetErrorCode())
+	// The code doubles as the Anthropic type, so a Claude client reads a type
+	// Anthropic defines instead of the internal convert_request_failed code.
+	assert.Equal(t, "invalid_request_error", string(apiErr.GetErrorCode()))
 	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type, "the client reads a request error, not an internal one")
+	assert.Equal(t, "invalid_request_error", apiErr.ToClaudeError().Type,
+		"a Claude client must read a type Anthropic defines")
+	assert.NotEqual(t, string(types.ErrorCodeConvertRequestFailed), apiErr.ToClaudeError().Type,
+		"a Claude client must not read the relay's internal error code")
 	assert.Contains(t, apiErr.Error(), "previous_response_id")
 	assert.True(t, types.IsSkipRetryError(apiErr))
 	assert.False(t, service.ShouldDisableChannel(apiErr), "a client input error must not count against the channel")
@@ -423,8 +434,12 @@ func TestBridgedResponsesStatefulFieldAnswers400WithoutCallingUpstream(t *testin
 	require.NotNil(t, apiErr)
 	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
+	assert.Equal(t, "invalid_request_error", apiErr.ToClaudeError().Type,
+		"a Claude client must read a type Anthropic defines")
 	assert.Contains(t, apiErr.Error(), "previous_response_id")
-	assert.Equal(t, types.ErrorCodeConvertRequestFailed, apiErr.GetErrorCode())
+	// The code doubles as the Anthropic type, so it is the Anthropic spelling
+	// rather than the internal convert_request_failed code.
+	assert.Equal(t, "invalid_request_error", string(apiErr.GetErrorCode()))
 	assert.True(t, types.IsSkipRetryError(apiErr))
 	assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
 	assert.Zero(t, hits, "the client's own field stops the request before a channel is contacted")
@@ -455,4 +470,67 @@ func TestBridgedResponsesUpstreamFailureStaysUpstream(t *testing.T) {
 	assert.NotEqual(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
 	assert.False(t, types.IsSkipRetryError(apiErr))
 	assert.Equal(t, "retry", service.DecideRelayRetry(c, apiErr, 3).Action)
+}
+
+// The non-bridged entry: a Codex channel serves Responses natively, so
+// bridgeTarget declines the request and the failure comes from the handler's own
+// conversion step instead. The client reads the same frame either way.
+func TestNonBridgedResponsesClientInputErrorAnswers400WithoutCallingUpstream(t *testing.T) {
+	bridgeTestBilling(t)
+	service.InitHttpClient()
+	previousDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousDisable })
+
+	var hits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","output":[]}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	// An unknown model modifier is rejected by the reasoning-suffix step, which
+	// runs before the bridge decision, so this reaches the handler's own
+	// client-input classification on a channel that needs no bridge at all.
+	const model = "gpt-5-codex@thinkin:on"
+	clientBody := `{"model":"` + model + `","input":"hi"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	storage, err := common.CreateBodyStorage([]byte(clientBody))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	c.Set(common.KeyBodyStorage, storage)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeCodex)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 5151)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "codex_fixture_key")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
+
+	request := &dto.OpenAIResponsesRequest{Model: model, Input: []byte(`"hi"`)}
+	info := relaycommon.GenRelayInfoResponses(c, request)
+	native, ok := common.NativeRelayFormatFor(constant.ChannelTypeCodex)
+	require.True(t, ok)
+	require.Equal(t, string(types.RelayFormatOpenAIResponses), string(native),
+		"a Codex channel serves Responses natively, so bridgeTarget declines this request")
+
+	apiErr := ResponsesHelper(c, info)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Equal(t, types.RelayFormat(""), info.ProtocolBridgeApplied, "a Codex channel serves Responses natively, so nothing is bridged")
+	assert.False(t, bridgeApplies(info, types.RelayFormatOpenAIResponses),
+		"the same request on this channel would not have been bridged either")
+	assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type)
+	assert.Equal(t, "invalid_request_error", apiErr.ToClaudeError().Type,
+		"a Claude client must read a type Anthropic defines")
+	assert.NotEqual(t, string(types.ErrorCodeConvertRequestFailed), apiErr.ToClaudeError().Type)
+	assert.Contains(t, apiErr.Error(), `unsupported model modifier "thinkin"`)
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.False(t, service.ShouldDisableChannel(apiErr), "a client input error must not count against the channel")
+	assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
+	assert.Zero(t, hits, "the client's own model suffix stops the request before a channel is contacted")
 }
