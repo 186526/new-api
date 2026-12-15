@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -197,65 +197,14 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// no field for either, so a body serialized from one cannot carry them.
 }
 
-// responsesHostedToolExecutors names the channel types whose native Responses
-// upstream executes the hosted web_search and web_fetch tools itself. Each case
-// cites the code that proves it: a vendor billing reader that only fires on a
-// completed hosted-tool call, or a search endpoint the channel serves.
-//
-// A channel type absent from this set accepts only function tools. Several
-// unnamed channel numbers resolve to APITypeOpenAI as well, which is why this
-// predicate reads the channel type rather than the api type.
+// responsesHostedToolExecutors reports whether the channel type runs the hosted
+// search the Responses request declares. The answer comes from pkg/toolcatalog,
+// the one registry of which channels search: a billing counter proves an
+// upstream ran a search, not that it accepts the tool definition, and a
+// hand-kept second list would drift from the registry. .agents/rules/websearch.md
+// fixes the same rule for the server-search injection.
 func responsesHostedToolExecutors(channelType int) bool {
-	switch channelType {
-	case constant.ChannelTypeOpenAI:
-		// OpenAI serves its own hosted search under the Responses dialect.
-		return true
-	case constant.ChannelTypeAzure:
-		// relay/channel/openai/adaptor.go:99-101 registers
-		// azureResponsesToolUsage for Azure Responses; it bills the Bing request
-		// count Azure reports, which only exists because Azure ran the search.
-		return true
-	case constant.ChannelTypeDeepSeek:
-		// relay/channel/deepseek/adaptor.go:72 registers responsesToolUsage,
-		// which counts the web_search_call items of the upstream response.
-		return true
-	case constant.ChannelTypeAli:
-		// relay/channel/ali/adaptor.go:97 registers aliResponsesToolUsage,
-		// which reads usage.x_tools.web_search.count from the response.
-		return true
-	case constant.ChannelTypeXai:
-		// relay/channel/xai/adaptor.go:51 registers xaiResponsesToolUsage,
-		// which reads usage.server_side_tool_usage_details.web_search_calls.
-		return true
-	case constant.ChannelTypeCodex:
-		// The Codex subscription endpoint runs search server-side on its own
-		// route rather than through the Responses hosted tool: pkg/toolcatalog
-		// binds ChannelTypeCodex to AlphaSearch, and
-		// relay/channel/codex/adaptor.go:187-188 serves
-		// /backend-api/codex/alpha/search. Its Init registers no vendor billing,
-		// so this case rests on the endpoint, not on a counter.
-		return true
-	case constant.ChannelTypeMoonshot:
-		// relay/channel/moonshot/adaptor.go:116-121 returns the Responses
-		// request unchanged and GetRequestURL sends it to /v1/responses, so the
-		// body the client wrote is what the upstream reads: Kimi runs the hosted
-		// tool there. relay/channel/moonshot/adaptor_test.go:73-93 records the
-		// pass-through, and relay/responses_hosted_tools_test.go drives the same
-		// request through PrepareResponsesRequest.
-		return true
-	case constant.ChannelTypeOllama, constant.ChannelTypePerplexity, constant.ChannelTypeVolcEngine:
-		// Each returns the Responses request unchanged and sends it to its own
-		// /v1/responses endpoint (relay/channel/ollama/adaptor.go:107-110 and
-		// :55, relay/channel/perplexity/adaptor.go:78-80 and :48,
-		// relay/channel/volcengine/adaptor.go:342-344 and :288). None of them
-		// rewrites the tool list, so the client's definition is what the
-		// upstream receives, and stripping it here would remove a capability
-		// this relay cannot know the upstream lacks. Perplexity additionally
-		// serves hosted search through relay/channel/perplexity/websearch.go.
-		return true
-	default:
-		return false
-	}
+	return toolcatalog.ForChannel(channelType).Supports(toolcatalog.ToolsSearch)
 }
 
 // stripUnsupportedResponsesHostedTools removes the hosted tool definitions the
@@ -303,6 +252,10 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	}
 	var diagnostics []types.ConversionDiagnostic
 	kept := make([]json.RawMessage, 0, len(tools))
+	// keptIndexes holds the position each kept tool had in the request. The
+	// diagnostics below name a tool by the index the client wrote it at, so a
+	// stripped tool must not shift the ones behind it.
+	keptIndexes := make([]int, 0, len(tools))
 	surviving := make(map[string]struct{}, len(tools))
 	stripped := make(map[string]struct{}, len(tools))
 	for index, tool := range tools {
@@ -320,11 +273,12 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 			continue
 		}
 		kept = append(kept, tool)
+		keptIndexes = append(keptIndexes, index)
 		if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
 			surviving[name] = struct{}{}
 		}
 	}
-	for index, tool := range kept {
+	for position, tool := range kept {
 		toolType := responsesToolTypeOf(tool)
 		// An empty type or the function type is a tool this layer does know
 		// how to pass through; only a type in neither list is the departure
@@ -336,7 +290,7 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 		}
 		diagnostics = append(diagnostics, types.ConversionDiagnostic{
 			Code:     "unknown_tool_type_kept",
-			Path:     fmt.Sprintf("tools[%d]", index),
+			Path:     fmt.Sprintf("tools[%d]", keptIndexes[position]),
 			Message:  fmt.Sprintf("the tool type %q is not one this relay knows; it was kept because a compatible upstream may execute it", toolType),
 			Severity: types.ConversionDiagnosticWarning,
 			From:     types.RelayFormatOpenAIResponses,

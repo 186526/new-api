@@ -190,10 +190,31 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	assert.Contains(t, codes, "unknown_tool_type_kept", "keeping an unrecognised type is a deliberate departure and must be reported")
 }
 
-// TestNativeResponsesKeepsTheClientsToolBytes pins P1-2: a tool the strip keeps
-// must reach the upstream byte for byte as the client wrote it. A decode into
-// map[string]any would sort the schema's property names and route the integer
-// through float64, which rounds it; both break the invariant
+// TestNativeResponsesDiagnosticsNameTheOriginalToolIndex pins the path of both
+// diagnostics: each one addresses a tool by the index the client wrote it at.
+// A kept tool is reported from the filtered slice, so a stripped tool ahead of
+// it must not shift its index — with one hosted tool removed, the third tool
+// stays tools[2] and only the hosted one answers to tools[1].
+func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
+		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
+		{"type":"web_search"},
+		{"type":"frobnicate"}]}`
+
+	_, info := runResponsesAttempt(t, stripChannel, payload)
+
+	paths := make(map[string]string, len(info.ConversionDiagnostics()))
+	for _, diagnostic := range info.ConversionDiagnostics() {
+		paths[diagnostic.Code] = diagnostic.Path
+	}
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the second tool the client sent")
+	assert.Equal(t, "tools[2]", paths["unknown_tool_type_kept"], "frobnicate keeps its original index after web_search is removed")
+}
+
+// TestNativeResponsesKeepsTheClientsToolBytes pins the byte invariant: a tool
+// the strip keeps must reach the upstream byte for byte as the client wrote it.
+// A decode into map[string]any would sort the schema's property names and route
+// the integer through float64, which rounds it; both break the invariant
 // relaykit/dto/openai_request.go:438-440 states.
 func TestNativeResponsesKeepsTheClientsToolBytes(t *testing.T) {
 	const clientTool = `{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}}`
@@ -221,32 +242,43 @@ func TestOpenAIResponsesUpstreamKeepsItsHostedWebSearch(t *testing.T) {
 	assert.Contains(t, capture.body, `"web_search"`, "OpenAI serves the hosted tool, so it must survive")
 }
 
-// TestHostedToolExecutorsCoverTheChannelsThatProveIt pins the channel gate.
-// Each channel that names a counter of completed hosted-tool calls, serves a
-// search endpoint of its own, or forwards the Responses body to an upstream
-// that runs hosted tools itself keeps the tool; every other channel strips it.
+// TestHostedToolExecutorsCoverTheChannelsThatProveIt pins the channel gate on
+// concrete channels rather than replaying the registry's own answer. The truth
+// is pkg/toolcatalog: a channel that appears there with a search contract or a
+// managed search accepts the hosted tool, and a channel the registry does not
+// list does not. Each expectation is written out, so a registry edit that
+// changes who searches reddens this test instead of silently moving the gate.
 func TestHostedToolExecutorsCoverTheChannelsThatProveIt(t *testing.T) {
-	for _, channelType := range []int{
-		constant.ChannelTypeOpenAI,
-		constant.ChannelTypeAzure,
-		constant.ChannelTypeDeepSeek,
-		constant.ChannelTypeAli,
-		constant.ChannelTypeXai,
-		constant.ChannelTypeCodex,
-		constant.ChannelTypeMoonshot,
-		constant.ChannelTypeOllama,
-		constant.ChannelTypePerplexity,
-		constant.ChannelTypeVolcEngine,
+	for _, testCase := range []struct {
+		channelType int
+		name        string
+		runsSearch  bool
+	}{
+		{constant.ChannelTypeOpenAI, "OpenAI serves hosted search under the Responses dialect", true},
+		{constant.ChannelTypeAzure, "Azure registers a hosted search provider", true},
+		{constant.ChannelTypeAnthropic, "Claude runs web_search through its own Messages tools", true},
+		{constant.ChannelTypeGemini, "Gemini runs googleSearch in its own protocol", true},
+		{constant.ChannelTypeAli, "Ali registers a hosted search provider", true},
+		{constant.ChannelTypeBaiduV2, "BaiduV2 manages search", true},
+		{constant.ChannelTypeZhipu_v4, "Zhipu manages search and fetch", true},
+		{constant.ChannelTypeMoonshot, "Moonshot manages search and fetch", true},
+		{constant.ChannelTypePerplexity, "Perplexity manages search", true},
+		{constant.ChannelTypeDeepSeek, "DeepSeek serves the tools/search contract", true},
+		{constant.ChannelTypeXai, "xAI registers a hosted search provider", true},
+		{constant.ChannelTypeCodex, "Codex serves the alpha/search contract", true},
+		{constant.ChannelTypeNewAPI, "NewAPI shares the DeepSeek search contract", true},
+		{constant.ChannelTypeSub2API, "Sub2API shares the DeepSeek search contract", true},
+		{constant.ChannelTypeAntigravity, "Antigravity manages search through a fixed model", true},
+		{constant.ChannelTypeOllama, "Ollama is not registered as a searching channel", false},
+		{constant.ChannelTypeCustom, "Custom is not registered as a searching channel", false},
+		{constant.ChannelTypeOpenRouter, "OpenRouter is not registered as a searching channel", false},
+		{constant.ChannelCloudflare, "Cloudflare is not registered as a searching channel", false},
+		{constant.ChannelTypeMistral, "Mistral is not registered as a searching channel", false},
+		{constant.ChannelTypeVolcEngine, "VolcEngine is not registered as a searching channel", false},
+		{constant.ChannelTypeXinference, "Xinference is not registered as a searching channel", false},
 	} {
-		assert.True(t, responsesHostedToolExecutors(channelType), "channel %d has an upstream that runs the hosted tool", channelType)
-	}
-	for _, channelType := range []int{
-		constant.ChannelTypeXinference,
-		constant.ChannelTypeCustom,
-		constant.ChannelTypeAnthropic,
-		constant.ChannelTypeGemini,
-	} {
-		assert.False(t, responsesHostedToolExecutors(channelType), "channel %d has no hosted-tool path", channelType)
+		assert.Equal(t, testCase.runsSearch, responsesHostedToolExecutors(testCase.channelType),
+			"channel %d: %s", testCase.channelType, testCase.name)
 	}
 
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"web_search"}]}`
