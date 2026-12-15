@@ -1728,12 +1728,17 @@ func TestLocalFetchKeepsAFootnoteReferenceAndItsMarker(t *testing.T) {
 // and GitHub write one span per line holding a numbered span, Pygments writes a
 // gutter cell per line beside the code, and Prism writes the whole gutter as an
 // element of its own.
+//
+// Every case states the block the sample must answer exactly, because an earlier
+// version only checked that the gutter's class names were absent: three of the
+// five shapes already lost the numbers to the line-wrapper rule, so only the
+// Pygments cell proved localLineNumberCell did anything.
 func TestLocalFetchDropsCodeLineNumbers(t *testing.T) {
 	body := strings.Repeat("This is the body of the page. ", 20)
 	cases := []struct {
 		name   string
 		sample string
-		lines  []string
+		block  string
 	}{
 		{
 			name: "Shiki span per line",
@@ -1741,7 +1746,7 @@ func TestLocalFetchDropsCodeLineNumbers(t *testing.T) {
 				`<span class="line"><span class="line-number">1</span><span class="token">package</span> main</span>
 <span class="line"><span class="line-number">2</span><span class="token">func</span> main() {}</span>` +
 				`</code></pre>`,
-			lines: []string{"package main", "func main() {}"},
+			block: "```\npackage main\nfunc main() {}\n```",
 		},
 		{
 			name: "Shiki div per line",
@@ -1749,14 +1754,17 @@ func TestLocalFetchDropsCodeLineNumbers(t *testing.T) {
 				`<div class="line"><div class="line-number">1</div><span>package main</span></div>` +
 				`<div class="line"><div class="line-number">2</div><span>func main() {}</span></div>` +
 				`</code></pre>`,
-			lines: []string{"package main", "func main() {}"},
+			block: "```\npackage main\nfunc main() {}\n```",
 		},
 		{
+			// Prism's gutter spans are empty, so the numbers it writes are the
+			// row's own index; the shape here holds digits, which is what a
+			// highlighter that numbers its rows in the markup emits.
 			name: "Prism gutter element",
 			sample: `<pre class="language-go line-numbers"><code>package main
 func main() {
-}</code><span aria-hidden="true" class="line-numbers-rows"><span></span><span></span><span></span></span></pre>`,
-			lines: []string{"package main", "func main() {"},
+}</code><span class="line-numbers-rows"><span>1</span><span>2</span><span>3</span></span></pre>`,
+			block: "```go\npackage main\nfunc main() {\n}\n```",
 		},
 		{
 			name: "Pygments gutter cell",
@@ -1767,13 +1775,22 @@ func main() {
     <span class="k">pass</span>
 </pre></div>
 </td></tr></table></div>`,
-			lines: []string{"def f():", "    pass"},
+			block: "```\ndef f():\n    pass\n```",
 		},
 		{
-			name: "data-line-number rows",
-			sample: `<pre><code><span data-line-number="1"></span>alpha
-<span data-line-number="2"></span>beta</code></pre>`,
-			lines: []string{"alpha", "beta"},
+			name:   "data-line-number rows",
+			sample: "<pre><code><span data-line-number=\"1\">1</span>alpha\n<span data-line-number=\"2\">2</span>beta</code></pre>",
+			block:  "```\nalpha\nbeta\n```",
+		},
+		{
+			// Shiki writes its line number as the row's data-line attribute rather
+			// than as text, so nothing here is removed from the sample. The case
+			// holds the shape the rule must leave alone: its line wrapper decides
+			// the break, and a reader still gets the code without its numbers.
+			name: "data-line attribute",
+			sample: `<pre class="shiki"><code><span class="line" data-line="1">alpha</span>
+<span class="line" data-line="2">beta</span></code></pre>`,
+			block: "```\nalpha\nbeta\n```",
 		},
 	}
 	for _, testCase := range cases {
@@ -1787,26 +1804,161 @@ func main() {
 					block = block[:end+6]
 				}
 			}
-			for _, unwanted := range []string{"line-number", "linenodiv", "linenos", "data-line-number"} {
-				if strings.Contains(block, unwanted) {
-					t.Errorf("the gutter's own markup reached the block: %q\n%s", unwanted, got)
-				}
-			}
-			for _, line := range testCase.lines {
-				if !strings.Contains(block, line) {
-					t.Errorf("the sample lost the line %q:\n%s", line, got)
-				}
-			}
-			// A number the gutter held must not stand on a line of its own, which
-			// is what the leak looked like: a digit between two lines of code.
-			for _, line := range strings.Split(block, "\n") {
-				if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.ContainsAny(trimmed, "abcdefghijklmnopqrstuvwxyz") {
-					if _, err := strconv.Atoi(trimmed); err == nil {
-						t.Errorf("a line number was written as its own line: %q\n%s", line, got)
-					}
-				}
+			if block != testCase.block {
+				t.Errorf("the sample answered %q, want %q\n%s", block, testCase.block, got)
 			}
 		})
+	}
+}
+
+// A sample written as a table puts its line numbers in the cell beside the code.
+// The table is the sample's layout rather than a grid of data, so the numbers are
+// dropped with the gutter instead of standing as a column of their own.
+func TestLocalFetchDropsACodeGutterFromATable(t *testing.T) {
+	sample := `<table><tr><th>line</th><th>code</th></tr><tr>` +
+		`<td class="linenos"><div class="linenodiv"><pre>1
+2</pre></div></td>` +
+		`<td class="code"><pre>def f():
+    pass</pre></td></tr></table>`
+	body := strings.Repeat("This is the body of the page. ", 20)
+
+	got := fetchLocalBody(t, `<html><body><article><h1>Code</h1>`+sample+
+		`<p>`+body+`</p></article></body></html>`)
+	if !strings.Contains(got, "```\ndef f():\n    pass\n```") {
+		t.Errorf("the code sample was not written as a block:\n%s", got)
+	}
+	if strings.Contains(got, "| line | code |") || strings.Contains(got, "| | ```") {
+		t.Errorf("the sample's gutter was written as a column of a grid:\n%s", got)
+	}
+}
+
+// A class merely containing a renderer's name wraps no formula: KaTeX names its
+// glyph copy katex-html, its parse error katex-error, and a page names a demo
+// grid katex-examples, while MathJax 2 wraps every formula in a preview span and a
+// painted frame. Reading the source out of those answered a nil node, which failed
+// the whole fetch where the page's text was readable.
+func TestLocalFetchReadsNoSourceOutOfAMathWrapper(t *testing.T) {
+	body := strings.Repeat("This is the body of the page. ", 20)
+	cases := []struct {
+		name   string
+		sample string
+		want   string
+	}{
+		{
+			name:   "MathJax 2 preview beside its source",
+			sample: `<span class="MathJax_Preview">[MathJax]</span><script type="math/tex">r=0.05</script>`,
+			want:   "The rate is [MathJax]$r=0.05$ a year.",
+		},
+		{
+			name:   "MathJax 2 painted frame",
+			sample: `<span class="MathJax" id="MathJax-Element-1-Frame">r=0.05</span>`,
+			want:   "The rate is r=0.05 a year.",
+		},
+		{
+			name:   "KaTeX html half without its mathml half",
+			sample: `<span class="katex"><span class="katex-html" aria-hidden="true">r=0.05</span></span>`,
+			want:   "The rate is a year.",
+		},
+		{
+			name:   "KaTeX parse error",
+			sample: `<span class="katex-error" title="ParseError">r=0.05</span>`,
+			want:   "The rate is r=0.05 a year.",
+		},
+		{
+			name:   "MathJax 3 container without assistive mathml",
+			sample: `<mjx-container class="MathJax" jax="CHTML"><mjx-math><mi>x</mi></mjx-math></mjx-container>`,
+			want:   "The rate is $x$ a year.",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			page := `<html><body><article><h1>A formula</h1><p>The rate is ` +
+				testCase.sample + ` a year.</p><p>` + body + `</p></article></body></html>`
+			got := fetchLocalBody(t, page)
+			if !strings.Contains(got, testCase.want) {
+				t.Errorf("the wrapper answered %q, want it to hold %q\n%s", got, testCase.want, got)
+			}
+		})
+	}
+	// A demo grid named after a renderer holds prose, not a formula. The class is
+	// the only thing that resembles one, so the prose has to survive.
+	grid := `<div class="katex-examples"><p>An example without any formula.</p></div>`
+	page := `<html><body><article><h1>A formula</h1>` + grid + `<p>` + body + `</p></article></body></html>`
+	if got := fetchLocalBody(t, page); !strings.Contains(got, "An example without any formula.") {
+		t.Errorf("a wrapper named after a renderer lost its text:\n%s", got)
+	} else if strings.Contains(got, "$An example") {
+		t.Errorf("the prose was written as a formula:\n%s", got)
+	}
+}
+
+// A hidden formula contributes nothing, the same as any other hidden subtree. The
+// renderers hide their own machinery: MathJax 2 keeps a [MathJax] placeholder in a
+// hidden preview span beside the real source, and KaTeX hides its html half from
+// assistive technology. Reading the source before the hidden test wrote the
+// placeholder into the body as a formula.
+func TestLocalFetchDropsAHiddenFormula(t *testing.T) {
+	body := strings.Repeat("This is the body of the page. ", 20)
+	mathml := `<math><semantics><mrow><mi>x</mi></mrow>` +
+		`<annotation encoding="application/x-tex">hidden</annotation></semantics></math>`
+	cases := []struct {
+		name   string
+		sample string
+	}{
+		{name: "display none", sample: `<span class="katex" style="display:none">` + mathml + `</span>`},
+		{name: "aria hidden", sample: `<span class="katex" aria-hidden="true">` + mathml + `</span>`},
+		{name: "hidden attribute", sample: `<span class="katex" hidden>` + mathml + `</span>`},
+		{name: "visibility hidden", sample: `<span class="katex" style="visibility:hidden">` + mathml + `</span>`},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			page := `<html><body><article><h1>A formula</h1><p>Shown ` +
+				testCase.sample + ` end.</p><p>` + body + `</p></article></body></html>`
+			got := fetchLocalBody(t, page)
+			if !strings.Contains(got, "Shown end.") {
+				t.Errorf("the hidden formula reached the body:\n%s", got)
+			}
+			if strings.Contains(got, "hidden") {
+				t.Errorf("the hidden formula's source was written:\n%s", got)
+			}
+		})
+	}
+	// MathJax 2's preview span is hidden and holds the placeholder; the source
+	// script beside it is not, so only the formula is written.
+	preview := `<span class="MathJax_Preview" style="display:none">[MathJax]</span>` +
+		`<script type="math/tex">r=0.05</script>`
+	page := `<html><body><article><h1>A formula</h1><p>The rate is ` + preview +
+		` a year.</p><p>` + body + `</p></article></body></html>`
+	got := fetchLocalBody(t, page)
+	if !strings.Contains(got, "The rate is $r=0.05$ a year.") {
+		t.Errorf("the hidden preview span became part of the body:\n%s", got)
+	}
+}
+
+// A raised anchor is not a footnote on its own. A page raises a "back to top" link
+// and writes a chemical subscript the same way, and those fragments lead into the
+// page already at hand, so they stay text; a marker that is a number or points at
+// a named note keeps its address.
+func TestLocalFetchKeepsOnlyAMarkerAsAFootnote(t *testing.T) {
+	sentence := `Jump <sup><a href="#top">top</a></sup> up, ` +
+		`Water H<sub><a href="#ref-2">2</a></sub>O, ` +
+		`Ref<sup><a href="#cite_note-1">1</a></sup>, ` +
+		`and plain x<sup>2</sup>.`
+
+	got := fetchLocalBody(t, localFormulaBodyPage(t, sentence))
+	for _, want := range []string{
+		`Jump <sup>top</sup> up,`,
+		`Water H<sub>2</sub>O,`,
+		`Ref<sup>[1](#cite_note-1)</sup>,`,
+		`plain x<sup>2</sup>.`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the sentence answered %q, want it to hold %q\n%s", got, want, got)
+		}
+	}
+	for _, unwanted := range []string{"(#top)", "(#ref-2)"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("a fragment that leads into the page was kept as a link %q:\n%s", unwanted, got)
+		}
 	}
 }
 
