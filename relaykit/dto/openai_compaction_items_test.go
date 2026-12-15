@@ -3,13 +3,29 @@ package dto
 import (
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
+
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain installs the info hook the legacy test reads. SetLogging has no
+// counterpart that removes a hook, so it is installed once for the package and
+// every other test simply leaves the collected messages alone.
+func TestMain(m *testing.M) {
+	kitutil.SetLogging(func(message string) {
+		infoLog.Lock()
+		infoLog.messages = append(infoLog.messages, message)
+		infoLog.Unlock()
+	}, nil)
+	os.Exit(m.Run())
+}
 
 func TestCompactionContentRoundTrip(t *testing.T) {
 	t.Setenv(compactionSecretEnv, "compaction-test-secret")
@@ -162,7 +178,8 @@ func TestDecodeCompactionContentWithoutSecretRefusesBlob(t *testing.T) {
 
 // TestLegacyCompactionContentIsReadDuringTheTransition pins the compatibility
 // rule: the unencrypted blob a client already holds keeps being read, whichever
-// side of the upgrade the host is on, while nothing writes it any more.
+// side of the upgrade the host is on, while nothing writes it any more. Reading
+// one is logged, so an operator can watch the old format drain.
 func TestLegacyCompactionContentIsReadDuringTheTransition(t *testing.T) {
 	legacy := LegacyCompactionContentPrefix + base64.StdEncoding.EncodeToString([]byte("旧版摘要"))
 
@@ -172,11 +189,31 @@ func TestLegacyCompactionContentIsReadDuringTheTransition(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(compactionSecretEnv, secret)
+			drainInfoLog()
 			decoded, ok := DecodeCompactionContent(legacy)
 			require.True(t, ok, "a client still holds this blob and must not lose its history")
 			assert.Equal(t, "旧版摘要", decoded)
+
+			logged := drainInfoLog()
+			require.Len(t, logged, 1, "reading a legacy blob must say so once")
+			assert.Contains(t, logged[0], "responses_compaction_item_legacy")
 		})
 	}
+}
+
+// infoLog collects what the codec reports through the kit's info hook. The hook
+// is installed once for the package, because the kit has no setter to remove it.
+var infoLog struct {
+	sync.Mutex
+	messages []string
+}
+
+func drainInfoLog() []string {
+	infoLog.Lock()
+	defer infoLog.Unlock()
+	messages := infoLog.messages
+	infoLog.messages = nil
+	return messages
 }
 
 func TestDecodeCompactionContentRejectsUpstreamBlob(t *testing.T) {
