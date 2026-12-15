@@ -252,7 +252,7 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	} else if encoded, err := common.Marshal(kept); err == nil {
 		typed.Tools = encoded
 	}
-	stripDanglingResponsesToolControls(typed, surviving)
+	stripDanglingResponsesToolControls(typed, len(kept), surviving)
 	return diagnostics
 }
 
@@ -270,10 +270,13 @@ func responsesRequestValue(convertedRequest any) (*dto.OpenAIResponsesRequest, b
 }
 
 // stripDanglingResponsesToolControls drops tool_choice and parallel_tool_calls
-// when no function tool survives, because upstreams reject either control in a
-// request without tools; it also drops a tool_choice naming a removed tool.
-func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, surviving map[string]struct{}) {
-	if len(surviving) == 0 {
+// when the request no longer carries any tool, because upstreams reject either
+// control in a request without tools; it also drops a tool_choice naming a
+// removed tool. kept counts every surviving tool, named or not: a tool type
+// this layer passes through has no name, yet it is still a tool upstream, so
+// the controls keep their referent.
+func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept int, surviving map[string]struct{}) {
+	if kept == 0 {
 		if len(typed.ToolChoice) > 0 {
 			typed.ToolChoice = nil
 		}

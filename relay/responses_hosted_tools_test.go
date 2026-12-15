@@ -147,10 +147,36 @@ func TestNativeResponsesDropsControlsLeftWithoutTools(t *testing.T) {
 	assert.NotContains(t, capture.body, `"tool_choice"`, "the upstream rejects this control without tools")
 }
 
+// TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives pins the counter
+// the cleanup reads: a surviving tool this layer passes through has no name,
+// yet it is still a tool upstream, so tool_choice and parallel_tool_calls keep
+// their referent. Only a request with no tool at all loses them.
+func TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives(t *testing.T) {
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"},{"type":"namespace"}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeDeepSeek, payload)
+
+	assert.NotContains(t, capture.body, `"web_search"`, "the hosted type is stripped")
+	assert.Contains(t, capture.body, `"namespace"`, "an unnamed tool type survives")
+	assert.Contains(t, capture.body, `"parallel_tool_calls"`, "a tool survives, so the control keeps its referent")
+	assert.Contains(t, capture.body, `"tool_choice"`, "a tool survives, so the control keeps its referent")
+
+	diagnostics := info.ConversionDiagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "unsupported_hosted_tool", diagnostics[0].Code)
+	assert.Equal(t, "tools[0]", diagnostics[0].Path)
+}
+
 // TestNativeResponsesCapturedBodyForTheRecord prints the wire body the strip
 // produced, so the reviewer reads the real bytes instead of a struct shape.
 func TestNativeResponsesCapturedBodyForTheRecord(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},{"type":"web_search"},{"type":"frobnicate"}]}`
 	capture, _ := runResponsesAttempt(t, constant.ChannelTypeDeepSeek, payload)
 	t.Logf("wire body: %s", capture.body)
+
+	// The same record for a request that keeps an unnamed tool: the hosted type
+	// goes and the controls stay, because a tool is still there to refer to.
+	const keepsControls = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"},{"type":"namespace"}]}`
+	capture, _ = runResponsesAttempt(t, constant.ChannelTypeDeepSeek, keepsControls)
+	t.Logf("wire body with an unnamed tool: %s", capture.body)
 }
