@@ -155,6 +155,15 @@ func compactionOutput(t *testing.T, response map[string]any) []map[string]any {
 	return items
 }
 
+// decodeCompactionDocument reads one non-streaming answer.
+func decodeCompactionDocument(t *testing.T, recorder *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &document))
+	require.Equal(t, "response", document["object"])
+	return document
+}
+
 // TestResponsesCompactionTriggerAnswersACompactionItem covers the reported
 // failure: Codex appends a compaction_trigger item and reads the answer as a
 // compaction answer. The trigger must summarize the conversation instead of
@@ -194,11 +203,14 @@ func TestResponsesCompactionTriggerAnswersACompactionItem(t *testing.T) {
 	require.True(t, ok, "the compaction item carries the summary this relay can read back")
 	assert.Equal(t, compactionTriggerSummary, summary)
 
+	assert.Equal(t, "assistant", output[0]["role"],
+		"inside a response the readable half is an output message, not an input item")
 	messageContent, ok := output[0]["content"].([]any)
 	require.True(t, ok)
 	require.Len(t, messageContent, 1)
 	part, ok := messageContent[0].(map[string]any)
 	require.True(t, ok)
+	assert.Equal(t, "output_text", part["type"], "a response message carries output_text parts")
 	assert.Equal(t, compactionTriggerSummary, part["text"])
 
 	assert.NotContains(t, recorder.Body.String(), "compaction_trigger",
@@ -237,6 +249,14 @@ func TestResponsesCompactionTriggerStreamsTheProtocolEventOrder(t *testing.T) {
 		"response.completed",
 	}, events, "the client reads one added/done pair per item, in output order")
 
+	// Every frame is numbered from zero in send order: a client rejects a stream
+	// that repeats or skips a number.
+	for index, frame := range frames {
+		number, ok := frame.data["sequence_number"].(float64)
+		require.True(t, ok, "frame %q carries a sequence_number", frame.event)
+		assert.Equal(t, float64(index), number, "frame %q is numbered in send order", frame.event)
+	}
+
 	created := frames[0].data["response"].(map[string]any)
 	assert.Equal(t, "in_progress", created["status"])
 	assert.Equal(t, "response", created["object"])
@@ -255,6 +275,19 @@ func TestResponsesCompactionTriggerStreamsTheProtocolEventOrder(t *testing.T) {
 	addedCompaction := compactionAdded["item"].(map[string]any)
 	doneCompaction := compactionDone["item"].(map[string]any)
 	assert.Equal(t, "message", addedMessage["type"])
+	assert.Equal(t, "assistant", addedMessage["role"],
+		"the streamed message is an output item of a response")
+	addedContent, ok := addedMessage["content"].([]any)
+	require.True(t, ok)
+	assert.Empty(t, addedContent, "the added frame carries no content yet")
+	doneMessage := frames[2].data["item"].(map[string]any)
+	doneContent, ok := doneMessage["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, doneContent, 1)
+	donePart, ok := doneContent[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "output_text", donePart["type"])
+	assert.Equal(t, compactionTriggerSummary, donePart["text"])
 	assert.Equal(t, "compaction", addedCompaction["type"])
 	assert.Equal(t, "compaction", doneCompaction["type"])
 	assert.Equal(t, addedMessage["id"], addedCompaction["id"],
@@ -287,7 +320,7 @@ func TestResponsesCompactionTriggerStreamsTheProtocolEventOrder(t *testing.T) {
 // compact endpoint: the trigger is summarized by one Chat completion, and the
 // client still reads a Responses answer.
 func TestResponsesCompactionTriggerSummarizesThroughChat(t *testing.T) {
-	bridgeTestBilling(t)
+	initCompactionTriggerBilling(t)
 	upstream := newCompactionUpstream(t)
 	upstream.answer = compactionChatAnswer()
 
@@ -316,6 +349,116 @@ func TestResponsesCompactionTriggerSummarizesThroughChat(t *testing.T) {
 	summary, ok := dto.DecodeCompactionContent(output[1]["encrypted_content"].(string))
 	require.True(t, ok)
 	assert.Equal(t, compactionChatSummary, summary)
+}
+
+// TestResponsesCompactionTriggerSummarizesThroughChatAtDefaultSettings covers the
+// channel the chat fallback's opt-in never reached. A trigger is a compact round,
+// so a channel with no compact endpoint is summarized through Chat whether or not
+// its administrator set responses_compaction: master answered such a request 200,
+// and a 400 here would name an endpoint the client never called.
+func TestResponsesCompactionTriggerSummarizesThroughChatAtDefaultSettings(t *testing.T) {
+	initCompactionTriggerBilling(t)
+	upstream := newCompactionUpstream(t)
+	upstream.answer = compactionChatAnswer()
+
+	clientBody := `{"model":"` + compactionTriggerModel + `","input":` + compactionTriggerInput() + `}`
+	c, recorder := newCompactionTriggerContext(t, upstream, clientBody, constant.ChannelTypeMistral, dto.ChannelSettings{})
+	runCompactionTriggerRequest(t, c)
+
+	require.Equal(t, http.StatusOK, recorder.Code, "answer: %s", recorder.Body.String())
+	assert.Equal(t, "/v1/chat/completions", upstream.path,
+		"a channel without a compact endpoint summarizes through its chat endpoint")
+	assert.Contains(t, upstream.body, "帮我看下登录超时")
+	assert.NotContains(t, upstream.body, "compaction_trigger")
+
+	output := compactionOutput(t, decodeCompactionDocument(t, recorder))
+	require.Len(t, output, 2)
+	summary, ok := dto.DecodeCompactionContent(output[1]["encrypted_content"].(string))
+	require.True(t, ok)
+	assert.Equal(t, compactionChatSummary, summary)
+}
+
+// TestResponsesCompactionTriggerStreamsAtDefaultSettings is the streamed half of
+// the same channel: the answer is still the protocol's event sequence.
+func TestResponsesCompactionTriggerStreamsAtDefaultSettings(t *testing.T) {
+	initCompactionTriggerBilling(t)
+	upstream := newCompactionUpstream(t)
+	upstream.answer = compactionChatAnswer()
+
+	clientBody := `{"model":"` + compactionTriggerModel + `","stream":true,"input":` + compactionTriggerInput() + `}`
+	c, recorder := newCompactionTriggerContext(t, upstream, clientBody, constant.ChannelTypeMistral, dto.ChannelSettings{})
+	runCompactionTriggerRequest(t, c)
+
+	assert.Equal(t, "/v1/chat/completions", upstream.path)
+	frames := compactionStreamFrames(t, recorder.Body.String())
+	require.NotEmpty(t, frames)
+	assert.Equal(t, "response.completed", frames[len(frames)-1].event)
+	output := compactionOutput(t, frames[len(frames)-1].data["response"].(map[string]any))
+	require.Len(t, output, 2)
+	summary, ok := dto.DecodeCompactionContent(output[1]["encrypted_content"].(string))
+	require.True(t, ok)
+	assert.Equal(t, compactionChatSummary, summary)
+}
+
+// TestResponsesCompactionTriggerPrefersTheReadableSummaryOverTheUpstreamBlob pins
+// the tie-break when an upstream answer carries both: the readable message wins
+// and the published blob is regenerated from it, so the message item and the blob
+// state the same summary. Only an answer with no readable text forwards the
+// upstream blob unchanged.
+func TestResponsesCompactionTriggerPrefersTheReadableSummaryOverTheUpstreamBlob(t *testing.T) {
+	initCompactionTriggerBilling(t)
+	upstream := newCompactionUpstream(t)
+	opaque := "opaque-upstream-state-that-this-relay-cannot-read"
+	upstream.answer = `{"id":"resp_cmp2","object":"response.compaction","created_at":1730000000,"status":"completed","output":[` +
+		`{"id":"cmp_fixture","type":"message","status":"completed","role":"user","content":[{"type":"input_text","text":"` + compactionTriggerSummary + `"}]},` +
+		`{"id":"cmp_fixture","type":"compaction","encrypted_content":"` + opaque + `"}]}`
+
+	clientBody := `{"model":"` + compactionTriggerModel + `","input":` + compactionTriggerInput() + `}`
+	c, recorder := newCompactionTriggerContext(t, upstream, clientBody, constant.ChannelTypeOpenAI, dto.ChannelSettings{})
+	runCompactionTriggerRequest(t, c)
+
+	require.Equal(t, http.StatusOK, recorder.Code, "answer: %s", recorder.Body.String())
+	output := compactionOutput(t, decodeCompactionDocument(t, recorder))
+	require.Len(t, output, 2)
+	encrypted, ok := output[1]["encrypted_content"].(string)
+	require.True(t, ok)
+	assert.NotEqual(t, opaque, encrypted,
+		"a readable summary is regenerated into a blob this relay can verify")
+	assert.True(t, strings.HasPrefix(encrypted, dto.CompactionContentPrefix),
+		"the published blob is the relay's own, not the upstream's")
+	summary, ok := dto.DecodeCompactionContent(encrypted)
+	require.True(t, ok)
+	assert.Equal(t, compactionTriggerSummary, summary,
+		"the blob states the summary the message item carries")
+
+	messageContent, ok := output[0]["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, messageContent, 1)
+	part, ok := messageContent[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, compactionTriggerSummary, part["text"])
+}
+
+// TestResponsesCompactionTriggerForwardsAnOpaqueBlobWithoutReadableText is the
+// other half of the tie-break: an upstream answer that states no readable summary
+// has its blob published unchanged rather than replaced by an invented one.
+func TestResponsesCompactionTriggerForwardsAnOpaqueBlobWithoutReadableText(t *testing.T) {
+	initCompactionTriggerBilling(t)
+	upstream := newCompactionUpstream(t)
+	opaque := "opaque-upstream-state-that-this-relay-cannot-read"
+	upstream.answer = `{"id":"resp_cmp3","object":"response.compaction","created_at":1730000000,"status":"completed","output":[` +
+		`{"id":"cmp_fixture","type":"compaction","encrypted_content":"` + opaque + `"}]}`
+
+	clientBody := `{"model":"` + compactionTriggerModel + `","input":` + compactionTriggerInput() + `}`
+	c, recorder := newCompactionTriggerContext(t, upstream, clientBody, constant.ChannelTypeOpenAI, dto.ChannelSettings{})
+	runCompactionTriggerRequest(t, c)
+
+	require.Equal(t, http.StatusOK, recorder.Code, "answer: %s", recorder.Body.String())
+	output := compactionOutput(t, decodeCompactionDocument(t, recorder))
+	require.Len(t, output, 1, "no readable message is published when the upstream stated none")
+	assert.Equal(t, "compaction", output[0]["type"])
+	assert.Equal(t, opaque, output[0]["encrypted_content"],
+		"a blob this relay cannot read is forwarded unchanged")
 }
 
 // TestResponsesCompactionTriggerStreamsAChannelThatSummarizesWithChat covers a

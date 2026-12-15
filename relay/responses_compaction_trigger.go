@@ -27,14 +27,6 @@ import (
 // the client reported the missing compaction item.
 const CompactionTriggerItemType = "compaction_trigger"
 
-// channelSummarizesCompactionWithChat reports a channel that answers a
-// compaction round with one Chat completion instead of a compaction endpoint.
-// The setting is off by default, so a channel keeps its native endpoint unless an
-// administrator opted into the Chat fallback.
-func channelSummarizesCompactionWithChat(info *relaycommon.RelayInfo) bool {
-	return info.ChannelSetting.UsesChatCompaction() && !common.SupportsResponsesCompact(info.ChannelType, info.ApiType)
-}
-
 // responsesCompactionTriggerAnswer answers a /v1/responses request whose input
 // carries a compaction_trigger item. handled is false for a request without one,
 // and then the ordinary answer path runs unchanged.
@@ -79,10 +71,16 @@ func responsesCompactionTriggerAnswer(c *gin.Context, info *relaycommon.RelayInf
 	var answer compactionAnswer
 	var usage *dto.Usage
 	var apiErr *types.NewAPIError
-	if channelSummarizesCompactionWithChat(info) {
-		answer.summary, usage, apiErr = runCompactionChatSummary(c, info, compactionReq)
-	} else {
+	// A trigger is a compact round, so the summarizer is chosen on what the
+	// channel can answer. A channel without a compact endpoint has only the Chat
+	// summarizer, whether or not its administrator opted into the compact
+	// endpoint's own fallback: refusing here would turn a wrong answer (the
+	// trigger read as a message) into a 400 naming an endpoint the client never
+	// called.
+	if common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
 		answer, usage, apiErr = runNativeCompactionSummary(c, info, compactionReq)
+	} else {
+		answer.summary, usage, apiErr = runCompactionChatSummary(c, info, compactionReq)
 	}
 	if apiErr != nil {
 		return true, apiErr
@@ -142,7 +140,10 @@ func stripCompactionTrigger(input json.RawMessage) (json.RawMessage, bool, error
 // when the upstream stated one, and the encrypted blob to publish when it did
 // not. A native compact endpoint may answer with an opaque compaction item only,
 // and this relay cannot read that blob, so it publishes it unchanged instead of
-// inventing a summary.
+// inventing a summary. When the upstream states both a readable message and an
+// opaque blob, the message wins: the published blob is regenerated from the
+// summary this relay read, because a client resumes the conversation this
+// gateway compacted and that blob is the one it can prove.
 type compactionAnswer struct {
 	summary   string
 	encrypted string
@@ -156,17 +157,20 @@ func (a compactionAnswer) encryptedContent() string {
 }
 
 // messageItem is the readable half of the answer, and is published only when the
-// upstream stated a summary to read.
+// upstream stated a summary to read. It is a Responses output message, so it
+// carries the role and the part type that schema names: an input-item shape
+// (role user, input_text) belongs to the answer of the compact endpoint, not to
+// a response.
 func (a compactionAnswer) messageItem(id, status string, withContent bool) compactionMessageItem {
 	item := compactionMessageItem{
 		ID:      id,
 		Type:    "message",
 		Status:  status,
-		Role:    "user",
+		Role:    "assistant",
 		Content: []compactionTextPart{},
 	}
 	if withContent {
-		item.Content = []compactionTextPart{{Type: "input_text", Text: a.summary}}
+		item.Content = []compactionTextPart{{Type: "output_text", Text: a.summary}}
 	}
 	return item
 }
@@ -269,7 +273,8 @@ func runNativeCompactionSummary(c *gin.Context, info *relaycommon.RelayInfo, req
 // compactionAnswerFromCompactBody reads the summary out of one compact answer.
 // The readable message is preferred; a compaction item this relay produced is
 // read from its own blob; an opaque upstream blob is kept for publishing
-// unchanged.
+// unchanged only when the upstream stated no readable text, because a summary
+// this relay can read is regenerated into a blob it can verify.
 func compactionAnswerFromCompactBody(raw []byte) (compactionAnswer, *types.NewAPIError) {
 	if len(raw) == 0 {
 		return compactionAnswer{}, types.NewError(fmt.Errorf("upstream returned an empty compact answer"), types.ErrorCodeBadResponseBody)
@@ -304,8 +309,8 @@ func compactionAnswerFromCompactBody(raw []byte) (compactionAnswer, *types.NewAP
 			}
 		}
 	}
-	// The readable text wins over a blob only when it is not the same summary
-	// this relay already wrapped, which is what a replayed compaction item holds.
+	// Readable text wins over any blob: it is what the message item publishes, and
+	// the blob is regenerated from it so the two halves of the answer agree.
 	if text := strings.TrimSpace(readable.String()); text != "" {
 		result.summary = text
 	}
@@ -371,12 +376,14 @@ type compactionResponsesStreamResponse struct {
 
 // compactionResponsesStreamFrame is one frame of a compaction answer. The
 // protocol's item events carry item and output_index; the response events carry
-// response.
+// response. Every frame is numbered, the way the response streams this relay
+// converts also are.
 type compactionResponsesStreamFrame struct {
-	Type        string                             `json:"type"`
-	Response    *compactionResponsesStreamResponse `json:"response,omitempty"`
-	Item        any                                `json:"item,omitempty"`
-	OutputIndex *int                               `json:"output_index,omitempty"`
+	Type           string                             `json:"type"`
+	Response       *compactionResponsesStreamResponse `json:"response,omitempty"`
+	Item           any                                `json:"item,omitempty"`
+	OutputIndex    *int                               `json:"output_index,omitempty"`
+	SequenceNumber *int                               `json:"sequence_number,omitempty"`
 }
 
 // writeCompactionResponsesDocument publishes the answer as one Responses
@@ -413,6 +420,7 @@ func writeCompactionResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 
 	helper.SetEventStreamHeaders(c)
 
+	stream := &compactionStreamWriter{c: c}
 	responseID := compactionResponseID()
 	createdAt := time.Now().Unix()
 	itemID := dto.NewCompactionItemID()
@@ -425,7 +433,7 @@ func writeCompactionResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 		Model:     model,
 		Output:    []any{},
 	}
-	if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{Type: "response.created", Response: &created}); apiErr != nil {
+	if apiErr := stream.write(compactionResponsesStreamFrame{Type: "response.created", Response: &created}); apiErr != nil {
 		return apiErr
 	}
 
@@ -433,14 +441,14 @@ func writeCompactionResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 	compactionIndex := 0
 	if answer.hasSummary() {
 		compactionIndex = 1
-		if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{
+		if apiErr := stream.write(compactionResponsesStreamFrame{
 			Type:        dto.ResponsesOutputTypeItemAdded,
 			Item:        answer.messageItem(itemID, "in_progress", false),
 			OutputIndex: &messageIndex,
 		}); apiErr != nil {
 			return apiErr
 		}
-		if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{
+		if apiErr := stream.write(compactionResponsesStreamFrame{
 			Type:        dto.ResponsesOutputTypeItemDone,
 			Item:        answer.messageItem(itemID, "completed", true),
 			OutputIndex: &messageIndex,
@@ -449,14 +457,14 @@ func writeCompactionResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 	}
 
-	if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{
+	if apiErr := stream.write(compactionResponsesStreamFrame{
 		Type:        dto.ResponsesOutputTypeItemAdded,
 		Item:        compactionItem{ID: itemID, Type: dto.CompactionItemType, EncryptedContent: ""},
 		OutputIndex: &compactionIndex,
 	}); apiErr != nil {
 		return apiErr
 	}
-	if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{
+	if apiErr := stream.write(compactionResponsesStreamFrame{
 		Type:        dto.ResponsesOutputTypeItemDone,
 		Item:        compactionItem{ID: itemID, Type: dto.CompactionItemType, EncryptedContent: answer.encryptedContent()},
 		OutputIndex: &compactionIndex,
@@ -477,11 +485,26 @@ func writeCompactionResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 	// adaptor of this relay records a protocol terminal; the write helper records
 	// the delivery itself, so a refused frame is not counted as delivered.
 	status.MarkCompleted()
-	if apiErr := writeCompactionFrame(c, compactionResponsesStreamFrame{Type: "response.completed", Response: &completed}); apiErr != nil {
+	if apiErr := stream.write(compactionResponsesStreamFrame{Type: "response.completed", Response: &completed}); apiErr != nil {
 		return apiErr
 	}
 	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	return nil
+}
+
+// compactionStreamWriter numbers the frames of one answer and writes them. The
+// protocol numbers every event of a stream from zero in the order it is sent.
+type compactionStreamWriter struct {
+	c          *gin.Context
+	nextNumber int
+}
+
+// write stamps the frame with the next number and writes it.
+func (w *compactionStreamWriter) write(frame compactionResponsesStreamFrame) *types.NewAPIError {
+	number := w.nextNumber
+	w.nextNumber++
+	frame.SequenceNumber = &number
+	return writeCompactionFrame(w.c, frame)
 }
 
 // writeCompactionFrame marshals one frame and writes it. A refused write is a
