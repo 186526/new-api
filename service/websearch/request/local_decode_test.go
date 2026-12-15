@@ -12,21 +12,6 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// localGBKBytes writes the text as a GBK body, which is how a fixture states the
-// bytes a mislabelled page holds rather than the text it reads as.
-func localGBKBytes(t *testing.T, text string) []byte {
-	t.Helper()
-	decoder, err := htmlindex.Get("gbk")
-	if err != nil {
-		t.Fatalf("the gbk decoder is missing: %v", err)
-	}
-	body, _, err := transform.Bytes(decoder.NewEncoder(), []byte(text))
-	if err != nil {
-		t.Fatalf("encode %q as gbk: %v", text, err)
-	}
-	return body
-}
-
 // localUTF16Bytes writes the text as UTF-16 in the named byte order, which is what
 // a plain-text or markdown document served from a Windows tool holds.
 func localUTF16Bytes(text string, bigEndian bool) []byte {
@@ -672,7 +657,7 @@ func TestLocalReadsAsUTF8PinsTheThresholds(t *testing.T) {
 // What closes a window is a neighbour whose own bytes do not read as UTF-8. 的 is
 // B5 C4 and 首页 is CA D7 D2 B3, so 涓颁涪的 and 涓颁涪首页 stop being valid UTF-8. A
 // neighbour whose bytes do read as UTF-8 does not close it: 通知 is CD A8 D6 AA, so
-// 涓颁涪通知 stays valid UTF-8 and flips at a raw share of 0.800. The guard is the
+// 涓颁涪通知 stays valid UTF-8 and flips at a raw share of 0.500. The guard is the
 // neighbour's byte shape, not its being ordinary Chinese.
 func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 	windows := localOneCharacterWindows(t)
@@ -696,7 +681,7 @@ func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 	// The six-byte limit: the GBK label 涓颁涪 is three ordinary characters whose bytes
 	// are the two common UTF-8 characters 丰丢, and the whole page is flipped.
 	const sixByte = "涓颁涪"
-	if window := localGBKBytes(t, sixByte); !bytes.Equal(window, []byte{0xE4, 0xB8, 0xB0, 0xE4, 0xB8, 0xA2}) {
+	if window := encodeGBK(t, sixByte); !bytes.Equal(window, []byte{0xE4, 0xB8, 0xB0, 0xE4, 0xB8, 0xA2}) {
 		t.Fatalf("the GBK bytes of %q are % x, not the six-byte window this case is about", sixByte, window)
 	}
 	page = `<html><head><meta charset="gbk"></head><body><p>` + sixByte + `</p></body></html>`
@@ -711,7 +696,7 @@ func TestLocalReadsAsUTF8HasOneKnownBlindSpot(t *testing.T) {
 	// A neighbour whose bytes do read as UTF-8 does not close the window: 通知 is
 	// CD A8 D6 AA, the body stays valid UTF-8, and it flips on a raw share of 0.500.
 	const besideLabel = "涓颁涪通知"
-	besideBytes := localGBKBytes(t, besideLabel)
+	besideBytes := encodeGBK(t, besideLabel)
 	if !utf8.Valid(besideBytes) {
 		t.Fatalf("%q is not valid UTF-8, so it does not exercise the limit", besideLabel)
 	}
