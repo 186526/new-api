@@ -415,22 +415,21 @@ func CountClaudeTokens(c *gin.Context) {
 // channel is selected, pre-consumed or settled: a client calls it to size a
 // prompt, not to generate content.
 //
-// What totalTokens is: service.CountRequestToken runs the same counter the relay
-// pre-consumes with, so a prompt sized here carries the figure the same request
-// would be billed at, and the call reaches no upstream. The figure is an
-// estimate, not Gemini's tokenizer. For a Gemini model it comes from
-// tokenkit's family weights (tokenkit/tokenkit.go familyWeights), calibrated
-// against English agent traffic: Chinese text is counted at 0.93 tokens per
-// character, below what Gemini spends per character, so it is undercounted. An
-// image part is priced from a 1024×1024 assumption because a non-streaming
-// count does not read the image bytes (service/token_counter.go,
-// shouldFetchFiles), so a large image is undercounted and a small one
-// overcounted; Google documents its own image, video and audio counts as an
-// estimate that need not match the tokens billed. Google's CountTokensResponse
-// carries totalTokens, totalBillableCharacters, promptTokensDetails and
-// cacheTokensDetails, none of which marks an estimate, so the bound lives here
-// rather than in the body. A client may size a prompt with this number; it may
-// not settle a quota against it.
+// What totalTokens is: service.CountRequestTokenWithoutMedia runs the counter the
+// relay pre-consumes with, minus any read of the request's media, so a call
+// neither downloads a file nor decodes an inline part and the same body answers
+// the same number wherever it is sent from. The figure is an estimate, not
+// Gemini's tokenizer. For a Gemini model its text comes from tokenkit's family
+// weights (tokenkit/tokenkit.go familyWeights), calibrated against English
+// agent traffic: Chinese is counted at 0.93 tokens per character, below what
+// Gemini spends, so it is undercounted. An image is priced from its declared
+// media resolution when the model has one, and otherwise from a 1024×1024
+// assumption, so a larger image is undercounted and a smaller one overcounted.
+// Google documents its own multimodal count as an estimate that need not match
+// what is billed, and its CountTokensResponse (totalTokens,
+// totalBillableCharacters, promptTokensDetails, cacheTokensDetails) carries no
+// field that marks an estimate, so the bound lives here. A client may size a
+// prompt with this number; it may not settle a quota against it.
 //
 // What it does enforce: the route sits before Distribute, so the two checks
 // Distribute makes without a channel are made here — the token's model grants
@@ -477,7 +476,15 @@ func CountGeminiTokens(c *gin.Context) {
 	}
 
 	info := relaycommon.GenRelayInfoGemini(c, request)
-	totalTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+	// countTokens sizes a prompt; it never streams, so the query must not decide
+	// the answer. Gemini clients send ?alt=sse on every call, and IsStream is
+	// read from it, which would otherwise make the counter measure image bytes
+	// for one caller and price them flat for another — two answers to one
+	// question. Both the flag and the context key are pinned to the non-streaming
+	// value the generateContent pre-consume uses.
+	info.IsStream = false
+	common.SetContextKey(c, constant.ContextKeyIsStream, false)
+	totalTokens, err := service.CountRequestTokenWithoutMedia(c, request.GetTokenCountMeta(), info)
 	if err != nil {
 		writeGeminiCountTokensError(c, http.StatusInternalServerError, "INTERNAL", err.Error())
 		return

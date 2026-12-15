@@ -72,7 +72,7 @@ func setupGeminiCountTokensGateway(t *testing.T) (*gin.Engine, model.Token, *ato
 		Key:     "synthetic-key",
 		BaseURL: &baseURL,
 		Group:   "default",
-		Models:  "gemini-3.6-flash,deepseek-v4.1-flash",
+		Models:  "gemini-3.6-flash,gemini-2.5-flash,deepseek-v4.1-flash",
 		Status:  common.ChannelStatusEnabled,
 	}
 	require.NoError(t, channel.Insert())
@@ -83,7 +83,13 @@ func setupGeminiCountTokensGateway(t *testing.T) (*gin.Engine, model.Token, *ato
 }
 
 func postGeminiCountTokens(engine *gin.Engine, tokenKey string, modelName string, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+modelName+":countTokens", strings.NewReader(body))
+	return postGeminiCountTokensAt(engine, tokenKey, modelName, body, "")
+}
+
+// postGeminiCountTokensAt sends the request to query, which is how a Gemini
+// client appends ?alt=sse.
+func postGeminiCountTokensAt(engine *gin.Engine, tokenKey string, modelName string, body string, query string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+modelName+":countTokens?"+query, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("x-goog-api-key", tokenKey)
 	recorder := httptest.NewRecorder()
@@ -184,6 +190,66 @@ func TestGeminiCountTokensCountsAnImagePart(t *testing.T) {
 	assert.Equal(t, 1124, geminiCountTokensAnswer(t, recorder))
 	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
 }
+
+// TestGeminiCountTokensIgnoresTheStreamingQuery pins that ?alt=sse, which every
+// Gemini SDK appends, does not change the answer: the endpoint sizes a prompt
+// and never streams. The media switch is turned on as it is in production, so a
+// count that honoured the flag would measure the image below and answer 262
+// instead of 1294.
+func TestGeminiCountTokensIgnoresTheStreamingQuery(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+	restore := enableMediaMeasurement(t, false)
+
+	body := `{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"inlineData":{"mimeType":"image/png","data":"` + onePixelPNG + `"}}]}]}`
+
+	plain := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash", body)
+	withQuery := postGeminiCountTokensAt(engine, token.Key, "gemini-2.5-flash", body, "alt=sse")
+
+	require.Equal(t, http.StatusOK, plain.Code, plain.Body.String())
+	require.Equal(t, http.StatusOK, withQuery.Code, withQuery.Body.String())
+	// Text 4 plus one 1024×1024 image priced as five 258-token tiles.
+	assert.Equal(t, 1294, geminiCountTokensAnswer(t, plain))
+	assert.Equal(t, 1294, geminiCountTokensAnswer(t, withQuery),
+		"?alt=sse must not change the count")
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+	restore()
+}
+
+// TestGeminiCountTokensAnswersAnUndecodableImage pins that a body whose image
+// bytes cannot be decoded is still a prompt: the count never reads the media,
+// so it answers rather than failing on the decode. The operator switch that
+// measures non-streaming images is turned on, which is the configuration in
+// which the counter would otherwise try.
+func TestGeminiCountTokensAnswersAnUndecodableImage(t *testing.T) {
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+	restore := enableMediaMeasurement(t, true)
+
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-2.5-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Hello, world!"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, 1294, geminiCountTokensAnswer(t, recorder))
+	assert.Zero(t, upstreamHits.Load(), "countTokens must not reach the upstream")
+	restore()
+}
+
+// enableMediaMeasurement turns on the switches a deployment runs with and
+// returns a func that puts them back. measureNonStream mirrors
+// GET_MEDIA_TOKEN_NOT_STREAM, the operator setting that makes a non-streaming
+// request read its images.
+func enableMediaMeasurement(t *testing.T, measureNonStream bool) func() {
+	t.Helper()
+
+	previousMedia, previousNonStream := constant.GetMediaToken, constant.GetMediaTokenNotStream
+	constant.GetMediaToken, constant.GetMediaTokenNotStream = true, measureNonStream
+	return func() {
+		constant.GetMediaToken, constant.GetMediaTokenNotStream = previousMedia, previousNonStream
+	}
+}
+
+// onePixelPNG is a valid 1×1 PNG: a counter that measures it answers 258 rather
+// than the 1290 a 1024×1024 assumption yields.
+const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
 // TestGeminiCountTokensEnforcesTokenModelLimit pins that the token's model
 // grants are checked here as they are by Distribute: this route answers before
