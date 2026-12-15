@@ -652,7 +652,13 @@ func TestLocalFetchSeparatesTheBlocksOfAContainer(t *testing.T) {
 </article></main></div></body></html>`
 
 	got := fetchLocalPage(t, page)
-	for _, line := range []string{"A title", "Nov 11", "The body of the entry."} {
+	// <b> is bold, so the renderer writes the date as "Nov **11**". The test is
+	// about the space between the two inline nodes, which has to survive either
+	// way.
+	if !strings.Contains(got, "Nov 11") && !strings.Contains(got, "Nov **11**") {
+		t.Errorf("%q missing: the container's children were joined\n%s", "Nov 11", got)
+	}
+	for _, line := range []string{"A title", "The body of the entry."} {
 		if !strings.Contains(got, line) {
 			t.Errorf("%q missing: the container's children were joined\n%s", line, got)
 		}
@@ -792,8 +798,10 @@ func TestLocalFetchKeepsADataTableBesideTheArticle(t *testing.T) {
 	}
 	for _, wanted := range []string{
 		"| Name | Last commit message | Last commit date |",
-		"| dir1 | a commit message for dir1 | 2026-11-02 |",
-		"| dir6 | a commit message for dir6 | 2026-11-07 |",
+		"| [dir1](http://",
+		"| a commit message for dir1 | 2026-11-02 |",
+		"| [dir6](http://",
+		"| a commit message for dir6 | 2026-11-07 |",
 	} {
 		if !strings.Contains(got, wanted) {
 			t.Errorf("the file listing was dropped with the article's container: %q missing\n%s", wanted, got)
@@ -813,7 +821,7 @@ func TestLocalFetchWritesADataTableBesideTheArticleOnce(t *testing.T) {
 </article></main></body></html>`
 
 	got := fetchLocalPage(t, page)
-	if count := strings.Count(got, "| dir1 | a commit message for dir1 | 2026-11-02 |"); count != 1 {
+	if count := strings.Count(got, "| a commit message for dir1 | 2026-11-02 |"); count != 1 {
 		t.Errorf("the listing was written %d times, want once:\n%s", count, got)
 	}
 	if count := strings.Count(got, "| 1.0 | 2026-11-01 |"); count != 1 {
@@ -989,7 +997,8 @@ func TestLocalFetchKeepsALargeRepositoryListingWhole(t *testing.T) {
 
 			got := fetchLocalPage(t, page)
 			for _, name := range []string{names[0], names[len(names)-1]} {
-				if !strings.Contains(got, "| "+name+" | a commit message for "+name+" |") {
+				if !strings.Contains(got, "| ["+name+"](http") ||
+					!strings.Contains(got, "| a commit message for "+name+" | 2026-11-01 |") {
 					t.Errorf("a %d-row listing lost %q:\n%s", count, name, got)
 				}
 			}
@@ -1401,9 +1410,11 @@ func TestLocalFetchWritesAnImagesAddress(t *testing.T) {
 	}
 }
 
-// An image with no src is a placeholder, not a picture. Resolving the empty
-// attribute against the page turned every one of sspai.com's fourteen lazy-load
-// images into a link to the page itself.
+// An image with no address at all is a placeholder, not a picture. Resolving the
+// empty attribute against the page turned every one of sspai.com's fourteen
+// lazy-load images into a link to the page itself, and writing it as an image
+// with no address produced a broken image, so the alt is written as the plain
+// text it is.
 func TestLocalFetchWritesNoAddressForAnImageWithoutSrc(t *testing.T) {
 	page := `<html><body><article><h1>Cards</h1>
 <p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
@@ -1412,13 +1423,13 @@ func TestLocalFetchWritesNoAddressForAnImageWithoutSrc(t *testing.T) {
 </article></body></html>`
 
 	got := fetchLocalBody(t, page)
-	if strings.Contains(got, "![派早报](") {
+	if strings.Contains(got, "![派早报]") {
 		t.Errorf("an image without src was given the page's own address:\n%s", got)
 	}
-	if strings.Contains(got, "![A card](") {
+	if strings.Contains(got, "![A card]") {
 		t.Errorf("a card image without src was given the page's own address:\n%s", got)
 	}
-	if !strings.Contains(got, "![派早报]") {
+	if !strings.Contains(got, "\n派早报\n") {
 		t.Errorf("the image lost its label:\n%s", got)
 	}
 }
@@ -1443,8 +1454,9 @@ func TestLocalFetchKeepsAnArticleInsideAnAside(t *testing.T) {
 }
 
 // A lazy loader parks an inline SVG or GIF in src and keeps the real address in
-// srcset. Writing the placeholder as the address replaced master's usable
-// ![alt] with base64 junk on wpbeginner.com/blog.
+// another attribute. Writing the placeholder as the address replaced master's
+// usable ![alt] with base64 junk on wpbeginner.com/blog, so the alt is written as
+// plain text instead.
 func TestLocalFetchDoesNotWriteAnInlineImagePlaceholder(t *testing.T) {
 	page := `<html><body><article><h1>Cards</h1>
 <p>` + strings.Repeat("This is the body of the page. ", 40) + `</p>
@@ -1456,7 +1468,7 @@ func TestLocalFetchDoesNotWriteAnInlineImagePlaceholder(t *testing.T) {
 	if strings.Contains(got, "data:image") {
 		t.Errorf("an inline placeholder was written as an image address:\n%s", got)
 	}
-	if !strings.Contains(got, "![lazy]") {
+	if !strings.Contains(got, "\nlazy\n") {
 		t.Errorf("the labelled image lost its label:\n%s", got)
 	}
 }

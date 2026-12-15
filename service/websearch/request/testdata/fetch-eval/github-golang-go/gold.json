@@ -6,7 +6,7 @@
     "Go is an open source programming language",
     "https://go.dev/dl/",
     "Last commit message",
-    "| src |"
+    "[src](https://github.com/golang/go/tree/master/src)"
   ],
   "must_not_contain": [
     "Skip to content",

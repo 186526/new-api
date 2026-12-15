@@ -14,7 +14,7 @@ Fetch 工具（Local Fetch）把网页正文抽成 Markdown。真实站点的版
 | `body.raw` | 应答正文的原始字节，压缩过的保持压缩状态 |
 | `gold.json` | 期望抽取结果，见下 |
 
-`body.raw` 保存线上真实的压缩字节（gzip、br），回放时由 `readLocalBody` 解压、`decodeLocalHTML` 解码、`extractLocalHTML` 抽取，三步都跑真实实现。`meta.json` 的 `final_url` 只记录抓取跳到了哪里：`localRequester.extract` 把请求时的 URL 交给抽取器，回放也照此把 `url` 交给它，二者一致评分才有意义。
+`body.raw` 保存线上真实的压缩字节（gzip、br），回放时由 `readLocalBody` 解压、`decodeLocalHTML` 解码、`extractLocalHTML` 抽取，三步都跑真实实现。抽取器解析相对链接、图片地址和标题站点后缀所用的基准是重定向结束后的 URL，`localRequester.extract` 从 `resp.Request.URL` 取它。`meta.json` 的 `final_url` 记录抓取跳到了哪里；回放的 `RoundTripper` 返回的请求就是请求时的 URL，所以回放里 `resp.Request.URL` 等于 `url`，重定向过的快照在回放中按请求时的 URL 解析相对地址。`final_url` 与 `url` 不同的快照，只在该页相对地址在两种基准下解析结果相同的时候才能作数。
 
 ### gold.json
 
