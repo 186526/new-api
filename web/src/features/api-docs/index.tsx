@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
+import { useLocation } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
@@ -27,16 +28,52 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { DocsNav } from './components/docs-nav'
 import { KimiCodeConfig } from './components/kimi-code-config'
+import { ProtocolFilterBar } from './components/protocol-filter-bar'
 import { ProtocolSection } from './components/protocol-section'
 import { QuickStart } from './components/quick-start'
 import { SystemOneBodyExample } from './components/systemone-body-example'
-import { ALPHA_SEARCH_ENDPOINT_TYPE, API_PROTOCOLS } from './constants'
+import {
+  ALPHA_SEARCH_ENDPOINT_TYPE,
+  API_PROTOCOLS,
+  groupsForFilter,
+  protocolIdFromHash,
+  type ApiProtocolFilter,
+  type ApiProtocolId,
+} from './constants'
+import { groupSummary, groupTitle } from './lib/copy'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
 export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { auth } = useAuthStore()
+  const hash = useLocation({ select: (location) => location.hash })
+  const anchoredProtocol = protocolIdFromHash(hash)
+  const [filter, setFilter] = useState<ApiProtocolFilter>('all')
+  const [pendingAnchor, setPendingAnchor] = useState<ApiProtocolId | null>(null)
+  const [seenAnchor, setSeenAnchor] = useState<ApiProtocolId | null>(null)
+
+  // An anchor names one protocol; a filter that hides it would strand the
+  // visitor, so arriving at one always shows every group. Keying this on the
+  // anchor rather than on the filter keeps a later filter choice from being
+  // undone by the hash still in the address bar.
+  if (anchoredProtocol !== seenAnchor) {
+    setSeenAnchor(anchoredProtocol)
+    if (anchoredProtocol) {
+      setFilter('all')
+      setPendingAnchor(anchoredProtocol)
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingAnchor || filter !== 'all') return
+    document
+      .querySelector<HTMLElement>(`#${pendingAnchor}`)
+      ?.scrollIntoView({ block: 'start' })
+    setPendingAnchor(null)
+  }, [pendingAnchor, filter])
+
+  const groups = useMemo(() => groupsForFilter(filter), [filter])
   // The page is public, and `/api/pricing` needs a session: asking for it while
   // signed out answers 401 and the shared interceptor sends the visitor to
   // /sign-in. Signed-in visitors get real model names; everyone else sees the
@@ -72,32 +109,61 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
         </header>
 
         <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10'>
-          <DocsNav />
+          <DocsNav groups={groups} />
 
           <div className='flex min-w-0 flex-col gap-10'>
-            {API_PROTOCOLS.map((protocol) => (
-              <ProtocolSection
-                key={protocol.id}
-                baseUrl={baseUrl}
-                model={
-                  protocol.id === 'mcp'
-                    ? ''
-                    : (modelsByProtocol[protocol.id] ?? protocol.fallbackModel)
-                }
-                protocol={protocol}
-                alphaSearchModel={alphaSearchModel}
-                supportedEndpoint={
-                  endpointMap as Record<string, { path?: string }>
+            <ProtocolFilterBar value={filter} onChange={setFilter} />
+
+            {groups.map((group, index) => (
+              <section
+                key={group.id}
+                aria-labelledby={`${group.id}-group-heading`}
+                className={
+                  index === 0
+                    ? 'flex flex-col gap-8'
+                    : 'flex flex-col gap-8 border-t pt-12'
                 }
               >
-                {protocol.id === 'systemone' && <SystemOneBodyExample />}
-                {protocol.id === 'moonshot-service' && (
-                  <KimiCodeConfig
-                    baseUrl={baseUrl}
-                    initialGroup={props.initialGroup}
-                  />
-                )}
-              </ProtocolSection>
+                <header>
+                  <h2
+                    id={`${group.id}-group-heading`}
+                    className='text-xl font-semibold tracking-tight'
+                  >
+                    {groupTitle(t, group.id)}
+                  </h2>
+                  <p className='text-muted-foreground mt-2 max-w-3xl text-sm leading-relaxed'>
+                    {groupSummary(t, group.id)}
+                  </p>
+                </header>
+
+                <div className='flex min-w-0 flex-col gap-12'>
+                  {group.protocols.map((protocol) => (
+                    <ProtocolSection
+                      key={protocol.id}
+                      baseUrl={baseUrl}
+                      model={
+                        protocol.id === 'mcp'
+                          ? ''
+                          : (modelsByProtocol[protocol.id] ??
+                            protocol.fallbackModel)
+                      }
+                      protocol={protocol}
+                      alphaSearchModel={alphaSearchModel}
+                      supportedEndpoint={
+                        endpointMap as Record<string, { path?: string }>
+                      }
+                    >
+                      {protocol.id === 'systemone' && <SystemOneBodyExample />}
+                      {protocol.id === 'moonshot-service' && (
+                        <KimiCodeConfig
+                          baseUrl={baseUrl}
+                          initialGroup={props.initialGroup}
+                        />
+                      )}
+                    </ProtocolSection>
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
         </div>

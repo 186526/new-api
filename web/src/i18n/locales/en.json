@@ -7971,7 +7971,6 @@
     "apiDocs.endpoint.alphaSearch": "Standalone search for Codex-style clients.",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "Protocol navigation",
-    "apiDocs.nav.protocols": "Protocols",
     "apiDocs.table.method": "Method",
     "apiDocs.table.path": "Path",
     "apiDocs.table.description": "Description",
@@ -8222,6 +8221,17 @@
     "Build plan": "Build plan",
     "Rebuilt and re-serialized before sending.": "Rebuilt and re-serialized before sending.",
     "Sent as written, with small field edits.": "Sent as written, with small field edits.",
-    "The client body was forwarded to the channel unchanged.": "The client body was forwarded to the channel unchanged."
+    "The client body was forwarded to the channel unchanged.": "The client body was forwarded to the channel unchanged.",
+    "apiDocs.group.model.title": "Model protocols",
+    "apiDocs.group.model.summary": "Talk to models through the wire protocol your SDK already speaks.",
+    "apiDocs.group.tools.title": "Gateway and search tools",
+    "apiDocs.group.tools.summary": "Endpoints the gateway itself serves: decisions, search and page fetches.",
+    "apiDocs.group.service.title": "Protocol services",
+    "apiDocs.group.service.summary": "A client keeps one connection open and sends many calls through it.",
+    "apiDocs.filter.label": "Filter protocols",
+    "apiDocs.filter.all": "All protocols",
+    "apiDocs.filter.model": "Model protocols",
+    "apiDocs.filter.tools": "Tool endpoints",
+    "apiDocs.filter.service": "MCP"
   }
 }

@@ -28,6 +28,12 @@ export type ApiProtocolId =
   | 'deepseek-tools'
   | 'mcp'
 
+/** The three groups the eight protocols are read in, in page order. */
+export type ApiProtocolGroupId = 'model' | 'tools' | 'service'
+
+/** `all` shows every group; every other value shows that group alone. */
+export type ApiProtocolFilter = 'all' | ApiProtocolGroupId
+
 /** Languages a section renders one runnable example in. */
 export type ApiSampleLanguage = 'curl' | 'python'
 
@@ -45,6 +51,8 @@ export type ApiEndpointDoc = {
 
 export type ApiProtocolDoc = {
   id: ApiProtocolId
+  /** The group the page and its navigation read this protocol under. */
+  group: ApiProtocolGroupId
   /** Model shown in the samples when `/api/pricing` lists none for this group. */
   fallbackModel: string
   /** Endpoint type used to pick a real model name from `/api/pricing`. */
@@ -62,6 +70,7 @@ export const ALPHA_SEARCH_ENDPOINT_TYPE = 'openai-alpha-search'
 export const API_PROTOCOLS: ApiProtocolDoc[] = [
   {
     id: 'openai-chat',
+    group: 'model',
     fallbackModel: 'gpt-6-luna',
     modelEndpointType: 'openai',
     endpoints: [
@@ -80,6 +89,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'openai-responses',
+    group: 'model',
     fallbackModel: 'gpt-6-luna',
     modelEndpointType: 'openai-response',
     endpoints: [
@@ -99,6 +109,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'anthropic',
+    group: 'model',
     fallbackModel: 'claude-sonnet-5-5',
     modelEndpointType: 'anthropic',
     endpoints: [
@@ -112,6 +123,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'gemini',
+    group: 'model',
     fallbackModel: 'gemini-3.8-flash',
     modelEndpointType: 'gemini',
     endpoints: [
@@ -125,6 +137,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'systemone',
+    group: 'tools',
     fallbackModel: 'jev-latest',
     modelEndpointType: 'systemone',
     endpoints: [
@@ -143,6 +156,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'moonshot-service',
+    group: 'tools',
     fallbackModel: 'tools-search',
     modelEndpointType: 'moonshot-service-search',
     endpoints: [
@@ -162,6 +176,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'deepseek-tools',
+    group: 'tools',
     fallbackModel: 'tools-search',
     modelEndpointType: 'deepseek-tools-search',
     endpoints: [
@@ -187,11 +202,52 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
   },
   {
     id: 'mcp',
+    group: 'service',
     fallbackModel: 'tools-search',
     modelEndpointType: 'deepseek-tools-search',
     endpoints: [{ id: 'mcp', method: 'POST', path: '/mcp' }],
   },
 ]
+
+export type ApiProtocolGroup = {
+  id: ApiProtocolGroupId
+  protocols: ApiProtocolDoc[]
+}
+
+/** The three groups in page order, each holding its protocols in page order. */
+export const API_PROTOCOL_GROUPS: ApiProtocolGroup[] = (
+  ['model', 'tools', 'service'] as const
+).map((id) => ({
+  id,
+  protocols: API_PROTOCOLS.filter((protocol) => protocol.group === id),
+}))
+
+export const API_PROTOCOL_FILTERS: ApiProtocolFilter[] = [
+  'all',
+  'model',
+  'tools',
+  'service',
+]
+
+/** The groups a filter shows, in page order. */
+export function groupsForFilter(filter: ApiProtocolFilter): ApiProtocolGroup[] {
+  if (filter === 'all') return API_PROTOCOL_GROUPS
+  return API_PROTOCOL_GROUPS.filter((group) => group.id === filter)
+}
+
+/** How many protocols a filter shows. */
+export function protocolCountForFilter(filter: ApiProtocolFilter): number {
+  return groupsForFilter(filter).reduce(
+    (total, group) => total + group.protocols.length,
+    0
+  )
+}
+
+/** The protocol the page anchors to, or `null` when the hash names none. */
+export function protocolIdFromHash(hash: string): ApiProtocolId | null {
+  const id = hash.replace(/^#/, '')
+  return API_PROTOCOLS.find((protocol) => protocol.id === id)?.id ?? null
+}
 
 export const SAMPLE_LANGUAGES: ApiSampleLanguage[] = ['curl', 'python']
 

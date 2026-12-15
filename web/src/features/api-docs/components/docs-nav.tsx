@@ -20,8 +20,8 @@ import { createLink } from '@tanstack/react-router'
 import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { API_PROTOCOLS } from '../constants'
-import { protocolTitle } from '../lib/copy'
+import type { ApiProtocolGroup } from '../constants'
+import { groupTitle, protocolTitle } from '../lib/copy'
 
 const ProtocolLink = createLink(function ProtocolAnchor(
   props: ComponentProps<'a'>
@@ -34,7 +34,12 @@ const ProtocolLink = createLink(function ProtocolAnchor(
   )
 })
 
-export function DocsNav() {
+type DocsNavProps = {
+  /** Groups to render; the page passes the ones the active filter shows. */
+  groups: ApiProtocolGroup[]
+}
+
+export function DocsNav(props: DocsNavProps) {
   const { t } = useTranslation()
 
   return (
@@ -44,41 +49,47 @@ export function DocsNav() {
       })}
       className='min-w-0 self-start border-b pb-5 text-sm lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-e lg:border-b-0 lg:pe-4 lg:pb-0'
     >
-      <p className='text-muted-foreground mb-2 px-2 text-xs font-medium tracking-wide uppercase'>
-        {t('apiDocs.nav.protocols', { defaultValue: 'Protocols' })}
-      </p>
-      <ul className='flex flex-wrap gap-1 lg:flex-col'>
-        {API_PROTOCOLS.map((protocol) => (
-          <li key={protocol.id}>
-            <ProtocolLink
-              to='/docs'
-              hash={protocol.id}
-              activeOptions={{
-                exact: true,
-                includeHash: true,
-                includeSearch: false,
-              }}
-              onClick={(event) => {
-                if (
-                  event.defaultPrevented ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.altKey ||
-                  event.shiftKey
-                ) {
-                  return
-                }
-                document
-                  .querySelector<HTMLElement>(`#${protocol.id}`)
-                  ?.focus({ preventScroll: true })
-              }}
-              className='text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-ring aria-[current=location]:bg-muted aria-[current=location]:text-foreground block rounded-md px-2 py-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 aria-[current=location]:font-semibold'
-            >
-              {protocolTitle(t, protocol.id)}
-            </ProtocolLink>
-          </li>
+      <div className='flex flex-col gap-4'>
+        {props.groups.map((group) => (
+          <div key={group.id}>
+            <p className='text-muted-foreground mb-2 px-2 text-xs font-medium tracking-wide uppercase'>
+              {groupTitle(t, group.id)}
+            </p>
+            <ul className='flex flex-wrap gap-1 lg:flex-col'>
+              {group.protocols.map((protocol) => (
+                <li key={protocol.id}>
+                  <ProtocolLink
+                    to='/docs'
+                    hash={protocol.id}
+                    activeOptions={{
+                      exact: true,
+                      includeHash: true,
+                      includeSearch: false,
+                    }}
+                    onClick={(event) => {
+                      if (
+                        event.defaultPrevented ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.altKey ||
+                        event.shiftKey
+                      ) {
+                        return
+                      }
+                      document
+                        .querySelector<HTMLElement>(`#${protocol.id}`)
+                        ?.focus({ preventScroll: true })
+                    }}
+                    className='text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-ring aria-[current=location]:bg-muted aria-[current=location]:text-foreground block rounded-md px-2 py-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 aria-[current=location]:font-semibold'
+                  >
+                    {protocolTitle(t, protocol.id)}
+                  </ProtocolLink>
+                </li>
+              ))}
+            </ul>
+          </div>
         ))}
-      </ul>
+      </div>
     </nav>
   )
 }

@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { ApiProtocolId } from '../constants'
+import type {
+  ApiProtocolFilter,
+  ApiProtocolGroupId,
+  ApiProtocolId,
+} from '../constants'
 
 /**
  * Every user-visible string on the page, written as a literal `t()` call.
@@ -60,6 +64,57 @@ export function protocolTitle(t: TFunction, id: ApiProtocolId): string {
       })
     case 'mcp':
       return t('apiDocs.protocol.mcp.title', { defaultValue: 'MCP Server' })
+  }
+}
+
+export function groupTitle(t: TFunction, id: ApiProtocolGroupId): string {
+  switch (id) {
+    case 'model':
+      return t('apiDocs.group.model.title', {
+        defaultValue: 'Model protocols',
+      })
+    case 'tools':
+      return t('apiDocs.group.tools.title', {
+        defaultValue: 'Gateway and search tools',
+      })
+    case 'service':
+      return t('apiDocs.group.service.title', {
+        defaultValue: 'Protocol services',
+      })
+  }
+}
+
+export function groupSummary(t: TFunction, id: ApiProtocolGroupId): string {
+  switch (id) {
+    case 'model':
+      return t('apiDocs.group.model.summary', {
+        defaultValue:
+          'Talk to models through the wire protocol your SDK already speaks.',
+      })
+    case 'tools':
+      return t('apiDocs.group.tools.summary', {
+        defaultValue:
+          'Endpoints the gateway itself serves: decisions, search and page fetches.',
+      })
+    case 'service':
+      return t('apiDocs.group.service.summary', {
+        defaultValue:
+          'Long-lived JSON-RPC services a client keeps connected for many calls.',
+      })
+  }
+}
+
+/** Label of one filter chip, `all` included. */
+export function filterLabel(t: TFunction, filter: ApiProtocolFilter): string {
+  switch (filter) {
+    case 'all':
+      return t('apiDocs.filter.all', { defaultValue: 'All protocols' })
+    case 'model':
+      return t('apiDocs.filter.model', { defaultValue: 'Model protocols' })
+    case 'tools':
+      return t('apiDocs.filter.tools', { defaultValue: 'Tool endpoints' })
+    case 'service':
+      return t('apiDocs.filter.service', { defaultValue: 'MCP' })
   }
 }
 

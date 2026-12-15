@@ -24,14 +24,16 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { ApiDocs } from '..'
 import { QuickStart } from '../components/quick-start'
 
-it('keeps the protocol directory in document order and targets the existing section anchors', async () => {
+type DocsRenderOptions = { hash?: string }
+
+function renderDocs(options: DocsRenderOptions = {}) {
   const queryClient = new QueryClient()
   queryClient.setQueryData(['status'], {
     server_address: 'https://gateway.example.com',
@@ -45,14 +47,21 @@ it('keeps the protocol directory in document order and targets the existing sect
   })
   const router = createRouter({
     routeTree: root.addChildren([docs]),
-    history: createMemoryHistory({ initialEntries: ['/docs#gemini'] }),
+    history: createMemoryHistory({
+      initialEntries: [options.hash ? `/docs#${options.hash}` : '/docs'],
+    }),
   })
-  const user = userEvent.setup()
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+  return { router }
+}
+
+it('keeps the protocol directory in document order and targets the existing section anchors', async () => {
+  const user = userEvent.setup()
+  renderDocs({ hash: 'gemini' })
 
   const main = await screen.findByRole('main')
   const directory = within(main).getByRole('navigation', {
@@ -96,6 +105,74 @@ it('keeps the protocol directory in document order and targets the existing sect
   expect(
     within(mcpSection).queryByText('Example model')
   ).not.toBeInTheDocument()
+})
+
+it('reads the eight protocols under three headings in page order', async () => {
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  const headings = within(main)
+    .getAllByRole('heading', { level: 2 })
+    .map((heading) => heading.textContent)
+  expect(headings).toEqual([
+    'Model protocols',
+    'Gateway and search tools',
+    'Protocol services',
+  ])
+
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  expect(within(directory).getAllByRole('link')).toHaveLength(8)
+  expect(
+    within(directory).getByText('Gateway and search tools')
+  ).toBeInTheDocument()
+})
+
+it('keeps only the protocols of the group the reader filters to', async () => {
+  const user = userEvent.setup()
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  await user.click(screen.getByRole('button', { name: /Tool endpoints/ }))
+
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  expect(
+    within(directory)
+      .getAllByRole('link')
+      .map((link) => new URL((link as HTMLAnchorElement).href).hash)
+  ).toEqual(['#systemone', '#moonshot-service', '#deepseek-tools'])
+  expect(
+    within(main).queryByRole('region', { name: /Anthropic Messages/ })
+  ).not.toBeInTheDocument()
+  expect(within(main).queryByRole('heading', { name: 'Model protocols' })).toBe(
+    null
+  )
+})
+
+it('resets the filter and scrolls to a protocol named by the URL anchor', async () => {
+  const scrollIntoView = vi
+    .spyOn(HTMLElement.prototype, 'scrollIntoView')
+    .mockImplementation(() => undefined)
+  const user = userEvent.setup()
+  const { router } = renderDocs()
+
+  const main = await screen.findByRole('main')
+  await user.click(screen.getByRole('button', { name: /Tool endpoints/ }))
+  expect(
+    within(main).queryByRole('region', { name: 'MCP Server' })
+  ).not.toBeInTheDocument()
+
+  await act(() => router.navigate({ to: '/docs', hash: 'mcp' }))
+
+  const mcp = await within(main).findByRole('region', { name: 'MCP Server' })
+  await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(mcp))
+  expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
 })
 
 it('copies the full request even when a long gateway address needs horizontal scrolling', async () => {

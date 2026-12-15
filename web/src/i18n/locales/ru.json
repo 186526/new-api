@@ -7975,7 +7975,6 @@
     "apiDocs.endpoint.alphaSearch": "Отдельный поиск для клиентов в стиле Codex.",
     "apiDocs.endpoint.mcp": "Initialize the client, list tools, or call a tool.",
     "apiDocs.nav.label": "Навигация по протоколам",
-    "apiDocs.nav.protocols": "Протоколы",
     "apiDocs.table.method": "Метод",
     "apiDocs.table.path": "Path",
     "apiDocs.table.description": "Описание",
@@ -8230,6 +8229,17 @@
     "Build plan": "Способ сборки",
     "Rebuilt and re-serialized before sending.": "Пересобрано и сериализовано заново перед отправкой.",
     "Sent as written, with small field edits.": "Отправлено как есть, с мелкими правками полей.",
-    "The client body was forwarded to the channel unchanged.": "Тело запроса клиента передано в канал без изменений."
+    "The client body was forwarded to the channel unchanged.": "Тело запроса клиента передано в канал без изменений.",
+    "apiDocs.group.model.title": "Протоколы моделей",
+    "apiDocs.group.model.summary": "Обращайтесь к моделям по протоколу, который уже поддерживает ваш SDK.",
+    "apiDocs.group.tools.title": "Шлюз и инструменты поиска",
+    "apiDocs.group.tools.summary": "Конечные точки самого шлюза: решения, поиск и загрузка страниц.",
+    "apiDocs.group.service.title": "Протокольные сервисы",
+    "apiDocs.group.service.summary": "Клиент держит одно соединение и отправляет через него много вызовов.",
+    "apiDocs.filter.label": "Фильтр протоколов",
+    "apiDocs.filter.all": "Все протоколы",
+    "apiDocs.filter.model": "Протоколы моделей",
+    "apiDocs.filter.tools": "Конечные точки инструментов",
+    "apiDocs.filter.service": "MCP"
   }
 }

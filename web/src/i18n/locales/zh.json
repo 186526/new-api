@@ -7967,7 +7967,6 @@
     "apiDocs.endpoint.alphaSearch": "Codex 风格的独立搜索接口。",
     "apiDocs.endpoint.mcp": "初始化客户端、列出工具或调用工具。",
     "apiDocs.nav.label": "协议导航",
-    "apiDocs.nav.protocols": "协议",
     "apiDocs.table.method": "方法",
     "apiDocs.table.path": "路径",
     "apiDocs.table.description": "说明",
@@ -8216,6 +8215,17 @@
     "Build plan": "构建方式",
     "Rebuilt and re-serialized before sending.": "发送前重建并重新序列化。",
     "Sent as written, with small field edits.": "基本原样发送，仅改少量字段。",
-    "The client body was forwarded to the channel unchanged.": "客户端请求体已原样转发到渠道。"
+    "The client body was forwarded to the channel unchanged.": "客户端请求体已原样转发到渠道。",
+    "apiDocs.group.model.title": "主流模型协议",
+    "apiDocs.group.model.summary": "直接用现有 SDK 支持的协议调用模型。",
+    "apiDocs.group.tools.title": "网关专属与搜索工具",
+    "apiDocs.group.tools.summary": "由网关自身提供的端点：判定、搜索与网页抓取。",
+    "apiDocs.group.service.title": "协议服务",
+    "apiDocs.group.service.summary": "客户端保持一条连接，在一次会话中发送多次调用。",
+    "apiDocs.filter.label": "筛选协议",
+    "apiDocs.filter.all": "全部",
+    "apiDocs.filter.model": "模型协议",
+    "apiDocs.filter.tools": "工具端点",
+    "apiDocs.filter.service": "MCP"
   }
 }
