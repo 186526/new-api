@@ -10,17 +10,12 @@
           "created_at": 0,
           "status": "in_progress",
           "instructions": null,
-          "max_output_tokens": 0,
           "model": "stream-model",
           "output": [],
-          "parallel_tool_calls": false,
           "previous_response_id": null,
           "reasoning": null,
-          "store": false,
-          "temperature": 0,
           "tool_choice": null,
           "tools": null,
-          "top_p": 0,
           "truncation": null,
           "usage": null,
           "user": null,
@@ -37,9 +32,7 @@
           "id": "stream_fixed_msg_0",
           "status": "in_progress",
           "role": "assistant",
-          "content": [],
-          "quality": "",
-          "size": ""
+          "content": []
         },
         "output_index": 0
       }
@@ -88,9 +81,7 @@
               "text": "Hello world",
               "annotations": []
             }
-          ],
-          "quality": "",
-          "size": ""
+          ]
         },
         "output_index": 0
       }
@@ -105,7 +96,6 @@
           "created_at": 0,
           "status": "completed",
           "instructions": null,
-          "max_output_tokens": 0,
           "model": "stream-model",
           "output": [
             {
@@ -119,19 +109,13 @@
                   "text": "Hello world",
                   "annotations": []
                 }
-              ],
-              "quality": "",
-              "size": ""
+              ]
             }
           ],
-          "parallel_tool_calls": false,
           "previous_response_id": null,
           "reasoning": null,
-          "store": false,
-          "temperature": 0,
           "tool_choice": null,
           "tools": null,
-          "top_p": 0,
           "truncation": null,
           "usage": {
             "prompt_tokens": 4,
@@ -158,9 +142,7 @@
                 },
                 "input_tokens": 0,
                 "output_tokens": 0,
-                "input_tokens_details": null,
-                "claude_cache_creation_5_m_tokens": 0,
-                "claude_cache_creation_1_h_tokens": 0
+                "input_tokens_details": null
               }
             },
             "prompt_tokens_details": {
@@ -177,9 +159,7 @@
             },
             "input_tokens": 4,
             "output_tokens": 2,
-            "input_tokens_details": null,
-            "claude_cache_creation_5_m_tokens": 0,
-            "claude_cache_creation_1_h_tokens": 0
+            "input_tokens_details": null
           },
           "user": null,
           "metadata": null
