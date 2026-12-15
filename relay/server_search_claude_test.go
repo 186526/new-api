@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/toolcatalog"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -29,6 +30,7 @@ type claudeSearchFixture struct {
 	channelType  int
 	chatURL      string
 	chatRequests chan string
+	chatPaths    chan string
 	toolRequests chan string
 	toolChannel  int
 	// searchReply overrides the search answer the tool upstream returns.
@@ -54,6 +56,7 @@ func newClaudeSearchFixture(t *testing.T, channelType int, reply claudeSearchUps
 		db:           db,
 		channelType:  channelType,
 		chatRequests: make(chan string, 8),
+		chatPaths:    make(chan string, 8),
 		toolRequests: make(chan string, 8),
 		searchReply:  `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`,
 	}
@@ -77,6 +80,7 @@ func newClaudeSearchFixture(t *testing.T, channelType int, reply claudeSearchUps
 		body, _ := io.ReadAll(r.Body)
 		round := len(fixture.chatRequests)
 		fixture.chatRequests <- string(body)
+		fixture.chatPaths <- r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, reply(round))
 	}))
@@ -142,7 +146,7 @@ const (
 // cannot run it is served by the middle layer: the upstream never sees the
 // hosted tool, and reads a function tool whose arguments the layer executes.
 func TestClaudeHostedSearchIsIntercepted(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}
@@ -177,7 +181,7 @@ func TestClaudeHostedSearchIsIntercepted(t *testing.T) {
 // The client reads the middle layer's answer as the hosted tool's own: a
 // server_tool_use block, the result block naming it, and then the model's text.
 func TestClaudeHostedSearchAnswersTheHostedBlocks(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}
@@ -208,7 +212,7 @@ func TestClaudeHostedSearchAnswersTheHostedBlocks(t *testing.T) {
 // The streaming answer carries the same blocks as Messages events, with indices
 // that increase across the whole message.
 func TestClaudeHostedSearchStreamsTheHostedBlocks(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}
@@ -240,7 +244,7 @@ func TestClaudeHostedSearchStreamsTheHostedBlocks(t *testing.T) {
 // A client function tool keeps working: it reaches the upstream unchanged, and a
 // call the model makes on it is delivered to the client instead of executed.
 func TestClaudeHostedSearchKeepsClientFunctionTools(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
 			`"content":[{"type":"tool_use","id":"toolu_client_1","name":"read_file","input":{"path":"a.txt"}}],` +
 			`"usage":{"input_tokens":9,"output_tokens":4}}`
@@ -280,6 +284,40 @@ func TestClaudeHostedSearchPassesThroughOnANativeChannel(t *testing.T) {
 	require.Equal(t, answer, client.Body.String())
 }
 
+// The set is the whole answer to "which channels keep the hosted tool", and a
+// channel on the wrong side of it either loses a search its upstream would have
+// run or sends the tool to an upstream that ignores it. Some members cannot show
+// their membership through a round trip: MiniMax has no tools-search binding, so
+// the gate would also decline it for that reason. The predicate is therefore
+// pinned here by name.
+func TestClaudeHostedSearchChannelSet(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		channelType int
+		runsTool    bool
+	}{
+		{"Anthropic", constant.ChannelTypeAnthropic, true},
+		{"AWS", constant.ChannelTypeAws, true},
+		{"Vertex AI", constant.ChannelTypeVertexAi, true},
+		{"Ali", constant.ChannelTypeAli, true},
+		{"DeepSeek", constant.ChannelTypeDeepSeek, true},
+		{"MiniMax", constant.ChannelTypeMiniMax, true},
+		{"Moonshot", constant.ChannelTypeMoonshot, false},
+		{"Zhipu GLM", constant.ChannelTypeZhipu_v4, false},
+		{"VolcEngine", constant.ChannelTypeVolcEngine, false},
+		{"Ollama", constant.ChannelTypeOllama, false},
+		{"Perplexity", constant.ChannelTypePerplexity, false},
+		{"Mistral", constant.ChannelTypeMistral, false},
+		{"vLLM", constant.ChannelTypeVLLM, false},
+		{"SGLang", constant.ChannelTypeSGLang, false},
+		{"OpenAI", constant.ChannelTypeOpenAI, false},
+		{"Custom", constant.ChannelTypeCustom, false},
+	} {
+		require.Equal(t, tc.runsTool, toolcatalog.ServesClaudeWebSearch(tc.channelType),
+			"%s", tc.name)
+	}
+}
+
 // Ali serves the Messages protocol through DashScope's Anthropic-compatible
 // endpoint and runs the hosted search there, so the request must reach it with
 // the hosted tool and the cc_entrypoint marker the endpoint needs.
@@ -305,12 +343,83 @@ func TestClaudeHostedSearchPassesThroughOnAli(t *testing.T) {
 	require.Equal(t, answer, client.Body.String())
 }
 
+// DeepSeek's /anthropic/v1/messages runs the hosted search itself and reports it
+// under usage.server_tool_use.web_search_requests
+// (https://api-docs.deepseek.com/api/create-message/), so the request must reach
+// it with the client's own tool entry and never with the injected function tool.
+func TestClaudeHostedSearchPassesThroughOnDeepSeek(t *testing.T) {
+	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"deepseek-v4.1-flash","stop_reason":"end_turn",` +
+		`"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"weather"}},` +
+		`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result",` +
+		`"url":"https://weather.example/","title":"Forecast","encrypted_content":"Eqgf"}]},` +
+		`{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3,` +
+		`"server_tool_use":{"web_search_requests":1}}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(int) string { return answer })
+
+	body := strings.Replace(claudeSearchRequest(false, hostedClaudeSearchTool), `"model":"claude-test"`, `"model":"deepseek-v4.1-flash"`, 1)
+	client, _, apiErr := fixture.run(t, body)
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw,
+		"DeepSeek runs the hosted tool itself, so it must receive it as the client wrote it")
+	require.False(t, gjson.Get(sent, "tools.#(name==\"__newapi_web_search\")").Exists())
+	require.Empty(t, fixture.toolRequests, "no search may be run on the middle layer's tool channel")
+
+	require.Equal(t, "/anthropic/v1/messages", <-fixture.chatPaths)
+	// The upstream answer reaches the client unchanged, encrypted content and all.
+	require.Equal(t, answer, client.Body.String())
+}
+
+// MiniMax's server tools guide documents web_search_20250305 as the one server
+// tool its Messages endpoint executes, so it keeps the client's tool too.
+func TestClaudeHostedSearchPassesThroughOnMiniMax(t *testing.T) {
+	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"MiniMax-M4","stop_reason":"end_turn",` +
+		`"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"weather"}},` +
+		`{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeMiniMax, func(int) string { return answer })
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw)
+	require.False(t, gjson.Get(sent, "tools.#(name==\"__newapi_web_search\")").Exists())
+	require.Empty(t, fixture.toolRequests)
+
+	require.Equal(t, "/anthropic/v1/messages", <-fixture.chatPaths)
+	require.Equal(t, answer, client.Body.String())
+}
+
+// Moonshot documents no hosted tool on its Messages endpoint, so it stays on the
+// middle layer: the search is still answered, and the hosted entry never reaches
+// an upstream that may ignore it.
+func TestClaudeHostedSearchIsServedOnMoonshot(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeMoonshot, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.False(t, gjson.Get(sent, "tools.#(type==\"web_search_20250305\")").Exists())
+	require.Equal(t, `["__newapi_web_search"]`, gjson.Get(sent, "tools.#.name").Raw)
+	require.Len(t, fixture.toolRequests, 1, "the search runs on the tools-search channel instead")
+
+	require.Equal(t, "web_search_tool_result", gjson.Get(client.Body.String(), "content.1.type").String())
+	require.Equal(t, int64(1), gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int())
+}
+
 // A channel that cannot serve tools-search at all keeps the request untouched
 // too: the middle layer has no way to run the search for it.
 func TestClaudeHostedSearchPassesThroughWithoutTheToolsCapability(t *testing.T) {
 	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"end_turn",` +
 		`"content":[{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeMiniMax, func(int) string { return answer })
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeOllama, func(int) string { return answer })
 
 	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
 	require.Nil(t, apiErr)
@@ -324,7 +433,7 @@ func TestClaudeHostedSearchPassesThroughWithoutTheToolsCapability(t *testing.T) 
 // One search runs once and is billed once: the tool call and the model round
 // each add their own charge, and the request writes a single consume log.
 func TestClaudeHostedSearchBillsOneSearchOnce(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}
@@ -351,7 +460,7 @@ func TestClaudeHostedSearchBillsOneSearchOnce(t *testing.T) {
 // max_uses bounds the searches a request may run, and a search past the limit is
 // answered as the hosted tool answers it rather than being executed.
 func TestClaudeHostedSearchHonoursMaxUses(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round < 2 {
 			return strings.Replace(claudeSearchToolCall, "toolu_search_1", fmt.Sprintf("toolu_search_%d", round+1), 1)
 		}
@@ -375,7 +484,7 @@ func TestClaudeHostedSearchHonoursMaxUses(t *testing.T) {
 // A round that asks for a client tool and a search at once must still run the
 // search and must never hand the client a tool name it did not declare.
 func TestClaudeHostedSearchMixedRoundKeepsTheInjectedNameOut(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
 			`"content":[{"type":"tool_use","id":"toolu_client_1","name":"read_file","input":{"path":"a.txt"}},` +
 			`{"type":"tool_use","id":"toolu_search_1","name":"__newapi_web_search","input":{"query":"weather tomorrow"}}],` +
@@ -403,7 +512,7 @@ func TestClaudeHostedSearchMixedRoundKeepsTheInjectedNameOut(t *testing.T) {
 // A tool_choice that forces the hosted tool leaves the round body: the round
 // offers a function tool the choice cannot select.
 func TestClaudeHostedSearchStripsAForcedHostedToolChoice(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}
@@ -423,7 +532,7 @@ func TestClaudeHostedSearchStripsAForcedHostedToolChoice(t *testing.T) {
 // One round may not fan out more billable searches than the chat middle layer
 // allows, and the client's search count reports only what ran.
 func TestClaudeHostedSearchBoundsSearchesPerRound(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchManyCalls(maxToolCallsPerRound + 3)
 		}
@@ -445,7 +554,7 @@ func TestClaudeHostedSearchBoundsSearchesPerRound(t *testing.T) {
 // A hosted fetch tool cannot be served by this path, so it is refused instead of
 // being dropped from the round body.
 func TestClaudeHostedSearchRefusesAHostedFetchTool(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(int) string { return claudeSearchFinalAnswer })
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(int) string { return claudeSearchFinalAnswer })
 	const withFetch = `[{"type":"web_search_20250305","name":"web_search"},{"type":"web_fetch_20250910","name":"web_fetch"}]`
 
 	_, _, apiErr := fixture.run(t, claudeSearchRequest(false, withFetch))
@@ -455,10 +564,25 @@ func TestClaudeHostedSearchRefusesAHostedFetchTool(t *testing.T) {
 	require.Empty(t, fixture.chatRequests, "the request never reaches the upstream")
 }
 
+// The injected tool name is a fixed literal, and both Messages upstreams reject a
+// duplicate tool name, so a client that declares it is told to rename it instead
+// of receiving a body the upstream would refuse.
+func TestClaudeHostedSearchRefusesAClientToolOfTheInjectedName(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(int) string { return claudeSearchFinalAnswer })
+	const sameName = `[{"type":"web_search_20250305","name":"web_search"},` +
+		`{"name":"__newapi_web_search","description":"Mine.","input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}]`
+
+	_, _, apiErr := fixture.run(t, claudeSearchRequest(false, sameName))
+	require.NotNil(t, apiErr, "a duplicate tool name is refused rather than sent upstream")
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Contains(t, apiErr.Error(), "__newapi_web_search")
+	require.Empty(t, fixture.chatRequests, "the request never reaches the upstream")
+}
+
 // The start frame carries the prompt and no completion, which is what a client
 // reads before message_delta replaces the values.
 func TestClaudeHostedSearchStartsTheStreamWithoutOutput(t *testing.T) {
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
 		if round == 0 {
 			return claudeSearchToolCall
 		}

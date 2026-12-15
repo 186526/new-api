@@ -524,6 +524,11 @@ func installClaudeSearchTool(request *dto.ClaudeRequest, hosted *dto.ClaudeWebSe
 		if isHostedSearch(kind) {
 			continue
 		}
+		if gjson.GetBytes(fragment, "name").String() == claudeSearchToolName {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("this request declares a function tool named %q, which the middle layer needs for the hosted web search; rename it or send the request through a channel that runs the tool", claudeSearchToolName),
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		kept = append(kept, fragment)
 	}
 	tool, err := claudeSearchToolFragment(hosted)

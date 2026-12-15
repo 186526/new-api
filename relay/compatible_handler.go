@@ -107,7 +107,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if !round.viaResponses && !passThrough {
 		round.bridged = bridgeApplies(info, types.RelayFormatOpenAI)
 	}
-	if shouldUseServerSearch(info, request) {
+	if shouldUseServerSearch(c, info, request) {
 		return runServerSearch(c, info, request, round)
 	}
 	usage, apiErr := round.run(c, info, request)

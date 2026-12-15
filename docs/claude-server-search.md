@@ -16,11 +16,19 @@ The code lives in `relay/server_search_claude.go`, the interception point is in 
 - `common.EndpointSupportFor(channelType).Claude` is true, so the Messages protocol can reach the upstream at all.
 - No other middle layer already owns this request (`server_search_owner`).
 
-A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, Vertex AI, or Ali. Ali's DashScope endpoint runs the tool on `/apps/anthropic/v1/messages` and needs the `cc_entrypoint=cli` marker the adaptor adds, so it must keep the client's bytes. The decision is made from the channel type, never from the base URL, so a Claude-compatible gateway that is not one of those channels is served by the middle layer.
+A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, Vertex AI, Ali, DeepSeek, or MiniMax. The test is whether the endpoint the channel sends a Messages request to executes `web_search_20250305` and reports it in `usage.server_tool_use.web_search_requests`, not whether this tree prices the answer: stripping the tool from a channel that runs it removes a working search.
 
-Moonshot is not in that set. It forwards the Messages protocol to the Claude adaptor but declares no hosted-search billing key, so a search its upstream ran would go unbilled; the middle layer runs it through the tools-search channel instead, where it is priced.
+- Ali's DashScope endpoint runs the tool on `/apps/anthropic/v1/messages` and needs the `cc_entrypoint=cli` marker the adaptor adds, so it must keep the client's bytes.
+- DeepSeek documents the tool on its own Messages endpoint ([reference](https://api-docs.deepseek.com/api/create-message/)), and `relay/channel/deepseek/adaptor.go` sets `WebSearchBillingKey` to `deepseek_search` for exactly that path.
+- MiniMax's server tools guide names `web_search_20250305` as the one server tool its Messages endpoint executes ([guide](https://platform.minimax.io/docs/guides/server-tools)).
 
-There is no "off" value for this interception. `dto.ChannelSettings.ServerSearch` admits only the empty string, `fallback`, and `always`; the hosted tool on a channel that cannot run it is always intercepted. To obtain the upstream's own behaviour, put the request on a channel of one of the four types above, or turn on pass-through body for that channel.
+Moonshot stays on the middle layer, and not for a billing reason. Its Messages reference ([reference](https://platform.kimi.ai/docs/api/messages)) documents client tools only — the response block list is `thinking`, `text` and `tool_use`, with no `server_tool_use` or `web_search_tool_result`, and `tools` has no hosted entry. Third-party reports that the endpoint executes the tool do not agree with the vendor reference, so the search is answered here, where it is also priced.
+
+Zhipu GLM stays on the middle layer too: its Anthropic-compatible endpoint accepts the tool, but the blocks third parties report back (`server_tool_use` naming `web_search_prime`, a `tool_result` carrying a Python-repr string) are not the Anthropic pair, and other reports say the tool is ignored. The search runs through the GLM Chat `web_search` encoder in `relay/channel/zhipu_4v/web_search.go` instead. VolcEngine, Ollama, Perplexity, Mistral, VLLM and SGLang reach the protocol by conversion or over a proxy address, so none of them can promise the hosted tool runs.
+
+The decision is made from the channel type, never from the base URL, so a Claude-compatible gateway that is not one of these channels is served by the middle layer.
+
+There is no "off" value for this interception. `dto.ChannelSettings.ServerSearch` admits only the empty string, `fallback`, and `always`; the hosted tool on a channel that cannot run it is always intercepted. To obtain the upstream's own behaviour, put the request on a channel of one of the six types above, or turn on pass-through body for that channel.
 
 ## The request a round sends
 
