@@ -382,6 +382,12 @@ func TestPagingOutlineLeavesOutTheDocumentTitle(t *testing.T) {
 // ends the block and a shorter one or another character leaves it open. Reading
 // only an equal close left every heading after a four-backtick close inside the
 // fenced block, and the outline of such a page named no section past it.
+//
+// Only a bare run closes a fence. A run with trailing text is an opening fence's
+// info string (` ```python `), so the block it starts runs on to the next bare
+// run. Treating that line as a close cut the sample short: the `## ` lines after
+// it were listed as sections and the page's real headings were swallowed by the
+// fence it reopened.
 func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
 	body := strings.Repeat("The body of the page. ", 20)
 	for _, test := range []struct {
@@ -417,6 +423,18 @@ func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
 			inside:  "~~~\n# still a fenced comment",
 			listed:  []string{"Real section", "Second real section"},
 			skipped: []string{"still a fenced comment"},
+		},
+		{
+			name: "an info string does not close the block", open: "```", close: "````",
+			inside:  "print(1)\n```python\n## a sample line",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"a sample line"},
+		},
+		{
+			name: "an info string opens the block", open: "```python", close: "```",
+			inside:  "print(1)\n## a sample line",
+			listed:  []string{"Real section", "Second real section"},
+			skipped: []string{"a sample line"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

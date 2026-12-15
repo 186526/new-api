@@ -319,11 +319,11 @@ func pageHeadings(runes []rune) []pagedHeading {
 		}
 		line := string(runes[lineStart:lineEnd])
 		trimmed := strings.TrimSpace(line)
-		if marker := localFenceMarker(trimmed); marker != "" {
+		if marker, standalone := localFenceMarker(trimmed); marker != "" {
 			switch {
 			case fence == "":
 				fence = marker
-			case marker[0] == fence[0] && len(marker) >= len(fence):
+			case standalone && marker[0] == fence[0] && len(marker) >= len(fence):
 				fence = ""
 			}
 		} else if fence == "" {
@@ -375,23 +375,31 @@ func localATXHeading(line string) (int, string, bool) {
 }
 
 // localFenceMarker reports the fence a line opens or closes, so a heading inside
-// a fenced code block is skipped. A fence is three or more backticks or tildes;
-// the marker is returned whole, because a fence closes only on the same character
+// a fenced code block is skipped, and whether that line is only the marker run.
+//
+// A fence is three or more backticks or tildes at the start of a line. The
+// marker is returned whole, because a fence closes only on the same character
 // with at least the same length.
-func localFenceMarker(line string) string {
+//
+// Only a line that is the run alone closes a fence: CommonMark reads an opening
+// fence's trailing text as its info string (` ```python `), and every line of the
+// block until a bare run is content. Reporting such a line as a close cut a code
+// sample short, so a `## ` line inside it was listed as a section and every real
+// heading after it was lost.
+func localFenceMarker(line string) (marker string, standalone bool) {
 	if len(line) < 3 {
-		return ""
+		return "", false
 	}
 	character := line[0]
 	if character != '`' && character != '~' {
-		return ""
+		return "", false
 	}
 	length := 0
 	for length < len(line) && line[length] == character {
 		length++
 	}
 	if length < 3 {
-		return ""
+		return "", false
 	}
-	return line[:length]
+	return line[:length], length == len(line)
 }

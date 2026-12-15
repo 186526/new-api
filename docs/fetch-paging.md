@@ -193,4 +193,7 @@ with the answer afterwards. The third builds its own query from `url` alone
 The HTTP route `/v1/tools/fetch` does not read the paging members either: it
 builds its own query without them, so a caller of that route receives the whole
 page. Wiring it means copying `offset` and `max_chars` into the query it builds,
-which is a separate change.
+which is a separate change. The route ignores `include_links` for the same reason:
+the argument belongs to the `web_fetch` tool schema, and the route parses neither
+that schema nor its arguments, so a page it fetches in process keeps its link
+appendix.
