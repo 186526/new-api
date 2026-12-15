@@ -20,11 +20,18 @@ import (
 
 // CompactionContentPrefix marks a compaction blob this relay encrypted:
 // newapi:v2:<base64(nonce||ciphertext||tag)>. The summary is AES-256-GCM
-// ciphertext under a key derived from CRYPTO_SECRET, so a reader without that
-// secret cannot recover it. This is the gateway's own encryption: it is not the
-// upstream's opaque encrypted_content, it is not OpenAI's server-side state, and
-// only a gateway sharing the same CRYPTO_SECRET can open it. Any other
-// encrypted_content value belongs to the upstream and is forwarded unchanged.
+// ciphertext under a key derived from CRYPTO_SECRET. This is the gateway's own
+// encryption: it is not the upstream's opaque encrypted_content, it is not
+// OpenAI's server-side state, and only a gateway sharing the same CRYPTO_SECRET
+// can open it. Any other encrypted_content value belongs to the upstream and is
+// forwarded unchanged.
+//
+// What the encryption protects is the return path, not the answer: the compact
+// envelope (relay/responses_compaction_chat.go) returns the same summary in a
+// cleartext message item beside the blob, so a holder of the response can read
+// it. When that blob comes back, the gateway proves it is resuming the
+// conversation it compacted, and no other deployment can read it. Dropping the
+// message item would make the blob confidential as well.
 const CompactionContentPrefix = "newapi:v2:"
 
 // LegacyCompactionContentPrefix is the blob released before the summary was
@@ -59,9 +66,15 @@ const (
 var ErrCompactionContentUnreadable = errors.New("invalid compaction item: the encrypted summary cannot be read, which usually means the blob was tampered with or that CRYPTO_SECRET changed or differs between this gateway's replicas")
 
 // EncodeCompactionContent encrypts a summary into the relay's own compaction
-// blob. A host that configures no CRYPTO_SECRET has no key and keeps writing the
-// unencrypted legacy blob; the server refuses to start without the variable, so
-// a running deployment always encrypts.
+// blob. A host that configures no CRYPTO_SECRET has no key and writes the legacy
+// blob instead; the server refuses to start without the variable, so a running
+// deployment always encrypts.
+//
+// There is no fallback for a cipher that cannot be built: cipher.NewGCM only
+// refuses in FIPS 140-only mode, and crypto/rand.Read never returns an error (it
+// crashes the program instead). A fallback that wrote a plaintext blob on such a
+// failure would turn a configuration mistake into a conversation stored in the
+// clear, so the panic is the honest outcome.
 func EncodeCompactionContent(summary string) string {
 	key, ok := compactionKey()
 	if !ok {
@@ -69,28 +82,22 @@ func EncodeCompactionContent(summary string) string {
 	}
 	gcm, err := compactionCipher(key)
 	if err != nil {
-		// Without a cipher there is nothing to encrypt with. The unencrypted blob
-		// is still readable by this deployment, so it keeps the conversation
-		// working; the log line says the encryption was skipped.
-		kitutil.LogSystemError("compaction_encrypt_skipped: " + err.Error())
-		return legacyCompactionContent(summary)
+		panic("compaction encryption is unavailable: " + err.Error())
 	}
-	sealed, err := sealCompactionSummary(gcm, []byte(summary))
-	if err != nil {
-		kitutil.LogSystemError("compaction_encrypt_skipped: " + err.Error())
-		return legacyCompactionContent(summary)
-	}
-	return CompactionContentPrefix + base64.StdEncoding.EncodeToString(sealed)
+	return CompactionContentPrefix + base64.StdEncoding.EncodeToString(sealCompactionSummary(gcm, summary))
 }
 
 func legacyCompactionContent(summary string) string {
 	return LegacyCompactionContentPrefix + base64.StdEncoding.EncodeToString([]byte(summary))
 }
 
-// DecodeCompactionContent reads a blob this relay produced. ok is false for an
-// upstream blob as well as for one this host cannot open; a caller that must
-// refuse the latter uses decodeCompactionContentState and checks
-// compactionContentUnreadable.
+// DecodeCompactionContent reads a blob this relay produced and reports whether it
+// could be opened. ok is false for two different things: a blob that belongs to
+// the upstream, which must be forwarded unchanged, and one this host cannot open,
+// which must refuse the request. Every path that expands a Responses input uses
+// decodeCompactionContentState and tells them apart, so nothing in this
+// repository loses that distinction through this bool. An outside caller that
+// needs it cannot get it from here and would need the state exported.
 func DecodeCompactionContent(encrypted string) (summary string, ok bool) {
 	summary, state := decodeCompactionContentState(encrypted)
 	return summary, state == compactionContentDecoded
@@ -113,9 +120,9 @@ func compactionKey() ([]byte, bool) {
 var compactionAssociatedData = []byte(CompactionContentPrefix)
 
 // compactionCipher builds the AEAD both directions use. The key is a 32-byte
-// SHA-256 digest, so aes.NewCipher accepts it and the only error left is a hash
-// the standard library does not implement in this build, which never happens;
-// Open treats any error here as "cannot read this blob".
+// SHA-256 digest, so aes.NewCipher accepts it; cipher.NewGCM then only refuses
+// in FIPS 140-only mode. Open treats any error here as "cannot read this blob",
+// and EncodeCompactionContent panics rather than write an unencrypted one.
 func compactionCipher(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -125,13 +132,12 @@ func compactionCipher(key []byte) (cipher.AEAD, error) {
 }
 
 // sealCompactionSummary writes nonce || ciphertext || tag, the layout
-// cipher.AEAD.Open expects.
-func sealCompactionSummary(gcm cipher.AEAD, plaintext []byte) ([]byte, error) {
+// cipher.AEAD.Open expects. crypto/rand.Read never returns an error; it crashes
+// the program when the system source fails, so there is no error to handle.
+func sealCompactionSummary(gcm cipher.AEAD, plaintext string) []byte {
 	sealed := make([]byte, gcm.NonceSize(), gcm.NonceSize()+len(plaintext)+gcm.Overhead())
-	if _, err := rand.Read(sealed); err != nil {
-		return nil, err
-	}
-	return gcm.Seal(sealed, sealed, plaintext, compactionAssociatedData), nil
+	rand.Read(sealed)
+	return gcm.Seal(sealed, sealed, []byte(plaintext), compactionAssociatedData)
 }
 
 type compactionContentState int

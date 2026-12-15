@@ -86,8 +86,8 @@ func TestDecodeCompactionContentOpensCiphertext(t *testing.T) {
 	assert.Equal(t, "摘要正文", decoded)
 }
 
-// signedBody rewrites one byte of a valid blob's sealed body, so the tests below
-// exercise the cipher rather than the base64 decoder.
+// sealBody decodes a valid blob's sealed body, so the tests below can rewrite
+// one byte of it and exercise the cipher rather than the base64 decoder.
 func sealBody(t *testing.T, blob string) []byte {
 	t.Helper()
 	body, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(blob, CompactionContentPrefix))
