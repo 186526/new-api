@@ -1,0 +1,19 @@
+{
+  "kind": "content",
+  "title": "Feather – Simply beautiful open source icons",
+  "must_contain": [
+    "Simply beautiful open source icons",
+    "Get started",
+    "https://github.com/feathericons/feather#feather",
+    "Made by @colebemis"
+  ],
+  "must_not_contain": [
+    "Customize",
+    "Stroke width",
+    "Download all"
+  ],
+  "structure": {
+    "headings": 2,
+    "links": 5
+  }
+}

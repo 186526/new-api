@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -261,7 +262,7 @@ func (tool *ServerToolExecution) Execute(adaptor channel.WebSearchAdaptor) (Answ
 	LogCandidates(ctx, tool.channel, query.Contract)
 	answer, err := tool.run(query)
 	if err != nil {
-		return Answer{}, types.NewError(err, types.ErrorCodeDoRequestFailed)
+		return Answer{}, serverToolError(err)
 	}
 	if answer.StatusCode < 200 || answer.StatusCode >= 300 {
 		resp := &http.Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: http.NoBody, Request: tool.Context.Request}
@@ -326,6 +327,17 @@ func marshalLiteralFetchPage(page struct {
 	return bytes.TrimSuffix(body.Bytes(), []byte("\n")), nil
 }
 
+// serverToolError is the error one failed server tool call becomes. A target
+// that answered keeps its own status, so a page that does not exist or refuses
+// this fetch reaches the model as that refusal instead of as a gateway fault;
+// every other failure stays the gateway error the call reported before.
+func serverToolError(err error) *types.NewAPIError {
+	if status, answered := request.FetchAnswerStatus(err); answered {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseStatusCode, status, types.ErrOptionWithSkipRetry())
+	}
+	return types.NewError(err, types.ErrorCodeDoRequestFailed)
+}
+
 func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {
 	ctx := tool.Context.Request.Context()
 	if query.Contract.IsSearch() {
@@ -339,6 +351,12 @@ func (tool *ServerToolExecution) run(query request.Query) (Answer, error) {
 	answer, err := Fetch(ctx, tool.channel, query)
 	if !errors.Is(err, ErrEmptyContent) {
 		return answer, err
+	}
+	// The model receives an empty page, which is the same answer for a gateway
+	// that refused this fetch and for a page that was a bot gate. The reason is
+	// the only record of which one it was, so it goes to the log here.
+	if reason, blocked := request.FetchBlocked(err); blocked {
+		logger.LogWarn(ctx, "websearch: fetch %s was refused as blocked content: %s", query.URL, reason)
 	}
 	body, err := response.For(query.Contract).RenderFetch(abstract.Fetch{})
 	return Answer{StatusCode: http.StatusOK, Body: body}, err

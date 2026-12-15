@@ -1,0 +1,7 @@
+{
+  "kind": "refused",
+  "must_not_contain": [
+    "Making sure you're not a bot",
+    "anubis_challenge"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "url": "https://github.com/login",
+  "final_url": "https://github.com/login",
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "GitHub sign-in page",
+  "note": "A login wall answered with 200: <h1>Sign in to GitHub</h1> above one visible password field, and the page behind it is not the document the fetch asked for."
+}

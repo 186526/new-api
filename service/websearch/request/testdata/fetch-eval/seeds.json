@@ -52,5 +52,41 @@
     "url": "https://nowsecure.nl/",
     "note": "A Cloudflare Turnstile challenge served as 200: the body is a bot gate, not a document.",
     "source": "Cloudflare bot-gate test site"
+  },
+  {
+    "name": "stackoverflow-challenge",
+    "url": "https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+    "note": "A live Cloudflare managed challenge: 403 with cf-mitigated: challenge and an interstitial body carrying window._cf_chl_opt and orchestrate/.",
+    "source": "Stack Overflow question page"
+  },
+  {
+    "name": "github-login-wall",
+    "url": "https://github.com/login",
+    "note": "A login wall answered with 200: <h1>Sign in to GitHub</h1> above one visible password field.",
+    "source": "GitHub sign-in page"
+  },
+  {
+    "name": "giphy-home",
+    "url": "https://giphy.com/",
+    "note": "An image grid: the captions beside each tile are the images' alt text, so the page's text lives in attributes rather than in text nodes.",
+    "source": "GIPHY"
+  },
+  {
+    "name": "feather-icons",
+    "url": "https://feathericons.com/",
+    "note": "An icon catalogue whose markup is almost all inline SVG and inline style, with little text of its own.",
+    "source": "Feather icons"
+  },
+  {
+    "name": "anubis-challenge",
+    "url": "https://anubis.techaro.lol/",
+    "note": "An Anubis proof-of-work gate served as 200: a heading, a paragraph about weighing the request, and the challenge JSON under <script id=\"anubis_challenge\">. The fetch should refuse it.",
+    "source": "Anubis proof-of-work gate"
+  },
+  {
+    "name": "nba-403",
+    "url": "https://www.nba.com/",
+    "note": "An Akamai denial: a 403 whose body is an Access Denied page with one permission sentence and a Reference number in the footer.",
+    "source": "Akamai denial of service page"
   }
 ]

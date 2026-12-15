@@ -1155,6 +1155,13 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	// A page may keep its data in a table beside its article rather than inside
 	// it, and choosing the article leaves the table out of the answer.
 	extraTables := collectLocalTablesBesideTheBody(doc, roots, pageURL)
+	// The page's own shape is read from the parsed tree before any chrome is
+	// pruned, which is what the shape describes: a `<form>` is chrome the extractor
+	// drops, and the credential field it holds exists only in the markup. The score
+	// is handed the rendering before the link appendix is written, because the
+	// appendix writes `## Links` and `## Site navigation` of its own and a rule that
+	// counts headings over the finished page counts the appendix.
+	shape := readLocalDocumentShape(doc)
 
 	var out strings.Builder
 	for _, root := range roots {
@@ -1167,15 +1174,25 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 		renderLocalNode(&out, root, pageURL)
 	}
 	appendLocalTables(&out, extraTables, pageURL)
+	rendered := renderLocalMarkdown(out.String())
+	// A challenge or a login wall answers 200 and puts the real page behind a
+	// script this extractor never runs, so what it renders is the gate's own
+	// caption. The guard sits in this function because it is the one step both
+	// the fetch and a replay of the stages meet, so the two cannot disagree
+	// about the same bytes.
+	if reason, blocked := localSoftBlock(localPageFacts{
+		page:      localPage{Title: title, Content: rendered},
+		markup:    body,
+		structure: shape,
+	}); blocked {
+		return localPage{}, localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
+	}
 	// The appendix is decided against the whole rendered body and joined before
 	// the cap. Capping first let the appendix push the answer past the bound, and
 	// a page over the bound then arrived with neither a truncation marker nor its
-	// links kept inside the budget.
-	rendered := renderLocalMarkdown(out.String())
-	// The appendix is decided against the whole rendered body, then kept whole:
-	// it is the only list of links the page offers, so the cap spends its budget
-	// on the body and leaves room for the appendix instead of cutting the
-	// appendix off the end of an over-long page.
+	// links kept inside the budget. It is kept whole: it is the only list of links
+	// the page offers, so the cap spends its budget on the body and leaves room
+	// for the appendix instead of cutting the appendix off an over-long page.
 	appendix := ""
 	if keepLinks {
 		appendix = renderLocalLinkAppendix(pageLinks, rendered)

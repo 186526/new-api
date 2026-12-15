@@ -1,0 +1,10 @@
+{
+  "url": "https://anubis.techaro.lol/",
+  "final_url": "https://anubis.techaro.lol/",
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "gzip",
+  "captured_at": "2026-12-15",
+  "source": "Anubis proof-of-work gate",
+  "note": "Anubis serves its proof-of-work gate as 200: a heading, a paragraph about weighing the request, and the challenge it hands the browser as JSON under <script id=\"anubis_challenge\">. The page behind the gate is not in the body."
+}

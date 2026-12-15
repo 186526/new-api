@@ -1,0 +1,21 @@
+{
+  "kind": "content",
+  "title": "GIPHY - Be Animated",
+  "must_contain": [
+    "Trending Now",
+    "GIPHY Logo",
+    "Cat Ia GIF",
+    "Dog Smile GIF",
+    "Tea Mad Hat GIF by walter_",
+    "https://giphy.com/gifs/cat-ia-boxing-meme-Y7XgnPqBCRa4Yw2OPZ"
+  ],
+  "must_not_contain": [
+    "Advertise",
+    "Log In",
+    "Sign Up"
+  ],
+  "structure": {
+    "headings": 2,
+    "links": 25
+  }
+}
