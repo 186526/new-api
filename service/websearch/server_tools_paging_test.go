@@ -51,7 +51,8 @@ func TestServerFetchSchemaPublishesPagingMembers(t *testing.T) {
 
 // The description says what the fetch is and what to do with a long answer,
 // because a model that reads a truncated page as a whole one never asks for the
-// rest.
+// rest. It also has to say that a call with no max_chars is not paged, because a
+// long page answered that way is cut by the tool result limit with no footer.
 func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T) {
 	var description string
 	for _, tool := range ServerToolDefinitions() {
@@ -59,7 +60,7 @@ func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T)
 			description = tool.Function.Description
 		}
 	}
-	for _, phrase := range []string{"static HTTP GET only", "offset", "max_chars", "truncation footer"} {
+	for _, phrase := range []string{"static HTTP GET only", "offset", "max_chars", "truncation footer", "cut without a footer"} {
 		if !contains(description, phrase) {
 			t.Errorf("the description does not mention %q: %s", phrase, description)
 		}
@@ -123,7 +124,7 @@ func TestParseServerFetchWithoutPagingKeepsTheOldCall(t *testing.T) {
 	if got, want := string(query.Raw), `{"url":"https://example.test/page"}`; got != want {
 		t.Errorf("the forwarded body is %s, want %s", got, want)
 	}
-	if got := request.SlicePageContent("## A\n\nthe page", query.Offset, query.MaxChars); got != "## A\n\nthe page" {
+	if got := request.SlicePage("", "## A\n\nthe page", query.Offset, query.MaxChars).Content; got != "## A\n\nthe page" {
 		t.Errorf("an unpaged call slices its answer: %q", got)
 	}
 }
@@ -171,7 +172,7 @@ func TestPagedAnswerKeepsMarkupLiteral(t *testing.T) {
 func TestPagedAnswerLeavesTheLocalSliceAlone(t *testing.T) {
 	page := "# The document\n\n## First\n\n" + strings.Repeat("The body of this section. ", 20) +
 		"\n\n## Second\n\n" + strings.Repeat("The body of this section. ", 20) + "\n"
-	alreadySliced := request.SlicePageContent(page, 80, 60)
+	alreadySliced := request.SlicePage("", page, 80, 60).Content
 	body, err := json.Marshal(map[string]string{"title": "The document", "content": alreadySliced})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -217,6 +218,55 @@ func TestPagedAnswerClampsAProviderTitle(t *testing.T) {
 	}
 	if len(paged) > 64<<10 {
 		t.Errorf("a long provider title takes %d bytes, past the 64 KiB a tool result holds", len(paged))
+	}
+}
+
+// A provider's answer is cut by the server tool layer, and the budget that cut
+// spends is paid by the text and the footer together: a page whose outline is
+// large gives the footer 8 KiB of it, so the document a model receives stays
+// under the tool result limit with its footer intact. Measured here on the
+// rendered answer rather than in the slice, because the limit is applied after
+// this layer writes the document.
+func TestPagedAnswerKeepsAHeavyFooterInsideTheLimit(t *testing.T) {
+	var page strings.Builder
+	// Forty headings, the most the outline lists, each clipped to the per-heading
+	// bound: that is what fills the outline's 8 KiB with a footer.
+	for index := 0; index < 40; index++ {
+		page.WriteString("## 第")
+		page.WriteString(fmt.Sprintf("%d", index))
+		page.WriteString("部分 ")
+		page.WriteString(strings.Repeat("认证与令牌的部署说明", 10))
+		page.WriteString("\n\n")
+		page.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长以进入下一页。", 20))
+		page.WriteString("\n\n")
+	}
+	body, err := json.Marshal(map[string]string{"title": "中文页面", "content": page.String()})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	paged := pageServerToolAnswer(body, "exa", request.Query{
+		Contract: abstract.ContractToolsFetch, MaxChars: request.DefaultPagingMaxChars,
+	})
+	var decoded struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(paged, &decoded); err != nil {
+		t.Fatalf("the paged answer is not JSON: %v", err)
+	}
+	if !strings.Contains(decoded.Content, "Heading outline (offset | heading):") {
+		t.Fatalf("the heavy-footer answer carries no outline:\n%s", decoded.Content[max(0, len(decoded.Content)-200):])
+	}
+	// The request layer budgets 47 KiB for the text and the footer it writes; the
+	// envelope adds a title and two keys. A content a whole footer longer than
+	// that means the footer was not paid for out of the same budget, and on a
+	// slightly larger page it would push the footer past the tool result limit.
+	if len(decoded.Content) > 48<<10 {
+		t.Errorf("the delivered content takes %d bytes, past the 48 KiB a paged answer may spend", len(decoded.Content))
+	}
+	if len(paged) > 64<<10 {
+		t.Errorf("the answer takes %d bytes, past the %d a tool result holds: the footer was not paid for by the text", len(paged), 64<<10)
 	}
 }
 

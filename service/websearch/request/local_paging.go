@@ -63,7 +63,7 @@ const MaxPagingMaxChars = localExtractMaxChars
 // the one thing paging exists to keep. This budget leaves the remaining 17 KiB
 // for the JSON envelope, the page title, and any escaping the title needs. It is
 // counted in encoded bytes rather than runes because three bytes per character
-// is ordinary for CJK text, and 24,000 characters of it measured 72,282 bytes.
+// is ordinary for CJK text, and 24,000 characters of it encode as 72,002 bytes.
 //
 // That 17 KiB is a real bound rather than an assumption: maxPagedTitleChars
 // clamps the title the page writes, and the widest a clamped title can encode is
@@ -81,19 +81,12 @@ type PagedPage struct {
 
 // SlicePage answers offset..offset+max_chars of an extracted page. The title
 // travels in the same document as the text and the page writes it, so it is
-// clamped to maxPagedTitleChars; a caller that holds no title can use
-// SlicePageContent instead.
+// clamped to maxPagedTitleChars. A caller that holds no title passes "".
 //
 // It is the request layer's own slice, exported so a caller that holds a page
 // already rendered into its contract cuts it the same way the local fetcher does.
 func SlicePage(title, content string, offset, maxChars int) PagedPage {
 	return pagedPage(localPage{Title: title, Content: content}, offset, maxChars)
-}
-
-// SlicePageContent answers the content half of SlicePage for a caller that holds
-// no title to clamp.
-func SlicePageContent(content string, offset, maxChars int) string {
-	return SlicePage("", content, offset, maxChars).Content
 }
 
 // pagedPage slices one extracted page for the range a caller asked for. The page
@@ -142,7 +135,7 @@ func pagedPage(page localPage, offset, maxChars int) PagedPage {
 // pagedAnswerEnd trims a range so the text it shows and its own footer fit
 // maxPagedAnswerBytes. The range is what the caller asked for until its characters
 // take more bytes than one answer has, which is the normal case on a page of CJK
-// text: 24,000 characters of it measured 72,282 encoded bytes against a 64 KiB
+// text: 24,000 characters of it encode as 72,002 bytes against a 64 KiB
 // tool result budget.
 //
 // Trimming here rather than leaving it to the tool result limit is what keeps the

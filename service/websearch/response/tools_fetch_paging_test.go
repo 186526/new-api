@@ -30,7 +30,7 @@ func pageWithSections(sections int) string {
 func TestToolsFetchRenderKeepsASlicedPageAndItsFooter(t *testing.T) {
 	content := pageWithSections(3)
 	total := strconv.Itoa(len([]rune(content)))
-	cut := request.SlicePageContent(content, 0, 200)
+	cut := request.SlicePage("", content, 0, 200).Content
 
 	if !strings.HasPrefix(cut, "# The document") {
 		t.Fatalf("the slice does not start at the beginning of the page: %q", cut[:min(40, len(cut))])
@@ -68,12 +68,12 @@ func TestPagingFooterOffsetsIndexTheWholePage(t *testing.T) {
 
 	// A range that ends before the second section still lists it, because the
 	// outline describes where the page continues rather than what the slice holds.
-	cut := request.SlicePageContent(content, 0, secondOffset-5)
+	cut := request.SlicePage("", content, 0, secondOffset-5).Content
 	if !strings.Contains(cut, "- offset="+strconv.Itoa(secondOffset)+" | Section B") {
 		t.Errorf("the outline does not name the section the page continues with:\n%s", footerOf(cut))
 	}
 	// Reading from that offset starts at the heading it named.
-	next := request.SlicePageContent(content, secondOffset, 60)
+	next := request.SlicePage("", content, secondOffset, 60).Content
 	if !strings.HasPrefix(next, "## Section B") {
 		t.Errorf("offset %d does not start the section it named: %q", secondOffset, next[:min(40, len(next))])
 	}
@@ -85,12 +85,12 @@ func TestPagingPastTheEndAnswersNothing(t *testing.T) {
 	content := pageWithSections(2)
 	total := len([]rune(content))
 
-	if cut := request.SlicePageContent(content, total+500, 100); cut != "" {
+	if cut := request.SlicePage("", content, total+500, 100).Content; cut != "" {
 		t.Errorf("an offset past the end answered %d characters", len([]rune(cut)))
 	}
 	// The page's own last reachable range answers the tail, and a tail that
 	// reaches the end carries no footer.
-	tail := request.SlicePageContent(content, total-40, 100)
+	tail := request.SlicePage("", content, total-40, 100).Content
 	if len([]rune(tail)) == 0 {
 		t.Fatalf("the tail of the page came back empty")
 	}
@@ -103,7 +103,7 @@ func TestPagingPastTheEndAnswersNothing(t *testing.T) {
 // every caller that predates paging receives.
 func TestPagingDefaultsLeaveTheAnswerUntouched(t *testing.T) {
 	content := pageWithSections(2)
-	if got := request.SlicePageContent(content, 0, 0); got != content {
+	if got := request.SlicePage("", content, 0, 0).Content; got != content {
 		t.Errorf("an unpaged answer differs from the extracted page")
 	}
 	body, err := For(abstract.ContractToolsFetch).RenderFetch(abstract.Fetch{

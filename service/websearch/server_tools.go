@@ -41,7 +41,8 @@ const (
 // a page continues reads a truncated body as the whole page.
 const serverFetchDescription = "Fetch a public HTTP(S) web page and return its text as Markdown. " +
 	"This is a static HTTP GET only: no JavaScript is run and no login is used, so a page that builds itself in the browser may return little. " +
-	"For a long page, pass max_chars to read a range and offset to start it, both counted in characters; offset alone reads on from that character. " +
+	"A call with url alone returns the page as the transport allows, so a page longer than one tool result is cut without a footer; pass max_chars on a long page to read a range, and offset to start it, both counted in characters. " +
+	"offset alone reads on from that character. " +
 	"A range on a page whose characters take many bytes may be shorter than max_chars asked for; the footer names the range the answer holds. " +
 	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +
 	"Do not fetch the same page repeatedly: continue with offset instead of refetching."

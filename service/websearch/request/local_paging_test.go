@@ -283,7 +283,7 @@ func TestLocalFetchKeepsTheFooterOfADenseCJKDefaultRange(t *testing.T) {
 // the range is trimmed rather than losing its footer to the tool result limit.
 func TestLocalFetchTrimsARangeAboveTheByteBudget(t *testing.T) {
 	page := strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长。", 3000)
-	cut := SlicePageContent(page, 0, MaxPagingMaxChars)
+	cut := SlicePage("", page, 0, MaxPagingMaxChars).Content
 
 	if !strings.Contains(cut, "[TRUNCATED: showing chars 0..") {
 		t.Fatalf("the largest range carries no footer:\n%s", cut[max(0, len(cut)-200):])
@@ -300,7 +300,7 @@ func TestLocalFetchTrimsARangeAboveTheByteBudget(t *testing.T) {
 	if next <= 0 {
 		t.Fatalf("the footer names no next offset:\n%s", cut[max(0, len(cut)-200):])
 	}
-	rest := SlicePageContent(page, next, 40)
+	rest := SlicePage("", page, next, 40).Content
 	if rest == "" || rest == cut {
 		t.Errorf("the next offset %d answered nothing new", next)
 	}
@@ -319,14 +319,14 @@ func TestPagingOutlineOffsetsOfAMultibytePageAreCharacters(t *testing.T) {
 	second := len([]rune(content[:strings.Index(content, "## 第二部分 配置")]))
 	third := len([]rune(content[:strings.Index(content, "## 第三部分 认证与令牌")]))
 
-	cut := SlicePageContent(content, 0, 30)
+	cut := SlicePage("", content, 0, 30).Content
 	for _, want := range []int{second, third} {
 		if !strings.Contains(cut, "- offset="+strconv.Itoa(want)+" |") {
 			t.Errorf("the outline does not name the character offset %d:\n%s", want, footerOf(cut))
 		}
 		// Reading from that offset starts at the heading, which is what makes the
 		// outline a map rather than a list of numbers.
-		at := SlicePageContent(content, want, 6)
+		at := SlicePage("", content, want, 6).Content
 		if !strings.HasPrefix(at, "## 第") {
 			t.Errorf("offset %d does not start a heading: %q", want, at)
 		}
@@ -343,7 +343,7 @@ func TestPagingOutlineStopsAtTheHeadingCap(t *testing.T) {
 		content.WriteString(strconv.Itoa(index))
 		content.WriteString("\n\nshort entry\n\n")
 	}
-	cut := SlicePageContent(content.String(), 0, 60)
+	cut := SlicePage("", content.String(), 0, 60).Content
 
 	if listed := strings.Count(cut, "- offset="); listed > maxPagedHeadings {
 		t.Errorf("the outline lists %d headings, past the cap of %d", listed, maxPagedHeadings)
@@ -357,7 +357,7 @@ func TestPagingOutlineStopsAtTheHeadingCap(t *testing.T) {
 // does not list it; a page whose only heading is level 1 answers without one.
 func TestPagingOutlineLeavesOutTheDocumentTitle(t *testing.T) {
 	content := "# The document title\n\n" + strings.Repeat("The body of the page. ", 40)
-	cut := SlicePageContent(content, 0, 60)
+	cut := SlicePage("", content, 0, 60).Content
 
 	if strings.Contains(cut, "| The document title") {
 		t.Errorf("the outline lists the document title:\n%s", footerOf(cut))
@@ -378,7 +378,7 @@ func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
 	content := "## Real section\n\n" + strings.Repeat("The body of the page. ", 20) + "\n\n" +
 		"```\n# a shell comment\n## another comment\n```\n\n" +
 		"## Second real section\n\n" + strings.Repeat("The body of the page. ", 20)
-	cut := SlicePageContent(content, 0, 40)
+	cut := SlicePage("", content, 0, 40).Content
 
 	if strings.Contains(cut, "a shell comment") || strings.Contains(cut, "another comment") {
 		t.Errorf("the outline lists a heading from inside a fence:\n%s", footerOf(cut))
@@ -394,7 +394,7 @@ func TestPagingOutlineSkipsHeadingsInsideFences(t *testing.T) {
 // the markers: the offset is what a caller asks for, and the markers are syntax.
 func TestPagingOutlineDropsTheClosingMarkersOfAHeading(t *testing.T) {
 	content := "## Configuration ##\n\n" + strings.Repeat("The body of the page. ", 30)
-	outline := footerOf(SlicePageContent(content, 0, 40))
+	outline := footerOf(SlicePage("", content, 0, 40).Content)
 	outline = outline[strings.Index(outline, "Heading outline"):]
 
 	if !strings.Contains(outline, "| Configuration") {
@@ -490,7 +490,7 @@ func TestPagingOutlineStopsAtTheByteCap(t *testing.T) {
 		content.WriteString(strings.Repeat("章节的标题写得像一个段落一样长", 10))
 		content.WriteString("\n\n短条目\n\n")
 	}
-	cut := SlicePageContent(content.String(), 0, 60)
+	cut := SlicePage("", content.String(), 0, 60).Content
 	outline := footerOf(cut)
 	outline = outline[strings.Index(outline, "Heading outline"):]
 
@@ -511,7 +511,7 @@ func TestPagingOutlineStopsAtTheByteCap(t *testing.T) {
 func TestPagingOutlineShortensALongHeading(t *testing.T) {
 	heading := strings.Repeat("A heading written as a paragraph. ", 20)
 	content := "## " + heading + "\n\n" + strings.Repeat("The body of the page. ", 40)
-	cut := SlicePageContent(content, 0, 40)
+	cut := SlicePage("", content, 0, 40).Content
 	outline := footerOf(cut)
 
 	line := ""
@@ -671,4 +671,69 @@ func TestPagingByteBudgetFitsTheToolResultLimit(t *testing.T) {
 	if maxPagedAnswerBytes+8<<10 > maxToolResultBytesForTest {
 		t.Errorf("the answer budget %d leaves less than 8 KiB for the JSON envelope", maxPagedAnswerBytes)
 	}
+}
+
+// The footer is a member of the answer it travels in, so the byte budget pays
+// for it before the text: pagedAnswerEnd subtracts the footer's encoded length
+// from what the range may spend. On a page whose footer is large — forty
+// headings fill the 8 KiB outline — that subtraction is the difference between
+// an answer that lands on the budget and one that carries the text as if the
+// footer were free and then loses the footer to the tool result limit.
+//
+// The pin runs the production fetch and measures its answer with the real
+// encoder rather than restating the arithmetic: the shown text and the footer,
+// encoded, land on maxPagedAnswerBytes. Deleting the subtraction keeps the text
+// on the budget and adds the footer on top, so the answer passes the budget by
+// the footer's whole length.
+func TestPagedAnswerChargesTheFooterToTheBudget(t *testing.T) {
+	var body strings.Builder
+	for index := 0; index < maxPagedHeadings; index++ {
+		body.WriteString("## 第")
+		body.WriteString(strconv.Itoa(index))
+		body.WriteString("部分 ")
+		// Each heading clips to maxPagedHeadingChars characters, so forty of them
+		// spend the outline's whole byte cap on the footer.
+		body.WriteString(strings.Repeat("认证与令牌的部署说明", 10))
+		body.WriteString("\n\n")
+		body.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长以进入下一页。", 20))
+		body.WriteString("\n\n")
+	}
+	// The extractor joins the lines it reads, so the fixture writes them as line
+	// breaks of its own; a heading has to start a line to be one.
+	page := strings.ReplaceAll(body.String(), "\n", "<br>")
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>中文页面</title></head><body><article><h1>中文页面</h1>` + page + `</article></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream := fetchPage(t, server, Query{MaxChars: DefaultPagingMaxChars})
+	content := string(upstream.Body)
+	split := strings.Index(content, "\n\n[TRUNCATED")
+	if split < 0 {
+		t.Fatalf("the answer carries no footer, so the budget never paid for one")
+	}
+	footerBytes := jsonEncodedLen(content[split:])
+	if footerBytes < 8<<10 {
+		t.Fatalf("the fixture's footer is %d encoded bytes, too light to show what the subtraction pays for", footerBytes)
+	}
+
+	// The answer's own content — the text it shows, the blank line, and the footer —
+	// is what pagedAnswerEnd spends the budget on, encoded as one JSON string.
+	measured := jsonEncodedLen(content)
+	if measured > maxPagedAnswerBytes {
+		t.Errorf("the answer's content takes %d encoded bytes, past the %d budget it may spend", measured, maxPagedAnswerBytes)
+	}
+	// The trim keeps one character less than would fit, so the gap to the budget is
+	// shorter than the next character costs.
+	if slack := maxPagedAnswerBytes - measured; slack >= 3 {
+		t.Errorf("the answer's content takes %d of the %d budget, %d bytes short: the range was not trimmed to the budget", measured, maxPagedAnswerBytes, slack)
+	}
+	// The footer survives the tool result limit, which is what the subtraction
+	// exists for: the whole answer is under the limit, so the limit never cuts it.
+	if size := fetchPageEnvelopeBytes(t, upstream.Title, content); size > maxToolResultBytesForTest {
+		t.Errorf("the answer takes %d serialized bytes, past the %d a tool result holds", size, maxToolResultBytesForTest)
+	}
+	t.Logf("footer %d bytes, text+footer %d of %d, document %d",
+		footerBytes, measured, maxPagedAnswerBytes, fetchPageEnvelopeBytes(t, upstream.Title, content))
 }
