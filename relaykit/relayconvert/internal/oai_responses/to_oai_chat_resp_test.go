@@ -52,6 +52,158 @@ func TestNormalizeResponsesUsagePreservesImageCacheDetails(t *testing.T) {
 	}
 }
 
+// The Responses API reports reasoning in its own dialect,
+// usage.output_tokens_details.reasoning_tokens, which lands in
+// OutputTokensDetails. Chat-shaped readers only read completion_tokens_details,
+// so the count is mirrored there; dropping the mirror leaves reasoning at zero
+// for every native Responses upstream.
+func TestUsageFromResponsesUsageMirrorsNativeOutputTokensDetails(t *testing.T) {
+	source := &dto.Usage{
+		InputTokens:  100,
+		OutputTokens: 120,
+		TotalTokens:  220,
+		OutputTokensDetails: &dto.OutputTokenDetails{
+			ReasoningTokens: 40,
+			TextTokens:      80,
+		},
+	}
+
+	usage := UsageFromResponsesUsage(source)
+
+	assert.Equal(t, 40, usage.CompletionTokenDetails.ReasoningTokens)
+	require.NotNil(t, usage.OutputTokensDetails, "the native field must survive the conversion")
+	assert.Equal(t, 40, usage.OutputTokensDetails.ReasoningTokens)
+	assert.Equal(t, 80, usage.OutputTokensDetails.TextTokens)
+
+	// The result must not alias the source: later upstream mutations of the
+	// parsed body would otherwise rewrite a usage already handed downstream.
+	assert.NotSame(t, source.OutputTokensDetails, usage.OutputTokensDetails)
+	source.OutputTokensDetails.ReasoningTokens = 999
+	assert.Equal(t, 40, usage.OutputTokensDetails.ReasoningTokens)
+	assert.Equal(t, 40, usage.CompletionTokenDetails.ReasoningTokens)
+}
+
+// A Chat-shaped upstream reports completion_tokens_details and no
+// output_tokens_details; that path must behave exactly as it did before the
+// native mirror existed, including leaving the native field absent.
+func TestUsageFromResponsesUsageKeepsChatShapedCompletionDetails(t *testing.T) {
+	usage := UsageFromResponsesUsage(&dto.Usage{
+		OutputTokens: 120,
+		CompletionTokenDetails: dto.OutputTokenDetails{
+			ReasoningTokens: 40,
+			TextTokens:      80,
+		},
+	})
+
+	assert.Equal(t, 40, usage.CompletionTokenDetails.ReasoningTokens)
+	assert.Equal(t, 80, usage.CompletionTokenDetails.TextTokens)
+	assert.Nil(t, usage.OutputTokensDetails, "a Chat-shaped usage must not grow a native detail object")
+}
+
+// One usage carries one dialect, and on this route the native one wins: a
+// non-nil output_tokens_details means the upstream sent the Responses dialect,
+// so it replaces the Chat-shaped copy wholesale rather than merging into it.
+// That decision lives at the assignment site; this test pins the resulting
+// values, including that the native object keeps its own place on the usage.
+func TestUsageFromResponsesUsagePrefersNativeReasoningOverChat(t *testing.T) {
+	tests := []struct {
+		name             string
+		chatReasoning    int
+		nativeReasoning  int
+		wantReasoning    int
+		wantNativeDetail int
+	}{
+		{name: "both non-zero takes the native value", chatReasoning: 33, nativeReasoning: 40, wantReasoning: 40, wantNativeDetail: 40},
+		{name: "chat zero still takes the native value", chatReasoning: 0, nativeReasoning: 40, wantReasoning: 40, wantNativeDetail: 40},
+		{name: "native zero is a reported zero and wins", chatReasoning: 33, nativeReasoning: 0, wantReasoning: 0, wantNativeDetail: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			usage := UsageFromResponsesUsage(&dto.Usage{
+				OutputTokens: 120,
+				CompletionTokenDetails: dto.OutputTokenDetails{
+					ReasoningTokens: tt.chatReasoning,
+					TextTokens:      80,
+				},
+				OutputTokensDetails: &dto.OutputTokenDetails{
+					ReasoningTokens: tt.nativeReasoning,
+					TextTokens:      80,
+				},
+			})
+
+			assert.Equal(t, tt.wantReasoning, usage.CompletionTokenDetails.ReasoningTokens)
+			require.NotNil(t, usage.OutputTokensDetails)
+			assert.Equal(t, tt.wantNativeDetail, usage.OutputTokensDetails.ReasoningTokens)
+		})
+	}
+}
+
+// NormalizeResponsesUsage feeds the same accounting shape to local settlement,
+// so it must carry the mirrored count too; otherwise billing sees reasoning in
+// one dialect and not the other.
+func TestNormalizeResponsesUsageMirrorsNativeOutputTokensDetails(t *testing.T) {
+	usage := NormalizeResponsesUsage(&dto.Usage{
+		OutputTokens:        120,
+		OutputTokensDetails: &dto.OutputTokenDetails{ReasoningTokens: 40},
+	})
+
+	assert.Equal(t, 40, usage.CompletionTokenDetails.ReasoningTokens)
+	require.NotNil(t, usage.OutputTokensDetails)
+	assert.Equal(t, 40, usage.OutputTokensDetails.ReasoningTokens)
+}
+
+// Non-streaming entry point: the Chat response carries the mirrored reasoning
+// count, which is what the Claude bridge reads.
+func TestResponsesResponseToChatCompletionsCarriesNativeReasoningTokens(t *testing.T) {
+	resp := &dto.OpenAIResponsesResponse{
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Status: []byte(`"completed"`),
+		Output: []dto.ResponsesOutput{
+			{Type: responsesOutputTypeMessage, Role: "assistant", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "answer"}}},
+		},
+		Usage: &dto.Usage{
+			InputTokens:         100,
+			OutputTokens:        120,
+			TotalTokens:         220,
+			OutputTokensDetails: &dto.OutputTokenDetails{ReasoningTokens: 40},
+		},
+	}
+
+	chat, usage, err := ResponsesResponseToChatCompletionsResponse(resp, "chatcmpl_1")
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 40, usage.CompletionTokenDetails.ReasoningTokens)
+	assert.Equal(t, 40, chat.Usage.CompletionTokenDetails.ReasoningTokens)
+}
+
+// Streaming entry point: the terminal response.completed event carries the
+// native detail object, and the accumulated usage must expose the mirrored
+// count so the Claude stream's message_delta reports it.
+func TestResponsesStreamNativeReasoningTokensReachAccumulatedUsage(t *testing.T) {
+	state := newTestResponsesStreamState()
+	mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCreated})
+	mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventOutputTextDelta, Delta: "answer"})
+	mustStreamChunks(t, state, &dto.ResponsesStreamResponse{
+		Type: responsesEventCompleted,
+		Response: &dto.OpenAIResponsesResponse{
+			ID:     "resp_1",
+			Status: []byte(`"completed"`),
+			Usage: &dto.Usage{
+				InputTokens:         100,
+				OutputTokens:        120,
+				TotalTokens:         220,
+				OutputTokensDetails: &dto.OutputTokenDetails{ReasoningTokens: 40},
+			},
+		},
+	})
+
+	require.NotNil(t, state.Usage)
+	assert.Equal(t, 40, state.Usage.CompletionTokenDetails.ReasoningTokens)
+	assert.Equal(t, 120, state.Usage.CompletionTokens)
+}
+
 func TestResponsesResponseToChatCompletionsPreservesTextAndToolCalls(t *testing.T) {
 	resp := &dto.OpenAIResponsesResponse{
 		ID:        "resp_1",
