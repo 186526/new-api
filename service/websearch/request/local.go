@@ -767,12 +767,21 @@ func (localRequester) Search(context.Context, abstract.ChannelContext, Query) (U
 // the local parser can hand it to the caller as a Page.Content.
 //
 // The page goes through the same cache and concurrency merge as an upstream
-// answer. Including the read limit prevents reuse of pages read under a different limit.
+// answer, and the cache stores the whole page: the range a caller asks for is
+// sliced out of the entry after it is read, so turning to the next part of a
+// page never reads the source again. The key is the extraction mode rather than
+// the URL alone, because the same document read under another limit, another
+// user agent or without its link appendix is another answer.
 func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelContext, query Query) (Upstream, error) {
-	limit := websearch_setting.Get().LocalFetchMaxBytes
-	key := CacheKeyFor(websearch_setting.ProviderLocal, fmt.Sprintf("%d\x00%s", limit, strings.TrimSpace(query.URL)))
-	entry, cached, err := forwardCached(ctx, forwardSubject("", query.URL), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func(ctx context.Context) (forwardEntry, error) {
-		page, err := r.extract(ctx, query.URL, int64(limit))
+	mode := localFetchMode{
+		limit:     websearch_setting.Get().LocalFetchMaxBytes,
+		userAgent: localUserAgent(),
+		keepLinks: query.WantsLinks(),
+	}
+	target := localFetchTarget(query.URL)
+	key := CacheKeyFor(websearch_setting.ProviderLocal, mode.cacheKey(target))
+	entry, cached, err := forwardCached(ctx, forwardSubject("", target), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func(ctx context.Context) (forwardEntry, error) {
+		page, err := r.extractMode(ctx, target, mode)
 		if err != nil {
 			return forwardEntry{}, err
 		}
@@ -788,13 +797,61 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 	if err != nil {
 		return Upstream{}, err
 	}
+	if query.Offset <= 0 && query.MaxChars <= 0 {
+		// The whole page is the answer, so it is handed over as the cache holds it:
+		// converting it to a string and back would copy a page this call does not
+		// slice, which is every caller that predates paging.
+		return Upstream{
+			Family:     websearch_setting.ProviderLocal,
+			StatusCode: entry.StatusCode,
+			Body:       entry.Body,
+			Title:      entry.Title,
+			Cached:     cached,
+		}, nil
+	}
+	sliced := pagedPage(localPage{Title: entry.Title, Content: string(entry.Body)}, query.Offset, query.MaxChars)
 	return Upstream{
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
-		Body:       entry.Body,
-		Title:      entry.Title,
+		Body:       []byte(sliced.Content),
+		Title:      sliced.Title,
 		Cached:     cached,
 	}, nil
+}
+
+// localFetchMode is everything one local fetch's answer depends on beyond the
+// address it reads: the read limit, the user agent the request names itself
+// with, and whether the page keeps its link appendix.
+//
+// It is also the cache key. A page read under a different user agent is a
+// different document — a site that refuses the browser default answers the
+// operator's agent with its own page — and the appendix is joined into the body
+// before the cache write, so it cannot be dropped afterwards.
+type localFetchMode struct {
+	limit     int
+	userAgent string
+	keepLinks bool
+}
+
+func (mode localFetchMode) cacheKey(target string) string {
+	return fmt.Sprintf("%d\x00%s\x00%t\x00%s", mode.limit, mode.userAgent, mode.keepLinks, target)
+}
+
+// localFetchTarget is the address a fetch reads and caches. A bare #fragment is
+// dropped because it names a place inside the same document: two anchors of one
+// page are one page, and reading them separately asked the source for the same
+// bytes twice and stored them under two keys.
+//
+// The address is also what the request itself sends, since the extractor writes
+// the URL it parsed, so the key names the bytes that were asked for.
+func localFetchTarget(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return strings.TrimSpace(raw)
+	}
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	return parsed.String()
 }
 
 // FetchPageText reads one page for a caller that is not a fetch contract, which
@@ -825,7 +882,19 @@ func (r localRequester) httpClient() *http.Client {
 	return &http.Client{Timeout: localFetchTimeout}
 }
 
+// extract reads one page under the caller's read limit and keeps the page's link
+// appendix, which is what every caller that predates paging receives. It is the
+// entry the eval corpus and the transport tests replay, and it resolves the user
+// agent from the settings for the moment it runs.
 func (r localRequester) extract(ctx context.Context, target string, limit int64) (localPage, error) {
+	return r.extractMode(ctx, target, localFetchMode{
+		limit: int(limit), userAgent: localUserAgent(), keepLinks: true,
+	})
+}
+
+// extractMode reads one page under an explicit fetch mode. The mode is what the
+// cache key names, so the page stored is the page that mode asked for.
+func (r localRequester) extractMode(ctx context.Context, target string, mode localFetchMode) (localPage, error) {
 	parsed, err := url.Parse(strings.TrimSpace(target))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return localPage{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
@@ -841,7 +910,9 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	for _, header := range localRequestHeaders {
 		req.Header.Set(header[0], header[1])
 	}
-	req.Header.Set("User-Agent", localUserAgent())
+	// The agent is mode.userAgent rather than a fresh read of the settings, so the
+	// page that is stored is the page this mode's key names.
+	req.Header.Set("User-Agent", mode.userAgent)
 
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
@@ -857,7 +928,7 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 		return localPage{}, localFetchStatusError{URL: parsed.String(), StatusCode: resp.StatusCode}
 	}
 
-	body, err := readLocalBody(resp, limit)
+	body, err := readLocalBody(resp, int64(mode.limit))
 	if err != nil {
 		return localPage{}, err
 	}
@@ -873,9 +944,9 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 	contentType := resp.Header.Get("Content-Type")
 	switch localMediaKindOf(common.MediaTypeOf(contentType)) {
 	case localMediaHTML:
-		return extractLocalHTML(localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), limit), finalURL)
+		return extractLocalDocument(localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), int64(mode.limit)), finalURL, mode.keepLinks)
 	case localMediaText:
-		text := capLocalText(string(localTrimCappedBody(decodeLocalText(body, contentType), len(body), limit)))
+		text := capLocalText(string(localTrimCappedBody(decodeLocalText(body, contentType), len(body), int64(mode.limit))))
 		if strings.TrimSpace(text) == "" {
 			return localPage{}, abstract.ErrEmptyContent
 		}
@@ -1044,11 +1115,22 @@ func localDecompress(encoding string, body io.Reader) (io.Reader, error) {
 	return body, nil
 }
 
-// extractLocalHTML turns a page into markdown. The extractor is deliberately
+// extractLocalHTML turns a page into markdown, keeping the page's link
+// appendix, which is what every caller of the in-process fetcher received before
+// the appendix became optional.
+func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
+	return extractLocalDocument(body, pageURL, true)
+}
+
+// extractLocalDocument turns a page into markdown. The extractor is deliberately
 // small: it drops the elements that never hold an article body, picks the
 // densest container the page marks as one, removes the named chrome blocks
 // inside it, and renders the text of what remains.
-func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
+//
+// keepLinks decides whether the page's link appendix is written. A caller that
+// asked for the body alone skips collecting the links as well as writing them,
+// because a scan of every anchor is work whose result is then discarded.
+func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localPage, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return localPage{}, fmt.Errorf("websearch: parse html: %w", err)
@@ -1064,8 +1146,12 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	}
 	// The page's links are collected before any chrome is pruned: the archive,
 	// category and tag links a blog keeps in its sidebar are exactly the blocks
-	// pruning removes, and they are the only way to reach those pages.
-	pageLinks := collectLocalLinks(doc, pageURL, localMaxScannedLinks)
+	// pruning removes, and they are the only way to reach those pages. A caller
+	// that asked for the body alone skips the scan as well as the appendix.
+	var pageLinks localLinkGroups
+	if keepLinks {
+		pageLinks = collectLocalLinks(doc, pageURL, localMaxScannedLinks)
+	}
 	// A page may keep its data in a table beside its article rather than inside
 	// it, and choosing the article leaves the table out of the answer.
 	extraTables := collectLocalTablesBesideTheBody(doc, roots, pageURL)
@@ -1090,7 +1176,10 @@ func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
 	// it is the only list of links the page offers, so the cap spends its budget
 	// on the body and leaves room for the appendix instead of cutting the
 	// appendix off the end of an over-long page.
-	appendix := renderLocalLinkAppendix(pageLinks, rendered)
+	appendix := ""
+	if keepLinks {
+		appendix = renderLocalLinkAppendix(pageLinks, rendered)
+	}
 	content := capLocalTextKeepingTail(rendered, appendix)
 	if content == "" {
 		return localPage{}, abstract.ErrEmptyContent

@@ -67,9 +67,14 @@ func scopeForCache(name string) (*cacheGenerations, error) {
 	}
 }
 
+// forwardSubject is the cache subject a request's answer is filed under, so an
+// operator can invalidate exactly that answer. A URL subject drops its bare
+// #fragment the same way the local fetch address does: a fragment names a place
+// inside the document, and a page cleared by the URL a browser shows must reach
+// the entry the fetch wrote.
 func forwardSubject(query, target string) string {
 	if target != "" {
-		return CacheKeyFor("url", strings.TrimSpace(target))
+		return CacheKeyFor("url", localFetchTarget(target))
 	}
 	if query != "" {
 		return CacheKeyFor("query", strings.TrimSpace(query))

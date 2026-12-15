@@ -177,6 +177,37 @@ func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
 	}
 }
 
+// TestMCPFetchCarriesThePagingFooter covers the line in the server tool's Execute
+// that writes a paged answer back onto the result. Every package below the router
+// passes with that line's assignment dropped, because the answer the provider sent
+// is still a well-formed fetch page: a caller that names max_chars would read the
+// whole page with no footer naming the rest, which is the failure paging exists to
+// prevent. The MCP tool is the only caller that reaches AuthorizeServerTool and
+// Execute, so the pin belongs here.
+func TestMCPFetchCarriesThePagingFooter(t *testing.T) {
+	engine, _, token := setupMCPToolGateway(t)
+	upstream, upstreamCalls := newMCPToolUpstream(t)
+	insertMCPToolChannel(t, upstream)
+
+	response := postMCPTool(engine, token.Key, "web_fetch", `{"url":"https://example.com/","max_chars":5}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	select {
+	case request := <-upstreamCalls:
+		assert.Equal(t, "/v1/tools/fetch", request.path)
+	default:
+		t.Fatal("no request reached the upstream")
+	}
+
+	var payload struct {
+		Result mcp.ToolResult `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	require.False(t, payload.Result.IsError, "a paged fetch is not an error")
+	require.Len(t, payload.Result.Content, 1)
+	assert.Contains(t, payload.Result.Content[0].Text, "[TRUNCATED: showing chars 0..5 of ",
+		"a paged MCP fetch carries no footer")
+}
+
 func TestMCPToolCallAuthorization(t *testing.T) {
 	engine, _, token := setupMCPToolGateway(t)
 	applyMCPGroupPolicies(t, `{"default":{"tools/search":{"mode":"disabled"}}}`)
