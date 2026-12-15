@@ -1785,12 +1785,12 @@ func main() {
 		{
 			// Shiki writes its line number as the row's data-line attribute rather
 			// than as text, so nothing here is removed from the sample. The case
-			// holds the shape the rule must leave alone: its line wrapper decides
-			// the break, and a reader still gets the code without its numbers.
-			name: "data-line attribute",
-			sample: `<pre class="shiki"><code><span class="line" data-line="1">alpha</span>
-<span class="line" data-line="2">beta</span></code></pre>`,
-			block: "```\nalpha\nbeta\n```",
+			// is minified, the way Shiki writes it: the two spans sit with no
+			// whitespace between them, so the line-wrapper rule is the only thing
+			// that separates the lines, and removing it joins them into one.
+			name:   "data-line attribute",
+			sample: `<pre class="shiki"><code><span class="line" data-line="1">alpha</span><span class="line" data-line="2">beta</span></code></pre>`,
+			block:  "```\nalpha\nbeta\n```",
 		},
 	}
 	for _, testCase := range cases {
@@ -1983,6 +1983,28 @@ func TestLocalFetchReadsAMediaWikiFormulaSource(t *testing.T) {
 	for _, unwanted := range []string{"mfrac", "mstyle", "extsrc", "displaystyle"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("the formula's markup leaked %q:\n%s", unwanted, got)
+		}
+	}
+}
+
+// MediaWiki does not always write the MathML. A page whose math rendering is set
+// to images, a page behind a proxy that strips the MathML, and an old revision
+// whose math element was replaced after rendering all carry the image fallback
+// alone, with the source in its alt. The wrapper is a formula container, so it
+// was consumed for a formula that spelled out no text, and the image with its alt
+// was lost; the wrapper must instead fall through to the image rule.
+func TestLocalFetchKeepsAMediaWikiImageFallbackFormula(t *testing.T) {
+	sentence := `It is written as <span class="mwe-math-element">` +
+		`<img class="mwe-math-fallback-image-inline" alt="{\displaystyle x=1}" src="/math/x.png">` +
+		`</span> below.`
+
+	got := fetchLocalBody(t, localFormulaBodyPage(t, sentence))
+	if !strings.Contains(got, `![{\displaystyle x=1}](`) || !strings.Contains(got, `/math/x.png)`) {
+		t.Errorf("the image fallback formula was not written as an image with its alt:\n%s", got)
+	}
+	for _, want := range []string{"It is written as", "below."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the sentence lost %q:\n%s", want, got)
 		}
 	}
 }

@@ -388,7 +388,18 @@ func localFormulaSource(node *html.Node) (source string, display bool, ok bool) 
 	// A formula built only of presentation markup carries no TeX source, so the
 	// text its markup spells out is all there is. The annotations are skipped:
 	// they are the same formula again in another notation.
-	return localMathFallbackText(node), display, true
+	//
+	// A container that spells out no text holds no formula this reader can use.
+	// MediaWiki writes an image fallback in place of the MathML when a page's math
+	// rendering is set to images, when a proxy strips the MathML, or on an old
+	// revision, and the image's alt carries the source. Answering here would
+	// consume the wrapper and lose both, so the wrapper is left to the ordinary
+	// walk, whose image rule writes the fallback with its alt.
+	fallback := localMathFallbackText(node)
+	if collapseLocalSpace(fallback) == "" {
+		return "", false, false
+	}
+	return fallback, display, true
 }
 
 // localMathDisplay reports whether a formula is display math rather than part of
@@ -623,10 +634,11 @@ var localLineNumberCells = []string{"line-numbers-rows", "line-number", "linenod
 //
 // Shiki names neither: it writes the number as the row's data-line attribute and
 // nothing in the text, so the rule does not see it and does not need to. The line
-// itself is already dropped by the line-wrapper rule (localCodeLineWrapper), which
-// is why the data-line shape answers the code without its numbers. A test pins
-// both: the four attributed shapes prove this rule, and data-line proves the
-// wrapper rule covers the fifth.
+// itself is separated by the line-wrapper rule (localCodeLineWrapper), which is
+// why the data-line shape answers the code without its numbers. A test pins both
+// rules: the four attributed shapes go red when this rule is disabled, and the
+// data-line case is written minified, the way Shiki writes it, so it goes red when
+// the wrapper rule is disabled.
 func localLineNumberCell(node *html.Node) bool {
 	if node.Type != html.ElementNode {
 		return false
@@ -644,21 +656,78 @@ func localLineNumberCell(node *html.Node) bool {
 	return !localHoldsLetter(node)
 }
 
-// localNearCodeSample reports whether a node sits in a code sample or beside one,
-// which is where a numbered column is a gutter. Pygments puts its gutter in a
-// table cell next to the cell holding the code, so the sample is a sibling rather
-// than an ancestor.
+// localNearCodeSample reports whether a numbered element is a code sample's
+// gutter. Two layouts carry one: the sample's own markup holds the numbers, which
+// is where Shiki, Prism and GitHub put their row numbers, or the sample's table
+// puts the code in a cell beside them, which is what Pygments writes.
+//
+// Only those relations are asked. Asking every ancestor whether its subtree held a
+// sample read a whole table once per cell, so a page that named a large table's
+// every cell a gutter held the extractor for minutes; the walk here stops at the
+// row and reads one neighbouring cell.
 func localNearCodeSample(node *html.Node) bool {
-	for parent := node.Parent; parent != nil; parent = parent.Parent {
-		if parent.Type != html.ElementNode {
+	for current := node; current != nil; current = current.Parent {
+		if current.Type != html.ElementNode {
 			continue
 		}
-		if parent.Data == "pre" || parent.Data == "code" {
+		switch current.Data {
+		case "pre", "code":
+			return true
+		case "td", "th":
+			return localRowHoldsCodeSample(current)
+		}
+		if localSiblingIsCodeSample(current) {
 			return true
 		}
-		if localHoldsCodeSample(parent) {
+	}
+	return false
+}
+
+// localSiblingIsCodeSample reports whether the element beside a node is a code
+// sample, which is how a highlighter without a table lays its gutter out.
+func localSiblingIsCodeSample(node *html.Node) bool {
+	for sibling := node.PrevSibling; sibling != nil; sibling = sibling.PrevSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if sibling.Data == "pre" || sibling.Data == "code" {
 			return true
 		}
+		break
+	}
+	for sibling := node.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if sibling.Data == "pre" || sibling.Data == "code" {
+			return true
+		}
+		break
+	}
+	return false
+}
+
+// localRowHoldsCodeSample reports whether the cell beside a numbered cell holds a
+// code sample. The gutter and the code are neighbours in one row, so only the
+// adjacent cells are read rather than the whole row or the table around it.
+func localRowHoldsCodeSample(cell *html.Node) bool {
+	for sibling := cell.PrevSibling; sibling != nil; sibling = sibling.PrevSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if localHoldsCodeSample(sibling) {
+			return true
+		}
+		break
+	}
+	for sibling := cell.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type != html.ElementNode {
+			continue
+		}
+		if localHoldsCodeSample(sibling) {
+			return true
+		}
+		break
 	}
 	return false
 }
