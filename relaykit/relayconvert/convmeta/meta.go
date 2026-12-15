@@ -73,6 +73,15 @@ type ClaudeConvertInfo struct {
 	FinishReason     string
 	Done             bool
 
+	// RequestStopSequences lists the stop_sequences the client sent, recorded
+	// by the request conversion. The OpenAI response carries no trace of a
+	// multi-character stop sequence the upstream matched: the upstream removes
+	// the matched text and ends the answer with finish_reason "stop", which is
+	// also how a natural end is reported. The response conversion reads this
+	// field to tell the client its stop strings were active, and to name the
+	// sequence when only one was sent.
+	RequestStopSequences []string
+
 	ToolCallBaseIndex      int
 	ToolCallMaxIndexOffset int
 	ToolCalls              []*ClaudeStreamToolCall
