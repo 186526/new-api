@@ -1152,6 +1152,17 @@ func (info *RelayInfo) GetIsStream() bool {
 	return info != nil && info.IsStream
 }
 
+// BridgeDecodesStreamUsage reports whether the protocol bridge builds its own
+// stream frames from this attempt's usage instead of forwarding the Chat
+// chunks. The Gemini bridge answers each frame from the usage it accumulated
+// (relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go), so a chunk
+// the Chat lane would drop or strip for a client that did not ask for usage
+// still has to reach it. The value is the inbound format the bridge converts
+// back to, which relay/protocol_bridge.go records before the adaptor runs.
+func (info *RelayInfo) BridgeDecodesStreamUsage() bool {
+	return info != nil && info.ProtocolBridgeApplied == types.RelayFormatGemini
+}
+
 func (info *RelayInfo) GetReasoningEffort() string {
 	if info == nil {
 		return ""

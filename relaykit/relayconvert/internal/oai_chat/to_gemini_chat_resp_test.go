@@ -183,7 +183,11 @@ func TestChatToGeminiStreamStateTerminalFrameCarriesAccumulatedUsage(t *testing.
 	frames, err := state.ConvertChunk(geminiStreamChatChunk("Hello", nil, nil), info)
 	require.NoError(t, err)
 	require.Len(t, frames, 1)
-	assert.False(t, frames[0].HasUsageMetadata, "a middle frame must not claim a usage report")
+	// The flag states that the frame carries the usageMetadata member, which is
+	// non-optional in this client format, so a middle frame sets it too. What a
+	// middle frame must not do is claim counts, which the assertions below and
+	// the wire-shape check pin.
+	assert.True(t, frames[0].HasUsageMetadata)
 	assert.Zero(t, frames[0].UsageMetadata.PromptTokenCount)
 	assert.Zero(t, frames[0].UsageMetadata.CandidatesTokenCount)
 	assert.Zero(t, frames[0].UsageMetadata.TotalTokenCount)
@@ -276,12 +280,6 @@ func TestChatToGeminiStreamStateMergesPartialUsageSnapshots(t *testing.T) {
 // proves only the converter's own behaviour: given a nil usage it writes no
 // counts and does not substitute the host's prompt estimate.
 //
-// The production path is not covered here. When a stream carries no usage,
-// relay/channel/openai/helper.go calls state.SetUsage with an estimate that
-// relay/channel/openai/relay-openai.go builds from info.GetEstimatePromptTokens(),
-// so the terminal frame a real client reads still carries that estimate. M120
-// owns that source (scope: this file, relay-openai.go, relay_info.go) and lands
-// after M118.
 func TestChatToGeminiStreamStateWritesNoCountsForANilUsage(t *testing.T) {
 	info := &convmeta.Values{EstimatePromptTokens: 42}
 	state := NewChatToGeminiStreamState()
@@ -302,7 +300,12 @@ func TestChatToGeminiStreamStateWritesNoCountsForANilUsage(t *testing.T) {
 
 	assert.Equal(t, 2, emitted)
 	for _, response := range append(frames, final...) {
-		assert.False(t, response.HasUsageMetadata)
+		// HasUsageMetadata is true even here: the flag states that the frame
+		// carries the usageMetadata member, which this client format cannot
+		// leave out, not that counts were reported. A frame without counts
+		// reads as an empty usage object on the wire, and the counts stay zero.
+		assert.True(t, response.HasUsageMetadata,
+			"the member is always present, so the flag cannot report the absence of counts")
 		assert.Zero(t, response.UsageMetadata.PromptTokenCount)
 		assert.Zero(t, response.UsageMetadata.CandidatesTokenCount)
 		assert.Zero(t, response.UsageMetadata.TotalTokenCount)

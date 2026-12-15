@@ -298,7 +298,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	closingFrame := lastStreamData
 	if info.RelayFormat == types.RelayFormatOpenAI && !downstreamGone {
 		if shouldSendLastResp {
-			if !info.ShouldIncludeUsage {
+			// A bridge that decodes usage reads these chunks to rebuild its own
+			// frames, rather than forwarding them to a client that did not ask
+			// for usage. Stripping the numbers here would leave it with nothing
+			// to report but its request estimate.
+			if !info.ShouldIncludeUsage && !info.BridgeDecodesStreamUsage() {
 				lastStreamData = StreamDataWithoutUsage(lastStreamData)
 			}
 			// The last chunk held back may be the one carrying finish_reason.

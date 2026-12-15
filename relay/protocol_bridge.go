@@ -140,7 +140,36 @@ func bridgeRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.
 		}
 		converted = result.Value
 	}
+	converted = requestStreamUsage(converted, info, native)
 	return convertNativeRequest(c, info, adaptor, native, converted)
+}
+
+// requestStreamUsage asks the upstream for its usage numbers on a bridged
+// stream whose inbound protocol rebuilds its frames from them.
+//
+// The Gemini bridge answers each frame from the usage it accumulated, and a
+// chat upstream reports usage only when include_usage asked for it. The Chat
+// lane sets that flag from the client's own stream_options, which a Gemini
+// client has no way to send, so without this the bridge would never receive the
+// upstream's numbers and could only report its own request estimate.
+//
+// The flag is set before the adaptor's converter runs, not after it: an adaptor
+// whose upstream rejects the member clears stream_options in its own converter,
+// and that knowledge has to keep the last word. An upstream that strips it
+// sends no usage, and the bridge then reports none rather than inventing one.
+func requestStreamUsage(converted any, info *relaycommon.RelayInfo, native types.RelayFormat) any {
+	if native != types.RelayFormatOpenAI || !info.BridgeDecodesStreamUsage() {
+		return converted
+	}
+	if !info.IsStream || !info.SupportStreamOptions {
+		return converted
+	}
+	req, ok := asOpenAIChatRequest(converted)
+	if !ok || req == nil {
+		return converted
+	}
+	req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
+	return req
 }
 
 // convertNativeRequest runs the adaptor's converter for the native format.
