@@ -20,15 +20,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool) (int, error) {
+func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool, measureAllowed bool) (int, error) {
 	if fileMeta == nil || fileMeta.Source == nil {
 		return 0, fmt.Errorf("image_url_is_nil")
 	}
 
 	img := tokenkit.Image{Detail: fileMeta.Detail}
 	// Reading the size may download a URL image; operators can turn that off,
-	// and the estimate then assumes a typical image size.
-	measure := constant.GetMediaToken && (stream || constant.GetMediaTokenNotStream)
+	// and the estimate then assumes a typical image size. A utility endpoint
+	// that must answer without touching the bytes passes measureAllowed false.
+	measure := measureAllowed && constant.GetMediaToken && (stream || constant.GetMediaTokenNotStream)
 	if !measure || !tokenkit.ImageNeedsSize(model, img.Detail) {
 		return tokenkit.ImageTokens(model, img), nil
 	}
@@ -57,6 +58,19 @@ func EstimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 // switch. Utility endpoints such as Claude's messages/count_tokens must remain
 // available even when operators disable request-token estimation for relays.
 func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
+	return countRequestToken(c, meta, info, true)
+}
+
+// CountRequestTokenWithoutMedia counts request tokens without reading a single
+// byte of the request's media, so it neither downloads a file nor decodes an
+// inline part. Utility endpoints such as Gemini's countTokens use it: a call
+// that only sizes a prompt must answer the same number wherever it is made
+// from, and a body whose image cannot be decoded is still a prompt.
+func CountRequestTokenWithoutMedia(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
+	return countRequestToken(c, meta, info, false)
+}
+
+func countRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo, measureMedia bool) (int, error) {
 	if meta == nil {
 		return 0, errors.New("token count meta is nil")
 	}
@@ -117,7 +131,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	}
 
 	// 是否本地计算媒体token数量
-	if !constant.GetMediaToken {
+	if !constant.GetMediaToken || !measureMedia {
 		shouldFetchFiles = false
 	}
 
@@ -151,7 +165,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	for i, file := range meta.Files {
 		switch file.FileType {
 		case types.FileTypeImage:
-			token, err := getImageToken(c, file, model, info.IsStream)
+			token, err := getImageToken(c, file, model, info.IsStream, measureMedia)
 			if err != nil {
 				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
 			}
