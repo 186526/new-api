@@ -1,0 +1,414 @@
+package relay
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
+)
+
+// claudeSearchFixture drives a real POST /v1/messages through ClaudeHelper with
+// a fake Messages upstream, a registered tools-search channel, and a consume log
+// database, so a test can read both the bytes the upstream received and what the
+// client was charged.
+type claudeSearchFixture struct {
+	db           *gorm.DB
+	channelType  int
+	chatURL      string
+	chatRequests chan string
+	toolRequests chan string
+	toolChannel  int
+	// searchReply overrides the search answer the tool upstream returns.
+	searchReply string
+	// request is the client body served to the handler.
+	request string
+}
+
+type claudeSearchUpstreamReply func(round int) string
+
+func newClaudeSearchFixture(t *testing.T, channelType int, reply claudeSearchUpstreamReply) *claudeSearchFixture {
+	t.Helper()
+	initLegacyWebsearchTest(t)
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Log{}, &model.User{}))
+	oldLogDB, oldRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = db, false
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = oldLogDB, oldRedis })
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "claude-search-test"}).Error)
+
+	fixture := &claudeSearchFixture{
+		db:           db,
+		channelType:  channelType,
+		chatRequests: make(chan string, 8),
+		toolRequests: make(chan string, 8),
+		searchReply:  `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`,
+	}
+	toolUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		fixture.toolRequests <- r.URL.Path + ":" + r.Header.Get("Authorization") + ":" + string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, fixture.searchReply)
+	}))
+	t.Cleanup(toolUpstream.Close)
+	toolChannel := &model.Channel{Id: 52, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled,
+		Name: "claude search tool", BaseURL: &toolUpstream.URL, Key: "search-test-key", Group: "default",
+		Models: constant.ToolsSearchModel + "," + constant.ToolsFetchModel}
+	require.NoError(t, db.Create(toolChannel).Error)
+	fixture.toolChannel = toolChannel.Id
+	for _, toolModel := range []string{constant.ToolsSearchModel, constant.ToolsFetchModel} {
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: toolModel, ChannelId: toolChannel.Id, Enabled: true}).Error)
+	}
+
+	chatUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		round := len(fixture.chatRequests)
+		fixture.chatRequests <- string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply(round))
+	}))
+	t.Cleanup(chatUpstream.Close)
+	fixture.chatURL = chatUpstream.URL
+	return fixture
+}
+
+func (fixture *claudeSearchFixture) run(t *testing.T, body string) (*httptest.ResponseRecorder, *relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	client := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(client)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, gjson.Get(body, "model").String())
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelType, fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.chatURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "claude-test-key")
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+	require.NoError(t, err)
+	info := relaycommon.GenRelayInfoClaude(c, request)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &recordedSettlement{}
+	return client, info, ClaudeHelper(c, info)
+}
+
+// consumeLogs reads what the request wrote to the consume log.
+func (fixture *claudeSearchFixture) consumeLogs(t *testing.T) []model.Log {
+	t.Helper()
+	var logs []model.Log
+	require.NoError(t, fixture.db.Find(&logs).Error)
+	return logs
+}
+
+// claudeSearchRequest is a Messages request whose client declared the hosted
+// search tool.
+func claudeSearchRequest(stream bool, tools string) string {
+	return fmt.Sprintf(`{"model":"claude-test","max_tokens":64,"stream":%t,"messages":[{"role":"user","content":"What is the weather?"}],"tools":%s}`,
+		stream, tools)
+}
+
+const (
+	hostedClaudeSearchTool = `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`
+	// claudeSearchToolCall is the answer of a round in which the model asked for
+	// one search through the injected function tool.
+	claudeSearchToolCall = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
+		`"content":[{"type":"text","text":"Let me look that up."},` +
+		`{"type":"tool_use","id":"toolu_search_1","name":"__newapi_web_search","input":{"query":"weather tomorrow"}}],` +
+		`"usage":{"input_tokens":11,"output_tokens":7}}`
+	// claudeSearchFinalAnswer is the answer of the round that ran no search.
+	claudeSearchFinalAnswer = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","stop_reason":"end_turn",` +
+		`"content":[{"type":"text","text":"It will be sunny."}],` +
+		`"usage":{"input_tokens":21,"output_tokens":5}}`
+)
+
+// A Messages request that declares the hosted search tool on a channel that
+// cannot run it is served by the middle layer: the upstream never sees the
+// hosted tool, and reads a function tool whose arguments the layer executes.
+func TestClaudeHostedSearchIsIntercepted(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+
+	first := <-fixture.chatRequests
+	require.False(t, gjson.Get(first, "tools.#(type==\"web_search_20250305\")").Exists())
+	require.False(t, gjson.Get(first, "web_search_options").Exists())
+	require.False(t, gjson.Get(first, "stream").Bool())
+	require.Equal(t, `["__newapi_web_search"]`, gjson.Get(first, "tools.#.name").Raw)
+	require.Equal(t, "object", gjson.Get(first, "tools.0.input_schema.type").String())
+	require.Equal(t, "query", gjson.Get(first, "tools.0.input_schema.required.0").String())
+
+	// The tool the model asked for is executed against the tool channel.
+	require.Len(t, fixture.toolRequests, 1)
+	require.Contains(t, <-fixture.toolRequests, `/v1/tools/search:Bearer search-test-key:{"query":"weather tomorrow"}`)
+
+	second := <-fixture.chatRequests
+	require.Equal(t, "assistant", gjson.Get(second, "messages.1.role").String())
+	require.Equal(t, "tool_use", gjson.Get(second, "messages.1.content.1.type").String())
+	require.Equal(t, "user", gjson.Get(second, "messages.2.role").String())
+	require.Equal(t, "tool_result", gjson.Get(second, "messages.2.content.0.type").String())
+	require.Equal(t, "toolu_search_1", gjson.Get(second, "messages.2.content.0.tool_use_id").String())
+	require.Contains(t, gjson.Get(second, "messages.2.content.0.content").String(), "weather.example")
+}
+
+// The client reads the middle layer's answer as the hosted tool's own: a
+// server_tool_use block, the result block naming it, and then the model's text.
+func TestClaudeHostedSearchAnswersTheHostedBlocks(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+	require.Equal(t, "application/json", client.Header().Get("Content-Type"))
+
+	content := gjson.Get(client.Body.String(), "content").Array()
+	require.Len(t, content, 3)
+	require.Equal(t, "server_tool_use", content[0].Get("type").String())
+	require.Equal(t, "web_search", content[0].Get("name").String())
+	require.Equal(t, "weather tomorrow", content[0].Get("input.query").String())
+	require.Equal(t, "web_search_tool_result", content[1].Get("type").String())
+	require.Equal(t, content[0].Get("id").String(), content[1].Get("tool_use_id").String())
+	require.Equal(t, "web_search_result", content[1].Get("content.0.type").String())
+	require.Equal(t, "https://weather.example/", content[1].Get("content.0.url").String())
+	require.Equal(t, "Forecast", content[1].Get("content.0.title").String())
+	require.Equal(t, "text", content[2].Get("type").String())
+	require.Equal(t, "It will be sunny.", content[2].Get("text").String())
+	require.Equal(t, "end_turn", gjson.Get(client.Body.String(), "stop_reason").String())
+	require.Equal(t, int64(1), gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int())
+	require.NotContains(t, client.Body.String(), "__newapi_web_search")
+}
+
+// The streaming answer carries the same blocks as Messages events, with indices
+// that increase across the whole message.
+func TestClaudeHostedSearchStreamsTheHostedBlocks(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(true, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+	require.Equal(t, "text/event-stream", client.Header().Get("Content-Type"))
+
+	events := claudeSearchEvents(t, client.Body.String())
+	require.Equal(t, []string{
+		"message_start",
+		"content_block_start", "content_block_delta", "content_block_stop",
+		"content_block_start", "content_block_stop",
+		"content_block_start", "content_block_delta", "content_block_stop",
+		"message_delta", "message_stop",
+	}, claudeSearchEventNames(events))
+
+	blocks := claudeSearchStreamBlocks(t, events)
+	require.Equal(t, []string{"server_tool_use", "web_search_tool_result", "text"}, blocks)
+	require.Equal(t, []int{0, 1, 2}, claudeSearchStreamIndices(t, events))
+
+	usage := claudeSearchEventData(t, events, "message_delta")
+	require.Equal(t, int64(1), gjson.Get(usage, "usage.server_tool_use.web_search_requests").Int())
+	require.Equal(t, "end_turn", gjson.Get(usage, "delta.stop_reason").String())
+}
+
+// A client function tool keeps working: it reaches the upstream unchanged, and a
+// call the model makes on it is delivered to the client instead of executed.
+func TestClaudeHostedSearchKeepsClientFunctionTools(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
+			`"content":[{"type":"tool_use","id":"toolu_client_1","name":"read_file","input":{"path":"a.txt"}}],` +
+			`"usage":{"input_tokens":9,"output_tokens":4}}`
+	})
+	const clientTool = `{"name":"read_file","description":"Read a file.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}`
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, `[{"type":"web_search_20250305","name":"web_search"},`+clientTool+`]`))
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `["read_file","__newapi_web_search"]`, gjson.Get(sent, "tools.#.name").Raw)
+	require.Equal(t, "Read a file.", gjson.Get(sent, "tools.0.description").String())
+	require.Empty(t, fixture.toolRequests, "a client tool call must not run a server search")
+
+	require.Equal(t, "tool_use", gjson.Get(client.Body.String(), "content.0.type").String())
+	require.Equal(t, "read_file", gjson.Get(client.Body.String(), "content.0.name").String())
+	require.Equal(t, "a.txt", gjson.Get(client.Body.String(), "content.0.input.path").String())
+}
+
+// A channel that runs the hosted tool itself keeps the client's request byte for
+// byte: the middle layer must not rewrite it.
+func TestClaudeHostedSearchPassesThroughOnANativeChannel(t *testing.T) {
+	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"end_turn",` +
+		`"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"weather"}},` +
+		`{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeAnthropic, func(int) string { return answer })
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw)
+	require.False(t, gjson.Get(sent, "tools.#(name==\"__newapi_web_search\")").Exists())
+	require.Empty(t, fixture.toolRequests)
+
+	// The upstream answer reaches the client as it was written.
+	require.Equal(t, answer, client.Body.String())
+}
+
+// A channel that cannot serve tools-search at all keeps the request untouched
+// too: the middle layer has no way to run the search for it.
+func TestClaudeHostedSearchPassesThroughWithoutTheToolsCapability(t *testing.T) {
+	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"end_turn",` +
+		`"content":[{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeMiniMax, func(int) string { return answer })
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+
+	sent := <-fixture.chatRequests
+	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw)
+	require.Empty(t, fixture.toolRequests)
+	require.Equal(t, "Sunny.", gjson.Get(client.Body.String(), "content.0.text").String())
+}
+
+// One search runs once and is billed once: the tool call and the model round
+// each add their own charge, and the request writes a single consume log.
+func TestClaudeHostedSearchBillsOneSearchOnce(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+
+	_, info, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.toolRequests, 1)
+
+	settlement := info.Billing.(*recordedSettlement)
+	require.Len(t, settlement.settled, 1, "the request settles exactly once")
+
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 1, "the whole loop writes one consume log")
+	require.Equal(t, 2, len(gjson.Get(logs[0].Other, "server_search_rounds").Array()))
+	charges := gjson.Get(logs[0].Other, "server_tool_charges").Array()
+	require.Len(t, charges, 1, "one search bills one tool charge")
+	require.Equal(t, constant.ToolsSearchModel, charges[0].Get("model").String())
+	require.Equal(t, int64(fixture.toolChannel), charges[0].Get("channel_id").Int())
+	require.Equal(t, 5000, logs[0].Quota-int(gjson.Get(logs[0].Other, "server_search_rounds.0.quota").Int())-int(gjson.Get(logs[0].Other, "server_search_rounds.1.quota").Int()))
+}
+
+// max_uses bounds the searches a request may run, and a search past the limit is
+// answered as the hosted tool answers it rather than being executed.
+func TestClaudeHostedSearchHonoursMaxUses(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round < 2 {
+			return strings.Replace(claudeSearchToolCall, "toolu_search_1", fmt.Sprintf("toolu_search_%d", round+1), 1)
+		}
+		return claudeSearchFinalAnswer
+	})
+	const oneUse = `[{"type":"web_search_20250305","name":"web_search","max_uses":1}]`
+
+	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, oneUse))
+	require.Nil(t, apiErr)
+	require.Len(t, fixture.toolRequests, 1, "the second search is not executed")
+
+	content := gjson.Get(client.Body.String(), "content").Array()
+	require.Equal(t, "web_search_tool_result", content[1].Get("type").String())
+	require.Equal(t, "web_search_result", content[1].Get("content.0.type").String())
+	require.Equal(t, "web_search_tool_result_error", content[3].Get("content.type").String())
+	require.Equal(t, "max_uses_exceeded", content[3].Get("content.error_code").String())
+}
+
+// claudeSearchEvents splits an SSE answer into its event names and payloads.
+type claudeSearchEvent struct {
+	name string
+	data string
+}
+
+func claudeSearchEvents(t *testing.T, body string) []claudeSearchEvent {
+	t.Helper()
+	var events []claudeSearchEvent
+	for _, frame := range strings.Split(strings.TrimSpace(body), "\n\n") {
+		lines := strings.Split(strings.TrimSpace(frame), "\n")
+		require.Len(t, lines, 2, "a frame is an event line and a data line: %q", frame)
+		name, ok := strings.CutPrefix(lines[0], "event: ")
+		require.True(t, ok, "frame %q has no event line", frame)
+		data, ok := strings.CutPrefix(lines[1], "data: ")
+		require.True(t, ok, "frame %q has no data line", frame)
+		events = append(events, claudeSearchEvent{name: name, data: data})
+	}
+	return events
+}
+
+func claudeSearchEventNames(events []claudeSearchEvent) []string {
+	names := make([]string, 0, len(events))
+	for _, event := range events {
+		names = append(names, event.name)
+	}
+	return names
+}
+
+func claudeSearchEventData(t *testing.T, events []claudeSearchEvent, name string) string {
+	t.Helper()
+	for _, event := range events {
+		if event.name == name {
+			return event.data
+		}
+	}
+	t.Fatalf("no %s event in the answer", name)
+	return ""
+}
+
+// claudeSearchStreamBlocks reads the block type each content_block_start frame
+// opened, in order.
+func claudeSearchStreamBlocks(t *testing.T, events []claudeSearchEvent) []string {
+	t.Helper()
+	var blocks []string
+	for _, event := range events {
+		if event.name != "content_block_start" {
+			continue
+		}
+		blocks = append(blocks, gjson.Get(event.data, "content_block.type").String())
+	}
+	return blocks
+}
+
+// claudeSearchStreamIndices reads the index of every block-scoped frame, in the
+// order they were written.
+func claudeSearchStreamIndices(t *testing.T, events []claudeSearchEvent) []int {
+	t.Helper()
+	var indices []int
+	for _, event := range events {
+		switch event.name {
+		case "content_block_start":
+			indices = append(indices, int(gjson.Get(event.data, "index").Int()))
+		}
+	}
+	return indices
+}

@@ -147,6 +147,26 @@ func hostedSearch(id string) Provider {
 	return Provider{Provider: id, ManagesSearch: true, MappedSearchModel: true, PreparedSearch: true, endpointRule: restEndpoint}
 }
 
+// claudeWebSearchChannels names the channel types whose upstream runs the
+// Messages protocol's hosted web_search tool itself. AWS Bedrock is listed
+// here rather than registered as a provider: it serves the Messages protocol
+// for its Claude models, but the tool-routing catalog describes the tools
+// contracts and has no AWS entry to hang this flag on.
+var claudeWebSearchChannels = map[int]struct{}{
+	constant.ChannelTypeAnthropic: {},
+	constant.ChannelTypeAws:       {},
+	constant.ChannelTypeVertexAi:  {},
+}
+
+// ServesClaudeWebSearch reports whether a channel type answers the Messages
+// protocol's hosted web_search tool on its own. It is decided by channel type,
+// never by the base URL a channel points at, so a Claude-compatible gateway
+// that is not one of these channels is served by the middle layer instead.
+func ServesClaudeWebSearch(channelType int) bool {
+	_, ok := claudeWebSearchChannels[channelType]
+	return ok
+}
+
 func IDs() []string {
 	ids := make([]string, 0, len(providers))
 	for _, entry := range providers {

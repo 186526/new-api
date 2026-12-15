@@ -124,6 +124,14 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 	adaptor.Init(info)
 
+	round := claudeRound{
+		adaptor:     adaptor,
+		passThrough: model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled,
+	}
+	if !round.passThrough {
+		round.bridged = bridgeApplies(info, types.RelayFormatClaude)
+	}
+
 	if info.ChannelSetting.SystemPrompt != "" {
 		if request.System == nil {
 			request.SetStringSystem(info.ChannelSetting.SystemPrompt)
@@ -149,7 +157,15 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+	if hosted, serveSearch := shouldUseClaudeServerSearch(c, info, request); serveSearch {
+		// The channel cannot run the hosted search tool itself, so the request is
+		// served here as function-tool rounds and only the final answer reaches
+		// the client.
+		return runClaudeServerSearch(c, info, request, round, hosted)
+	}
+
+	if !round.passThrough &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		ShouldUpgradeChatToResponses(info, nil) {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
@@ -161,85 +177,12 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return nil
 	}
 
-	var buildBody func() (io.Reader, io.Closer, *types.NewAPIError)
-	var bridge *protocolBridge
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
-		// A pass-through body is the client's own, so the retry replays the
-		// stored bytes; the ledger switch then does nothing, because the global
-		// or per-channel switch is what put the request on this path.
-		buildBody = func() (io.Reader, io.Closer, *types.NewAPIError) {
-			storage, err := common.GetBodyStorage(c)
-			if err != nil {
-				return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-			}
-			return common.NewReplayableBodyReader(storage), nil, nil
-		}
-	} else {
-		if !common.EndpointSupportFor(info.GetChannelType()).Claude {
-			return rejectUnsupportedInbound(info, "/v1/messages")
-		}
-		bridged := bridgeApplies(info, types.RelayFormatClaude)
-		buildBody = func() (io.Reader, io.Closer, *types.NewAPIError) {
-			return claudeLedgerBody(c, info, adaptor, request, bridged)
-		}
-		// The direction the adaptor does not serve is converted into the
-		// channel's native format by claudeLedgerBody, and the writer converts
-		// the answer back into the Messages protocol.
-		if bridged {
-			bridge = enterProtocolBridge(c, info, types.RelayFormatClaude)
-			if bridge == nil {
-				return bridgeUnavailableError()
-			}
-			// The defer restores the relay info after the settlement read it,
-			// and still covers every early return below.
-			defer func() {
-				if err := bridge.Restore(); err != nil && newAPIError == nil {
-					newAPIError = err
-				}
-			}()
-		}
-	}
-
-	statusCodeMappingStr := c.GetString("status_code_mapping")
-	httpResp, apiErr := sendWithLedgerRetry(c, info, adaptor, buildBody)
+	usage, apiErr := round.run(c, info, request)
 	if apiErr != nil {
 		return apiErr
 	}
 
-	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
-		// A refusal written as the image-ceiling envelope of the Messages
-		// API is read here, with the status the upstream answered with,
-		// which is what the retry loop recognizes the ceiling by; every
-		// other failed answer, an envelope of another kind included, is
-		// read the way it always was.
-		newAPIError = claudeErrorEnvelopeRefusal(httpResp, info)
-		if newAPIError == nil {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-		}
-		// reset status code 重置状态码
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
-	}
-
-	usage, responseErr := adaptor.DoResponse(c, httpResp, info)
-	if responseErr != nil {
-		// reset status code 重置状态码
-		service.ResetStatusCode(responseErr, statusCodeMappingStr)
-		return responseErr
-	}
-
-	// The answer is delivered before the quota is settled, so a refused write is
-	// the error this handler returns and the reservation it never delivered is
-	// refunded, exactly as a native lane refunds it. The relay info keeps its
-	// attempt shape until the deferred Restore, so the settlement prices the
-	// attempt exactly as it did before the bridge reported delivery.
-	if bridge != nil {
-		if delivery := bridge.Deliver(); delivery != nil {
-			return delivery
-		}
-	}
-
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
 }
 
