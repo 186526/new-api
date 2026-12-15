@@ -868,6 +868,47 @@ func TestLocalFetchPinsThePayloadShareFromBothSides(t *testing.T) {
 	}
 }
 
+// localSoftBlockPayloadMaxRendered bounds what a page that is mostly program may
+// render, and it decides a verdict: the payload share is one finding and it only
+// counts on a page under this size. It is therefore pinned from both sides, like
+// every other bound that decides a verdict. The fixtures render ~720 and ~4,700
+// characters, so a bound lowered to 200 reddens the first and one raised to 20,000
+// reddens the second.
+func TestLocalFetchPinsThePayloadRenderedBoundFromBothSides(t *testing.T) {
+	// Both fixtures are a program under a caption, and both carry the Turnstile
+	// widget so the score has a second finding that does not depend on any other
+	// bound: the phrase signals are only measured under 2,000 rendered characters,
+	// so a fixture relying on them would pass whichever way this bound moved.
+	program := func(chars, scriptBytes int) string {
+		var text strings.Builder
+		for text.Len() < chars {
+			text.WriteString("The edge is checking this connection and the page is served while it finishes. ")
+		}
+		return `<html><head><title>example.test</title></head>` +
+			`<body><div><h1>example.test</h1><p>` + text.String()[:chars] + `</p>` +
+			`<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div>` +
+			`<script>` + strings.Repeat(";", scriptBytes) + `</script></div></body></html>`
+	}
+
+	// Well under the bound the share counts beside the widget, and the page reaches
+	// two findings.
+	requester, target, closeServer := serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", program(700, 6000))
+	_, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target})
+	closeServer()
+	if err == nil {
+		t.Fatalf("a program rendering 720 characters was served, so the bound sits under 720")
+	}
+
+	// Well over it the share is not measured, so the widget is one finding and the
+	// page is served. Raising the bound past 4,700 must change this answer or the
+	// bound is free to move.
+	requester, target, closeServer = serveGatePage(t, http.StatusOK, "text/html; charset=utf-8", program(4600, 12000))
+	defer closeServer()
+	if _, err := requester.Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: target}); err != nil {
+		t.Fatalf("a program rendering 4,700 characters was refused, so the bound sits over 4,700: %v", err)
+	}
+}
+
 // A real interstitial does not have to look like a caption. The answer Cloudflare
 // serves for a site with a description in it carries a heading and several
 // paragraphs of prose, and only the orchestration distinguishes it from a page —
