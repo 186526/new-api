@@ -27,8 +27,8 @@ var mistralToolCallIdRegexp = regexp.MustCompile("^[a-zA-Z0-9]{9}$")
 // alphanumerics, a role of "developer", which becomes "system", the content of a
 // tool message, which becomes the string of its text parts, the empty content of
 // an assistant message that carries tool calls, which becomes null, and the
-// "group" and "store" members, which are dropped. Every other member keeps its
-// value.
+// top-level "group", "store" and "user" members together with the message-level
+// "name" member, which are dropped. Every other member keeps its value.
 func requestOpenAI2Mistral(c *gin.Context, request *dto.GeneralOpenAIRequest, ledger bodyLedger) ([]byte, error) {
 	raw, err := clientRequestBody(c, request)
 	if err != nil {
@@ -130,14 +130,19 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 		}
 		body["model"] = model
 	}
-	// Neither member is declared by Mistral, which rejects the whole request with
-	// 422 "Extra inputs are not permitted" on any member it does not know. The
-	// "group" member is the Playground's choice of a relay group, read and
-	// consumed by the distributor before the adaptor runs; "store" has no Mistral
-	// meaning at all, and a channel that does not set disable_store would
-	// otherwise forward it.
+	// Neither of the first two members is declared by Mistral, which rejects the
+	// whole request with 422 "Extra inputs are not permitted" on any member it
+	// does not know. The "group" member is the Playground's choice of a relay
+	// group, read and consumed by the distributor before the adaptor runs;
+	// "store" has no Mistral meaning at all, and a channel that does not set
+	// disable_store would otherwise forward it. The top-level "user" member is
+	// the third of them: it is the OpenAI end-user identifier, Mistral has its
+	// own name for it, and a request carrying it is answered with 422 on
+	// "user" alone. Only the top level is dropped; the "name" member inside a
+	// message is a different member and is dropped in rewriteMistralMessage.
 	delete(body, "group")
 	delete(body, "store")
+	delete(body, "user")
 	// The metadata is taken over rather than forwarded: Mistral answers 422 to
 	// the whole request as soon as one metadata value is not a non-empty string,
 	// and the allowance tag is read from the same member. The body may carry the
@@ -210,6 +215,14 @@ func rewriteMistralMessage(message json.RawMessage) (json.RawMessage, error) {
 	// reasoning text the client stores on an assistant turn is dropped here:
 	// the earlier rebuild of the request happened to drop it too.
 	delete(members, "reasoning_content")
+	// The message-level "name" member is dropped for the same reason, and this
+	// one is not optional: Mistral's documentation lists "name" on the system,
+	// user and assistant messages, but its gateway validator does not declare
+	// it, so a request carrying it is answered with 422 "Extra inputs are not
+	// permitted" at messages.N.name and the whole call fails. The member is the
+	// client's own — nothing in this repository sets it. The tool_calls[].name
+	// and tools[].name members are different members and keep their value.
+	delete(members, "name")
 	if role == "developer" {
 		members["role"] = json.RawMessage(`"system"`)
 		role = "system"

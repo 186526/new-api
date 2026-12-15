@@ -217,6 +217,52 @@ func TestRequestOpenAI2MistralDropsStore(t *testing.T) {
 	}
 }
 
+// The OpenAI end-user identifier is a top-level member Mistral does not declare,
+// and a request carrying it is answered with 422 `user: Extra inputs are not
+// permitted` before the messages are even read. Only the top level is dropped:
+// the "name" member inside a message is a different member, pinned by
+// TestRequestOpenAI2MistralDropsTheMessageName.
+func TestRequestOpenAI2MistralDropsTheTopLevelUser(t *testing.T) {
+	body := `{"model":"m","user":"homeassistant","messages":[
+		{"role":"user","content":"hi","name":"homeassistant"}
+	],"temperature":0.2,"prompt_cache_key":"a1b2c3"}`
+
+	encoded := conversionForTest(t, body)
+
+	converted, _ := decodedForTest(t, encoded)
+	if _, ok := converted["user"]; ok {
+		t.Errorf("converted body still carries user: %s", encoded)
+	}
+	for _, member := range []string{"temperature", "prompt_cache_key", "model"} {
+		if _, ok := converted[member]; !ok {
+			t.Errorf("converted body dropped %s: %s", member, encoded)
+		}
+	}
+}
+
+// A bridged request is rebuilt from the typed request, so the end-user
+// identifier reaches the same body and is dropped there too.
+func TestRequestTypedOpenAI2MistralDropsTheTopLevelUser(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "deepseek-v4-1-flash-1017",
+		User:     json.RawMessage(`"homeassistant"`),
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	}
+
+	encoded, err := requestTypedOpenAI2Mistral(request, bodyLedgerUnchanged)
+	if err != nil {
+		t.Fatalf("convert a typed request: %v", err)
+	}
+
+	converted, _ := decodedForTest(t, encoded)
+	if _, ok := converted["user"]; ok {
+		t.Errorf("converted body still carries user: %s", encoded)
+	}
+	if _, ok := converted["messages"]; !ok {
+		t.Errorf("converted body dropped messages: %s", encoded)
+	}
+}
+
 // A bridged Responses request is rebuilt from the typed request, and that body is
 // rewritten by the same function, so a "store" member the bridge carried is
 // dropped there as well. "group" has no typed field at all: it only ever comes
@@ -375,6 +421,98 @@ func TestRequestOpenAI2MistralDropsReasoningContent(t *testing.T) {
 	encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"assistant","content":"hi","reasoning_content":"why"}]}`)
 	if strings.Contains(string(encoded), "reasoning_content") {
 		t.Errorf("converted body still carries reasoning_content: %s", encoded)
+	}
+}
+
+// Mistral's documentation lists the message-level "name" member on the system,
+// user and assistant messages, but its gateway validator does not declare it, so
+// a request carrying it is answered with 422 "Extra inputs are not permitted" at
+// messages.N.name and the whole call fails. The member is the client's own, and
+// nothing else may change: the upstream prompt cache is keyed on the body, so
+// every member the conversion does not drop must reach it as the client wrote it.
+func TestRequestOpenAI2MistralDropsTheMessageName(t *testing.T) {
+	body := `{"model":"m","messages":[
+		{"role":"system","content":"be brief","name":"homeassistant"},
+		{"role":"user","content":"hi","name":"homeassistant"},
+		{"role":"assistant","content":"hello","name":"assistant"}
+	]}`
+
+	encoded := conversionForTest(t, body)
+
+	var sentBody map[string]json.RawMessage
+	if err := common.Unmarshal([]byte(body), &sentBody); err != nil {
+		t.Fatalf("unmarshal client body: %v", err)
+	}
+	var sent []map[string]json.RawMessage
+	if err := common.Unmarshal(sentBody["messages"], &sent); err != nil {
+		t.Fatalf("unmarshal client messages: %v", err)
+	}
+	_, messages := decodedForTest(t, encoded)
+	if len(messages) != len(sent) {
+		t.Fatalf("converted body has %d messages, want the client's %d: %s", len(messages), len(sent), encoded)
+	}
+	for index := range messages {
+		if _, ok := sent[index]["name"]; !ok {
+			t.Fatalf("client message %d carries no name, so this test proves nothing", index)
+		}
+		if _, ok := messages[index]["name"]; ok {
+			t.Errorf("converted message %d still carries name: %s", index, encoded)
+		}
+		for member, want := range sent[index] {
+			if member == "name" {
+				continue
+			}
+			got, ok := messages[index][member]
+			if !ok {
+				t.Errorf("converted message %d lost the %q member: %s", index, member, encoded)
+			} else if !bytes.Equal(got, want) {
+				t.Errorf("converted message %d member %q = %s, want the client's %s", index, member, got, want)
+			}
+		}
+		if len(messages[index]) != len(sent[index])-1 {
+			t.Errorf("converted message %d has %d members, want the client's %d less name: %s", index, len(messages[index]), len(sent[index]), encoded)
+		}
+	}
+}
+
+// The drop of the message-level "name" must not reach the members that carry a
+// tool name: tool_calls[].function.name is the function the assistant called and
+// the top-level tools[].function.name is the one the request offers, and Mistral
+// refuses a tool call or a declaration whose name is missing.
+func TestRequestOpenAI2MistralKeepsTheToolNames(t *testing.T) {
+	body := `{"model":"m","messages":[
+		{"role":"user","content":"list the files"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{}"}}]},
+		{"role":"tool","content":"ok","tool_call_id":"call_1"}
+	],"tools":[{"type":"function","function":{"name":"bash","description":"run a command","parameters":{"type":"object"}}}]}`
+
+	encoded := conversionForTest(t, body)
+
+	converted, messages := decodedForTest(t, encoded)
+	var calls []map[string]json.RawMessage
+	if err := common.Unmarshal(messages[1]["tool_calls"], &calls); err != nil {
+		t.Fatalf("unmarshal tool calls: %v", err)
+	}
+	var callFunction map[string]json.RawMessage
+	if err := common.Unmarshal(calls[0]["function"], &callFunction); err != nil {
+		t.Fatalf("unmarshal the called function: %v", err)
+	}
+	if got := jsonString(callFunction["name"]); got != "bash" {
+		t.Errorf("tool_calls[0].function.name = %q, want %q", got, "bash")
+	}
+	if _, ok := messages[0]["name"]; ok {
+		t.Errorf("converted message 0 carries a name the client did not send: %s", encoded)
+	}
+	var tools []map[string]json.RawMessage
+	if err := common.Unmarshal(converted["tools"], &tools); err != nil {
+		t.Fatalf("unmarshal the tools array: %v", err)
+	}
+	var declaredFunction map[string]json.RawMessage
+	if err := common.Unmarshal(tools[0]["function"], &declaredFunction); err != nil {
+		t.Fatalf("unmarshal the declared function: %v", err)
+	}
+	if got := jsonString(declaredFunction["name"]); got != "bash" {
+		t.Errorf("tools[0].function.name = %q, want %q", got, "bash")
 	}
 }
 
