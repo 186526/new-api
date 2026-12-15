@@ -221,11 +221,19 @@ func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
 		require.Contains(t, <-fixture.toolRequests, fmt.Sprintf(`weather round %d query %d`, round, query))
 	}
 	require.Equal(t, http.StatusOK, client.Code)
-	var previousLength int
+	// The conversation is what has to grow between rounds. The tools member is
+	// sized by the gateway's own tool description and is dropped once the call
+	// cap is reached, so the whole request body can shrink while the
+	// conversation still accumulates.
+	var previousLength, previousCount int
 	for round, denied := range [][]string{nil, {"r0000t004", "r0000t005", "r0000t006", "r0000t007"}, {"r0000t004", "r0000t005", "r0000t006", "r0000t007", "r0001t002"}} {
 		outbound := <-fixture.chatRequests
-		require.Greater(t, len(outbound), previousLength)
-		previousLength = len(outbound)
+		messages := gjson.Get(outbound, "messages")
+		if round > 0 {
+			require.Greater(t, len(messages.Raw), previousLength, "round %d: the conversation did not grow", round+1)
+			require.Greater(t, len(messages.Array()), previousCount, "round %d: the earlier turns were not carried over", round+1)
+		}
+		previousLength, previousCount = len(messages.Raw), len(messages.Array())
 		var deniedIDs []string
 		for _, message := range gjson.Get(outbound, "messages").Array() {
 			if message.Get("role").String() == "tool" && message.Get("content").String() == `{"error":"server tool call limit reached"}` {
@@ -242,9 +250,17 @@ func TestMistralServerSearchLimitsAndEstimates(t *testing.T) {
 	require.NoError(t, fixture.db.First(&log).Error)
 	charges := gjson.Get(log.Other, "server_search_rounds.#.quota").Array()
 	require.Len(t, charges, 3)
-	require.Greater(t, charges[0].Int(), int64(30))
+	// The estimate is pinned to one token, so a charge above thirty is the real
+	// prompt of that round: every round is billed, not only the last.
+	for round, charge := range charges {
+		require.Greater(t, charge.Int(), int64(30), "round %d was not charged", round+1)
+	}
+	// Eight tool results ride into the second round, so it is billed well above
+	// the first. The third round is billed less than the second because the call
+	// cap drops the tools member, whose description is billed as prompt, so the
+	// growth of the conversation is asserted on the messages above and on the
+	// prompt total below instead of on strict round-to-round growth here.
 	require.Greater(t, charges[1].Int(), charges[0].Int()+50)
-	require.Greater(t, charges[2].Int(), charges[1].Int())
 	require.Greater(t, log.PromptTokens, 250)
 }
 
