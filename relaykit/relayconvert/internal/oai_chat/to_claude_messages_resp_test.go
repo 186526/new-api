@@ -425,6 +425,207 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 	assert.Equal(t, 1, cache1h)
 }
 
+func TestResponseOpenAI2ClaudeReportsTheStopSequenceTheUpstreamStripped(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+		RequestStopSequences: []string{"###END"},
+	}}
+
+	resp := ResponseOpenAI2Claude(&dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: dto.Message{Role: "assistant", Content: "the answer"}, FinishReason: "stop"},
+		},
+	}, info)
+
+	assert.Equal(t, "stop_sequence", resp.StopReason)
+	require.NotNil(t, resp.StopSequence)
+	assert.Equal(t, "###END", *resp.StopSequence)
+	require.Len(t, resp.Content, 1)
+	assert.Equal(t, "the answer", resp.Content[0].GetText())
+}
+
+func TestResponseOpenAI2ClaudeStripsASequenceTheUpstreamKept(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+		RequestStopSequences: []string{"###END"},
+	}}
+
+	resp := ResponseOpenAI2Claude(&dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: dto.Message{Role: "assistant", Content: "the answer###END"}, FinishReason: "stop"},
+		},
+	}, info)
+
+	assert.Equal(t, "stop_sequence", resp.StopReason)
+	require.NotNil(t, resp.StopSequence)
+	assert.Equal(t, "###END", *resp.StopSequence)
+	require.Len(t, resp.Content, 1)
+	assert.Equal(t, "the answer", resp.Content[0].GetText())
+}
+
+func TestResponseOpenAI2ClaudeLeavesAnUnrequestedNaturalEndAsEndTurn(t *testing.T) {
+	resp := ResponseOpenAI2Claude(&dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: dto.Message{Role: "assistant", Content: "the answer"}, FinishReason: "stop"},
+		},
+	}, &convmeta.Values{})
+
+	assert.Equal(t, "end_turn", resp.StopReason)
+	assert.Nil(t, resp.StopSequence)
+}
+
+func TestResponseOpenAI2ClaudeDoesNotPickOneOfSeveralStopSequences(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+		RequestStopSequences: []string{"###END", "\n\nHuman:"},
+	}}
+
+	resp := ResponseOpenAI2Claude(&dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: dto.Message{Role: "assistant", Content: "the answer"}, FinishReason: "stop"},
+		},
+	}, info)
+
+	assert.Equal(t, "stop_sequence", resp.StopReason)
+	assert.Nil(t, resp.StopSequence)
+}
+
+func TestResponseOpenAI2ClaudeKeepsMaxTokensWhenStopSequencesWereRequested(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+		RequestStopSequences: []string{"###END"},
+	}}
+
+	resp := ResponseOpenAI2Claude(&dto.OpenAITextResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.OpenAITextResponseChoice{
+			{Message: dto.Message{Role: "assistant", Content: "the answer"}, FinishReason: "length"},
+		},
+	}, info)
+
+	assert.Equal(t, "max_tokens", resp.StopReason)
+	assert.Nil(t, resp.StopSequence)
+}
+
+func TestStreamResponseOpenAI2ClaudeReportsTheRequestedStopSequence(t *testing.T) {
+	info := &convmeta.Values{
+		EstimatePromptTokens: 8,
+		SendResponseCount:    2,
+		ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+			LastMessagesType:     convmeta.LastMessageTypeText,
+			RequestStopSequences: []string{"###END"},
+		},
+	}
+
+	responses := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			FinishReason: ptr("stop"),
+		}},
+		Usage: &dto.Usage{PromptTokens: 8, CompletionTokens: 4, TotalTokens: 12},
+	}, info)
+
+	delta := findMessageDelta(t, responses)
+	require.NotNil(t, delta.Delta.StopReason)
+	assert.Equal(t, "stop_sequence", *delta.Delta.StopReason)
+	require.NotNil(t, delta.Delta.StopSequence)
+	assert.Equal(t, "###END", *delta.Delta.StopSequence)
+}
+
+func TestStreamResponseOpenAI2ClaudeKeepsEndTurnWhenNoStopSequenceWasRequested(t *testing.T) {
+	info := &convmeta.Values{
+		EstimatePromptTokens: 8,
+		SendResponseCount:    2,
+		ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+			LastMessagesType: convmeta.LastMessageTypeText,
+		},
+	}
+
+	responses := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			FinishReason: ptr("stop"),
+		}},
+		Usage: &dto.Usage{PromptTokens: 8, CompletionTokens: 4, TotalTokens: 12},
+	}, info)
+
+	delta := findMessageDelta(t, responses)
+	require.NotNil(t, delta.Delta.StopReason)
+	assert.Equal(t, "end_turn", *delta.Delta.StopReason)
+	assert.Nil(t, delta.Delta.StopSequence)
+}
+
+func TestFinalizeStreamResponseOpenAI2ClaudeReportsTheRequestedStopSequence(t *testing.T) {
+	info := &convmeta.Values{ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+		LastMessagesType:     convmeta.LastMessageTypeText,
+		FinishReason:         "stop",
+		RequestStopSequences: []string{"###END"},
+	}}
+
+	delta := findMessageDelta(t, FinalizeStreamResponseOpenAI2Claude(info))
+	require.NotNil(t, delta.Delta.StopReason)
+	assert.Equal(t, "stop_sequence", *delta.Delta.StopReason)
+	require.NotNil(t, delta.Delta.StopSequence)
+	assert.Equal(t, "###END", *delta.Delta.StopSequence)
+}
+
+func TestStreamResponseOpenAI2ClaudeUsageOnlyFinalFrameCarriesTheStopSequence(t *testing.T) {
+	info := &convmeta.Values{
+		EstimatePromptTokens: 8,
+		SendResponseCount:    1,
+		ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+			LastMessagesType:     convmeta.LastMessageTypeText,
+			RequestStopSequences: []string{"###END"},
+		},
+	}
+
+	// The upstream states the finish reason first and holds the usage back, so
+	// this frame returns without closing the answer.
+	first := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			FinishReason: ptr("stop"),
+		}},
+	}, info)
+	for _, response := range first {
+		require.NotEqual(t, "message_delta", response.Type, "the finish reason arrived before the usage")
+	}
+
+	// The usage-only frame ends the answer and must name the sequence that
+	// stopped it.
+	last := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl_1",
+		Model: "gpt-test",
+		Usage: &dto.Usage{PromptTokens: 8, CompletionTokens: 4, TotalTokens: 12},
+	}, info)
+
+	delta := findMessageDelta(t, last)
+	require.NotNil(t, delta.Delta.StopReason)
+	assert.Equal(t, "stop_sequence", *delta.Delta.StopReason)
+	require.NotNil(t, delta.Delta.StopSequence)
+	assert.Equal(t, "###END", *delta.Delta.StopSequence)
+}
+
+func findMessageDelta(t *testing.T, responses []*dto.ClaudeResponse) *dto.ClaudeResponse {
+	t.Helper()
+	for _, response := range responses {
+		if response.Type == "message_delta" {
+			require.NotNil(t, response.Delta)
+			return response
+		}
+	}
+	t.Fatalf("no message_delta in %d responses", len(responses))
+	return nil
+}
+
 func ptr[T any](value T) *T {
 	return &value
 }

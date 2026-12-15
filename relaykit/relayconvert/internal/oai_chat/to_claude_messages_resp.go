@@ -218,15 +218,13 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		oaiUsage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
 		if oaiUsage != nil {
 			appendStopOpenBlocks()
-			stopReason := stopReasonOpenAI2Claude(state.FinishReason)
-			if stopReason == "" {
-				stopReason = "end_turn"
-			}
+			stopReason, stopSequence := stopReasonAndSequenceForStream(state)
 			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
 				Type:  "message_delta",
 				Usage: oaiUsage,
 				Delta: &dto.ClaudeMediaMessage{
-					StopReason: kitutil.GetPointer[string](stopReason),
+					StopReason:   kitutil.GetPointer[string](stopReason),
+					StopSequence: stopSequence,
 				},
 			})
 			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
@@ -400,11 +398,13 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				return claudeResponses
 			}
 			appendStopOpenBlocks()
+			stopReason, stopSequence := stopReasonAndSequenceForStream(state)
 			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
 				Type:  "message_delta",
 				Usage: oaiUsage,
 				Delta: &dto.ClaudeMediaMessage{
-					StopReason: kitutil.GetPointer[string](stopReasonOpenAI2Claude(state.FinishReason)),
+					StopReason:   kitutil.GetPointer[string](stopReason),
+					StopSequence: stopSequence,
 				},
 			})
 			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
@@ -427,10 +427,7 @@ func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeRespon
 		return nil
 	}
 
-	stopReason := stopReasonOpenAI2Claude(state.FinishReason)
-	if stopReason == "" {
-		stopReason = "end_turn"
-	}
+	stopReason, stopSequence := stopReasonAndSequenceForStream(state)
 	responses := startPendingToolBlocks(state)
 	responses = append(responses, stopOpenBlocks(state)...)
 	responses = append(responses,
@@ -438,7 +435,8 @@ func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeRespon
 			Type:  "message_delta",
 			Usage: clientVisibleClaudeStreamUsage(state, nil),
 			Delta: &dto.ClaudeMediaMessage{
-				StopReason: kitutil.GetPointer[string](stopReason),
+				StopReason:   kitutil.GetPointer[string](stopReason),
+				StopSequence: stopSequence,
 			},
 		},
 		&dto.ClaudeResponse{Type: "message_stop"},
@@ -449,6 +447,7 @@ func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeRespon
 
 func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta.Meta) *dto.ClaudeResponse {
 	var stopReason string
+	var stopSequence *string
 	contents := make([]dto.ClaudeMediaMessage, 0)
 	claudeResponse := &dto.ClaudeResponse{
 		Id:    openAIResponse.Id,
@@ -456,11 +455,17 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 		Role:  "assistant",
 		Model: openAIResponse.Model,
 	}
+	requestedStops := requestedStopSequences(info)
 	for _, choice := range openAIResponse.Choices {
 		stopReason = stopReasonOpenAI2Claude(choice.FinishReason)
 		reasoningContent := choice.Message.GetReasoningContent()
 		textContent := choice.Message.StringContent()
 		toolCalls := choice.Message.ParseToolCalls()
+		if stop := sharedclaude.ResolveStopSequence(choice.FinishReason, requestedStops, textContent); stop.Applied {
+			stopReason = stop.StopReason
+			stopSequence = stop.StopSequence
+			textContent = stop.Text
+		}
 		if reasoningContent != "" {
 			claudeContent := dto.ClaudeMediaMessage{Type: "thinking"}
 			claudeContent.Thinking = kitutil.GetPointer(reasoningContent)
@@ -494,9 +499,36 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	}
 	claudeResponse.Content = contents
 	claudeResponse.StopReason = stopReason
+	claudeResponse.StopSequence = stopSequence
 	claudeResponse.Usage = buildClaudeUsageFromOpenAIUsage(&openAIResponse.Usage)
 
 	return claudeResponse
+}
+
+// requestedStopSequences reads the stop sequences the request conversion
+// recorded for this session. A nil Meta or an unconverted request yields none,
+// which keeps every other caller on the plain finish_reason mapping.
+func requestedStopSequences(info convmeta.Meta) []string {
+	if info == nil {
+		return nil
+	}
+	return info.EnsureClaudeConvertInfo().RequestStopSequences
+}
+
+// stopReasonAndSequenceForStream is the streaming counterpart of
+// sharedclaude.ResolveStopSequence. A streamed answer is not held anywhere, so
+// the suffix test cannot run; the stop reason and the sequence are resolved
+// from the requested sequences alone.
+func stopReasonAndSequenceForStream(state *convmeta.ClaudeConvertInfo) (string, *string) {
+	resolved := sharedclaude.ResolveStopSequenceWithoutText(state.FinishReason, state.RequestStopSequences)
+	if resolved.Applied {
+		return resolved.StopReason, resolved.StopSequence
+	}
+	stopReason := stopReasonOpenAI2Claude(state.FinishReason)
+	if stopReason == "" {
+		stopReason = "end_turn"
+	}
+	return stopReason, nil
 }
 
 func stopReasonOpenAI2Claude(reason string) string {

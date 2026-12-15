@@ -149,3 +149,30 @@ func TestClaudeMessagesRequestToOpenAIChatKeepsParallelToolResultsContiguous(t *
 	require.NotNil(t, parts[0].GetImageMedia())
 	assert.Equal(t, dataURL, parts[0].GetImageMedia().Url)
 }
+
+func TestClaudeMessagesRequestToOpenAIChatRecordsTheRequestedStopSequences(t *testing.T) {
+	info := &convmeta.Values{}
+	_, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:         "claude-test",
+		MaxTokens:     lo.ToPtr(uint(64)),
+		Messages:      []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+		StopSequences: []string{"###END", "\n\nHuman:"},
+	}, info)
+	require.NoError(t, err)
+
+	require.NotNil(t, info.ClaudeConvertInfo)
+	assert.Equal(t, []string{"###END", "\n\nHuman:"}, info.ClaudeConvertInfo.RequestStopSequences)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatRecordsNoStopSequencesWhenNoneWereSent(t *testing.T) {
+	info := &convmeta.Values{}
+	_, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, info)
+	require.NoError(t, err)
+
+	require.NotNil(t, info)
+	assert.Empty(t, info.EnsureClaudeConvertInfo().RequestStopSequences)
+}

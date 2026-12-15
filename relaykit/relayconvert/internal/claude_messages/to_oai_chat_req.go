@@ -111,6 +111,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	} else if len(claudeRequest.StopSequences) > 1 {
 		openAIRequest.Stop = claudeRequest.StopSequences
 	}
+	if info != nil && len(claudeRequest.StopSequences) > 0 {
+		// The OpenAI answer names neither the matched sequence nor that one was
+		// matched at all, so the response conversion reads them back from here.
+		info.EnsureClaudeConvertInfo().RequestStopSequences = claudeRequest.StopSequences
+	}
 
 	// OpenRouter's Claude surface is the only Chat upstream that accepts
 	// cache_control on content parts; every other one rejects unknown fields.
