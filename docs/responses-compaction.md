@@ -127,11 +127,9 @@ The compact endpoint answers one document. An explicit `stream: true` is refused
 with 400 and the message
 `/v1/responses/compact does not support streaming; send stream:false`. The error
 carries the internal code `invalid_request`, so an OpenAI client reads
-`new_api_error` while a Claude client reads `invalid_request_error`. This one is a
-`new_api_error`, so its Claude type is classified from the status; the next section
-sets out which failures take that route and which one does not. `stream: false` and
-an absent `stream` are both answered normally. The refusal is decided before any
-upstream call.
+`new_api_error` while a Claude client reads `invalid_request_error`. `stream: false`
+and an absent `stream` are both answered normally. The refusal is decided before
+any upstream call.
 
 This is a visible change for existing callers: before the refusal was added, a
 `stream: true` on this endpoint was ignored and the caller received one JSON body
@@ -142,10 +140,6 @@ anyway; it now receives the 400 above.
 A compact input the Chat converter cannot carry — an `input` that is neither a
 message nor an array of items, or an array item the Chat protocol has no shape for
 such as a `function_call` without a `name` — fails the same way on every channel.
-It is answered as the client's own invalid request: 400 whose `type` and `code` are
-both `invalid_request_error` in the OpenAI error object, and whose `type` is
-`invalid_request_error` in the Claude one, because `ToClaudeError` passes that
-string through — Anthropic defines the same name for the same condition.
 
 The three conversion branches, and what each client's error object reads:
 
@@ -155,70 +149,20 @@ The three conversion branches, and what each client's error object reads:
 | a rejected optional capability | 400 | `new_api_error`, code `convert_request_failed` | `invalid_request_error` |
 | any other conversion failure | 500 | `new_api_error`, code `convert_request_failed` | `api_error` |
 
-The two objects reach their type by different routes, and the three branches do
-not share one.
+A rejected optional capability also keeps its `conversion_diagnostics` on the admin
+record.
 
-The OpenAI object takes the type from the error it wraps: a failure the relay
-raised itself has only its own label, which is `new_api_error`, while the
-client-input error wraps an OpenAI error already carrying `invalid_request_error`
-and that value is what a client reads. So only the client-input branch shows
-`invalid_request_error` there.
+All three now carry skip-retry, so none is retried on another channel and none
+disables the channel it landed on. The recorded retry reason becomes
+`non_retryable_error` where it read `local_rejection`, and the client-input error's
+logged source becomes `upstream` where it read `local`.
 
-For the Claude object there are two mechanisms, not one:
-
-- A failed conversion that the relay raised itself — the capability loss and the
-  generic failure — is labelled `new_api_error`, and `ToClaudeError` has no type to
-  copy from that label. It classifies the failure from the status code through
-  `ClaudeErrorTypeOf`, so moving the status moves the type: 400 reads
-  `invalid_request_error`, 500 reads `api_error`.
-- The client-input branch is not labelled `new_api_error`; it is built with an
-  OpenAI error whose code is `invalid_request_error`. `ToClaudeError` passes a code
-  of that shape through as the type, so this branch reads `invalid_request_error` at
-  any status. Lowering the status is not what gives it that type, and the type
-  would not change if the status did.
-
-That is why a rejected optional capability reads `invalid_request_error` to a
-Claude client and `new_api_error` to an OpenAI one — one status change moves the
-Claude type while the OpenAI type stays put. The third branch keeps its 500 in both
-objects. Its code, which only the OpenAI object carries, stays
-`convert_request_failed`; only the client-input branch renames that code, to
-`invalid_request_error`. A capability loss keeps its `conversion_diagnostics` on
-the admin record either way.
-
-Every conversion failure of this round now carries skip-retry: a rejected
-optional capability, a rejected client input, and the other conversion failures
-alike. None of them reaches the upstream, so no channel produced the failure. All
-of them were already stopped and already left the channel enabled before this
-round, because the relay raised each of them itself and each carried the `local`
-source; they still stop and still leave it enabled. What changes is the recorded
-reason on the retry decision: `non_retryable_error` where it used to read
-`local_rejection`.
-
-Skip-retry is load-bearing for the client-input branch alone. That error's source is
-now read as `upstream`, because the source is derived from the error type and this
-branch carries the OpenAI type in order to name `invalid_request_error` as both
-`type` and `code`; the source was what used to exclude it from retrying and from
-disabling a channel. Under the default ranges neither check would move on its own:
-400 matches no retry range and is not in the `{401}` disable range, so the error
-would stop and leave the channel enabled anyway. The mark is what makes both hold
-under any other configuration, because `DecideRelayRetry` and `ShouldDisableChannel`
-read it before any configured status-code range, and the channel check reads it
-before the configured disable keyword. The other two branches keep the `local`
-source, which excludes them either way.
-
-The error log shows that source change: this branch is now labelled upstream rather
-than local, although its request was never sent upstream.
-
-This is a visible change for existing callers: the summarization round on a
-channel without a compact endpoint used to report every conversion failure as a
-500 `new_api_error` with the internal code `convert_request_failed`, whatever the
-cause. In the OpenAI object, a rejected client input now answers 400
-`invalid_request_error`, and a rejected optional capability answers 400 that keeps
-`new_api_error`. In the Claude object both of those used to read `api_error` and now
-read `invalid_request_error`, while every other conversion failure still reads
-`api_error`. That third branch, and the code an OpenAI client reads with it, are
-unchanged. An upstream failure of the same round is unaffected: it keeps the status
-the upstream answered with and stays retryable.
+This is a visible change for existing callers: the summarization round on a channel
+without a compact endpoint reported every conversion failure as a 500 `new_api_error`
+with the internal code `convert_request_failed`, whatever the cause. Two rows now
+answer 400, and the client-input one is the only one that changes the type an OpenAI
+client reads. An upstream failure of the same round is unaffected: it keeps the
+status the upstream answered with and stays retryable.
 
 ## Tests
 
