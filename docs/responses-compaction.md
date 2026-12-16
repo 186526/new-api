@@ -135,22 +135,46 @@ anyway; it now receives the 400 above.
 A compact input the Chat converter cannot carry — an `input` that is neither a
 message nor an array of items, or an array item the Chat protocol has no shape for
 such as a `function_call` without a `name` — fails the same way on every channel.
-It is answered as the client's own invalid request: 400 with `type` and `code`
-`invalid_request_error`, which is also the Anthropic error type `ToClaudeError`
-writes. The failure is local to this relay and never reached another channel, so
-it was already stopped there before this classification existed; what the
-skip-retry mark adds is that the stop is decided on the error itself rather than
-on its source. A conversion that rejected an optional capability instead keeps its
-`conversion_diagnostics` on the admin record.
+It is answered as the client's own invalid request: 400 whose `type` and `code` are
+both `invalid_request_error`, the string Anthropic also defines, so
+`ToClaudeError` writes it unchanged. A conversion that rejected an optional
+capability is answered 400 as well, but it keeps the internal code
+`convert_request_failed` and its `conversion_diagnostics` on the admin record.
+Only the client's own mistake renames the error type; a capability loss only
+lowers the status.
+
+Every conversion failure of this round now carries skip-retry: a rejected
+optional capability, a rejected client input, and the other conversion failures
+alike. None of them reaches the upstream, so no channel produced the failure. All
+of them were already stopped and already left the channel enabled before this
+round, because the relay raised each of them itself and each carried the `local`
+source; they still stop and still leave it enabled. What changes is the recorded
+reason on the retry decision: `non_retryable_error` where it used to read
+`local_rejection`.
+
+Skip-retry is load-bearing for the client-input frame alone. That frame's source is
+now read as `upstream`, because the source is derived from the error type and this
+frame carries the OpenAI type in order to name `invalid_request_error` as both
+`type` and `code`; the source was what used to exclude the frame from retrying and
+from disabling a channel. Under the default ranges neither check would move on its
+own: 400 matches no retry range and is not in the `{401}` disable range, so the
+frame would stop and leave the channel enabled anyway. The mark is what makes both
+hold under any other configuration, because `DecideRelayRetry` and
+`ShouldDisableChannel` read it before any configured status-code range, and the
+channel check reads it before the configured disable keyword. The other two frames
+keep the `local` source, which excludes them either way.
+
+The error log shows that source change: this frame is now labelled upstream rather
+than local, although no request of it was ever sent upstream.
 
 This is a visible change for existing callers: the summarization round on a
 channel without a compact endpoint used to report every conversion failure as a
 500 `new_api_error` with the internal code `convert_request_failed`, whatever the
-cause. Only the client-input case changed, and only in what the caller reads — the
-status and the error type become 400 and `invalid_request_error`. Such a request
-was not retried before the change either, because the relay had rejected it
-locally. An upstream failure of the same round is unaffected: it keeps the status
-the upstream answered with and stays retryable.
+cause. A rejected client input and a rejected optional capability are the only two
+conversion failures that now answer 400, and only the first renames the error type.
+Every other conversion failure keeps its 500 and its code. An upstream failure of
+the same round is unaffected: it keeps the status the upstream answered with and
+stays retryable.
 
 ## Tests
 
