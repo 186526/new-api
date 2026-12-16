@@ -36,8 +36,9 @@ item, got 0 from 1 output items`.
 3. The trigger item is never forwarded upstream. On a passthrough channel the
    client's document is replaced with the stripped projection, because the stored
    body still carries the trigger.
-4. An input that is only the trigger is refused with 400 `invalid_request`: there
-   is nothing to summarize.
+4. An input that is only the trigger is refused with 400 carrying the internal code
+   `invalid_request`, so an OpenAI client reads `new_api_error` and a Claude client
+   reads `invalid_request_error`: there is nothing to summarize.
 
 ## The answer
 
@@ -68,8 +69,10 @@ sides.
 - `newapi:v2:` is what this relay writes now. It is `nonce || ciphertext || tag`
   in base64, AES-256-GCM, under the key
   `SHA-256("compaction-v2:" + CRYPTO_SECRET)`, with the prefix as associated data.
-  A blob that claims this prefix and cannot be opened is refused with 400
-  `invalid_request`; it is never dropped quietly. A remote-compaction client
+  A blob that claims this prefix and cannot be opened is refused with 400 carrying
+  the internal code `invalid_request`; that code is what the validator's error is
+  wrapped with, so an OpenAI client reads `new_api_error` and a Claude client reads
+  `invalid_request_error`. It is never dropped quietly. A remote-compaction client
   replaces its whole history with this one item, so dropping it would hand the
   upstream an empty context.
 - `newapi:v1:` is the cleartext format written before encryption existed. It is
@@ -121,14 +124,45 @@ stream itself.
 ## `POST /v1/responses/compact` is not a streaming endpoint
 
 The compact endpoint answers one document. An explicit `stream: true` is refused
-with 400 `invalid_request_error` and the message
-`/v1/responses/compact does not support streaming; send stream:false`. `stream:
-false` and an absent `stream` are both answered normally. The refusal is decided
-before any upstream call.
+with 400 and the message
+`/v1/responses/compact does not support streaming; send stream:false`. The error
+carries the internal code `invalid_request`, so an OpenAI client reads
+`new_api_error` while a Claude client reads `invalid_request_error`. `stream: false`
+and an absent `stream` are both answered normally. The refusal is decided before
+any upstream call.
 
 This is a visible change for existing callers: before the refusal was added, a
 `stream: true` on this endpoint was ignored and the caller received one JSON body
 anyway; it now receives the 400 above.
+
+## A malformed input is the client's own request error
+
+A compact input the Chat converter cannot carry — an `input` that is neither a
+message nor an array of items, or an array item the Chat protocol has no shape for
+such as a `function_call` without a `name` — fails the same way on every channel.
+
+The three conversion branches, and what each client's error object reads:
+
+| conversion failure | status | OpenAI error object | Claude error object |
+| --- | --- | --- | --- |
+| the client's own input | 400 | `invalid_request_error` as both `type` and `code` | `invalid_request_error` |
+| a rejected optional capability | 400 | `new_api_error`, code `convert_request_failed` | `invalid_request_error` |
+| any other conversion failure | 500 | `new_api_error`, code `convert_request_failed` | `api_error` |
+
+A rejected optional capability also keeps its `conversion_diagnostics` on the admin
+record.
+
+All three now carry skip-retry, so none is retried on another channel and none
+disables the channel it landed on. The recorded retry reason becomes
+`non_retryable_error` where it read `local_rejection`, and the client-input error's
+logged source becomes `upstream` where it read `local`.
+
+This is a visible change for existing callers: the summarization round on a channel
+without a compact endpoint reported every conversion failure as a 500 `new_api_error`
+with the internal code `convert_request_failed`, whatever the cause. Two rows now
+answer 400, and the client-input one is the only one that changes the type an OpenAI
+client reads. An upstream failure of the same round is unaffected: it keeps the
+status the upstream answered with and stays retryable.
 
 ## Tests
 
@@ -156,3 +190,18 @@ anyway; it now receives the 400 above.
   whether the request is a compaction round.
 - `TestCompactEndpointRefusesAStream` / `TestCompactEndpointAcceptsAnExplicitNonStream`
   — the compact endpoint's stream rule.
+
+`relay/responses_compaction_client_input_test.go` drives the same handler and
+upstream to pin the error classification above:
+
+- `TestCompactionSummarizerAnswersClientInputAsAResponseError` — two malformed
+  compact inputs, one that is neither a message nor an array and one whose
+  `function_call` item has no `name`, on `POST /v1/responses/compact`: 400 with
+  `invalid_request_error` in both the OpenAI and the Claude error object,
+  skip-retry, `stop` from the retry decision, no upstream call and no answer body.
+- `TestCompactionTriggerAnswersClientInputAsAResponseError` — the same malformed
+  input behind a `compaction_trigger` on `POST /v1/responses`, so the trigger path
+  reads the same error object.
+- `TestCompactionSummarizerKeepsAnUpstreamFailureRetryable` — the contrast: an
+  upstream 500 and 502 of the same round keep their own status and stay
+  retryable, so the classification is not applied to every failure.
