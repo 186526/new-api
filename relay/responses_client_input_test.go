@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,19 +74,60 @@ var convertedResponsesLanes = []int{
 }
 
 // The contrast that keeps the classification honest: a body every lane can read
-// reaches its converter, so a failure from here on is not the client's. The
-// upstream address is a closed port, which makes the attempt fail after the
-// conversion instead of before it.
-func TestPrepareResponsesRequestReadableBodyIsNotAClientInputError(t *testing.T) {
+// is carried all the way to the channel, so a failure from there is the
+// upstream's and keeps its own status. The upstream is a real test server that
+// answers 500, and the request drives ResponsesHelper — the handler production
+// calls — so the chain under test includes DoRequest. A converter-only funnel
+// never sends anything, which is why a closed-port address proves nothing.
+func TestReadableResponsesBodyUpstreamFailureStaysUpstream(t *testing.T) {
 	service.InitHttpClient()
+	previousDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousDisable })
+	// The settlement write needs the batch path; a direct database write would
+	// fault with no initialised store.
+	previousBatch, previousLog := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
+
 	for _, channelType := range convertedResponsesLanes {
 		t.Run(constant.ChannelTypeNames[channelType], func(t *testing.T) {
-			apiErr := prepareResponsesRequestError(t, channelType, `{"model":"fixture-model","input":"hi"}`)
-			if apiErr == nil {
-				return
-			}
+			var hits int
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, `{"error":{"message":"fixture upstream failure","type":"server_error"}}`)
+			}))
+			t.Cleanup(upstream.Close)
+
+			gin.SetMode(gin.TestMode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"fixture-model","input":"hi"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+			common.SetContextKey(c, constant.ContextKeyChannelId, 7100+channelType)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(channelType))
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "fixture-model")
+
+			request := &dto.OpenAIResponsesRequest{Model: "fixture-model", Input: []byte(`"hi"`)}
+			info := relaycommon.GenRelayInfoResponses(c, request)
+
+			apiErr := ResponsesHelper(c, info)
+
+			require.Equal(t, 1, hits, "a readable body must reach the channel instead of being refused here")
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode,
+				"an upstream failure keeps the status the upstream answered with")
 			assert.NotEqual(t, http.StatusBadRequest, apiErr.StatusCode,
-				"a readable body must not be refused as client input: %s", apiErr.Error())
+				"a readable body must not be refused as client input")
+			assert.NotEqual(t, clientInputErrorType, apiErr.ToOpenAIError().Type,
+				"the upstream's failure is not the client's request")
+			assert.False(t, types.IsSkipRetryError(apiErr),
+				"an upstream failure stays retryable, so the classification is not blanket-applied")
+			assert.Equal(t, "retry", service.DecideRelayRetry(c, apiErr, 3).Action,
+				"the retry decision reads the same classification")
 		})
 	}
 }
