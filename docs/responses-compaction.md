@@ -70,10 +70,9 @@ sides.
   in base64, AES-256-GCM, under the key
   `SHA-256("compaction-v2:" + CRYPTO_SECRET)`, with the prefix as associated data.
   A blob that claims this prefix and cannot be opened is refused with 400 carrying
-  the internal code `invalid_request` — the validator's error is wrapped that way
-  before any channel is chosen, so an OpenAI client reads `new_api_error` and a
-  Claude client reads `invalid_request_error`. It is never dropped quietly. A
-  remote-compaction client
+  the internal code `invalid_request`; that code is what the validator's error is
+  wrapped with, so an OpenAI client reads `new_api_error` and a Claude client reads
+  `invalid_request_error`. It is never dropped quietly. A remote-compaction client
   replaces its whole history with this one item, so dropping it would hand the
   upstream an empty context.
 - `newapi:v1:` is the cleartext format written before encryption existed. It is
@@ -128,9 +127,11 @@ The compact endpoint answers one document. An explicit `stream: true` is refused
 with 400 and the message
 `/v1/responses/compact does not support streaming; send stream:false`. The error
 carries the internal code `invalid_request`, so an OpenAI client reads
-`new_api_error` while a Claude client reads `invalid_request_error`, since the
-Claude type is derived from the status. `stream: false` and an absent `stream` are
-both answered normally. The refusal is decided before any upstream call.
+`new_api_error` while a Claude client reads `invalid_request_error`. This one is a
+`new_api_error`, so its Claude type is classified from the status; the next section
+sets out which failures take that route and which one does not. `stream: false` and
+an absent `stream` are both answered normally. The refusal is decided before any
+upstream call.
 
 This is a visible change for existing callers: before the refusal was added, a
 `stream: true` on this endpoint was ignored and the caller received one JSON body
@@ -154,16 +155,35 @@ The three conversion branches, and what each client's error object reads:
 | a rejected optional capability | 400 | `new_api_error`, code `convert_request_failed` | `invalid_request_error` |
 | any other conversion failure | 500 | `new_api_error`, code `convert_request_failed` | `api_error` |
 
-The OpenAI object repeats the type the error was built with, so only the
-client-input branch carries `invalid_request_error` there. The Claude object has no
-stored type to repeat: `ToClaudeError` computes it from the status code through
-`ClaudeErrorTypeOf`, so lowering the status alone moves it. That is why a rejected
-optional capability reads `invalid_request_error` to a Claude client and
-`new_api_error` to an OpenAI one — one status change, two different outcomes. The
-third branch keeps its 500 in both objects. Its code, which only the OpenAI object
-carries, stays `convert_request_failed`; only the client-input branch renames that
-code, to `invalid_request_error`. A capability loss keeps its
-`conversion_diagnostics` on the admin record either way.
+The two objects reach their type by different routes, and the three branches do
+not share one.
+
+The OpenAI object takes the type from the error it wraps: a failure the relay
+raised itself has only its own label, which is `new_api_error`, while the
+client-input error wraps an OpenAI error already carrying `invalid_request_error`
+and that value is what a client reads. So only the client-input branch shows
+`invalid_request_error` there.
+
+For the Claude object there are two mechanisms, not one:
+
+- A failed conversion that the relay raised itself — the capability loss and the
+  generic failure — is labelled `new_api_error`, and `ToClaudeError` has no type to
+  copy from that label. It classifies the failure from the status code through
+  `ClaudeErrorTypeOf`, so moving the status moves the type: 400 reads
+  `invalid_request_error`, 500 reads `api_error`.
+- The client-input branch is not labelled `new_api_error`; it is built with an
+  OpenAI error whose code is `invalid_request_error`. `ToClaudeError` passes a code
+  of that shape through as the type, so this branch reads `invalid_request_error` at
+  any status. Lowering the status is not what gives it that type, and the type
+  would not change if the status did.
+
+That is why a rejected optional capability reads `invalid_request_error` to a
+Claude client and `new_api_error` to an OpenAI one — one status change moves the
+Claude type while the OpenAI type stays put. The third branch keeps its 500 in both
+objects. Its code, which only the OpenAI object carries, stays
+`convert_request_failed`; only the client-input branch renames that code, to
+`invalid_request_error`. A capability loss keeps its `conversion_diagnostics` on
+the admin record either way.
 
 Every conversion failure of this round now carries skip-retry: a rejected
 optional capability, a rejected client input, and the other conversion failures
