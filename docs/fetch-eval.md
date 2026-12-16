@@ -46,7 +46,7 @@ Fetch 工具（Local Fetch）把网页正文抽成 Markdown。真实站点的版
   "must_not_contain": ["turnstile", "challenge-platform"],
   "known_gap": {
     "observed": {"kind": "content", "title": "nowsecure.nl", "must_contain": ["NOWSECURE"], "must_not_contain": ["turnstile"]},
-    "reason": "200 状态的人机校验页被当成 60 字符的页面返回，修复属于 local.go"
+    "reason": "200 状态的人机校验页被当成 60 字符的页面返回，修复属于抽取器规则文件的改动"
   }
 }
 ```
@@ -120,4 +120,4 @@ FETCH_EVAL_CAPTURE=1 GOWORK=off go test -tags fetch_eval ./service/websearch/req
 
 ## 相关规则
 
-抽取规则本身见 `.agents/rules/websearch.md` 的 Antigravity and Local Fetch 一节。本语料只负责发现「抽错了」，修复抽取规则是 `service/websearch/request/local.go` 的改动。
+抽取规则本身见 `.agents/rules/websearch.md` 的 Antigravity and Local Fetch 一节。本语料只负责发现「抽错了」，修复抽取规则是抽取器规则文件的改动，按阶段分布在 `service/websearch/request/` 下的 `local_chrome.go`（剪枝与隐藏规则）、`local_math.go`（公式）、`local_code.go`（代码块）、`local_roots.go`（正文容器）、`local_markdown.go`（Markdown 输出）与 `local_table.go`（表格）。

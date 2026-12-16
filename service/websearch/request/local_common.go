@@ -85,7 +85,7 @@ var blankLineRun = regexp.MustCompile(`\n{3,}`)
 
 // localRuneLength reports the characters a text node holds, with the leading and
 // trailing whitespace the source left around it discounted. It is the unit every
-// density and length threshold in this file is stated in.
+// density and length threshold across the extractor's files is stated in.
 func localRuneLength(text string) int {
 	return utf8.RuneCountInString(strings.TrimSpace(text))
 }
