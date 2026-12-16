@@ -16,9 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { spawn } from 'node:child_process'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const mode = process.argv[2]
 
@@ -29,7 +37,22 @@ if (mode !== '--check' && mode !== '--write') {
   process.exit(2)
 }
 
-const root = process.cwd()
+// The tree to format is the one holding this script, so the script does the
+// same work whether it is started from web/ or from the repository root, and
+// it never depends on the caller's PATH: oxfmt comes from this tree's own
+// install, the same way `bun run format` resolves it.
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const oxfmtBin = join(
+  root,
+  'node_modules',
+  '.bin',
+  process.platform === 'win32' ? 'oxfmt.cmd' : 'oxfmt'
+)
+const checkMode = mode === '--check'
+const signalExitCodes = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }
+// Windows caps a command line near 8 KiB; other platforms allow far more than
+// this tree needs. Chunking keeps one invocation within the platform's cap.
+const argumentBudget = process.platform === 'win32' ? 6000 : 60000
 const excludedDirs = new Set([
   '.git',
   '.tanstack',
@@ -75,15 +98,43 @@ function walk(dir, files = []) {
 
 function snapshotFiles(files) {
   const snapshot = new Map()
+
   for (const file of files) {
-    snapshot.set(file, readFileSync(file))
+    const stats = statSync(file)
+    snapshot.set(file, {
+      content: readFileSync(file),
+      atimeMs: stats.atimeMs,
+      mtimeMs: stats.mtimeMs,
+    })
   }
+
   return snapshot
 }
 
-function restoreSnapshot(snapshot) {
-  for (const [file, content] of snapshot) {
-    writeFileSync(file, content)
+function restoreTimestamps(file, original) {
+  if (statSync(file).mtimeMs === original.mtimeMs) {
+    return
+  }
+
+  utimesSync(file, original.atimeMs / 1000, original.mtimeMs / 1000)
+}
+
+// Lifting the AGPL header off a file rewrites it even when the body is already
+// formatted, so a file can come back byte-identical with a fresh mtime. Copying
+// the timestamps back keeps the working tree quiet. A file whose content really
+// changed keeps the mtime oxfmt gave it, and in check mode gets its original
+// bytes back, so a check never leaves the tree rewritten.
+function settleSnapshot(snapshot) {
+  for (const [file, original] of snapshot) {
+    if (readFileSync(file).equals(original.content)) {
+      restoreTimestamps(file, original)
+      continue
+    }
+
+    if (checkMode) {
+      writeFileSync(file, original.content)
+      restoreTimestamps(file, original)
+    }
   }
 }
 
@@ -117,56 +168,188 @@ function restoreProtectedHeaders(headers) {
   }
 }
 
-function listChangedFiles(before, files) {
+// Reported against the caller's directory, so a run from the repository root
+// and a run from web/ name the same file differently but unambiguously.
+function listChangedFiles(before) {
   const changed = []
 
-  for (const file of files) {
-    const previous = before.get(file)
-    const current = readFileSync(file)
-    if (!previous || !previous.equals(current)) {
-      changed.push(relative(root, file))
+  for (const [file, original] of before) {
+    if (!readFileSync(file).equals(original.content)) {
+      changed.push(relative(process.cwd(), file).split('\\').join('/'))
     }
   }
 
   return changed
 }
 
+// oxfmt applies its own `ignorePatterns` and `.gitignore` on top of whatever it
+// is given, but it never formats a file outside the paths it is handed. Passing
+// the walked files is what keeps its reach and the snapshot identical: every
+// file it can rewrite is one this script already saved.
+function batchArguments(files) {
+  const batches = []
+  let batch = []
+  let length = 0
+
+  for (const file of files) {
+    const path = relative(root, file).split('\\').join('/')
+    if (batch.length > 0 && length + path.length + 3 > argumentBudget) {
+      batches.push(batch)
+      batch = []
+      length = 0
+    }
+
+    batch.push(path)
+    length += path.length + 3
+  }
+
+  if (batch.length > 0) {
+    batches.push(batch)
+  }
+
+  return batches
+}
+
+function describeFailure(result) {
+  if (result.error) {
+    return {
+      hint: 'Install the frontend dependencies with `bun install` in web/ and retry.',
+      message: `Cannot run oxfmt at ${oxfmtBin}: ${result.error.message}`,
+    }
+  }
+
+  return { message: `oxfmt terminated by ${result.signal}` }
+}
+
+// An asynchronous spawn is what makes the signal handlers below usable: oxfmt
+// runs for seconds, and while a synchronous spawn blocks, Node cannot deliver a
+// signal at all, so an interrupt would be ignored and the stripped headers
+// would stay stripped.
+function runOxfmtBatch(batch, onChild) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      oxfmtBin,
+      [
+        '-c',
+        '.oxfmtrc.json',
+        '--ignore-path',
+        '.gitignore',
+        '--no-error-on-unmatched-pattern',
+        '--write',
+        ...batch,
+      ],
+      {
+        cwd: root,
+        shell: process.platform === 'win32',
+        stdio: 'inherit',
+      }
+    )
+
+    onChild(child)
+    child.on('error', (error) => resolve({ error }))
+    child.on('close', (status, signal) => resolve({ status, signal }))
+  })
+}
+
+function missingOxfmtMessage() {
+  return [
+    `Cannot run oxfmt at ${oxfmtBin}.`,
+    'Install the frontend dependencies with `bun install` in web/ and retry.',
+  ].join('\n')
+}
+
+// A missing binary is the failure this script exists to shout about: without the
+// check the run still stops at the spawn error, but the pre-flight check names
+// the expected path before any file is rewritten.
+if (!existsSync(oxfmtBin)) {
+  console.error(missingOxfmtMessage())
+  process.exit(2)
+}
+
 const files = walk(root).filter(
   (file) => statSync(file).size < 10 * 1024 * 1024
 )
-const before = mode === '--check' ? snapshotFiles(files) : null
+const before = snapshotFiles(files)
 let headers = new Map()
 let exitCode = 0
+let cleanedUp = false
+let activeChild = null
+let interruptedBy = null
+
+// Formatting lifts the AGPL header off every source file while oxfmt runs, so
+// an abort must put the tree back before the process dies. The same restoration
+// runs at the end of a completed run, so an interrupt and a normal exit leave
+// the tree in one defined state.
+function cleanup() {
+  if (cleanedUp) {
+    return
+  }
+
+  cleanedUp = true
+  restoreProtectedHeaders(headers)
+  settleSnapshot(before)
+}
+
+for (const signal of Object.keys(signalExitCodes)) {
+  process.once(signal, () => {
+    interruptedBy = signal
+    activeChild?.kill(signal)
+  })
+}
 
 try {
   headers = stripProtectedHeaders(files)
-  const result = spawnSync(
-    'oxfmt',
-    ['-c', '.oxfmtrc.json', '--ignore-path', '.gitignore', '--write', '.'],
-    {
-      cwd: root,
-      stdio: 'inherit',
+
+  const failures = []
+  for (const batch of batchArguments(files)) {
+    if (interruptedBy) {
+      break
     }
-  )
-  exitCode = result.status ?? 1
+
+    const result = await runOxfmtBatch(batch, (child) => {
+      activeChild = child
+    })
+    activeChild = null
+
+    if (interruptedBy) {
+      break
+    }
+
+    if (result.error || result.status === null) {
+      failures.push(describeFailure(result))
+      break
+    }
+
+    if (result.status !== 0) {
+      failures.push({ message: `oxfmt exited with status ${result.status}` })
+    }
+  }
+
   restoreProtectedHeaders(headers)
 
-  if (mode === '--check' && exitCode === 0) {
-    const changed = listChangedFiles(before, files)
+  if (interruptedBy) {
+    exitCode = signalExitCodes[interruptedBy]
+  } else if (failures.length > 0) {
+    for (const failure of failures) {
+      console.error(failure.message)
+      if (failure.hint) {
+        console.error(failure.hint)
+      }
+    }
+    exitCode = 2
+  } else if (checkMode) {
+    const changed = listChangedFiles(before)
     if (changed.length > 0) {
       console.error('Format issues found in protected-header-safe check:')
       for (const file of changed) {
         console.error(file)
       }
+      console.error('Run `bun run format` to rewrite them.')
       exitCode = 1
     }
   }
 } finally {
-  if (mode === '--check' && before) {
-    restoreSnapshot(before)
-  } else {
-    restoreProtectedHeaders(headers)
-  }
+  cleanup()
 }
 
 process.exit(exitCode)
