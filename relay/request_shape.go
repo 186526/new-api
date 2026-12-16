@@ -474,19 +474,28 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 // same container (relaykit/relayconvert/internal/toolconv/decode.go:337-380)
 // and strips every non-function type because Chat Completions has no entry for
 // any of them.
-func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommon.RelayInfo) []types.ConversionDiagnostic {
+//
+// It returns the request to send along with the diagnostics, and the caller
+// must send what it returns. A converter may answer by value, and such an
+// answer cannot be modified through the interface: responsesRequestValue hands
+// back a pointer to this function's own copy, so a rewrite applied in place is
+// lost the moment the function returns. Returning the request makes the rewrite
+// and the report travel together — a caller that reads the diagnostics but
+// forwards the request it passed in has itself, not this function, to blame for
+// a request that reports a strip it did not make.
+func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommon.RelayInfo) (any, []types.ConversionDiagnostic) {
 	if info == nil {
-		return nil
+		return convertedRequest, nil
 	}
 	typed, ok := responsesRequestValue(convertedRequest)
 	if !ok || len(typed.Tools) == 0 {
-		return nil
+		return convertedRequest, nil
 	}
 	var tools []json.RawMessage
 	if err := common.Unmarshal(typed.Tools, &tools); err != nil {
 		// The converter produced something other than a tool list; leaving the
 		// bytes alone is the only safe answer.
-		return nil
+		return convertedRequest, nil
 	}
 	hosted := responsesHostedVocabulary()
 	executed := responsesHostedToolsFor(info.GetChannelType())
@@ -561,7 +570,7 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 		// Nothing was removed and no name changed, so the client's tool bytes
 		// are already the right ones: rewriting them would round trip a document
 		// the upstream accepts as it stands.
-		return diagnostics
+		return convertedRequest, diagnostics
 	}
 	if len(kept) == 0 {
 		typed.Tools = nil
@@ -569,7 +578,7 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 		typed.Tools = encoded
 	}
 	stripDanglingResponsesToolControls(typed, len(kept), surviving, stripped, flattenedChoices)
-	return diagnostics
+	return typed, diagnostics
 }
 
 // responsesNamespaceToolKey names one member of a namespace container the way
@@ -625,14 +634,12 @@ func flattenResponsesNamespaceTool(tool json.RawMessage, index int, surviving ma
 		flattenedChoices[responsesNamespaceToolKey{namespace: namespaceName, name: name}] = flattenedName
 		kept = append(kept, encoded)
 	}
-	// The container is gone, so the caller has to write the dissolved member
-	// list back. Every native Responses adaptor answers with the request by value
-	// rather than by pointer (relay/channel/ali/adaptor.go:209,
-	// relay/channel/deepseek/adaptor.go:225, relay/channel/xai/adaptor.go:106),
-	// and the caller keeps the rewritten value only when a diagnostic came back,
-	// so this report is what carries the rewrite. It is therefore emitted for
-	// every dissolved container, the default namespace included, where it states
-	// what happened to the container rather than claiming a name changed.
+	// The container is gone, so the member list this function returns is what
+	// the caller sends. The strip returns that request, so the rewrite needs no
+	// report to travel through; this diagnostic states what happened to the
+	// container and nothing else. It is emitted for every dissolved container,
+	// the default namespace included, where it states that the members are now
+	// top-level tools rather than claiming a name changed.
 	if namespaceName == "" {
 		diagnostics = append(diagnostics, responsesNamespaceFlattened(index,
 			"the namespace carries no name of its own, so its tools are sent as top-level tools"))
@@ -764,9 +771,24 @@ func responsesToolTypeOf(tool json.RawMessage) string {
 	return strings.TrimSpace(gjson.GetBytes(tool, "type").String())
 }
 
-// responsesRequestValue is the typed request the adaptor returned, if it
-// returned one. A converter that answered with raw bytes carries members the
-// typed request has no field for, so those bytes are left alone.
+// responsesRequestValue is the typed request a converter answered with, if it
+// answered with one. A converter that answered with raw bytes carries members
+// the typed request has no field for, so those bytes are left alone.
+//
+// Both shapes are accepted. Every adaptor answers by value: the native
+// Responses ones return dto.OpenAIResponsesRequest itself
+// (relay/channel/ali/adaptor.go:209, relay/channel/deepseek/adaptor.go:225,
+// relay/channel/xai/adaptor.go:106), and the rest return a non-Responses
+// request, nil or an error. The pointer case exists for direct callers that
+// already hold a request by pointer and pass it here rather than dereferencing
+// it, so it is served rather than rejected.
+//
+// The value case returns a pointer into a copy this function owns. That copy is
+// unreachable from the caller, so a rewrite applied through it survives only
+// when it is handed back: every writer here returns the request it wrote
+// (stripUnsupportedResponsesHostedTools is the one) and the caller adopts the
+// return value instead of its argument. Reading through the pointer is safe for
+// any caller, since a value answer is already the caller's own copy.
 func responsesRequestValue(convertedRequest any) (*dto.OpenAIResponsesRequest, bool) {
 	switch typed := convertedRequest.(type) {
 	case dto.OpenAIResponsesRequest:

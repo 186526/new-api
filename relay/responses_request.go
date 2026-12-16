@@ -83,18 +83,13 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		}
 		// The native lane forwards the body, so a hosted tool the upstream does
 		// not execute has to be removed here; the bridged lane reaches the same
-		// filter inside relaykit, which strips every non-function type. The
-		// adaptor may answer with a value, so the rewritten request is written
-		// back onto convertedRequest.
-		if typed, ok := responsesRequestValue(nativeRequest); ok {
-			if diagnostics := stripUnsupportedResponsesHostedTools(typed, info); len(diagnostics) > 0 {
-				info.RecordConversionDiagnostics(c, diagnostics)
-				convertedRequest = typed
-			}
-		}
-		if convertedRequest == nil {
-			convertedRequest = nativeRequest
-		}
+		// filter inside relaykit, which strips every non-function type. The strip
+		// answers with both the diagnostics and the request carrying the rewrite,
+		// because it cannot modify a value answer through the interface, so the
+		// returned request — not nativeRequest — is what this attempt sends.
+		rewrittenRequest, diagnostics := stripUnsupportedResponsesHostedTools(nativeRequest, info)
+		info.RecordConversionDiagnostics(c, diagnostics)
+		convertedRequest = rewrittenRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 	_, isRaw := convertedRequest.([]byte)
