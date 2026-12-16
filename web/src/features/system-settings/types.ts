@@ -470,6 +470,12 @@ export type PricingSyncModels = Record<
   { current: PricingSyncValues; upstreams: Record<string, PricingSyncValues> }
 >
 
+export type PricingSyncRow = {
+  model: string
+  prices: PricingSyncModels[string]
+  differences: DifferencesMap[string]
+}
+
 export type UpstreamChannelsResponse = {
   success: boolean
   message: string

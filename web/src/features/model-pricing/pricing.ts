@@ -30,40 +30,23 @@ import {
   type ModelPricingSnapshot,
 } from '@/features/system-settings/models/model-pricing-snapshots'
 
-import type { ModelPricingEntry } from './api'
+import {
+  PRICING_KEYS,
+  type CacheWriteMode,
+  type LegacyBillingDetails,
+  type ModelPricingEntry,
+  type PricingKey,
+  type PricingOptions,
+  type PricingValues,
+} from './types'
 
-export const PRICING_KEYS = [
-  'ModelPrice',
-  'ModelRatio',
-  'CompletionRatio',
-  'CacheRatio',
-  'CreateCacheRatio',
-  'ImageRatio',
-  'AudioRatio',
-  'AudioCompletionRatio',
-  'billing_setting.billing_mode',
-  'billing_setting.billing_expr',
-  'billing_setting.plugin_billing_expr',
-] as const
-export type PricingKey = (typeof PRICING_KEYS)[number]
-export type PricingValues = Partial<
-  Record<
-    Exclude<PricingKey, 'billing_setting.plugin_billing_expr'>,
-    number | string
-  >
-> & {
-  'billing_setting.plugin_billing_expr'?: Record<string, string>
-}
-export type PricingOptions = Record<PricingKey, string>
-
-export type CacheWriteMode = 'none' | 'standard' | 'claude_ttl' | 'openai_ttl'
-
-export type LegacyBillingDetails = {
-  audio_input_price?: number
-  audio_output_price?: number
-  audio_text_branches?: boolean
-  image_count?: boolean
-  request_rules?: { condition: string; multiplier: number }[]
+export { PRICING_KEYS }
+export type {
+  CacheWriteMode,
+  LegacyBillingDetails,
+  PricingKey,
+  PricingOptions,
+  PricingValues,
 }
 
 export function modelPricingDisplay(

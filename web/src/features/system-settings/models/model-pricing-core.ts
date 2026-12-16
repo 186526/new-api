@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import * as z from 'zod'
 
-import type { ModelPricingPluginVariant } from '@/features/model-pricing/api'
 import {
   formatPricingAmount,
   USD_PRICING_CURRENCY,
@@ -27,7 +26,8 @@ import {
 import type {
   CacheWriteMode,
   LegacyBillingDetails,
-} from '@/features/model-pricing/pricing'
+  ModelPricingPluginVariant,
+} from '@/features/model-pricing/types'
 import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,

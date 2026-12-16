@@ -23,7 +23,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 
-import type { PricingSyncValues } from '../types'
+import type { PricingSyncRow, PricingSyncValues } from '../types'
 import { PriceAdjustmentSelect } from './price-adjustment-select'
 import {
   getSyncPriceKind,
@@ -33,7 +33,6 @@ import {
   sameSyncPrice,
   useSyncPriceSelection,
 } from './upstream-ratio-sync-helpers'
-import type { PricingSyncRow } from './upstream-ratio-sync-table'
 
 export function SyncPriceCell(props: {
   values: PricingSyncValues
