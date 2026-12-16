@@ -476,7 +476,7 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 // any of them.
 //
 // It returns the request to send along with the diagnostics, and the caller
-// must send what it returns. The adaptor answers with either shape, and a value
+// must send what it returns. A converter may answer by value, and such an
 // answer cannot be modified through the interface: responsesRequestValue hands
 // back a pointer to this function's own copy, so a rewrite applied in place is
 // lost the moment the function returns. Returning the request makes the rewrite
