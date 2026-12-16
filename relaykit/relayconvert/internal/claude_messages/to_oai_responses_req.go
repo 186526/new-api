@@ -18,7 +18,10 @@ import (
 
 func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.OpenAIResponsesRequest, error) {
 	if strings.TrimSpace(claudeRequest.Model) == "" {
-		return nil, errors.New("model is required")
+		// The host writes the upstream model name into the request before this
+		// converter runs, so a release build never reaches this: the check is
+		// for a direct caller, which is still reading the client's own field.
+		return nil, reasoning.AsClientError(errors.New("model is required"))
 	}
 
 	input, err := claudeMessagesToResponsesInput(ctx, claudeRequest.Messages)
@@ -118,7 +121,10 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	var instructions strings.Builder
 	systemBlocks, err := kitutil.Any2Type[[]dto.ClaudeMediaMessage](request.System)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Claude system content: %w", err)
+		// The system member is the client's own, and no toolconv decoder reads
+		// it, so this is the only rejection of it on the way to a Responses
+		// channel: unmarked, a malformed system answered 500.
+		return nil, reasoning.AsClientError(fmt.Errorf("invalid Claude system content: %w", err))
 	}
 	for _, block := range systemBlocks {
 		if block.Type == "text" || block.Type == "input_text" || block.Type == "" {
@@ -149,7 +155,11 @@ func claudeMessagesToResponsesInput(ctx context.Context, messages []dto.ClaudeMe
 
 		blocks, err := message.ParseContent()
 		if err != nil {
-			return nil, fmt.Errorf("messages[%d].content: %w", messageIndex, err)
+			// toolconv's Claude decoder reads the same member first, but only
+			// as arbitrary JSON objects; a block it accepts and this typed
+			// decode refuses (a text that is not a string, for one) reaches
+			// here, and it is still the client's bytes.
+			return nil, reasoning.AsClientError(fmt.Errorf("messages[%d].content: %w", messageIndex, err))
 		}
 		contentParts := make([]map[string]any, 0, len(blocks))
 		flushContent := func() {
@@ -214,7 +224,11 @@ func claudeMessagesToResponsesInput(ctx context.Context, messages []dto.ClaudeMe
 				flushContent()
 				arguments, err := kitutil.Marshal(block.Input)
 				if err != nil {
-					return nil, fmt.Errorf("messages[%d].content[%d].input: %w", messageIndex, blockIndex, err)
+					// The input is JSON the client sent and this converter
+					// re-encodes, so it can only fail on a value JSON cannot
+					// carry. Marked for symmetry with the members below: an
+					// unmarked rejection here would answer 500.
+					return nil, reasoning.AsClientError(fmt.Errorf("messages[%d].content[%d].input: %w", messageIndex, blockIndex, err))
 				}
 				if block.Input == nil {
 					arguments = []byte("{}")
@@ -229,7 +243,11 @@ func claudeMessagesToResponsesInput(ctx context.Context, messages []dto.ClaudeMe
 				flushContent()
 				output, err := claudeToolResultToResponsesOutput(ctx, block.Content, fmt.Sprintf("messages[%d].content[%d].content", messageIndex, blockIndex))
 				if err != nil {
-					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
+					// claudeToolResultToResponsesOutput reports what it cannot
+					// carry as a diagnostic and returns no error today. The
+					// marker stays so a future refusal there is the client's,
+					// not the channel's.
+					return nil, reasoning.AsClientError(fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err))
 				}
 				input = append(input, map[string]any{
 					"type":    "function_call_output",
@@ -269,7 +287,11 @@ func claudeToolsToResponsesTools(value any) (json.RawMessage, error) {
 	}
 	tools, err := kitutil.Any2Type[[]dto.Tool](value)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Claude tools: %w", err)
+		// The registry clears this member before the converter runs, so on the
+		// production path decodeClaudeDefinition rejects a malformed tool
+		// first. The marker stays for a direct caller and so both halves of
+		// the same member classify identically.
+		return nil, reasoning.AsClientError(fmt.Errorf("invalid Claude tools: %w", err))
 	}
 	converted := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
@@ -293,7 +315,9 @@ func claudeToolChoiceToResponses(value any) (json.RawMessage, json.RawMessage, e
 	}
 	choice, err := kitutil.Any2Type[dto.ClaudeToolChoice](value)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid Claude tool_choice: %w", err)
+		// As with tools above: the registry clears this member and
+		// decodeClaudeChoice rejects it first on the production path.
+		return nil, nil, reasoning.AsClientError(fmt.Errorf("invalid Claude tool_choice: %w", err))
 	}
 
 	var converted any
@@ -307,7 +331,10 @@ func claudeToolChoiceToResponses(value any) (json.RawMessage, json.RawMessage, e
 	case "tool":
 		converted = map[string]any{"type": "function", "name": choice.Name}
 	default:
-		return nil, nil, fmt.Errorf("unsupported Claude tool_choice type %q", choice.Type)
+		// The registry reads an unknown type as an opaque choice and clears the
+		// member, so this branch is defensive on the production path; a direct
+		// caller reaching it is still reading the client's own type string.
+		return nil, nil, reasoning.AsClientError(fmt.Errorf("unsupported Claude tool_choice type %q", choice.Type))
 	}
 	toolChoice, err := kitutil.Marshal(converted)
 	if err != nil {
