@@ -13,7 +13,7 @@ Mandatory conventions for channel balance metrics, channel type 64, the Command 
 
 ## Channel type 64 registration
 
-Channel type 64 and its four endpoints, the credential refresh route and the usage route are registered across `constant/channel.go`, `constant/api_type.go`, `common/api_type.go`, `common/endpoint_type.go`, `relay/common/relay_info.go`, `relay/relay_adaptor.go`, `controller/channel.go`, `controller/channel_upstream_update.go` and `router/channel-router.go`. A new endpoint of the channel type MUST be added in all of them.
+Channel type 64 and its four endpoints, the credential refresh route and the usage route are registered across `constant/channel.go`, `constant/api_type.go`, `common/api_type.go`, `common/endpoint_type.go`, `relay/common/relay_info.go`, `relay/relay_adaptor.go`, `controller/channel.go` and its `controller/channel_*.go` siblings (`channel_credential.go` holds the credential refresh handlers, `channel_models.go` the model probes), `controller/channel_upstream_update.go` and `router/channel-router.go`. A new endpoint of the channel type MUST be added in all of them.
 
 ## Antigravity channel
 
