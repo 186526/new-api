@@ -206,7 +206,11 @@ const tencentService = "hunyuan"
 // and path of the URL they are sent to. Both used to be literals, so a channel
 // with its own base URL signed for hunyuan.tencentcloudapi.com and POST / and
 // the upstream proxy rejected every request.
-func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL, contentType string) string {
+//
+// requestPayloadHash is the sha256 of those bytes in hex. The procedure only
+// ever reads the hash, so taking it from a cursor of the body is what keeps the
+// body off the heap; the bytes hashed and the bytes sent are the same ones.
+func getTencentSign(requestPayloadHash string, adaptor *Adaptor, fullRequestURL, contentType string) string {
 	parsedURL, err := url.Parse(fullRequestURL)
 	if err != nil {
 		// An unparsable URL is refused by http.NewRequest before this signature
@@ -222,14 +226,13 @@ func getTencentSign(body []byte, adaptor *Adaptor, fullRequestURL, contentType s
 	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\nx-tc-action:%s\n",
 		contentType, host, strings.ToLower(adaptor.Action))
 	signedHeaders := "content-type;host;x-tc-action"
-	hashedRequestPayload := sha256hex(string(body))
 	canonicalRequest := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",
 		http.MethodPost,
 		canonicalURI,
 		"",
 		canonicalHeaders,
 		signedHeaders,
-		hashedRequestPayload)
+		requestPayloadHash)
 	// build string to sign
 	algorithm := "TC3-HMAC-SHA256"
 	requestTimestamp := strconv.FormatInt(adaptor.Timestamp, 10)

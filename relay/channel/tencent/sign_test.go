@@ -62,7 +62,7 @@ func TestSignMatchesTheTencentDocumentedExample(t *testing.T) {
 	)
 	adaptor := &Adaptor{SecretId: secretID, SecretKey: secretKey, Action: "ChatCompletions", Timestamp: timestamp}
 
-	got := getTencentSign([]byte(body), adaptor, "https://example.com/proxy/", "application/json")
+	got := getTencentSign(sha256hex(body), adaptor, "https://example.com/proxy/", "application/json")
 
 	assert.Equal(t, want, got)
 	assert.Equal(t, want, tc3Signature(secretID, secretKey, "ChatCompletions", timestamp, "example.com", "/proxy/", "application/json", []byte(body)),
@@ -80,8 +80,8 @@ func TestSignFollowsTheRequestURL(t *testing.T) {
 	)
 	adaptor := &Adaptor{SecretId: secretID, SecretKey: secretKey, Action: "ChatCompletions", Timestamp: 1700000000}
 
-	official := getTencentSign([]byte(body), adaptor, "https://hunyuan.tencentcloudapi.com/", "application/json")
-	custom := getTencentSign([]byte(body), adaptor, "https://example.com/tencent/", "application/json")
+	official := getTencentSign(sha256hex(body), adaptor, "https://hunyuan.tencentcloudapi.com/", "application/json")
+	custom := getTencentSign(sha256hex(body), adaptor, "https://example.com/tencent/", "application/json")
 
 	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "hunyuan.tencentcloudapi.com", "/", "application/json", []byte(body)), official)
 	assert.Equal(t, tc3Signature(secretID, secretKey, "ChatCompletions", 1700000000, "example.com", "/tencent/", "application/json", []byte(body)), custom)
