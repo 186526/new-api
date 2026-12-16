@@ -1,6 +1,7 @@
 package oaichat
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto.GeneralOpenAIRequest, info convmeta.Meta) (*dto.GeminiChatRequest, error) {
@@ -59,17 +61,17 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	if len(textRequest.ExtraBody) > 0 {
 		var extraBody map[string]any
 		if err := kitutil.Unmarshal(textRequest.ExtraBody, &extraBody); err != nil {
-			return nil, fmt.Errorf("invalid extra body: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid extra body: %w", err))
 		}
 
 		if googleBody, ok := extraBody["google"].(map[string]any); ok {
 			if _, hasErrorParam := googleBody["thinkingConfig"]; hasErrorParam {
-				return nil, errors.New("extra_body.google.thinkingConfig is not supported, use extra_body.google.thinking_config instead")
+				return nil, reasoning.AsClientError(errors.New("extra_body.google.thinkingConfig is not supported, use extra_body.google.thinking_config instead"))
 			}
 
 			if thinkingConfig, ok := googleBody["thinking_config"].(map[string]any); ok {
 				if _, hasErrorParam := thinkingConfig["thinkingBudget"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.thinking_config.thinkingBudget is not supported, use extra_body.google.thinking_config.thinking_budget instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinkingBudget is not supported, use extra_body.google.thinking_config.thinking_budget instead"))
 				}
 				var hasThinkingConfig bool
 				var tempThinkingConfig dto.GeminiThinkingConfig
@@ -78,7 +80,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					v, ok := thinkingBudget.(float64)
 					maxInt := int(^uint(0) >> 1)
 					if !ok || math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v > float64(maxInt) || v < float64(-maxInt-1) {
-						return nil, errors.New("extra_body.google.thinking_config.thinking_budget must be an integer")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinking_budget must be an integer"))
 					}
 					budgetInt := int(v)
 					tempThinkingConfig.ThinkingBudget = kitutil.GetPointer(budgetInt)
@@ -90,7 +92,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 						tempThinkingConfig.IncludeThoughts = kitutil.GetPointer(v)
 						hasThinkingConfig = true
 					} else {
-						return nil, errors.New("extra_body.google.thinking_config.include_thoughts must be a boolean")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.include_thoughts must be a boolean"))
 					}
 				}
 				if thinkingLevel, exists := thinkingConfig["thinking_level"]; exists {
@@ -98,7 +100,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 						tempThinkingConfig.ThinkingLevel = v
 						hasThinkingConfig = true
 					} else {
-						return nil, errors.New("extra_body.google.thinking_config.thinking_level must be a string")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinking_level must be a string"))
 					}
 				}
 
@@ -108,15 +110,15 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			}
 
 			if _, hasErrorParam := googleBody["imageConfig"]; hasErrorParam {
-				return nil, errors.New("extra_body.google.imageConfig is not supported, use extra_body.google.image_config instead")
+				return nil, reasoning.AsClientError(errors.New("extra_body.google.imageConfig is not supported, use extra_body.google.image_config instead"))
 			}
 
 			if imageConfig, ok := googleBody["image_config"].(map[string]any); ok {
 				if _, hasErrorParam := imageConfig["aspectRatio"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.image_config.aspectRatio is not supported, use extra_body.google.image_config.aspect_ratio instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.image_config.aspectRatio is not supported, use extra_body.google.image_config.aspect_ratio instead"))
 				}
 				if _, hasErrorParam := imageConfig["imageSize"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead"))
 				}
 
 				geminiImageConfig := make(map[string]any)
@@ -162,7 +164,22 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		for _, tool := range textRequest.Tools {
 			parameters, err := sharedgemini.CleanFunctionParametersJSON(tool.Function.Parameters)
 			if err != nil {
-				return nil, fmt.Errorf("invalid tool parameters: %w", err)
+				// The schema is the bytes the client wrote, so one this converter
+				// cannot read or rewrite is the client's error, as
+				// toolconv/encode.go marks the same class for the Responses target.
+				//
+				// Only a direct call reaches this loop with tools on the request.
+				// Every registry route clears them before the converters run:
+				// executeRequestSteps extracts them first, each extractor nils the
+				// clone's Tools (toolconv/decode.go:126 OpenAI, :203 Responses,
+				// :507 Claude, :547 Gemini), and AttachRequest writes them into the
+				// converted body afterwards. Checked on both routes that can reach
+				// this converter: the single-step OpenAI to Gemini route, and the
+				// two-step Claude to Chat to Gemini route
+				// (text_converter_registry.go:148), where step one writes an empty
+				// tool list because the Claude extractor already cleared it, so the
+				// loop body never runs.
+				return nil, reasoning.AsClientError(fmt.Errorf("invalid tool parameters: %w", err))
 			}
 			tool.Function.Parameters = parameters
 			functions = append(functions, tool.Function)
@@ -271,7 +288,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				args := map[string]any{}
 				if call.Function.Arguments != "" {
 					if kitutil.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
-						return nil, fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments)
+						return nil, reasoning.AsClientError(fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments))
 					}
 				}
 				toolCall := dto.GeminiPart{
@@ -326,7 +343,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					dataURL := text[bracketIdx+2 : closeIdx]
 					format, base64String, err := relaymedia.DecodeBase64FileData(dataURL)
 					if err != nil {
-						return nil, fmt.Errorf("decode markdown base64 image data failed: %s", err.Error())
+						return nil, reasoning.AsClientError(fmt.Errorf("decode markdown base64 image data failed: %s", err.Error()))
 					}
 					imgPart := dto.GeminiPart{
 						InlineData: &dto.GeminiInlineData{
@@ -352,11 +369,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				}
 				base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting image for Gemini")
 				if err != nil {
-					return nil, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err)
+					return nil, chatMediaReadError(source, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err))
 				}
 
 				if !sharedgemini.IsSupportedMimeType(mimeType) {
-					return nil, fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList())
+					return nil, reasoning.AsClientError(fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList()))
 				}
 
 				parts = append(parts, dto.GeminiPart{
@@ -392,4 +409,30 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	return &geminiRequest, nil
+}
+
+// chatMediaReadError splits a media read failure by what can fix it.
+//
+// An inline source is bytes the client put in the request body, so failing to
+// decode them is the client's error: no retry of the same request can make an
+// unreadable body readable. types.FileSource tells the two apart through IsURL,
+// which the source implementations set from the constructor that built them.
+//
+// A URL source is a resource outside the request. Its fetch can fail because
+// DNS, a timeout or an upstream 5xx is briefly unhappy, and the same request
+// may succeed later, so it is left bare: the host answers it as a conversion
+// failure of the relay rather than as the client's bytes.
+//
+// The base64 decode failure is checked as well, so a resolver that reports a
+// malformed inline body under another error type is still classified by the
+// inline rule.
+func chatMediaReadError(source types.FileSource, err error) error {
+	if source != nil && !source.IsURL() {
+		return reasoning.AsClientError(err)
+	}
+	var corrupt base64.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return reasoning.AsClientError(err)
+	}
+	return err
 }
