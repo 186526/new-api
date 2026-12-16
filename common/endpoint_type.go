@@ -21,6 +21,17 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
+	// A video model is submitted through the task relay and polled through the
+	// OpenAI Video contract (relay/relay_task.go:489-498 serves /v1/videos/ from
+	// the task adaptor), and no text converter builds that body, so the model
+	// square must name that endpoint alone. Unlike an image model, which some
+	// channels also serve over a text protocol, a video model replaces the list:
+	// keeping the channel's text entries would advertise protocols the handler
+	// rejects. It sits before the preset because a preset lists inbound text
+	// routes only.
+	if IsVideoGenerationModel(modelName) && servesVideoGeneration(channelType) {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	}
 	// The preset replaces this channel's routes wholesale, so it lists the
 	// entries those routes name. The routes are matched on the inbound path, not
 	// on the format the bridge would convert to: relay/channel/advancedcustom
@@ -47,6 +58,61 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 func servesSystemOne(channelType int) bool {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom:
+		return true
+	}
+	return false
+}
+
+// servesVideoGeneration answers per channel type, in the groups below. It reads
+// channelType alone: the plugin a channel binds and the plugin a request pins
+// are not visible at this signature.
+//
+//	1, 17, 24, 35, 41, 45, 50, 51, 52, 54, 55
+//	    GetTaskPlatform falls back to TaskPlatform(itoa(channelType))
+//	    (relay/relay_adaptor.go:133-141), taskPluginKeys maps that number to a
+//	    plugin key (:144-157), and ResolveTaskPluginForPlatform looks the key up
+//	    in the registry (:159-169).
+//
+//	61 TaskPlugin
+//	    SetupContextForSelectedChannel writes task_plugin_key from
+//	    channel.GetSetting().TaskPluginKey with no further condition
+//	    (middleware/distributor.go:546-547), and GetTaskPlatform reads that key
+//	    before its fallback (:134-135).
+//
+//	60 NewAPI
+//	    The same switch writes the key only while expected_task_plugin_key is
+//	    set (middleware/distributor.go:548-553). That key is set when a route
+//	    pins a plugin (middleware/task_plugin.go:266-268, :788-790), when a
+//	    submission names one in the URL (middleware/task_plugin.go:1541), and by
+//	    the rebind inside SetupContextForSelectedChannel
+//	    (middleware/distributor.go:523). A type-60 submission that leaves the key
+//	    empty reaches TaskPlatform("60"), which taskPluginKeys does not carry, so
+//	    ResolveTaskPluginForPlatform asks generation.Get("60"). No shipped plugin
+//	    is keyed "60" (plugins/tasks/*/plugin.js), so with the shipped registry
+//	    the submission ends at TaskPlatformUnavailableError
+//	    (relay/relay_adaptor.go:175-189) and the badge is nominal: it holds where
+//	    the channel binds the plugin the submission pins or names. An uploaded
+//	    plugin keyed "60" would serve that submission instead, because the key
+//	    pattern admits digits (pkg/jsplugin/registry.go:39).
+//
+// A pinned plugin drives channel types outside those groups as well; this
+// function answers false for them: the task routes select the channel by the
+// plugin's ChannelTypes (middleware/task_plugin.go:360-363 →
+// model/channel_constraint.go:113-122). xai declares [48] and lists
+// openai_video among its protocols (plugins/tasks/xai/plugin.js:82, :129);
+// sunoapi declares [36] (:14). The plugins that declare a veo- model are google
+// on [24] and vertex-ai on [41] (plugins/tasks/google/plugin.js:12-13,
+// plugins/tasks/vertex-ai/plugin.js:11-13), both in the first group; xai and
+// sunoapi declare no veo- model.
+func servesVideoGeneration(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeAli,
+		constant.ChannelTypeGemini, constant.ChannelTypeMiniMax,
+		constant.ChannelTypeVertexAi, constant.ChannelTypeVolcEngine,
+		constant.ChannelTypeKling, constant.ChannelTypeJimeng,
+		constant.ChannelTypeVidu, constant.ChannelTypeDoubaoVideo,
+		constant.ChannelTypeSora,
+		constant.ChannelTypeNewAPI, constant.ChannelTypeTaskPlugin:
 		return true
 	}
 	return false

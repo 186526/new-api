@@ -30,6 +30,11 @@ var (
 		"flux-",
 		"flux.1-",
 	}
+	VideoGenerationModels = []string{
+		// Veo submits through the task relay, which polls a long-running
+		// operation; no text converter builds that body.
+		"prefix:veo-",
+	}
 )
 
 func IsOpenAIResponseOnlyModel(modelName string) bool {
@@ -42,15 +47,26 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 }
 
 func IsImageGenerationModel(modelName string) bool {
+	return matchesModelName(modelName, ImageGenerationModels)
+}
+
+func IsVideoGenerationModel(modelName string) bool {
+	return matchesModelName(modelName, VideoGenerationModels)
+}
+
+// matchesModelName reports whether modelName contains one of the patterns, or
+// starts with one that the "prefix:" marker turns into a prefix rule. The
+// patterns are lower case, so the name is folded first.
+func matchesModelName(modelName string, patterns []string) bool {
 	modelName = strings.ToLower(modelName)
-	for _, m := range ImageGenerationModels {
-		if prefix, ok := strings.CutPrefix(m, "prefix:"); ok {
+	for _, pattern := range patterns {
+		if prefix, ok := strings.CutPrefix(pattern, "prefix:"); ok {
 			if strings.HasPrefix(modelName, prefix) {
 				return true
 			}
 			continue
 		}
-		if strings.Contains(modelName, m) {
+		if strings.Contains(modelName, pattern) {
 			return true
 		}
 	}

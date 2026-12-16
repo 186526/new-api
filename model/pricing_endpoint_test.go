@@ -325,3 +325,62 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
 }
+
+// A Veo ability keeps its row in the pricing list, because the list comes from
+// the enabled abilities, and the row's endpoints name the video contract alone
+// instead of the Gemini channel's four text protocols. The text model on the
+// same channel is the control: the name-keyed branch must not move it.
+func TestPricingVeoModelCarriesOnlyTheVideoEndpoint(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+
+	insertPricingEndpointChannel(t, 501, constant.ChannelTypeGemini, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 501, "veo-3.1-fast-generate-preview")
+	insertPricingEndpointAbility(t, 501, "gemini-3-pro-preview")
+
+	pricings := GetPricing()
+	byModel := pricingEndpointTypesFromPricing(pricings)
+
+	require.Contains(t, byModel, "veo-3.1-fast-generate-preview")
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, byModel["veo-3.1-fast-generate-preview"])
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeGemini,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+	}, byModel["gemini-3-pro-preview"])
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo},
+		GetModelSupportEndpointTypes("veo-3.1-fast-generate-preview"))
+}
+
+// The pricing row and the conversion preview read the same helper through
+// different doors: GetPricing short-circuits an AdvancedCustom channel with its
+// configured routes, while PreviewModelPricingConversion calls
+// common.GetEndpointTypesByChannelType directly. An AdvancedCustom channel
+// cannot resolve a task platform, so the helper must not call the Veo name a
+// video model there: the two consumers have to agree instead of one offering a
+// text price and the other refusing to convert a video one.
+func TestAdvancedCustomVeoModelAgreesBetweenPricingAndConversion(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	require.NoError(t, DB.AutoMigrate(&Option{}))
+
+	insertPricingEndpointChannel(t, 601, constant.ChannelTypeAdvancedCustom, pricingEndpointAdvancedCustomConfig(
+		dto.AdvancedCustomRoute{
+			IncomingPath: "/v1/chat/completions",
+			UpstreamPath: "/v1/chat/completions",
+		},
+	))
+	insertPricingEndpointAbility(t, 601, "veo-3.1-fast-generate-preview")
+	// PreviewModelPricingConversion skips a channel whose Models column does not
+	// carry the name, so the fixture must record it for the preview to be read.
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 601).
+		Update("models", "veo-3.1-fast-generate-preview").Error)
+	byModel := pricingEndpointTypesByModel(t)
+	require.Contains(t, byModel, "veo-3.1-fast-generate-preview")
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["veo-3.1-fast-generate-preview"])
+	assert.NotContains(t, byModel["veo-3.1-fast-generate-preview"], constant.EndpointTypeOpenAIVideo)
+
+	converted, err := PreviewModelPricingConversion("veo-3.1-fast-generate-preview", PricingValues{"ModelRatio": 0.75})
+	require.NoError(t, err)
+	assert.Empty(t, converted.UnsupportedReason)
+	require.NotEmpty(t, converted.Expression)
+}
