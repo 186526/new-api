@@ -279,7 +279,8 @@ let interruptedBy = null
 // Formatting lifts the AGPL header off every source file while oxfmt runs, so
 // an abort must put the tree back before the process dies. The same restoration
 // runs at the end of a completed run, so an interrupt and a normal exit leave
-// the tree in one defined state.
+// the tree in one defined state. It is idempotent: a second signal, or one that
+// arrives after a completed run, must not restore anything twice.
 function cleanup() {
   if (cleanedUp) {
     return
@@ -290,8 +291,25 @@ function cleanup() {
   settleSnapshot(before)
 }
 
+// Every signal gets this handler for the whole life of the process. Registering
+// with `once` would leave the second signal to Node's default action, which
+// terminates at the next await boundary — normally inside the child's `close`,
+// before the headers are back. The handler therefore only records the
+// interruption and stops oxfmt: it never restores or exits itself, so a signal
+// can never land in the middle of a restore and leave it half done. The single
+// exit point below runs after cleanup, and cleanup is reentrancy-guarded.
+//
+// Holding the handler open for good also takes away Ctrl-C's ability to kill a
+// wedged run, so a repeat signal escalates to SIGKILL on a child that is still
+// alive. Without that, a child ignoring the polite signal would keep the process
+// from ever reaching its restore.
 for (const signal of Object.keys(signalExitCodes)) {
-  process.once(signal, () => {
+  process.on(signal, () => {
+    if (interruptedBy) {
+      activeChild?.kill('SIGKILL')
+      return
+    }
+
     interruptedBy = signal
     activeChild?.kill(signal)
   })
