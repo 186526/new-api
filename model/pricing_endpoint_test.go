@@ -381,5 +381,6 @@ func TestAdvancedCustomVeoModelAgreesBetweenPricingAndConversion(t *testing.T) {
 
 	converted, err := PreviewModelPricingConversion("veo-3.1-fast-generate-preview", PricingValues{"ModelRatio": 0.75})
 	require.NoError(t, err)
-	assert.NotEqual(t, "Video pricing must be converted manually.", converted.UnsupportedReason)
+	assert.Empty(t, converted.UnsupportedReason)
+	require.NotEmpty(t, converted.Expression)
 }

@@ -63,17 +63,29 @@ func servesSystemOne(channelType int) bool {
 	return false
 }
 
-// servesVideoGeneration reports whether the channel type can resolve a task
-// platform, which is what a video submission needs before an adaptor exists.
-// relay.RelayTaskSubmit takes the platform from GetTaskPlatform
-// (relay/relay_adaptor.go:133-141), which for a channel with no plugin key is
-// TaskPlatform(itoa(channelType)); taskPluginKeys (:144-157) maps the eleven
-// numeric types below, and ResolveTaskPluginForPlatform (:159-169) falls back to
-// generation.Get(that number), which names no plugin. Every other channel type
-// therefore ends at TaskPlatformUnavailableError with "invalid api platform"
-// (:175-189). A NewAPI or TaskPlugin channel carries the plugin key instead
-// (middleware/distributor.go:194-196 consults BindsTaskPlugin for exactly those
-// two), so those are listed too.
+// servesVideoGeneration reports whether a channel type serves video through one
+// of the built-in task plugin keys, which is the only path a gateway video
+// submission takes by default: relay.RelayTaskSubmit reads the platform from
+// GetTaskPlatform (relay/relay_adaptor.go:133-141), and for a channel with no
+// plugin key that is TaskPlatform(itoa(channelType)). taskPluginKeys (:144-157)
+// maps the eleven numeric types below to a plugin, so those resolve; NewAPI and
+// TaskPlugin carry a plugin key themselves (middleware/distributor.go:194-196
+// consults BindsTaskPlugin for exactly those two, and :547-555 sets the key), so
+// they resolve too. Every other channel type that reaches the fallback lands on
+// TaskPlatformUnavailableError with "invalid api platform" (:175-189).
+//
+// One route is deliberately outside this list. The shared-endpoint and
+// declarative task routes set task_plugin_key from the pinned plugin itself
+// (middleware/task_plugin.go:266-268 and :788-789), before GetTaskPlatform can
+// fall back, and they select a channel by plugin.Meta.ChannelTypes
+// (middleware/task_plugin.go:360-363 → model/channel_constraint.go:118-134)
+// rather than by taskPluginKeys. Two shipped plugins declare a channel type the
+// table omits: xai (channelTypes [48], protocol openai_video) and sunoapi ([36],
+// music and not video). That list is runtime data, so a switch here cannot track
+// it: a video model those plugins serve on such a type is denied the badge until
+// this function is widened. No plugin declares a veo- model on one of those
+// types today, so no Veo badge is wrong, and this rule stays honest by keying on
+// the built-in table instead of trying to mirror runtime declarations.
 func servesVideoGeneration(channelType int) bool {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAli,
