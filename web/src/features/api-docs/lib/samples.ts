@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ApiSampleLanguage } from '../constants'
+import {
+  API_PROTOCOLS,
+  type ApiProtocolId,
+  type ApiQuickStartEntry,
+  type ApiSampleLanguage,
+} from '../constants'
 
 export type SampleContext = {
   baseUrl: string
@@ -25,6 +30,12 @@ export type SampleContext = {
   /** Endpoint path with `{model}` already replaced. */
   path: string
 }
+
+/** What the quick start asks every client, short enough to retype. */
+export const QUICK_START_PROMPT = 'Say hi in five words.'
+
+/** What a client answers the quick start prompt, shown as the expected reply. */
+const QUICK_START_REPLY = 'Hi, glad to meet you.'
 
 const CHAT_PROMPT = 'Summarize the CAP theorem in two sentences.'
 
@@ -536,4 +547,116 @@ export function buildEndpointSample(
 ): string | null {
   const builder = SAMPLE_BUILDERS[endpointId]
   return builder ? builder(lang, ctx) : null
+}
+
+// ---------------------------------------------------------------------------
+// Quick start: one real conversation per entry point
+// ---------------------------------------------------------------------------
+
+/** Documented first path of a protocol; the quick start does not resolve it. */
+function firstPathOf(protocolId: ApiProtocolId): string {
+  const protocol = API_PROTOCOLS.find((entry) => entry.id === protocolId)
+  return protocol?.endpoints[0]?.path ?? ''
+}
+
+function quickStartCurl(ctx: SampleContext): string {
+  const body = {
+    model: ctx.model,
+    messages: [{ role: 'user', content: QUICK_START_PROMPT }],
+  }
+  const path = firstPathOf('openai-chat')
+  return curlRequest(`${ctx.baseUrl}${path}`, bearerHeaders(ctx), body)
+}
+
+function quickStartOpenAiSdk(ctx: SampleContext): string {
+  return [
+    '# pip install openai',
+    'import os',
+    'from openai import OpenAI',
+    '',
+    'client = OpenAI(',
+    `    base_url="${ctx.baseUrl}/v1",`,
+    `    api_key=os.environ["${ctx.apiKeyEnv}"],`,
+    ')',
+    '',
+    'completion = client.chat.completions.create(',
+    `    model="${ctx.model}",`,
+    `    messages=[{"role": "user", "content": "${QUICK_START_PROMPT}"}],`,
+    ')',
+    '',
+    'print(completion.choices[0].message.content)',
+  ].join('\n')
+}
+
+function quickStartClaudeCode(ctx: SampleContext): string {
+  return [
+    '# pip install anthropic  (the client behind `claude`)',
+    `export ANTHROPIC_BASE_URL="${ctx.baseUrl}"`,
+    `export ANTHROPIC_AUTH_TOKEN="$${ctx.apiKeyEnv}"`,
+    `export ANTHROPIC_MODEL="${ctx.model}"`,
+    '',
+    `claude -p "${QUICK_START_PROMPT}"`,
+  ].join('\n')
+}
+
+function quickStartGeminiSdk(ctx: SampleContext): string {
+  return [
+    '# pip install google-genai',
+    'import os',
+    'from google import genai',
+    'from google.genai import types',
+    '',
+    'client = genai.Client(',
+    `    api_key=os.environ["${ctx.apiKeyEnv}"],`,
+    '    http_options=types.HttpOptions(',
+    `        base_url="${ctx.baseUrl}",`,
+    '    ),',
+    ')',
+    '',
+    'response = client.models.generate_content(',
+    `    model="${ctx.model}",`,
+    `    contents="${QUICK_START_PROMPT}",`,
+    ')',
+    '',
+    'print(response.text)',
+  ].join('\n')
+}
+
+const QUICK_START_BUILDERS: Record<
+  ApiQuickStartEntry,
+  (ctx: SampleContext) => string
+> = {
+  curl: quickStartCurl,
+  'openai-sdk': quickStartOpenAiSdk,
+  'claude-code': quickStartClaudeCode,
+  'gemini-sdk': quickStartGeminiSdk,
+}
+
+/** The conversation request one entry point sends first. */
+export function buildQuickStartSample(
+  entry: ApiQuickStartEntry,
+  ctx: SampleContext
+): string {
+  return QUICK_START_BUILDERS[entry](ctx)
+}
+
+/** The answer that request prints, so a reader can tell it worked. */
+export function buildQuickStartReply(
+  entry: ApiQuickStartEntry,
+  ctx: SampleContext
+): string {
+  if (entry !== 'curl') return QUICK_START_REPLY
+  return jsonBlock({
+    id: 'chatcmpl-8f2c1d',
+    object: 'chat.completion',
+    model: ctx.model,
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: QUICK_START_REPLY },
+        finish_reason: 'stop',
+      },
+    ],
+    usage: { prompt_tokens: 9, completion_tokens: 7, total_tokens: 16 },
+  })
 }

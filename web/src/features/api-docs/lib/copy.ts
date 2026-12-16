@@ -19,11 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type {
+  ApiClientRouteApproach,
+  ApiClientRouteId,
   ApiEndpointAuth,
   ApiEndpointStream,
   ApiProtocolFilter,
   ApiProtocolGroupId,
   ApiProtocolId,
+  ApiQuickStartEntry,
 } from '../constants'
 
 /**
@@ -341,4 +344,127 @@ export function endpointRequestShapeLabel(
     return t('apiDocs.requestShape.none', { defaultValue: 'No request body' })
   }
   return fields.join(' · ')
+}
+
+// ---------------------------------------------------------------------------
+// Quick start
+// ---------------------------------------------------------------------------
+
+/** Heading of one of the three quick-start steps, numbered by the caller. */
+export function quickStartStepTitle(
+  t: TFunction,
+  step: 'credentials' | 'entry' | 'message'
+): string {
+  switch (step) {
+    case 'credentials':
+      return t('apiDocs.quickStart.step.credentials.title', {
+        defaultValue: 'Set the API key',
+      })
+    case 'entry':
+      return t('apiDocs.quickStart.step.entry.title', {
+        defaultValue: 'Choose the client you already use',
+      })
+    case 'message':
+      return t('apiDocs.quickStart.step.message.title', {
+        defaultValue: 'Send one message',
+      })
+  }
+}
+
+export function quickStartStepBody(
+  t: TFunction,
+  step: 'credentials' | 'entry' | 'message'
+): string {
+  switch (step) {
+    case 'credentials':
+      return t('apiDocs.quickStart.step.credentials.body', {
+        defaultValue:
+          'Create a key in the console, then export it. Every example below reads this variable.',
+      })
+    case 'entry':
+      return t('apiDocs.quickStart.step.entry.body', {
+        defaultValue:
+          'Each tab sends the same message through a different protocol.',
+      })
+    case 'message':
+      return t('apiDocs.quickStart.step.message.body', {
+        defaultValue: 'Run the request and expect a short reply.',
+      })
+  }
+}
+
+/** Tab label of one entry point. */
+export function quickStartEntryLabel(
+  t: TFunction,
+  entry: ApiQuickStartEntry
+): string {
+  switch (entry) {
+    case 'curl':
+      return t('apiDocs.quickStart.entry.curl', { defaultValue: 'cURL' })
+    case 'openai-sdk':
+      return t('apiDocs.quickStart.entry.openaiSdk', {
+        defaultValue: 'OpenAI SDK',
+      })
+    case 'claude-code':
+      return t('apiDocs.quickStart.entry.claudeCode', {
+        defaultValue: 'Claude Code',
+      })
+    case 'gemini-sdk':
+      return t('apiDocs.quickStart.entry.geminiSdk', {
+        defaultValue: 'Gemini SDK',
+      })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Client routing matrix
+// ---------------------------------------------------------------------------
+
+export function clientRouteLabel(t: TFunction, id: ApiClientRouteId): string {
+  switch (id) {
+    case 'openai-sdk':
+      return t('apiDocs.routing.client.openaiSdk', {
+        defaultValue: 'OpenAI SDK, Cursor and compatible clients',
+      })
+    case 'openai-responses':
+      return t('apiDocs.routing.client.openaiResponses', {
+        defaultValue: 'Codex CLI and Responses clients',
+      })
+    case 'anthropic':
+      return t('apiDocs.routing.client.anthropic', {
+        defaultValue: 'Claude Code and Anthropic SDK',
+      })
+    case 'gemini':
+      return t('apiDocs.routing.client.gemini', {
+        defaultValue: 'Google GenAI SDK',
+      })
+    case 'tools':
+      return t('apiDocs.routing.client.tools', {
+        defaultValue: 'Web search and page fetch',
+      })
+    case 'mcp':
+      return t('apiDocs.routing.client.mcp', {
+        defaultValue: 'IDE and agent tools',
+      })
+  }
+}
+
+export function clientRouteApproachLabel(
+  t: TFunction,
+  approach: ApiClientRouteApproach
+): string {
+  switch (approach) {
+    case 'base-url':
+      return t('apiDocs.routing.approach.baseUrl', {
+        defaultValue: 'Point the base URL here',
+      })
+    case 'http':
+      return t('apiDocs.routing.approach.http', {
+        defaultValue: 'Call the path over HTTP',
+      })
+    case 'mcp-servers':
+      return t('apiDocs.routing.approach.mcpServers', {
+        defaultValue: 'Add it as an MCP server',
+      })
+  }
 }

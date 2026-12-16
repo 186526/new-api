@@ -23,9 +23,11 @@ import { useTranslation } from 'react-i18next'
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { usePricingData } from '@/features/pricing/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { ClientRoutingMatrix } from './components/client-routing-matrix'
 import { DocsNav } from './components/docs-nav'
 import { KimiCodeConfig } from './components/kimi-code-config'
 import { ProtocolFilterBar } from './components/protocol-filter-bar'
@@ -53,6 +55,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const [filter, setFilter] = useState<ApiProtocolFilter>('all')
   const [pendingAnchor, setPendingAnchor] = useState<ApiProtocolId | null>(null)
   const [seenAnchor, setSeenAnchor] = useState<ApiProtocolId | null>(null)
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   // A hash names one protocol. Reset the filter only when that protocol is
   // hidden by it: a reader who filtered to model protocols and then clicked a
@@ -68,11 +71,12 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
 
   useEffect(() => {
     if (!pendingAnchor || !isProtocolVisible(filter, pendingAnchor)) return
-    document
-      .querySelector<HTMLElement>(`#${pendingAnchor}`)
-      ?.scrollIntoView({ block: 'start' })
+    document.querySelector<HTMLElement>(`#${pendingAnchor}`)?.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'start',
+    })
     setPendingAnchor(null)
-  }, [pendingAnchor, filter])
+  }, [pendingAnchor, filter, reducedMotion])
 
   const groups = useMemo(() => groupsForFilter(filter), [filter])
   // The page is public, and `/api/pricing` needs a session: asking for it while
@@ -94,7 +98,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   return (
     <PublicLayout showMainContainer={false}>
       <main className='mx-auto w-full max-w-6xl px-4 pt-24 pb-16 sm:px-6 lg:px-8'>
-        <header className='grid gap-6 border-b pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-12'>
+        <header className='flex flex-col gap-8 border-b pb-8'>
           <div>
             <h1 className='text-3xl leading-tight font-semibold tracking-tight sm:text-4xl'>
               {t('apiDocs.title', { defaultValue: 'API Reference' })}
@@ -106,8 +110,12 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
               })}
             </p>
           </div>
-          <QuickStart baseUrl={baseUrl} />
+          <QuickStart baseUrl={baseUrl} modelsByProtocol={modelsByProtocol} />
         </header>
+
+        <div className='pt-8'>
+          <ClientRoutingMatrix />
+        </div>
 
         <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10'>
           <DocsNav groups={groups} />

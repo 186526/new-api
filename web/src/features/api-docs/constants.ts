@@ -328,3 +328,107 @@ export const SAMPLE_LANGUAGE_LABELS: Record<ApiSampleLanguage, string> = {
 
 /** Environment-variable name the samples read the API key from. */
 export const API_KEY_ENV = 'NEW_API_KEY'
+
+/** The clients the quick start offers as entry points, in tab order. */
+export type ApiQuickStartEntry =
+  | 'curl'
+  | 'openai-sdk'
+  | 'claude-code'
+  | 'gemini-sdk'
+
+export const QUICK_START_ENTRIES: ApiQuickStartEntry[] = [
+  'curl',
+  'openai-sdk',
+  'claude-code',
+  'gemini-sdk',
+]
+
+/** The protocol whose model answers the request each entry sends. */
+export const QUICK_START_ENTRY_PROTOCOL: Record<
+  ApiQuickStartEntry,
+  ApiProtocolId
+> = {
+  curl: 'openai-chat',
+  'openai-sdk': 'openai-chat',
+  'claude-code': 'anthropic',
+  'gemini-sdk': 'gemini',
+}
+
+/**
+ * How a client reaches the protocol it speaks. `base-url` keeps the client's own
+ * wire format and moves its address; `http` calls a path that has no official
+ * client; `mcp-servers` lists the gateway inside the client's own config.
+ */
+export type ApiClientRouteApproach = 'base-url' | 'http' | 'mcp-servers'
+
+export type ApiClientRouteId =
+  | 'openai-sdk'
+  | 'openai-responses'
+  | 'anthropic'
+  | 'gemini'
+  | 'tools'
+  | 'mcp'
+
+export type ApiClientRoute = {
+  id: ApiClientRouteId
+  /**
+   * Protocols this client's traffic lands on. The first one is the anchor the
+   * row opens; a client that talks to two protocols names both.
+   */
+  protocols: ApiProtocolId[]
+  approach: ApiClientRouteApproach
+  /** Header that carries the key, exactly as the client sends it. */
+  authHeader: string
+}
+
+/** The client-to-protocol rows, one per client a reader arrives with. */
+export const CLIENT_ROUTES: ApiClientRoute[] = [
+  {
+    id: 'openai-sdk',
+    protocols: ['openai-chat'],
+    approach: 'base-url',
+    authHeader: 'Authorization: Bearer',
+  },
+  {
+    id: 'openai-responses',
+    protocols: ['openai-responses'],
+    approach: 'base-url',
+    authHeader: 'Authorization: Bearer',
+  },
+  {
+    id: 'anthropic',
+    protocols: ['anthropic'],
+    approach: 'base-url',
+    authHeader: 'x-api-key',
+  },
+  {
+    id: 'gemini',
+    protocols: ['gemini'],
+    approach: 'base-url',
+    authHeader: 'x-goog-api-key',
+  },
+  {
+    id: 'tools',
+    protocols: ['moonshot-service', 'deepseek-tools'],
+    approach: 'http',
+    authHeader: 'Authorization: Bearer',
+  },
+  {
+    id: 'mcp',
+    protocols: ['mcp'],
+    approach: 'mcp-servers',
+    authHeader: 'Authorization: Bearer',
+  },
+]
+
+/** The anchor one client route opens: its first protocol's section. */
+export function clientRouteAnchor(route: ApiClientRoute): ApiProtocolId {
+  return route.protocols[0]
+}
+
+/** The documented model name of a protocol, used until the price list answers. */
+export function fallbackModelOf(id: ApiProtocolId): string {
+  return (
+    API_PROTOCOLS.find((protocol) => protocol.id === id)?.fallbackModel ?? ''
+  )
+}

@@ -29,7 +29,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { ApiDocs } from '..'
-import { QuickStart } from '../components/quick-start'
+import { renderQuickStart } from './quick-start-fixture'
 
 type DocsRenderOptions = { hash?: string }
 
@@ -258,15 +258,33 @@ it('resets the filter when the anchor names a protocol the filter hides', async 
   )
 })
 
-it('copies the full request even when a long gateway address needs horizontal scrolling', async () => {
+it('copies the whole first request even when a long gateway address needs horizontal scrolling', async () => {
   const user = userEvent.setup()
   const gateway = `https://gateway.example.com/${'long-segment-'.repeat(12)}gateway`
-  render(<QuickStart baseUrl={gateway} />)
+  await renderQuickStart({ baseUrl: gateway })
 
-  const example = screen.getByRole('region', { name: 'First request' })
+  const example = screen.getByRole('region', { name: 'cURL' })
   expect(example).toHaveAttribute('tabindex', '0')
   expect(example).toHaveClass('overflow-x-auto')
-  await user.click(screen.getByRole('button', { name: 'Copy first request' }))
+  expect(example).toHaveTextContent('/v1/chat/completions')
+
+  await user.click(screen.getByRole('button', { name: 'Copy cURL request' }))
+
+  await waitFor(async () =>
+    expect(await navigator.clipboard.readText()).toBe(example.textContent ?? '')
+  )
+})
+
+it('copies the connection check from the fallback block, not the quick start', async () => {
+  const user = userEvent.setup()
+  const gateway = 'https://gateway.example.com'
+  await renderQuickStart({ baseUrl: gateway })
+
+  const check = screen.getByRole('region', { name: 'Check the connection' })
+  expect(check).toHaveTextContent(`curl ${gateway}/v1/models`)
+  await user.click(
+    screen.getByRole('button', { name: 'Copy connection check' })
+  )
 
   const request = `curl ${gateway}/v1/models \\\n  -H "Authorization: Bearer $NEW_API_KEY"`
   await waitFor(async () =>
@@ -277,7 +295,7 @@ it('copies the full request even when a long gateway address needs horizontal sc
 it('copies just the gateway address when the base URL copy control is activated', async () => {
   const user = userEvent.setup()
   const gateway = 'https://gateway.example.com'
-  render(<QuickStart baseUrl={gateway} />)
+  await renderQuickStart({ baseUrl: gateway })
 
   await user.tab()
   expect(screen.getByRole('button', { name: 'Copy base URL' })).toHaveFocus()
