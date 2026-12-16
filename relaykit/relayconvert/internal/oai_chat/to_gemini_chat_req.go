@@ -165,11 +165,20 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			parameters, err := sharedgemini.CleanFunctionParametersJSON(tool.Function.Parameters)
 			if err != nil {
 				// The schema is the bytes the client wrote, so one this converter
-				// cannot read or rewrite is the client's error, as toolconv/encode.go
-				// marks the same class for the Responses target. Defensive in
-				// practice: the registry takes the tools out of the request before
-				// this converter runs and writes them into the converted body after
-				// it, so only a direct call reaches this.
+				// cannot read or rewrite is the client's error, as
+				// toolconv/encode.go marks the same class for the Responses target.
+				//
+				// Only a direct call reaches this loop with tools on the request.
+				// Every registry route clears them before the converters run:
+				// executeRequestSteps extracts them first, each extractor nils the
+				// clone's Tools (toolconv/decode.go:126 OpenAI, :203 Responses,
+				// :507 Claude, :547 Gemini), and AttachRequest writes them into the
+				// converted body afterwards. Checked on both routes that can reach
+				// this converter: the single-step OpenAI to Gemini route, and the
+				// two-step Claude to Chat to Gemini route
+				// (text_converter_registry.go:148), where step one writes an empty
+				// tool list because the Claude extractor already cleared it, so the
+				// loop body never runs.
 				return nil, reasoning.AsClientError(fmt.Errorf("invalid tool parameters: %w", err))
 			}
 			tool.Function.Parameters = parameters

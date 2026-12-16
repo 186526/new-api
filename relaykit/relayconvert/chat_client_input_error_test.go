@@ -177,12 +177,15 @@ func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 // marker, as toolconv/encode.go marks the same class for the Responses target
 // and the Claude target marks an object it cannot read (encode.go:578).
 //
-// The converter is called directly because the registry takes the tools out of
-// the request before any target converter runs and writes them into the
-// converted body after it, so a request that reaches this loop over
-// textRequest.Tools has schema bytes no decode has vouched for. That also makes
-// the branch unreachable from a client body, which is why the production entry
-// is covered by the undecodable-schema row in relay/chat_client_input_test.go.
+// The converter is called directly because every registry route clears the
+// tools before it runs: executeRequestSteps extracts them first, each extractor
+// nils the clone's Tools, and AttachRequest writes them into the converted body
+// afterwards. That was checked on the single-step OpenAI to Gemini route and on
+// the two-step Claude to Chat to Gemini route (text_converter_registry.go:148),
+// where step one writes an empty tool list because the Claude extractor already
+// cleared it. The production entry therefore covers the readable form of the
+// same class instead: a schema the request decode accepts and the schema read
+// rejects, through the undecodable-schema row in relay/chat_client_input_test.go.
 func TestOpenAIChatToGeminiMarksUndecodableFunctionSchema(t *testing.T) {
 	request := *chatRequest(t, `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`)
 	request.Tools[0].Function.Parameters = json.RawMessage("{bad")
