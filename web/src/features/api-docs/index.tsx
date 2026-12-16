@@ -136,7 +136,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
           <ClientRoutingMatrix />
         </div>
 
-        <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10'>
+        <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10'>
           <DocsNav
             groups={groups}
             onOpenSection={openSection}
