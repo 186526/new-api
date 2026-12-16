@@ -2,6 +2,7 @@ package relayconvert
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -78,4 +79,147 @@ func TestConvertRequestLeavesReadableResponsesBodyUnmarked(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// ExtractRequest strips tools out of the request before any format converter
+// runs and AttachRequest writes them back afterwards, so every tool check that
+// is neither a decision about the target nor a loss to report lives behind that
+// second funnel. The bodies below are the client's own, and the target that
+// rejects each one is a target a client reaches by choosing a channel, not by
+// sending anything unusual.
+func TestConvertRequestMarksAttachRequestRejectionAsClientError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request any
+		target  types.RelayFormat
+		want    string
+	}{
+		{
+			// Claude needs a base object schema; a Response or Chat client may send
+			// any JSON value as a function's parameters.
+			name: "function parameters that are not a JSON object",
+			request: &dto.OpenAIResponsesRequest{
+				Model: "gpt-test",
+				Input: []byte(`"hi"`),
+				Tools: []byte(`[{"type":"function","name":"lookup","parameters":123}]`),
+			},
+			target: types.RelayFormatClaude,
+			want:   "tools[0].input_schema",
+		},
+		{
+			// The Gemini target keeps the client's own bytes in
+			// parametersJsonSchema, so it never has to reject this shape; see
+			// TestConvertRequestForwardsNonObjectParametersToGemini.
+			name: "Claude web search with both domain filters",
+			request: &dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: uintPointer(16),
+				Tools:     json.RawMessage(`[{"type":"web_search_20250305","name":"web_search","allowed_domains":["a.example"],"blocked_domains":["b.example"]}]`),
+			},
+			target: types.RelayFormatGemini,
+			want:   "allowed_domains and blocked_domains are mutually exclusive",
+		},
+		{
+			name: "Claude web search asking for response inclusion on a version without it",
+			request: &dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: uintPointer(16),
+				Tools:     json.RawMessage(`[{"type":"web_search_20250305","name":"web_search","response_inclusion":"full"}]`),
+			},
+			target: types.RelayFormatGemini,
+			want:   "response_inclusion requires Claude web_search_20260318",
+		},
+		{
+			name: "Claude tool_choice that is not an object",
+			request: &dto.ClaudeRequest{
+				Model:      "claude-test",
+				MaxTokens:  uintPointer(16),
+				ToolChoice: json.RawMessage(`123`),
+			},
+			target: types.RelayFormatOpenAI,
+			want:   "invalid Claude tool_choice",
+		},
+		{
+			// extractClaudeRequest reads the tools member itself, so this is the
+			// inbound half of the same blind spot: a Claude client's malformed
+			// tools member answered 500 on every non-Claude lane before it was
+			// marked.
+			name: "Claude tools that are not an array",
+			request: &dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: uintPointer(16),
+				Tools:     json.RawMessage(`{"type":"web_search_20250305"}`),
+			},
+			target: types.RelayFormatOpenAI,
+			want:   "invalid Claude tools",
+		},
+		{
+			name: "Claude tool entry that is not an object",
+			request: &dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: uintPointer(16),
+				Tools:     json.RawMessage(`[123]`),
+			},
+			target: types.RelayFormatOpenAI,
+			want:   "tools[0]",
+		},
+		{
+			name: "Claude web search tool named something else",
+			request: &dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: uintPointer(16),
+				Tools:     json.RawMessage(`[{"type":"web_search_20250305","name":"search"}]`),
+			},
+			target: types.RelayFormatOpenAI,
+			want:   `Claude web-search tool name must be "web_search"`,
+		},
+	} {
+		t.Run(tc.name+"/"+string(tc.target), func(t *testing.T) {
+			_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), tc.target, tc.request)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.True(t, reasoning.IsClientError(err),
+				"the client's own tool declaration was rejected, so the host answers 400 instead of blaming the channel")
+		})
+	}
+}
+
+// The Gemini target passes a non-object parameters value through unchanged.
+// That is the current behaviour, fixed here so a later decision to validate it
+// starts from a recorded baseline instead of an assumption.
+func TestConvertRequestForwardsNonObjectParametersToGemini(t *testing.T) {
+	for _, shape := range []string{`123`, `"abc"`, `[1,2]`, `true`} {
+		t.Run(shape, func(t *testing.T) {
+			result, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), types.RelayFormatGemini,
+				&dto.OpenAIResponsesRequest{
+					Model: "gpt-test",
+					Input: []byte(`"hi"`),
+					Tools: []byte(`[{"type":"function","name":"lookup","parameters":` + shape + `}]`),
+				})
+
+			require.NoError(t, err)
+			request, ok := result.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+			assert.Contains(t, string(request.Tools), `"parameters":`+shape,
+				"the client's schema reaches the upstream as written, so Gemini decides whether it is acceptable")
+		})
+	}
+}
+
+// conversionTestInfo is the channel metadata every converter in these tests
+// reads: a model name for capability checks, and a Claude default max_tokens so
+// a Claude target has the one generation limit it requires.
+func conversionTestInfo(model string) *convmeta.Values {
+	return &convmeta.Values{
+		UpstreamModelName:   model,
+		ChannelMetaAttached: true,
+		Options: &convmeta.Options{
+			Claude: convmeta.ClaudeOptions{DefaultMaxTokens: func(string) int { return 1024 }},
+		},
+	}
+}
+
+func uintPointer(value uint) *uint {
+	return &value
 }

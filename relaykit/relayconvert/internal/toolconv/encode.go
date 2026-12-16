@@ -11,6 +11,7 @@ import (
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -227,18 +228,27 @@ func toolChoiceWithoutToolsDiagnostics(set Set) []types.ConversionDiagnostic {
 
 // jsonSchemaParameters returns function parameters as JSON Schema for a
 // non-Gemini target, rewriting Gemini's OpenAPI schema subset.
+//
+// Both rejections are marked because they carry the client's own schema bytes
+// outward. The first is a real client condition: only a client that sent
+// Gemini's OpenAPI subset arrives here, and Parameters is a decoded
+// json.RawMessage member, so the decode fails only for bytes this host already
+// accepted as JSON but cannot read back as a value. The second re-encodes a
+// value this host built from those bytes; a decoded JSON value always
+// re-encodes, so the marker there is inert and exists to keep the pair
+// symmetric rather than to describe a failure a client can reach.
 func jsonSchemaParameters(index int, function *Function) (json.RawMessage, []types.ConversionDiagnostic, error) {
 	if !function.OpenAPISchema || function.Parameters == nil {
 		return function.Parameters, nil, nil
 	}
 	var schema any
 	if err := kitutil.Unmarshal(function.Parameters, &schema); err != nil {
-		return nil, nil, fmt.Errorf("tools[%d].parameters: %w", index, err)
+		return nil, nil, reasoning.AsClientError(fmt.Errorf("tools[%d].parameters: %w", index, err))
 	}
 	converted, dropped := sharedgemini.OpenAPISchemaToJSONSchema(schema)
 	parameters, err := kitutil.Marshal(converted)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tools[%d].parameters: %w", index, err)
+		return nil, nil, reasoning.AsClientError(fmt.Errorf("tools[%d].parameters: %w", index, err))
 	}
 	if len(dropped) == 0 {
 		return parameters, nil, nil
@@ -485,8 +495,12 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 				}
 				if len(webSearch.ReturnTokenBudget) > 0 {
 					var budget any
+					// Unreachable from a client body: the decoder stores the member's
+					// own bytes, which are valid JSON by construction. Marked because
+					// it reads the client's request, and marked nowhere else in this
+					// function may hide a real one later.
 					if err := kitutil.Unmarshal(webSearch.ReturnTokenBudget, &budget); err != nil {
-						return nil, diagnostics, fmt.Errorf("tools[%d].return_token_budget: %w", index, err)
+						return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].return_token_budget: %w", index, err))
 					}
 					tool["return_token_budget"] = budget
 				}
@@ -554,9 +568,13 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				return nil, diagnostics, err
 			}
 			diagnostics = append(diagnostics, schemaDiagnostics...)
+			// The client wrote these parameters, and Claude needs a base object
+			// schema: this is the one branch of AttachRequest a plain OpenAI or
+			// Responses client reaches by sending a parameters value that is not
+			// an object.
 			inputSchema, flattened, ok := sharedclaude.FunctionParametersToInputSchema(parameters)
 			if !ok {
-				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: function parameters must be a JSON object", index)
+				return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].input_schema: function parameters must be a JSON object", index))
 			}
 			if len(flattened) > 0 {
 				diagnostics = append(diagnostics, presentationLoss(
@@ -594,11 +612,14 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				toolType = options.Claude.WebSearchToolVersion
 			}
 			webSearch := definition.WebSearch
+			// Both rejections read the client's own web_search tool. They sit in
+			// AttachRequest rather than in a decoder because the specification is
+			// re-read here, after the target's web-search tool version is chosen.
 			if webSearch != nil && len(webSearch.AllowedDomains) > 0 && len(webSearch.BlockedDomains) > 0 {
-				return nil, diagnostics, fmt.Errorf("tools[%d]: allowed_domains and blocked_domains are mutually exclusive", index)
+				return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d]: allowed_domains and blocked_domains are mutually exclusive", index))
 			}
 			if webSearch != nil && webSearch.ResponseInclusion != "" && !claudeWebSearchSupportsResponseInclusion(toolType) {
-				return nil, diagnostics, fmt.Errorf("tools[%d].response_inclusion requires Claude web_search_20260318", index)
+				return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].response_inclusion requires Claude web_search_20260318", index))
 			}
 			tool := map[string]any{"type": toolType, "name": "web_search"}
 			if webSearch != nil {
@@ -719,8 +740,12 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 			parametersField, parameters := "parameters", any(nil)
 			if definition.Function.Parameters != nil {
 				var schema any
+				// Unreachable from a client body: the member's bytes are decoded
+				// JSON already, so only a broken re-encode fails here. Marked
+				// because it reads the client's request, so a future decoder that
+				// hands this a raw slice cannot turn a client error into a 500.
 				if err := kitutil.Unmarshal(definition.Function.Parameters, &schema); err != nil {
-					return nil, diagnostics, fmt.Errorf("tools[%d].parameters: %w", index, err)
+					return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].parameters: %w", index, err))
 				}
 				var misfits []string
 				parametersField, parameters, misfits = sharedgemini.FunctionParameters(schema, jsonSchema)

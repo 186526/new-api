@@ -73,6 +73,49 @@ var convertedResponsesLanes = []int{
 	constant.ChannelTypeMistral,
 }
 
+// A tool the client wrote in a shape a protocol cannot carry is rejected by
+// AttachRequest rather than by the request decoders, because ExtractRequest
+// strips tools out of the body before any converter runs. The Anthropic lane
+// needs a base object schema and is the lane that reaches this rejection, so
+// it is the one the funnel is driven through here.
+//
+// The Gemini lane keeps the client's own schema bytes and forwards them
+// unchanged, so it never rejects this shape; that baseline is fixed by
+// TestConvertRequestForwardsNonObjectParametersToGemini in the relayconvert
+// package, and the contrast below keeps the upstream status honest.
+func TestResponsesToolRejectedByAttachRequestAnswers400(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		channel  int
+		payload  string
+		wantText string
+	}{
+		{
+			name:     "function parameters that are not a JSON object",
+			channel:  constant.ChannelTypeAnthropic,
+			payload:  `{"model":"fixture-model","input":"hi","tools":[{"type":"function","name":"lookup","parameters":123}]}`,
+			wantText: "tools[0].input_schema",
+		},
+		{
+			name:     "function parameters that are a JSON array",
+			channel:  constant.ChannelTypeAnthropic,
+			payload:  `{"model":"fixture-model","input":"hi","tools":[{"type":"function","name":"lookup","parameters":[{"type":"object"}]}]}`,
+			wantText: "tools[0].input_schema",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := prepareResponsesRequestError(t, tc.channel, tc.payload)
+
+			require.NotNil(t, apiErr, "the request must be refused before any channel is contacted")
+			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			assert.Equal(t, clientInputErrorType, apiErr.ToOpenAIError().Type)
+			assert.Contains(t, apiErr.Error(), tc.wantText)
+			assert.True(t, types.IsSkipRetryError(apiErr),
+				"the same client body fails the same way on every channel, so it must not be retried")
+		})
+	}
+}
+
 // The contrast that keeps the classification honest: a body every lane can read
 // is carried all the way to the channel, so a failure from there is the
 // upstream's and keeps its own status. The upstream is a real test server that
