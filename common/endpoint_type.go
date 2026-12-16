@@ -95,7 +95,7 @@ func servesSystemOne(channelType int) bool {
 //	    and the badge is nominal: it holds where the channel binds the plugin
 //	    the submission pins or names. An uploaded plugin keyed "60" would serve
 //	    that submission instead, because the key pattern admits digits
-//	    (pkg/jsplugin/registry.go:39).
+//	    (pkg/jsplugin/meta_validate.go:27).
 //
 // A pinned plugin drives channel types outside those groups as well; this
 // function answers false for them: the task routes select the channel by the
