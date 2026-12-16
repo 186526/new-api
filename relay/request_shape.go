@@ -11,10 +11,12 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // The plan and reason vocabulary lives in relay/common because RelayInfo
@@ -198,9 +200,18 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// no field for either, so a body serialized from one cannot carry them.
 }
 
-// responsesHostedToolsFor is the hosted tool types each channel's own Responses
-// endpoint accepts. A channel absent from the switch accepts none of them, and
-// every hosted type is then stripped.
+// responsesHostedToolsFor is the tool types each channel's own Responses
+// endpoint accepts in a tools[] entry. A channel absent from the switch accepts
+// none of them, and every hosted type is then stripped.
+//
+// Every entry but one is a hosted type, a tool the provider executes. The
+// exception is namespace, the container a client groups its own functions in
+// (relaykit/relayconvert/internal/toolconv/decode.go:337-380): an endpoint
+// either parses that container or rejects the entry, so it answers the same
+// question, and a channel that declares it receives the container as the client
+// wrote it. A channel that does not declare it cannot be shown to parse one, so
+// the strip dissolves the container into its member tools instead of removing
+// the grouped functions with it (flattenResponsesNamespaceTool).
 //
 // The gate answers one question: does this upstream accept this tool
 // definition. A channel earns an entry only on positive evidence, and the
@@ -233,8 +244,9 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// on RelayModeResponses (relay/channel/openai/adaptor.go:101), and it
 		// reads tool_usage.web_search.num_requests, which Azure documents as the
 		// count of completed searches. Azure serves the OpenAI Responses tool
-		// set, so the entry is the OpenAI list.
-		return responsesOpenAIHostedTools()
+		// set, so the entry is the OpenAI list, and it parses the namespace
+		// container that set lists.
+		return responsesToolTypesWithNamespace(responsesOpenAIHostedTools())
 	case constant.ChannelTypeDeepSeek:
 		// Vendor billing reader: deepseek's Init registers responsesToolUsage on
 		// RelayModeResponses (relay/channel/deepseek/adaptor.go:72), and it counts
@@ -261,16 +273,17 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// responsesOpenAIHostedTools below, and this relay posts the same
 		// {"type":"web_search"} to the endpoint itself
 		// (service/websearch/hosted_search.go:52, registered for "openai" in
-		// service/websearch/hosted_tools.go:21).
-		return responsesOpenAIHostedTools()
+		// service/websearch/hosted_tools.go:21). The union carries the namespace
+		// container too, and relaykit expands it rather than stripping it.
+		return responsesToolTypesWithNamespace(responsesOpenAIHostedTools())
 	case constant.ChannelTypeMoonshot:
 		// Vendor documentation: the Kimi Responses API reference
 		// (platform.kimi.ai/docs/api/responses, platform.kimi.com/docs/api/responses)
 		// lists function, namespace, custom and web_search, and states that
 		// web_search runs on the server and puts a web_search_call item first in
 		// output. relay/channel/moonshot/adaptor.go:119 forwards to that very
-		// {base}/v1/responses.
-		return responsesToolTypes("web_search", responsesToolTypeNamespace)
+		// {base}/v1/responses, so the container it lists is forwarded as written.
+		return responsesToolTypesWithNamespace(responsesToolTypes("web_search"))
 	case constant.ChannelTypeZhipu_v4:
 		// Vendor documentation: the Zhipu Response API compatibility page and
 		// the create-response reference (docs.bigmodel.cn, "Response API" and
@@ -278,7 +291,7 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// state that web_search runs on the server and produces a call in output.
 		// relay/channel/zhipu_4v/adaptor.go:85 builds the {base}/api/v1/responses
 		// endpoint those documents describe.
-		return responsesToolTypes("web_search", responsesToolTypeNamespace)
+		return responsesToolTypesWithNamespace(responsesToolTypes("web_search"))
 	case constant.ChannelTypeCodex:
 		// Vendor source: the endpoint is the one OpenAI's own Codex client talks
 		// to (relay/channel/codex/adaptor.go:184 builds
@@ -293,7 +306,9 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		//     so the backend accepts what it wrote.
 		//   - namespace is ToolSpec::Namespace, which the spec plan synthesises by
 		//     merging grouped tools (codex-rs/core/src/tools/spec_plan.rs:918,
-		//     merge_into_namespaces) before the same serialisation.
+		//     merge_into_namespaces) before the same serialisation. It groups the
+		//     client's own functions, so the endpoint parses the container and the
+		//     client reads the calls back by the names inside it.
 		//   - tool_search is ToolSpec::ToolSearch, the discovery tool the client's
 		//     own vocabulary carries beside the other two.
 		//
@@ -301,9 +316,19 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// web_search with an error although the docs list it, so acceptance is not
 		// unconditional; this entry claims the three types the client itself
 		// writes, not a guarantee for every upstream behind it.
-		return responsesToolTypes("web_search", responsesToolTypeNamespace, responsesToolTypeToolSearch)
+		return responsesToolTypesWithNamespace(responsesToolTypes("web_search", responsesToolTypeToolSearch))
 	}
 	return nil
+}
+
+// responsesToolTypesWithNamespace is a declared set plus the namespace
+// container. Namespace is not a hosted type — it groups the client's own
+// functions rather than running on the provider — but it is declared in the
+// same table because a channel answers the same question about it: does this
+// endpoint parse a tools[] entry of this type.
+func responsesToolTypesWithNamespace(declared map[string]struct{}) map[string]struct{} {
+	declared[responsesToolTypeNamespace] = struct{}{}
+	return declared
 }
 
 // responsesOpenAIHostedTools is the subset of the OpenAI Responses Tool union
@@ -326,8 +351,11 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 //     upstream only emits for a tool it ran.
 //   - shell: the hosted shell tool, listed beside local_shell.
 //   - tool_search: the hosted tool-discovery member.
-//   - namespace: the tool-group member, which relaykit expands into its member
-//     tools (relaykit/relayconvert/internal/toolconv/decode.go:337-380).
+//
+// namespace is on the union as well, but it is not listed here: it groups the
+// client's own functions instead of running on the provider, so it is not a
+// hosted type. responsesToolTypesWithNamespace adds it to the channels whose
+// endpoint parses the container.
 //
 // Three union members are not declared: clock, programmatic_tool_calling and
 // video_read. This tree has no handler for any of them — nothing writes such a
@@ -359,7 +387,6 @@ func responsesOpenAIHostedTools() map[string]struct{} {
 		"apply_patch",
 		"shell",
 		"tool_search",
-		responsesToolTypeNamespace,
 	)
 }
 
@@ -374,17 +401,24 @@ func responsesAllHostedTools() map[string]struct{} {
 }
 
 // responsesHostedVocabulary is every type the native lane treats as running on
-// the provider side: the Chat lane's list plus the four members of the OpenAI
+// the provider side: the Chat lane's list plus the three members of the OpenAI
 // Tool union that list does not carry. A type on it is kept where the channel
 // declares it and stripped as unsupported_hosted_tool where it does not; a type
 // off it is unsupported_tool_type.
+//
+// namespace is off it deliberately. It runs nothing on the provider: it groups
+// the client's own function and custom tools, and relaykit flattens those into
+// the top-level list (relaykit/relayconvert/internal/toolconv/decode.go:337-380).
+// Treating it as hosted removed the container and every function inside it on a
+// channel that does not declare it, so the client lost its whole toolset while
+// the upstream reported nothing. The namespace bucket is handled before this
+// vocabulary is consulted (flattenResponsesNamespaceTool).
 func responsesHostedVocabulary() map[string]struct{} {
 	hosted := responsesAllHostedTools()
 	for _, toolType := range []string{
 		responsesToolTypeComputer,
 		responsesToolTypeShell,
 		responsesToolTypeToolSearch,
-		responsesToolTypeNamespace,
 	} {
 		hosted[toolType] = struct{}{}
 	}
@@ -404,11 +438,18 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 // body, so nothing upstream filters these types: a channel that rejects them
 // fails every request, which the relay reports as every channel failing.
 //
-// Every tools[].type falls in exactly one of four buckets, and there is no
-// fifth answer:
+// Every tools[].type falls in exactly one of five buckets, and there is no
+// sixth answer:
 //
 //   - function and custom are the client-run tools; they pass through untouched
 //     (relay/server_search.go:147 treats custom exactly as function).
+//   - namespace groups those client-run tools. It is not a tool the provider
+//     executes, so it is decided by its own rule rather than by the hosted
+//     vocabulary: a channel that declares it receives the container as the
+//     client wrote it, and any other channel receives its members hoisted into
+//     the top-level list (flattenResponsesNamespaceTool). The members are the
+//     client's own functions, so dropping the container without them would take
+//     the client's whole toolset away while the upstream reported nothing.
 //   - hosted is a type on responsesHostedVocabulary: a tool the provider runs.
 //     responsesHostedToolsFor decides per channel which of them the endpoint
 //     accepts; the ones it does not name are removed as unsupported_hosted_tool.
@@ -416,12 +457,12 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 //     is removed as unsupported_tool_type.
 //
 // The unknown bucket used to be kept, on the report that a gateway accepted
-// three namespace tools while rejecting web_search. namespace is a recognized
-// type now (relaykit expands it at
-// relaykit/relayconvert/internal/toolconv/decode.go:337-380), so that report no
-// longer supports keeping anything: what remains in the bucket is a type with no
-// handler here, and forwarding it puts the whole request at risk on an upstream
-// that answers an unrecognised tools[].type with an error — xAI answers 400.
+// three namespace tools while rejecting web_search. namespace has a rule of its
+// own now, which is what that report called for: the container is dissolved and
+// its functions are forwarded. What remains in the unknown bucket is a type with
+// no handler here, and forwarding it puts the whole request at risk on an
+// upstream that answers an unrecognised tools[].type with an error — xAI answers
+// 400.
 //
 // Surviving tools are spliced back as raw bytes rather than decoded and
 // re-encoded, because a map round trip sorts object keys and rounds integers
@@ -429,8 +470,10 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 // that round trip would break.
 //
 // This runs on the native lane only. A request the bridge converts to Chat
-// reaches the hosted-tool filter inside relaykit instead, which strips every
-// non-function type because Chat Completions has no entry for any of them.
+// reaches the hosted-tool filter inside relaykit instead, which flattens the
+// same container (relaykit/relayconvert/internal/toolconv/decode.go:337-380)
+// and strips every non-function type because Chat Completions has no entry for
+// any of them.
 func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommon.RelayInfo) []types.ConversionDiagnostic {
 	if info == nil {
 		return nil
@@ -447,26 +490,56 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	}
 	hosted := responsesHostedVocabulary()
 	executed := responsesHostedToolsFor(info.GetChannelType())
+	_, namespaceDeclared := executed[responsesToolTypeNamespace]
 	var diagnostics []types.ConversionDiagnostic
 	kept := make([]json.RawMessage, 0, len(tools))
 	surviving := make(map[string]struct{}, len(tools))
+	// A member hoisted out of a namespace must not take a name another tool on
+	// the same wire already holds, and the top-level tools are decided later in
+	// the loop below, so the names that will reach the wire are collected first.
+	// Only a tool that survives the strip reserves its name: a stripped tool is
+	// not on the wire and must not block a hoisted member.
+	for _, tool := range tools {
+		toolType := responsesToolTypeOf(tool)
+		_, runs := executed[toolType]
+		if toolType != "" && toolType != responsesToolTypeFunction && toolType != responsesToolTypeCustom && !runs {
+			continue
+		}
+		if toolType == responsesToolTypeNamespace && !namespaceDeclared {
+			continue
+		}
+		if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
+			surviving[name] = struct{}{}
+		}
+	}
 	stripped := make(map[string]struct{}, len(tools))
+	flattenedChoices := make(map[responsesNamespaceToolKey]string)
+	rewritten := false
 	for index, tool := range tools {
 		toolType := responsesToolTypeOf(tool)
+		if toolType == responsesToolTypeNamespace {
+			if namespaceDeclared {
+				// The endpoint parses the container, so it reaches the wire as
+				// the client wrote it and its members are not rewritten.
+				kept = append(kept, tool)
+				continue
+			}
+			members, memberDiagnostics := flattenResponsesNamespaceTool(tool, index, surviving, flattenedChoices)
+			kept = append(kept, members...)
+			diagnostics = append(diagnostics, memberDiagnostics...)
+			// The container itself is gone, so the list no longer matches the
+			// client's bytes even when every member was hoisted.
+			rewritten = true
+			continue
+		}
 		if toolType == "" || toolType == responsesToolTypeFunction || toolType == responsesToolTypeCustom {
 			kept = append(kept, tool)
-			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
-				surviving[name] = struct{}{}
-			}
 			continue
 		}
 		_, isHosted := hosted[toolType]
 		_, runs := executed[toolType]
 		if isHosted && runs {
 			kept = append(kept, tool)
-			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
-				surviving[name] = struct{}{}
-			}
 			continue
 		}
 		stripped[toolType] = struct{}{}
@@ -482,11 +555,12 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 			From:     types.RelayFormatOpenAIResponses,
 			To:       types.RelayFormatOpenAIResponses,
 		})
+		rewritten = true
 	}
-	if len(stripped) == 0 {
-		// Nothing was removed, so the client's tool bytes are already the
-		// right ones: rewriting them would round trip a document the upstream
-		// accepts as it stands.
+	if !rewritten {
+		// Nothing was removed and no name changed, so the client's tool bytes
+		// are already the right ones: rewriting them would round trip a document
+		// the upstream accepts as it stands.
 		return diagnostics
 	}
 	if len(kept) == 0 {
@@ -494,8 +568,121 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	} else if encoded, err := common.Marshal(kept); err == nil {
 		typed.Tools = encoded
 	}
-	stripDanglingResponsesToolControls(typed, len(kept), surviving, stripped)
+	stripDanglingResponsesToolControls(typed, len(kept), surviving, stripped, flattenedChoices)
 	return diagnostics
+}
+
+// responsesNamespaceToolKey names one member of a namespace container the way
+// the client wrote it, so a tool_choice that referred to the member can be
+// pointed at the name the member now travels under.
+type responsesNamespaceToolKey struct {
+	namespace string
+	name      string
+}
+
+// flattenResponsesNamespaceTool dissolves a namespace container into the client
+// tools it groups, for a channel whose endpoint cannot be shown to parse the
+// container. Each member keeps its own definition and is hoisted into the
+// top-level list under convmeta.NamespacedToolName, the name relaykit gives the
+// same member on the bridged lane
+// (relaykit/relayconvert/internal/toolconv/decode.go:337-380); the container is
+// removed.
+//
+// surviving holds every name already taken; a member whose flattened name is
+// taken is dropped instead of shadowing it, and the drop is reported as
+// namespaced_tool_dropped — the code relaykit reports for the same collision. A
+// member that is not a client tool (a hosted type, an unknown type, or an object
+// with no name) cannot be hoisted, and it is dropped and reported the same way:
+// the container is gone, so nothing could refer to it any more.
+func flattenResponsesNamespaceTool(tool json.RawMessage, index int, surviving map[string]struct{}, flattenedChoices map[responsesNamespaceToolKey]string) ([]json.RawMessage, []types.ConversionDiagnostic) {
+	namespaceName := strings.TrimSpace(gjson.GetBytes(tool, "name").String())
+	var diagnostics []types.ConversionDiagnostic
+	kept := make([]json.RawMessage, 0, len(gjson.GetBytes(tool, "tools").Array()))
+	for memberIndex, member := range gjson.GetBytes(tool, "tools").Array() {
+		raw := json.RawMessage(member.Raw)
+		memberType := responsesToolTypeOf(raw)
+		name := strings.TrimSpace(gjson.GetBytes(raw, "name").String())
+		path := fmt.Sprintf("tools[%d].tools[%d]", index, memberIndex)
+		if (memberType != responsesToolTypeFunction && memberType != responsesToolTypeCustom) || name == "" {
+			diagnostics = append(diagnostics, responsesNamespacedToolDropped(path,
+				fmt.Sprintf("a namespace carries the client's own function and custom tools; this entry carries %s and could not be hoisted out of namespace %q",
+					responsesToolTypeOrNone(memberType), namespaceName)))
+			continue
+		}
+		flattenedName := convmeta.NamespacedToolName(namespaceName, name)
+		if _, taken := surviving[flattenedName]; taken {
+			diagnostics = append(diagnostics, responsesNamespacedToolDropped(path,
+				fmt.Sprintf("tool %q from namespace %q is sent as %q, a name another tool already uses, so it was omitted", name, namespaceName, flattenedName)))
+			continue
+		}
+		encoded, err := sjson.SetBytes(raw, "name", flattenedName)
+		if err != nil {
+			diagnostics = append(diagnostics, responsesNamespacedToolDropped(path,
+				fmt.Sprintf("tool %q from namespace %q could not be renamed to %q, so it was omitted", name, namespaceName, flattenedName)))
+			continue
+		}
+		surviving[flattenedName] = struct{}{}
+		flattenedChoices[responsesNamespaceToolKey{namespace: namespaceName, name: name}] = flattenedName
+		kept = append(kept, encoded)
+	}
+	// The container is gone, so the caller has to write the dissolved member
+	// list back. Every native Responses adaptor answers with the request by value
+	// rather than by pointer (relay/channel/ali/adaptor.go:209,
+	// relay/channel/deepseek/adaptor.go:225, relay/channel/xai/adaptor.go:106),
+	// and the caller keeps the rewritten value only when a diagnostic came back,
+	// so this report is what carries the rewrite. It is therefore emitted for
+	// every dissolved container, the default namespace included, where it states
+	// what happened to the container rather than claiming a name changed.
+	if namespaceName == "" {
+		diagnostics = append(diagnostics, responsesNamespaceFlattened(index,
+			"the namespace carries no name of its own, so its tools are sent as top-level tools"))
+	} else if namespaceName == convmeta.DefaultResponsesToolNamespace {
+		diagnostics = append(diagnostics, responsesNamespaceFlattened(index,
+			fmt.Sprintf("namespace %q groups the client's tools under the names they already have, so they are sent as top-level tools under those names", namespaceName)))
+	} else {
+		diagnostics = append(diagnostics, responsesNamespaceFlattened(index,
+			fmt.Sprintf("tools in namespace %q are sent as functions named %q", namespaceName, convmeta.NamespacedToolName(namespaceName, "<name>"))))
+	}
+	return kept, diagnostics
+}
+
+// responsesNamespaceFlattened reports one dissolved namespace container. It says
+// what this relay did with the container, not that anything was lost: a member
+// that did not survive is reported separately as namespaced_tool_dropped.
+func responsesNamespaceFlattened(index int, message string) types.ConversionDiagnostic {
+	return types.ConversionDiagnostic{
+		Code:     "tool_namespace_flattened",
+		Path:     fmt.Sprintf("tools[%d]", index),
+		Message:  message,
+		Severity: types.ConversionDiagnosticWarning,
+		From:     types.RelayFormatOpenAIResponses,
+		To:       types.RelayFormatOpenAIResponses,
+	}
+}
+
+// responsesToolTypeOrNone names a member's type for a diagnostic, so an entry
+// with no type reads as that fact instead of as an empty string.
+func responsesToolTypeOrNone(toolType string) string {
+	if toolType == "" {
+		return "no type"
+	}
+	return fmt.Sprintf("type %q", toolType)
+}
+
+// responsesNamespacedToolDropped reports one namespace member that did not
+// survive the flatten, under the code relaykit already uses for a namespace
+// member lost while flattening. It is a semantic loss in relaykit's vocabulary —
+// the client offered a tool the upstream will never see — so it keeps that
+// severity.
+func responsesNamespacedToolDropped(path string, message string) types.ConversionDiagnostic {
+	return types.ConversionDiagnostic{
+		Code:     "namespaced_tool_dropped",
+		Path:     path,
+		Message:  message,
+		Severity: types.ConversionDiagnosticError,
+		From:     types.RelayFormatOpenAIResponses,
+		To:       types.RelayFormatOpenAIResponses,
+	}
 }
 
 // responsesUnsupportedToolTypeMessage names the reason a type outside every
@@ -550,15 +737,18 @@ const responsesToolTypeFunction = "function"
 // as an unrecognised type.
 const responsesToolTypeCustom = "custom"
 
-// The four hosted members of the OpenAI Tool union that the Chat lane's list
-// does not carry. Each is a real type, not a name this relay invented:
-// computer is the union's computer-use tool and relaykit maps it to
-// KindComputerUse (relaykit/relayconvert/internal/toolconv/decode.go:1060);
-// shell and tool_search are listed beside local_shell in the same union; and
-// namespace is the tool-group member relaykit expands into its member tools
-// (relaykit/relayconvert/internal/toolconv/decode.go:337-380). They are named
-// here so the four-bucket classification can tell them apart from a type with
-// no handler at all.
+// The three hosted members of the OpenAI Tool union that the Chat lane's list
+// does not carry, plus the namespace container. Each is a real type, not a name
+// this relay invented: computer is the union's computer-use tool and relaykit
+// maps it to KindComputerUse
+// (relaykit/relayconvert/internal/toolconv/decode.go:1060); shell and
+// tool_search are listed beside local_shell in the same union; and namespace is
+// the container a client groups its own functions in, which relaykit flattens
+// into the top-level list
+// (relaykit/relayconvert/internal/toolconv/decode.go:337-380). The first three
+// run on the provider, namespace does not; the constants are named together
+// because the classification has to tell all four apart from a type with no
+// handler at all.
 const (
 	responsesToolTypeComputer   = "computer"
 	responsesToolTypeShell      = "shell"
@@ -592,7 +782,14 @@ func responsesRequestValue(convertedRequest any) (*dto.OpenAIResponsesRequest, b
 // kept counts every surviving tool, named or not: a tool type this layer
 // passes through has no name of its own, yet it is still a tool upstream, so
 // the controls keep their referent.
-func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept int, surviving, stripped map[string]struct{}) {
+//
+// A tool_choice that named a member of a flattened namespace is not dangling:
+// the member is still there under its flattened name, so the choice is rewritten
+// to that name rather than dropped. The client sent the member and its
+// namespace, which is the pair relaykit reads on the bridged lane
+// (relaykit/relayconvert/internal/toolconv/decode.go:868), so the same pair
+// identifies the hoisted definition here.
+func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept int, surviving, stripped map[string]struct{}, flattenedChoices map[responsesNamespaceToolKey]string) {
 	if kept == 0 {
 		if len(typed.ToolChoice) > 0 {
 			typed.ToolChoice = nil
@@ -606,6 +803,16 @@ func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept 
 		return
 	}
 	if name := strings.TrimSpace(gjson.GetBytes(typed.ToolChoice, "name").String()); name != "" {
+		namespace := strings.TrimSpace(gjson.GetBytes(typed.ToolChoice, "namespace").String())
+		if flattenedName, ok := flattenedChoices[responsesNamespaceToolKey{namespace: namespace, name: name}]; ok {
+			if rewritten, err := sjson.DeleteBytes(typed.ToolChoice, "namespace"); err == nil {
+				typed.ToolChoice = rewritten
+			}
+			if rewritten, err := sjson.SetBytes(typed.ToolChoice, "name", flattenedName); err == nil {
+				typed.ToolChoice = rewritten
+			}
+			return
+		}
 		if _, ok := surviving[name]; !ok {
 			typed.ToolChoice = nil
 		}
