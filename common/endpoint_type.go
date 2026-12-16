@@ -82,22 +82,24 @@ func servesSystemOne(channelType int) bool {
 //	60 NewAPI
 //	    The same switch writes the key only while expected_task_plugin_key is
 //	    set (middleware/distributor.go:548-553). That key is set when a route
-//	    pins a plugin (middleware/task_plugin.go:266-268, :788-790), when a
-//	    submission names one in the URL (middleware/task_plugin.go:1541), and by
-//	    the rebind inside SetupContextForSelectedChannel
-//	    (middleware/distributor.go:523). A type-60 submission that leaves the key
-//	    empty reaches TaskPlatform("60"), which taskPluginKeys does not carry, so
-//	    ResolveTaskPluginForPlatform asks generation.Get("60"). No shipped plugin
-//	    is keyed "60" (plugins/tasks/*/plugin.js), so with the shipped registry
-//	    the submission ends at TaskPlatformUnavailableError
-//	    (relay/relay_adaptor.go:175-189) and the badge is nominal: it holds where
-//	    the channel binds the plugin the submission pins or names. An uploaded
-//	    plugin keyed "60" would serve that submission instead, because the key
-//	    pattern admits digits (pkg/jsplugin/registry.go:39).
+//	    pins a plugin (middleware/task_plugin.go:242-244 for the declarative
+//	    route, middleware/task_plugin_endpoint.go:474-476 for a shared
+//	    endpoint), when a submission names one in the URL
+//	    (middleware/task_plugin.go:382), and by the rebind inside
+//	    SetupContextForSelectedChannel (middleware/distributor.go:523). A
+//	    type-60 submission that leaves the key empty reaches TaskPlatform("60"),
+//	    which taskPluginKeys does not carry, so ResolveTaskPluginForPlatform
+//	    asks generation.Get("60"). No shipped plugin is keyed "60"
+//	    (plugins/tasks/*/plugin.js), so with the shipped registry the submission
+//	    ends at TaskPlatformUnavailableError (relay/relay_adaptor.go:175-189)
+//	    and the badge is nominal: it holds where the channel binds the plugin
+//	    the submission pins or names. An uploaded plugin keyed "60" would serve
+//	    that submission instead, because the key pattern admits digits
+//	    (pkg/jsplugin/registry.go:39).
 //
 // A pinned plugin drives channel types outside those groups as well; this
 // function answers false for them: the task routes select the channel by the
-// plugin's ChannelTypes (middleware/task_plugin.go:360-363 →
+// plugin's ChannelTypes (middleware/task_plugin_endpoint.go:46-49 →
 // model/channel_constraint.go:113-122). xai declares [48] and lists
 // openai_video among its protocols (plugins/tasks/xai/plugin.js:82, :129);
 // sunoapi declares [36] (:14). The plugins that declare a veo- model are google
