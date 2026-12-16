@@ -2,6 +2,8 @@ package tencent
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -104,10 +106,6 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	// Signing in ConvertOpenAIRequest signed an earlier encoding of the body,
 	// which RemoveDisabledFields and the parameter override rewrite afterwards.
 	a.Timestamp = common.GetTimestamp()
-	body, err := readRequestBodyBytes(requestBody)
-	if err != nil {
-		return nil, err
-	}
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
@@ -116,8 +114,56 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, fmt.Errorf("resolve content type failed: %w", err)
 	}
-	a.Sign = getTencentSign(body, a, fullRequestURL, contentType)
-	return channel.DoApiRequest(a, c, info, bytes.NewReader(body))
+	// Both halves of the canonical request are resolved before the hash is taken,
+	// and the hash is taken before anything installs a reader on a request. The
+	// only fallible step left after the install is the send itself, which
+	// DoApiRequest already owns through its body handoff.
+	payloadHash, outboundBody, err := hashRequestBody(requestBody)
+	if err != nil {
+		return nil, err
+	}
+	a.Sign = getTencentSign(payloadHash, a, fullRequestURL, contentType)
+	return channel.DoApiRequest(a, c, info, outboundBody)
+}
+
+// hashRequestBody returns the sha256, in hex, of the bytes the request will send,
+// together with the body to send them from.
+//
+// A replayable body hands out a cursor of its own, so the hash is taken there and
+// the body goes back untouched: a disk-spilled body stays on disk instead of
+// being read into one heap buffer, and the reader the transport closes stays the
+// one ApplyUpstreamBodyMetadata installs from it. The cursor is closed on the
+// failing path too, because only the transport closes an installed reader and
+// this request may never reach it.
+//
+// A body without a replay source can only be read once, so it is read here and
+// sent from the bytes that were hashed, which is what this lane always did for
+// every body.
+func hashRequestBody(requestBody io.Reader) (string, io.Reader, error) {
+	if requestBody == nil {
+		return sha256hex(""), nil, nil
+	}
+	if replayable, ok := requestBody.(common.ReplayableBody); ok {
+		cursor, err := replayable.NewReader()
+		if err != nil {
+			return "", nil, fmt.Errorf("replay request body failed: %w", err)
+		}
+		hash := sha256.New()
+		_, readErr := io.Copy(hash, cursor)
+		closeErr := cursor.Close()
+		if readErr != nil {
+			return "", nil, fmt.Errorf("read request body failed: %w", readErr)
+		}
+		if closeErr != nil {
+			return "", nil, fmt.Errorf("close request body failed: %w", closeErr)
+		}
+		return hex.EncodeToString(hash.Sum(nil)), requestBody, nil
+	}
+	body, err := io.ReadAll(requestBody)
+	if err != nil {
+		return "", nil, fmt.Errorf("read request body failed: %w", err)
+	}
+	return sha256hex(string(body)), bytes.NewReader(body), nil
 }
 
 // OutboundContentType resolves the content-type the request will carry.
@@ -139,19 +185,6 @@ func (a *Adaptor) OutboundContentType(c *gin.Context, info *relaycommon.RelayInf
 		}
 	}
 	return header.Get("Content-Type"), nil
-}
-
-// readRequestBodyBytes reads the outbound body once so its exact bytes can be
-// signed, and hands them back for the request.
-func readRequestBodyBytes(requestBody io.Reader) ([]byte, error) {
-	if requestBody == nil {
-		return nil, nil
-	}
-	body, err := io.ReadAll(requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("read request body failed: %w", err)
-	}
-	return body, nil
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
