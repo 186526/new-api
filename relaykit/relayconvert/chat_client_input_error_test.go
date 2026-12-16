@@ -2,6 +2,7 @@ package relayconvert
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -219,8 +220,10 @@ func TestConvertRequestLeavesReadableChatBodyUnmarked(t *testing.T) {
 // the relay rather than to the client's bytes.
 //
 // The two are told apart by types.FileSource alone, which is what the marker
-// follows; the table below fixes that split on both sides, plus the markdown
-// data URL the Gemini target decodes itself.
+// follows; the table below fixes that split on both sides, for each target that
+// reads media while it converts. The Claude and Gemini targets both resolve the
+// image parts of a message, so a body must not land on a different status just
+// because the request was routed to one target rather than the other.
 func TestConvertRequestSplitsChatMediaReadFailureBySource(t *testing.T) {
 	useChatMediaResolver(t, MediaResolver{
 		GetBase64Data: func(c context.Context, source types.FileSource, reason ...string) (string, string, error) {
@@ -239,12 +242,16 @@ func TestConvertRequestSplitsChatMediaReadFailureBySource(t *testing.T) {
 		payload   string
 		want      string
 		clientErr bool
+		// targets narrows the row to the targets that read it; an empty list
+		// runs it on every target that resolves media.
+		targets []types.RelayFormat
 	}{
 		{
 			name:      "markdown data URL the Gemini target decodes itself",
 			payload:   `{"model":"gpt-test","messages":[{"role":"user","content":"see ![a](data:image/png;base64,broken)"}]}`,
 			want:      "decode markdown base64 image data failed",
 			clientErr: true,
+			targets:   []types.RelayFormat{types.RelayFormatGemini},
 		},
 		{
 			name:      "inline image in the body",
@@ -259,15 +266,49 @@ func TestConvertRequestSplitsChatMediaReadFailureBySource(t *testing.T) {
 			clientErr: false,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), types.RelayFormatGemini, chatRequest(t, tc.payload))
+		for _, target := range chatMediaLanes(tc.targets) {
+			t.Run(tc.name+"/"+string(target), func(t *testing.T) {
+				_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), target, chatRequest(t, tc.payload))
 
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.want)
-			assert.Equal(t, tc.clientErr, reasoning.IsClientError(err),
-				"the marker follows where the bytes came from: the body is the client's, a fetch outside it is not")
-		})
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+				assert.Equal(t, tc.clientErr, reasoning.IsClientError(err),
+					"the marker follows where the bytes came from: the body is the client's, a fetch outside it is not")
+			})
+		}
 	}
+}
+
+// chatMediaLanes is the targets that resolve a Chat message's media parts: the
+// Claude target builds an image block from them and the Gemini target an
+// inlineData part.
+func chatMediaLanes(narrowed []types.RelayFormat) []types.RelayFormat {
+	if len(narrowed) > 0 {
+		return narrowed
+	}
+	return []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatGemini}
+}
+
+// The resolver reports a malformed inline body through its own wrapping, so the
+// classification cannot rely on that wrapper staying generic: it also looks for
+// base64.CorruptInputError in the chain. That only works while the converter
+// wraps the resolver's error with %w, which is what this test pins.
+func TestConvertRequestKeepsChatMediaDecodeErrorInTheChain(t *testing.T) {
+	useChatMediaResolver(t, MediaResolver{
+		GetBase64Data: func(c context.Context, source types.FileSource, reason ...string) (string, string, error) {
+			return "", "", fmt.Errorf("could not load %s: %w", source.GetIdentifier(), base64.CorruptInputError(3))
+		},
+		DecodeBase64FileData: func(base64String string) (string, string, error) {
+			return "", "", base64.CorruptInputError(3)
+		},
+	})
+
+	_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), types.RelayFormatClaude,
+		chatRequest(t, `{"model":"gpt-test","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,!!!notbase64"}}]}]}`))
+
+	require.Error(t, err)
+	var corrupt base64.CorruptInputError
+	assert.ErrorAs(t, err, &corrupt, "the converter's wrapping must keep the decode failure reachable")
 }
 
 // A MIME type the target cannot accept is what the client declared in the body,

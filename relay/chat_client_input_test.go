@@ -101,11 +101,40 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 	}
 }
 
+// An image the client embedded as base64 is bytes only the body holds, so a
+// body whose bytes are not base64 is the client's mistake. Every lane that
+// resolves it must say so: the same request must not answer 400 on one channel
+// and 500 on another merely because of which channel it was routed to.
+func TestTextHelperInlineImageThatIsNotBase64Answers400OnEveryLane(t *testing.T) {
+	service.InitHttpClient()
+	previousDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousDisable })
+
+	payload := `{"model":"fixture-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,!!!notbase64"}}]}]}`
+
+	answers := make(map[int]*types.NewAPIError, len(convertedChatLanes))
+	for _, channelType := range convertedChatLanes {
+		t.Run(constant.ChannelTypeNames[channelType], func(t *testing.T) {
+			apiErr := prepareChatRequestError(t, channelType, payload)
+			assertChatClientInputError(t, apiErr, "failed to decode base64 data")
+			answers[channelType] = apiErr
+		})
+	}
+
+	require.Equal(t, len(convertedChatLanes), len(answers))
+	assert.Equal(t, answers[convertedChatLanes[0]].StatusCode, answers[convertedChatLanes[1]].StatusCode,
+		"the same client body must answer the same status on every lane")
+	assert.Equal(t, answers[convertedChatLanes[0]].ToOpenAIError().Type, answers[convertedChatLanes[1]].ToOpenAIError().Type,
+		"the same client body must answer the same error type on every lane")
+}
+
 // The Gemini converter reads more client members while it builds its body: the
 // extra body object with every shape it checks inside that object, the
-// arguments an assistant turn replays for a call the client recorded, and the
-// images the messages carry. The Anthropic converter reads none of them, so
-// these rows run on the Gemini lane only.
+// arguments an assistant turn replays for a call the client recorded, and it
+// decodes a markdown data URL itself. It also refuses an image MIME type it
+// cannot accept, while the Anthropic converter does none of that; the base64
+// read failure both lanes share is the row above.
 //
 // The extra body checks are listed one by one because the same block also holds
 // a failure this side owns, the marshal of the image config the host assembles.
