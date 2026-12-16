@@ -8306,7 +8306,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "Пример ответа",
     "apiDocs.protocol.openaiChat.whenToUse": "Ваш клиент говорит на chat completions, и вы хотите, чтобы он работал без изменений.",
-    "apiDocs.protocol.openaiResponses.whenToUse": "Ваш клиент читает output_text или хранит сжатую форму, чтобы вести долгий диалог.",
+    "apiDocs.protocol.openaiResponses.whenToUse": "Ваш клиент читает ответ из массива output или хранит сжатую форму, чтобы вести долгий диалог.",
     "apiDocs.protocol.anthropic.whenToUse": "Вы запускаете Claude Code или клиент Anthropic SDK и меняете только адрес.",
     "apiDocs.protocol.gemini.whenToUse": "Вы используете Google GenAI SDK или вызываете generateContent напрямую.",
     "apiDocs.protocol.systemone.whenToUse": "Нужен типизированный ответ — метка, выбор или оценка — вместо свободного текста.",

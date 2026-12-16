@@ -8298,7 +8298,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "Example response",
     "apiDocs.protocol.openaiChat.whenToUse": "Your client speaks chat completions and you want it to keep working unchanged.",
-    "apiDocs.protocol.openaiResponses.whenToUse": "Your client reads output_text, or keeps a long conversation by storing the compacted form.",
+    "apiDocs.protocol.openaiResponses.whenToUse": "Your client reads the answer from the output array, or keeps a long conversation by storing the compacted form.",
     "apiDocs.protocol.anthropic.whenToUse": "You run Claude Code or an Anthropic SDK client and only the address changes.",
     "apiDocs.protocol.gemini.whenToUse": "You use the Google GenAI SDK or call generateContent directly.",
     "apiDocs.protocol.systemone.whenToUse": "You need a typed answer — a label, a choice or a score — instead of free text.",

@@ -8302,7 +8302,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "Exemple de réponse",
     "apiDocs.protocol.openaiChat.whenToUse": "Votre client parle chat completions et vous voulez qu’il continue de fonctionner tel quel.",
-    "apiDocs.protocol.openaiResponses.whenToUse": "Votre client lit output_text, ou conserve une longue conversation en stockant la forme compactée.",
+    "apiDocs.protocol.openaiResponses.whenToUse": "Votre client lit la réponse dans le tableau output, ou conserve une longue conversation en stockant la forme compactée.",
     "apiDocs.protocol.anthropic.whenToUse": "Vous lancez Claude Code ou un client Anthropic SDK et seule l’adresse change.",
     "apiDocs.protocol.gemini.whenToUse": "Vous utilisez le SDK Google GenAI ou appelez generateContent directement.",
     "apiDocs.protocol.systemone.whenToUse": "Il vous faut une réponse typée — une étiquette, un choix ou un score — plutôt qu’un texte libre.",

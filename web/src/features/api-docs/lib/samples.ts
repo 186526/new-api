@@ -52,7 +52,7 @@ const SYSTEM_ONE_BODY = {
         reliable: 'No message is lost.',
       },
     },
-    confidence: {
+    quality: {
       type: 'score',
       instructions: 'How sure are you about the verdict?',
       criteria: ['unsure', 'fairly sure', 'certain'],
@@ -320,7 +320,7 @@ function systemOneDecideSamples(
     '            "instructions": "Is the queue lossy?",',
     '            "criteria": {"lossy": "Messages can be lost.", "reliable": "No message is lost."},',
     '        },',
-    '        "confidence": {',
+    '        "quality": {',
     '            "type": "score",',
     '            "instructions": "How sure are you about the verdict?",',
     '            "criteria": ["unsure", "fairly sure", "certain"],',

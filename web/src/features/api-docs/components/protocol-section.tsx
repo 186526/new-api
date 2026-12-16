@@ -93,7 +93,7 @@ function protocolWhenToUse(t: TFunction, id: ApiProtocolId): string {
     case 'openai-responses':
       return t('apiDocs.protocol.openaiResponses.whenToUse', {
         defaultValue:
-          'Your client reads output_text, or keeps a long conversation by storing the compacted form.',
+          'Your client reads the answer from the output array, or keeps a long conversation by storing the compacted form.',
       })
     case 'anthropic':
       return t('apiDocs.protocol.anthropic.whenToUse', {
@@ -209,7 +209,7 @@ function responsePreview(protocol: ApiProtocolDoc): string {
             confidence: 0.86,
             probabilities: { lossy: 0.86, reliable: 0.14 },
           },
-          confidence: {
+          quality: {
             type: 'score',
             score: 2,
             confidence: 0.74,

@@ -8292,7 +8292,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "レスポンス例",
     "apiDocs.protocol.openaiChat.whenToUse": "利用中のクライアントが chat completions を使い、変更せずに動かし続けたい場合。",
-    "apiDocs.protocol.openaiResponses.whenToUse": "利用中のクライアントが output_text を読み、圧縮した会話を保存して長い対話を続ける場合。",
+    "apiDocs.protocol.openaiResponses.whenToUse": "利用中のクライアントが output 配列から回答を読み取り、圧縮した会話を保存して長い対話を続ける場合。",
     "apiDocs.protocol.anthropic.whenToUse": "Claude Code や Anthropic SDK のクライアントを使い、接続先だけを変えたい場合。",
     "apiDocs.protocol.gemini.whenToUse": "Google GenAI SDK を使う、または generateContent を直接呼び出す場合。",
     "apiDocs.protocol.systemone.whenToUse": "自由な文章ではなく、ラベル・選択肢・スコアといった型付きの答えが必要な場合。",
