@@ -54,19 +54,28 @@ export function CommandMenu() {
     [setOpen]
   )
 
-  // cmdk cancels Ctrl+K from inside its own root, whichever of its elements has
-  // focus, and a cancel there means "do nothing" rather than "close". It runs
-  // this handler before that branch, so the panel answers the shortcut itself
-  // from the input or from the list it focuses on click.
-  const closeOnShortcut = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'k' || (!event.metaKey && !event.ctrlKey)) return
-    event.preventDefault()
-    setOpen(false)
-  }
+  // The panel closes itself, and it listens on the document rather than on its
+  // command root: cmdk cancels Ctrl+K from inside that root and treats the
+  // cancel as "do nothing", so a cancel must not decide whether the key closes
+  // the panel. A listener on the root also never hears the keypress once focus
+  // leaves it, which the dialog frame takes when the panel is clicked off its
+  // widget. While the panel is open the provider's own listener is not
+  // registered, so this is the only handler answering the shortcut.
+  React.useEffect(() => {
+    if (!open) return
+    const closeOnShortcut = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'k') return
+      if (!event.metaKey && !event.ctrlKey) return
+      event.preventDefault()
+      setOpen(false)
+    }
+    document.addEventListener('keydown', closeOnShortcut)
+    return () => document.removeEventListener('keydown', closeOnShortcut)
+  }, [open, setOpen])
 
   return (
     <CommandDialog modal open={open} onOpenChange={setOpen}>
-      <Command onKeyDown={closeOnShortcut}>
+      <Command>
         <CommandInput placeholder={t('Type a command or search...')} />
         <CommandList>
           <ScrollArea className='h-72 pe-1'>

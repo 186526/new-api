@@ -23,7 +23,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
 
@@ -68,7 +68,7 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
+async function renderDashboardSearch(role: number, sidebarModulesAdmin = '') {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -93,6 +93,10 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+}
+
+async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
+  await renderDashboardSearch(role, sidebarModulesAdmin)
 
   await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
   const options = await screen.findAllByRole('option')
@@ -128,3 +132,43 @@ test('pages hidden in the sidebar settings stay out of search', async () => {
   expect(entries).not.toContain('Wallet')
   expect(entries).toContain('Profile')
 })
+
+/** The frame the panel's command widget sits in, outside the command root. */
+function commandFrame() {
+  const frame = document.querySelector('[data-slot="dialog-content"]')
+  if (!(frame instanceof HTMLElement)) {
+    throw new Error('the panel frame is not on screen')
+  }
+  return frame
+}
+
+/** Opens the panel from the sidebar button and returns its user. */
+async function openPanel() {
+  await renderDashboardSearch(ROLE.ADMIN)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Search' }))
+  await screen.findByRole('combobox')
+  return user
+}
+
+test.each([
+  ['Cmd+K', '{Meta>}k{/Meta}'],
+  ['Ctrl+K', '{Control>}k{/Control}'],
+  ['Ctrl+K under Caps Lock', '{Control>}K{/Control}'],
+])(
+  'the open panel closes on %s from the frame around its widget',
+  async (_name, shortcut) => {
+    const user = await openPanel()
+
+    // Clicking the frame moves focus out of the command root, where the widget's
+    // own key handler no longer hears the keypress.
+    await user.click(commandFrame())
+    expect(commandFrame()).toHaveFocus()
+
+    await user.keyboard(shortcut)
+
+    await waitFor(() =>
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    )
+  }
+)
