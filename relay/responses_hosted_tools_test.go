@@ -382,26 +382,26 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 	}
 }
 
-// TestHostedUnionMembersAreClassifiedNotUnknown pins the four OpenAI Tool union
-// members that the Chat lane's hosted list does not carry. Each is a real type,
-// not an unrecognised one: namespace has its own expander in relaykit
-// (relaykit/relayconvert/internal/toolconv/decode.go:337-380) and computer maps
-// to KindComputerUse there. On OpenAI they must reach the wire and be reported
-// as nothing at all; on xAI, whose reference lists functions and web search
-// alone and answers an unrecognised tools[].type with 400, they must be stripped
-// as hosted types rather than forwarded as unknown ones.
+// TestHostedUnionMembersAreClassifiedNotUnknown pins the OpenAI Tool union
+// members that the Chat lane's hosted list does not carry. computer, shell and
+// tool_search are hosted types; namespace is not, because it groups the client's
+// own functions instead of running on the provider. On OpenAI all four must
+// reach the wire and be reported as nothing at all, since OpenAI parses the
+// container. On xAI, whose reference lists functions and web search alone and
+// answers an unrecognised tools[].type with 400, the three hosted types must be
+// stripped rather than forwarded as unknown ones, and a namespace must be
+// dissolved into the functions it groups
+// (TestNativeResponsesFlattensCodexNamespaceTools).
 //
 // A retained channel never claims the upstream refused the tool. xAI declares
 // web search, so the removal of computer is this relay not forwarding it, and the
 // message says exactly that, together with the set the channel does declare.
 func TestHostedUnionMembersAreClassifiedNotUnknown(t *testing.T) {
-	unionMembers := []string{
+	for _, toolType := range []string{
 		responsesToolTypeComputer,
 		responsesToolTypeShell,
 		responsesToolTypeToolSearch,
-		responsesToolTypeNamespace,
-	}
-	for _, toolType := range unionMembers {
+	} {
 		t.Run("OpenAI/"+toolType, func(t *testing.T) {
 			payload := `{"model":"gpt-test","input":"hi","tools":[{"type":"` + toolType + `"}]}`
 
@@ -426,6 +426,121 @@ func TestHostedUnionMembersAreClassifiedNotUnknown(t *testing.T) {
 				"xAI declares web search but nothing rejects the other types, so the message reports what this relay did, not a refusal")
 		})
 	}
+
+	t.Run("OpenAI/"+responsesToolTypeNamespace, func(t *testing.T) {
+		payload := `{"model":"gpt-test","input":"hi","tools":[{"type":"namespace","name":"repo","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
+
+		capture, info := runResponsesAttempt(t, constant.ChannelTypeOpenAI, payload)
+
+		assert.Contains(t, capture.body, `"type":"namespace"`, "OpenAI parses the container, so it reaches the wire as the client wrote it")
+		assert.Contains(t, capture.body, `"name":"repo"`)
+		assert.Empty(t, diagnosticCodes(info), "a container the endpoint parses is neither removed nor rewritten")
+	})
+}
+
+// TestNativeResponsesFlattensCodexNamespaceTools is the reported failure, on
+// the three channels it named. A Codex CLI request groups the client's own
+// functions in a namespace container. xAI, Ali and DeepSeek serve /v1/responses
+// without a documented namespace entry, and the strip used to treat the
+// container as a hosted tool and remove the whole block — so the client's entire
+// toolset vanished while the upstream reported nothing, and the tool_choice that
+// pointed at one of those functions was cleared with it.
+//
+// The members are the client's own functions, so they must reach the wire under
+// the flattened names relaykit gives them on the bridged lane, the container
+// itself must be gone, and both facts must be reported.
+func TestNativeResponsesFlattensCodexNamespaceTools(t *testing.T) {
+	const payload = `{"model":"fixture-model","input":"hi","tool_choice":{"type":"function","name":"read","namespace":"repo"},"tools":[
+		{"type":"namespace","name":"repo","description":"Repository tools","tools":[
+			{"type":"function","name":"read","description":"read a file","parameters":{"type":"object","properties":{}}},
+			{"type":"custom","name":"exec","format":{"type":"text"}}]},
+		{"type":"function","name":"search","parameters":{"type":"object","properties":{}}}]}`
+
+	for _, channelType := range []int{constant.ChannelTypeXai, constant.ChannelTypeAli, constant.ChannelTypeDeepSeek} {
+		t.Run(constant.ChannelTypeNames[channelType], func(t *testing.T) {
+			capture, info := runResponsesAttempt(t, channelType, payload)
+
+			assert.NotContains(t, capture.body, `"type":"namespace"`, "the container is not a tools[] entry this endpoint is documented to parse")
+			assert.Contains(t, capture.body, `"name":"repo__read"`, "the grouped function must reach the wire under its flattened name")
+			assert.Contains(t, capture.body, `"name":"repo__exec"`, "a grouped custom tool travels the same way")
+			assert.Contains(t, capture.body, `"read a file"`, "the member keeps its own definition")
+			assert.Contains(t, capture.body, `"name":"search"`, "an ungrouped function is untouched")
+
+			codes := diagnosticCodes(info)
+			assert.Contains(t, codes, "tool_namespace_flattened", "the rename must be reported, not silent")
+			assert.NotContains(t, codes, "namespaced_tool_dropped", "every member survived, so nothing may be reported as dropped")
+
+			var wire struct {
+				Tools      []map[string]any `json:"tools"`
+				ToolChoice map[string]any   `json:"tool_choice"`
+			}
+			require.NoError(t, common.Unmarshal([]byte(capture.body), &wire))
+			require.Len(t, wire.Tools, 3, "two hoisted members and the ungrouped function")
+			assert.Equal(t, "repo__read", wire.ToolChoice["name"],
+				"the choice named a member, so it must be pointed at the name that member now travels under")
+			assert.NotContains(t, wire.ToolChoice, "namespace",
+				"the container is gone, so the choice cannot still name it")
+		})
+	}
+}
+
+// TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue pins the write-back
+// the dissolved list needs on the channels whose adaptor returns the request by
+// value rather than by pointer (relay/channel/ali/adaptor.go:209,
+// relay/channel/deepseek/adaptor.go:225, relay/channel/moonshot/adaptor.go:119):
+// the handler keeps the rewritten value only when a diagnostic came back. A
+// default-namespace container renames nothing, so a flatten that reported
+// nothing would leave the container on the wire on exactly those channels.
+func TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue(t *testing.T) {
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
+		{"type":"namespace","name":"functions","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeDeepSeek, payload)
+
+	assert.NotContains(t, capture.body, `"type":"namespace"`, "the container must not reach an endpoint that does not parse it")
+	assert.Contains(t, capture.body, `"name":"read"`, "a member of the default namespace keeps its own name")
+	assert.Contains(t, diagnosticCodes(info), "tool_namespace_flattened", "the report is what carries the rewritten list back to the handler")
+}
+
+// TestNativeResponsesKeepsACodexNamespaceOnAChannelThatParsesIt pins the other
+// side of the same rule. Moonshot's reference lists namespace, so the container
+// is forwarded exactly as the client wrote it: a flatten that ignored the
+// channel would still pass the test above.
+func TestNativeResponsesKeepsACodexNamespaceOnAChannelThatParsesIt(t *testing.T) {
+	const payload = `{"model":"kimi-k3","input":"hi","tools":[{"type":"namespace","name":"repo","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeMoonshot, payload)
+
+	assert.Contains(t, capture.body, `"type":"namespace"`)
+	assert.Contains(t, capture.body, `"name":"repo"`)
+	assert.NotContains(t, capture.body, `"repo__read"`, "a channel that parses the container reads the member under its own name")
+	assert.Empty(t, diagnosticCodes(info), "nothing was removed and nothing was renamed, so nothing may be reported")
+}
+
+// TestNativeResponsesReportsANamespaceMemberItCouldNotHoist pins the drop path:
+// a member whose flattened name is already held by another tool cannot be
+// hoisted without shadowing it, so it is omitted and reported under the code
+// relaykit uses for the same collision.
+func TestNativeResponsesReportsANamespaceMemberItCouldNotHoist(t *testing.T) {
+	const payload = `{"model":"fixture-model","input":"hi","tools":[
+		{"type":"function","name":"repo__read","parameters":{"type":"object","properties":{}}},
+		{"type":"namespace","name":"repo","tools":[
+			{"type":"function","name":"read","parameters":{"type":"object","properties":{}}},
+			{"type":"web_search"}]}]}`
+
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeXai, payload)
+
+	assert.NotContains(t, capture.body, `"type":"namespace"`)
+	assert.Contains(t, capture.body, `"name":"repo__read"`, "the name is already taken, so the hoisted member must not shadow it")
+
+	var dropped []string
+	for _, diagnostic := range info.ConversionDiagnostics() {
+		if diagnostic.Code == "namespaced_tool_dropped" {
+			dropped = append(dropped, diagnostic.Path)
+		}
+	}
+	assert.Equal(t, []string{"tools[1].tools[0]", "tools[1].tools[1]"}, dropped,
+		"the colliding member and the hosted member each report under the path the client wrote them at")
 }
 
 // TestUnionMembersWithNoHandlerAreUnknownTypes pins the three union members this
