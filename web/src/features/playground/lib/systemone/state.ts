@@ -1,4 +1,3 @@
-import { isJsonObject } from './json'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -18,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /** The `state` value: the text the builder edits and the shape it sends. */
+import { isJsonObject } from './json'
 import type { SystemOneState } from './model'
 
 /**
