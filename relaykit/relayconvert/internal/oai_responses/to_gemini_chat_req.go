@@ -235,7 +235,7 @@ func responsesContentPartToGeminiParts(c context.Context, part map[string]any) (
 		}
 		base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses input for Gemini")
 		if err != nil {
-			return nil, responsesMediaReadError(fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err))
+			return nil, responsesMediaReadError(source, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err))
 		}
 		if !sharedgemini.IsSupportedMimeType(mimeType) {
 			return nil, reasoning.AsClientError(fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList()))

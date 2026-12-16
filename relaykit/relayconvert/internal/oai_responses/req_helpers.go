@@ -305,11 +305,24 @@ func responsesPartDataAndMime(part map[string]any, keys ...string) (string, stri
 }
 
 // responsesMediaReadError splits a media read failure by what can fix it.
-// Malformed base64 is decided by the body alone: no retry of the same request
-// can decode it, so the client is told it sent something unreadable. Every
-// other failure, including a URL fetch that may succeed later, keeps its
-// internal status and stays retryable.
-func responsesMediaReadError(err error) error {
+//
+// An inline source is bytes the client put in the request body, so failing to
+// decode them is the client's error: no retry of the same request can make an
+// unreadable body readable. types.FileSource tells the two apart through IsURL,
+// which the source implementations set from the constructor that built them,
+// so this decision needs no inspection of the URL text.
+//
+// A URL source is a resource outside the request. Its fetch can fail because
+// DNS, a timeout or an upstream 5xx is briefly unhappy, and the same request
+// may succeed later, so it keeps its internal status and stays retryable.
+//
+// The two causes are a union rather than a replacement of each other: the base64
+// decode failure is checked as well, so a resolver that reports a malformed
+// inline body under another error type is still classified by the inline rule.
+func responsesMediaReadError(source types.FileSource, err error) error {
+	if source != nil && !source.IsURL() {
+		return reasoning.AsClientError(err)
+	}
 	var corrupt base64.CorruptInputError
 	if errors.As(err, &corrupt) {
 		return reasoning.AsClientError(err)

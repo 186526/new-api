@@ -567,18 +567,19 @@ func TestUnionMembersWithNoHandlerAreUnknownTypes(t *testing.T) {
 	}
 }
 
-// TestStripMessageOnAChannelWithoutHostedToolsClaimsNoExecution pins the other
-// branch of the same message. A channel that declares no hosted type has no
-// evidence its endpoint runs any, so there the omission is this relay's judgement
-// about what the upstream executes, and the message says that word.
-func TestStripMessageOnAChannelWithoutHostedToolsClaimsNoExecution(t *testing.T) {
+// TestStripMessageOnAChannelWithoutHostedToolsNamesThisRelay pins the other
+// branch of the same message. A channel that declares no hosted type gives no
+// observation that its endpoint refuses one — the table is built from positive
+// evidence, so an empty set is a missing entry, not a refusal. The message
+// therefore reports only what this relay did: it did not forward the tool.
+func TestStripMessageOnAChannelWithoutHostedToolsNamesThisRelay(t *testing.T) {
 	const payload = `{"model":"x","input":"hi","tools":[{"type":"web_search"}]}`
 
 	_, info := runResponsesAttempt(t, stripChannel, payload)
 
 	require.Len(t, info.ConversionDiagnostics(), 1)
 	assert.Equal(t,
-		`the upstream does not execute the hosted tool "web_search"; the tool was omitted`,
+		`this relay does not forward the hosted tool "web_search" on this channel; no hosted tool is declared for it`,
 		info.ConversionDiagnostics()[0].Message)
 }
 

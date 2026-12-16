@@ -183,3 +183,41 @@ func TestOpenAIResponsesRequestToGeminiChatMarksUnsupportedMime(t *testing.T) {
 	assert.Contains(t, err.Error(), "mime type is not supported by Gemini: 'image/svg+xml'")
 	assert.True(t, reasoning.IsClientError(err))
 }
+
+// Gemini reaches the same classifier through its own call site, so an inline
+// body it cannot read is the client's error even when the resolver reports an
+// opaque failure, and a URL failure keeps its retryable status.
+func TestOpenAIResponsesRequestToGeminiChatClassifiesMediaFailureBySource(t *testing.T) {
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{
+		GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
+			if source.IsURL() {
+				return "", "", errors.New("dial tcp: connection refused")
+			}
+			return "", "", errors.New("unexpected end of inline payload")
+		},
+	})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+
+	maxTokens := uint(64)
+	body := func(imageURL string) *dto.OpenAIResponsesRequest {
+		return &dto.OpenAIResponsesRequest{
+			Model:           "test-model",
+			MaxOutputTokens: &maxTokens,
+			Input:           json.RawMessage(`[{"role":"user","content":[{"type":"input_image","image_url":"` + imageURL + `"}]}]`),
+		}
+	}
+
+	t.Run("inline source is the client's error", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToGeminiChat(context.Background(), body("data:image/png;base64,AAAA"), &convmeta.Values{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexpected end of inline payload")
+		assert.True(t, reasoning.IsClientError(err))
+	})
+
+	t.Run("url source keeps its retryable status", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToGeminiChat(context.Background(), body("https://example.com/a.png"), &convmeta.Values{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dial tcp")
+		assert.False(t, reasoning.IsClientError(err))
+	})
+}
