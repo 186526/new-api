@@ -16,6 +16,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch"
@@ -442,7 +443,7 @@ func claudeSearchErrorCode(result string) string {
 // executes the searches the model asks for, and renders only the final answer as
 // the Messages protocol the client reads.
 func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest, round claudeRound, hosted *dto.ClaudeWebSearchTool) *types.NewAPIError {
-	if apiErr := installClaudeSearchTool(request, hosted); apiErr != nil {
+	if apiErr := installClaudeSearchTool(c, info, request, hosted); apiErr != nil {
 		return apiErr
 	}
 	var quota service.ServerSearchQuota
@@ -537,10 +538,14 @@ func runClaudeSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round cla
 // be served here, so it is refused instead of being dropped silently: the round
 // offers only a search, and an upstream told to run a fetch it was not given
 // would answer a call the client never asked for.
-func installClaudeSearchTool(request *dto.ClaudeRequest, hosted *dto.ClaudeWebSearchTool) *types.NewAPIError {
+func installClaudeSearchTool(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest, hosted *dto.ClaudeWebSearchTool) *types.NewAPIError {
 	tools, err := claudeToolFragments(request)
 	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		// The tools member is the client's own, so a rejection it causes is
+		// answered by the classification every other handler step uses: a marked
+		// client input reads 400 invalid_request_error, and a failure of this
+		// step's own construction keeps the internal 500.
+		return newConvertRequestFailedError(c, info, err)
 	}
 	kept := make([]any, 0, len(tools)+1)
 	for _, fragment := range tools {
@@ -569,7 +574,11 @@ func installClaudeSearchTool(request *dto.ClaudeRequest, hosted *dto.ClaudeWebSe
 	kept = append(kept, tool)
 	request.Tools = kept
 	if err := stripClaudeHostedToolChoice(request); err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		// The choice is the client's member too, so it takes the same
+		// classification. Today the only failure here is marshalling a value this
+		// step was handed rather than one a JSON body decoded, which stays the
+		// internal 500 it already was.
+		return newConvertRequestFailedError(c, info, err)
 	}
 	return nil
 }
@@ -589,9 +598,13 @@ func claudeToolFragments(request *dto.ClaudeRequest) ([]json.RawMessage, error) 
 	case nil:
 		return nil, nil
 	case json.RawMessage:
+		// These are the client's own bytes: a decode failure here is the
+		// client's malformed tools member, so it is marked as client input and
+		// the caller answers it 400. The branches below marshal a value a host
+		// built instead, and stay unmarked.
 		var items []json.RawMessage
 		if err := common.Unmarshal(tools, &items); err != nil {
-			return nil, err
+			return nil, kitreasoning.AsClientError(fmt.Errorf("invalid Claude tools: %w", err))
 		}
 		return items, nil
 	case []any:
@@ -605,6 +618,8 @@ func claudeToolFragments(request *dto.ClaudeRequest) ([]json.RawMessage, error) 
 		}
 		return fragments, nil
 	default:
+		// A value of another Go type reached this member from host code rather
+		// than from a JSON body, so its failures are not the client's.
 		raw, err := common.Marshal(tools)
 		if err != nil {
 			return nil, err
