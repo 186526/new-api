@@ -28,15 +28,15 @@ import (
 // Every row is written as the JSON a Claude client would send and is driven
 // through ClaudeHelper, so each one proves the status a client reads rather
 // than only that a function returns a marked error. The lane answers two layers:
-// the conversion registry reads the tools, tool_choice and message-block members
-// before any converter runs, and the converter behind it reads the system member
-// and the typed shape of a message block.
+// the conversion registry reads the tools, tool_choice, message content and
+// block members before any converter runs, and the converter behind it reads the
+// system member and the typed shape of a message block.
 //
 // The system and typed-block rows are the ones this table was added for: before
-// the converter marked them they answered 500. The tools, tool_choice and
-// block-object rows were already marked by the registry decoder, and are driven
-// here so the whole lane's contract is pinned in one place rather than split
-// across two test files.
+// the converter marked them they answered 500. The tools, tool_choice,
+// content-object and block-object rows were already marked by the registry
+// decoder, and are driven here so the whole lane's contract is pinned in one
+// place rather than split across two test files.
 func TestClaudeInboundToResponsesMarksClientBodyErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -51,9 +51,9 @@ func TestClaudeInboundToResponsesMarksClientBodyErrors(t *testing.T) {
 			wantText: "invalid Claude system content",
 		},
 		{
-			// The registry reads a message's content as arbitrary JSON,
-			// objects included; the converter's typed decode is what refuses
-			// this shape.
+			// extractClaudeHostedHistory decodes this member into a raw-message
+			// slice, and an object fails that decode; the converter's typed
+			// decode is never reached for this shape.
 			name:     "message content that is neither text nor a block array",
 			payload:  `{"model":"fixture-model","max_tokens":16,"messages":[{"role":"user","content":{"a":1}}]}`,
 			wantText: "messages[0].content",
