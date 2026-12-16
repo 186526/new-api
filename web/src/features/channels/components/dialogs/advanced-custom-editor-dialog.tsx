@@ -16,12 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  CircleDollarSign,
-  Code2,
-  ListTree,
-  Check,
-} from 'lucide-react'
+import { CircleDollarSign, Code2, ListTree, Check } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -123,7 +118,8 @@ export function AdvancedCustomEditorDialog(
           'This will remove {{removed}} forwarding routes and replace them with the {{template}} template ({{created}} routes). Model list and balance routes will be preserved.',
           {
             removed: editor.routeRows.length,
-            created: editor.selectedTemplate?.config.advanced_routes?.length || 0,
+            created:
+              editor.selectedTemplate?.config.advanced_routes?.length || 0,
             template: editor.selectedTemplate?.label || '',
           }
         )}

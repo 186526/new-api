@@ -25,7 +25,11 @@ export type AdvancedCustomEditorDialogProps = {
   onSave: (value: string) => void
 }
 
-export type AdvancedCustomEditorTab = 'forwarding' | 'models' | 'balance' | 'json'
+export type AdvancedCustomEditorTab =
+  | 'forwarding'
+  | 'models'
+  | 'balance'
+  | 'json'
 
 export type AdvancedCustomRouteRow = {
   route: AdvancedCustomRoute

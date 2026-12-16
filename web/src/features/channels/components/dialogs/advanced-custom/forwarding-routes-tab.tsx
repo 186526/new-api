@@ -42,16 +42,19 @@ import {
   ADVANCED_CUSTOM_TEMPLATE_OPTIONS,
   getAdvancedCustomIncomingPathLabel,
 } from '../../../lib/advanced-custom'
-import type { AdvancedCustomRouteGroup } from './types'
 import { RouteGroupEditor } from './route-group-editor'
 import { RouteModeBadges } from './route-mode-badges'
+import type { AdvancedCustomRouteGroup } from './types'
 import type { AdvancedCustomEditor } from './use-advanced-custom-editor'
 
 export function ForwardingRoutesTab(props: { editor: AdvancedCustomEditor }) {
   const { t } = useTranslation()
   const editor = props.editor
 
-  const toggleGroup = (routeGroup: AdvancedCustomRouteGroup, expanded: boolean) => {
+  const toggleGroup = (
+    routeGroup: AdvancedCustomRouteGroup,
+    expanded: boolean
+  ) => {
     editor.setExpandedRouteGroups((current) => {
       const next = new Set(current)
       if (expanded) next.add(routeGroup.incomingPath)
@@ -74,7 +77,9 @@ export function ForwardingRoutesTab(props: { editor: AdvancedCustomEditor }) {
             options={editor.availableIncomingPathOptions}
             value=''
             onValueChange={(incomingPath) => {
-              if (typeof incomingPath === 'string') editor.addRoute(incomingPath)
+              if (typeof incomingPath === 'string') {
+                editor.addRoute(incomingPath)
+              }
             }}
             disabled={editor.availableIncomingPathOptions.length === 0}
             className='w-full'
@@ -113,9 +118,7 @@ export function ForwardingRoutesTab(props: { editor: AdvancedCustomEditor }) {
             size='sm'
             onClick={() =>
               editor.setExpandedRouteGroups(
-                new Set(
-                  editor.routeGroups.map((group) => group.incomingPath)
-                )
+                new Set(editor.routeGroups.map((group) => group.incomingPath))
               )
             }
           >
@@ -171,7 +174,9 @@ export function ForwardingRoutesTab(props: { editor: AdvancedCustomEditor }) {
               <span className='min-w-0 flex-1'>
                 <span className='flex min-w-0 flex-wrap items-center gap-2'>
                   <span className='truncate font-medium'>
-                    {getAdvancedCustomIncomingPathLabel(routeGroup.incomingPath)}
+                    {getAdvancedCustomIncomingPathLabel(
+                      routeGroup.incomingPath
+                    )}
                   </span>
                   <RouteModeBadges
                     routes={routeGroup.routeRows.map(

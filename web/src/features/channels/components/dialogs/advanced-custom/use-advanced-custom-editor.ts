@@ -49,17 +49,15 @@ import {
   isCatchAllRoute,
 } from './route-helpers'
 import type {
+  AdvancedCustomEditorDialogProps,
   AdvancedCustomEditorTab,
   AdvancedCustomRouteGroup,
   AdvancedCustomRouteRow,
 } from './types'
 
-export function useAdvancedCustomEditor(props: {
-  open: boolean
-  value: string
-  onOpenChange: (open: boolean) => void
-  onSave: (value: string) => void
-}) {
+export function useAdvancedCustomEditor(
+  props: AdvancedCustomEditorDialogProps
+) {
   const { t } = useTranslation()
   const routeKeyCounterRef = useRef(0)
   const [config, setConfig] = useState<AdvancedCustomConfig>(
@@ -492,7 +490,6 @@ export function useAdvancedCustomEditor(props: {
     templateConfirmOpen,
     setTemplateConfirmOpen,
     selectedTemplate,
-    normalizedConfig,
     routeRows,
     routeGroups,
     usedIncomingPaths,

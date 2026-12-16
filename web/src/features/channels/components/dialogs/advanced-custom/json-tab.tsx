@@ -46,7 +46,9 @@ export function JsonTab(props: { editor: AdvancedCustomEditor }) {
         {t('Edit JSON text directly. Format will be validated on save.')}
       </p>
       {props.editor.jsonError ? (
-        <p className='text-destructive mt-1 text-xs'>{props.editor.jsonError}</p>
+        <p className='text-destructive mt-1 text-xs'>
+          {props.editor.jsonError}
+        </p>
       ) : null}
     </TabsContent>
   )

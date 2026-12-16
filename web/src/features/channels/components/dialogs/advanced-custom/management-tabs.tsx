@@ -65,7 +65,10 @@ export function BalanceTab(props: { editor: AdvancedCustomEditor }) {
           'This route is used only by channel management to query the upstream balance.'
         )}
         onChange={(route) =>
-          props.editor.changeManagementRoute(ADVANCED_CUSTOM_BALANCE_PATH, route)
+          props.editor.changeManagementRoute(
+            ADVANCED_CUSTOM_BALANCE_PATH,
+            route
+          )
         }
       />
     </TabsContent>

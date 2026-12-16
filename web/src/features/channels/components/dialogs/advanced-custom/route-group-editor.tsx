@@ -33,8 +33,8 @@ import {
 import type { AdvancedCustomRoute } from '../../../types'
 import { routeEditorGridClassName } from './constants'
 import { ModelRuleHelpPopover, PassThroughHelpPopover } from './help-popovers'
-import { isCatchAllRoute } from './route-helpers'
 import { RouteEditor } from './route-editor'
+import { isCatchAllRoute } from './route-helpers'
 import type { AdvancedCustomRouteGroup } from './types'
 
 type RouteGroupEditorProps = {
@@ -196,9 +196,7 @@ export function RouteGroupEditor(props: RouteGroupEditorProps) {
               onChange={(patch) => props.onRouteChange(routeRow.index, patch)}
               onMoveDown={() => props.onMoveRoute(routeRow.index, 1)}
               onMoveUp={() => props.onMoveRoute(routeRow.index, -1)}
-              onMoveCatchAllToEnd={() =>
-                props.onMoveRouteToEnd(routeRow.index)
-              }
+              onMoveCatchAllToEnd={() => props.onMoveRouteToEnd(routeRow.index)}
               onRemove={() => props.onRemoveRoute(routeRow.index)}
             />
           )
