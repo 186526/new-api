@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,9 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 		name     string
 		payload  string
 		wantText string
+		// lanes narrows the row to the channel types whose lane reaches the
+		// rejection; an empty list runs it on every lane a converter sees.
+		lanes []int
 	}{
 		{
 			name:     "legacy functions of the wrong JSON type",
@@ -92,13 +96,32 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":1e999}}]}`,
 			wantText: "tools[0].",
 		},
+		{
+			// The choice count reaches the Responses compatibility converter
+			// only where a route names it: an advanced-custom channel converts
+			// the Chat body itself, while TextHelper's validator reads the model
+			// and not n, so the body arrives intact and the converter refuses it.
+			name:     "more than one choice on a Responses compatibility route",
+			payload:  `{"model":"fixture-model","n":2,"messages":[{"role":"user","content":"hi"}]}`,
+			wantText: "n>1 is not supported in responses compatibility mode",
+			lanes:    []int{constant.ChannelTypeAdvancedCustom},
+		},
 	} {
-		for _, channelType := range convertedChatLanes {
+		for _, channelType := range chatLanes(tc.lanes) {
 			t.Run(tc.name+"/"+constant.ChannelTypeNames[channelType], func(t *testing.T) {
 				assertChatClientInputError(t, prepareChatRequestError(t, channelType, tc.payload), tc.wantText)
 			})
 		}
 	}
+}
+
+// chatLanes is the channel types a row runs on: the row's own list when it
+// names one, every lane whose adaptor converts a Chat body otherwise.
+func chatLanes(narrowed []int) []int {
+	if len(narrowed) > 0 {
+		return narrowed
+	}
+	return convertedChatLanes
 }
 
 // An image the client embedded as base64 is bytes only the body holds, so a
@@ -238,6 +261,10 @@ func assertChatClientInputError(t *testing.T, apiErr *types.NewAPIError, wantTex
 // into its own request type: Anthropic converts to Messages and Gemini to
 // generateContent. A native Chat channel forwards the client's bytes untouched,
 // so no converter can reject them there and nothing would be under test.
+//
+// An advanced-custom channel converts too, but only through the route its
+// settings declare, so each row that needs that lane names it in its own lanes
+// field and newChatContext installs the route for it.
 var convertedChatLanes = []int{
 	constant.ChannelTypeAnthropic,
 	constant.ChannelTypeGemini,
@@ -317,5 +344,17 @@ func newChatContext(t *testing.T, channelType int, upstreamURL string) *gin.Cont
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstreamURL)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(channelType))
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, "fixture-model")
+	// The advanced-custom row needs a route that names the Responses
+	// compatibility converter; the adaptor refuses a channel with no route at
+	// all before any body is read, which would prove nothing about the converter.
+	if channelType == constant.ChannelTypeAdvancedCustom {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/chat/completions",
+				UpstreamPath: "/v1/responses",
+				Converter:    relayconvert.ConverterOpenAIChatToOpenAIResponses,
+			}}},
+		})
+	}
 	return c
 }
