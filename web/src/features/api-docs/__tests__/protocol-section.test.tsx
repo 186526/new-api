@@ -299,4 +299,62 @@ describe('ProtocolSection four blocks', () => {
     expect(preview).toHaveTextContent('chat.completion')
     expect(preview).toHaveTextContent('Hi, glad to meet you.')
   })
+
+  it('answers with the raw Responses body, which carries no top-level output_text', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='gpt-6-luna'
+        protocol={protocol('openai-responses')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const body = JSON.parse(preview.textContent ?? '')
+    // `output_text` is an SDK convenience property; an HTTP client reading the
+    // body gets undefined, so the preview must not promise it.
+    expect(body).not.toHaveProperty('output_text')
+    expect(body.output[0].content[0]).toEqual({
+      type: 'output_text',
+      text: 'Hi, glad to meet you.',
+    })
+    expect(body.usage.total_tokens).toBe(16)
+  })
+
+  it('answers each System One question with an object that names its own type', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='jev-latest'
+        protocol={protocol('systemone')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const body = JSON.parse(preview.textContent ?? '')
+    expect(body.model).toBe('jev-latest')
+    // A scalar answer reads as a string to a client that then indexes it.
+    expect(body.answers.verdict).toMatchObject({
+      type: 'choice',
+      choice: 'lossy',
+    })
+    expect(body.answers.confidence).toMatchObject({ type: 'score', score: 2 })
+    expect(body.usage).toEqual({ input_tokens: 274, output_tokens: 20 })
+  })
 })

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useNavigate } from '@tanstack/react-router'
 import { SearchIcon } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -30,45 +29,26 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
-import { useMediaQuery } from '@/hooks/use-media-query'
 
 import type { ApiProtocolId } from '../constants'
 import {
   buildCommandIndex,
   highlightSection,
   type DocsCommand,
+  type SupportedEndpointMap,
 } from '../lib/command-index'
 
 type DocsCommandPaletteProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-}
-
-/**
- * Opens one protocol section from the keyboard: the URL hash carries the
- * anchor so the address bar shows a link to what is on screen, the section
- * scrolls into view, and it keeps a ring for a moment so the reader sees which
- * of the search hits was opened.
- */
-function useOpenSection() {
-  const navigate = useNavigate()
-  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-
-  return (anchor: ApiProtocolId) => {
-    // A result whose anchor is already in the address triggers no route change,
-    // so the scroll cannot be left to the page's hash effect.
-    const scrollToSection = () => {
-      document.querySelector<HTMLElement>(`#${anchor}`)?.scrollIntoView({
-        behavior: reducedMotion ? 'auto' : 'smooth',
-        block: 'start',
-      })
-    }
-    void navigate({ to: '/docs', hash: anchor })
-    // The dialog holds the page still until it has finished closing, so the
-    // scroll waits one frame instead of fighting the fades.
-    requestAnimationFrame(scrollToSection)
-    highlightSection(anchor)
-  }
+  /**
+   * Opens one protocol section. The panel does not scroll by itself: the page
+   * owns the protocol filter, and a section the filter hides is not mounted
+   * yet, so only the page can clear the filter first and scroll once the
+   * section exists.
+   */
+  onOpenSection: (anchor: ApiProtocolId) => void
+  supportedEndpoint?: SupportedEndpointMap
 }
 
 function ResultItem(
@@ -97,11 +77,18 @@ function ResultItem(
  * protocol name, an endpoint path or a client name. The index is built in the
  * browser from `API_PROTOCOLS`, so no request is made and every protocol is
  * findable even while the filter bar shows one group.
+ *
+ * This is not `web/src/components/command-menu.tsx`: that panel lists dashboard
+ * routes and theme switches for the sidebar's search, while this one indexes
+ * the protocols, endpoints and clients of one page, puts the chosen protocol in
+ * the URL hash through the page's own filter logic, and rings it for a moment.
  */
 export function DocsCommandPalette(props: DocsCommandPaletteProps) {
   const { t } = useTranslation()
-  const groups = useMemo(() => buildCommandIndex(t), [t])
-  const openSection = useOpenSection()
+  const groups = useMemo(
+    () => buildCommandIndex(t, props.supportedEndpoint),
+    [t, props.supportedEndpoint]
+  )
 
   const { onOpenChange, open } = props
 
@@ -146,7 +133,8 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
                   command={command}
                   onOpen={() => {
                     onOpenChange(false)
-                    openSection(command.anchor)
+                    props.onOpenSection(command.anchor)
+                    highlightSection(command.anchor)
                   }}
                 />
               ))}

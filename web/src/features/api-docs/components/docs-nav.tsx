@@ -24,7 +24,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 
-import type { ApiProtocolGroup } from '../constants'
+import type { ApiProtocolGroup, ApiProtocolId } from '../constants'
+import type { SupportedEndpointMap } from '../lib/command-index'
 import { groupTitle, protocolTitle } from '../lib/copy'
 import { DocsCommandPalette } from './docs-command-palette'
 
@@ -42,6 +43,12 @@ const ProtocolLink = createLink(function ProtocolAnchor(
 type DocsNavProps = {
   /** Groups to render; the page passes the ones the active filter shows. */
   groups: ApiProtocolGroup[]
+  /**
+   * Opens one protocol section from the search panel. The page supplies it
+   * because the page owns the protocol filter a hidden section has to clear.
+   */
+  onOpenSection: (anchor: ApiProtocolId) => void
+  supportedEndpoint?: SupportedEndpointMap
 }
 
 export function DocsNav(props: DocsNavProps) {
@@ -55,13 +62,13 @@ export function DocsNav(props: DocsNavProps) {
       })}
       className='min-w-0 self-start border-b pb-5 text-sm lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-e lg:border-b-0 lg:pe-4 lg:pb-0'
     >
-      <div className='flex flex-col gap-4'>
-        <div className='flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch'>
+      <div className='flex min-w-0 flex-col gap-4'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2 lg:flex-col lg:items-stretch'>
           <Button
             type='button'
             variant='outline'
             onClick={() => setPaletteOpen(true)}
-            className='text-muted-foreground hover:text-foreground w-full justify-start gap-2 font-normal lg:w-auto'
+            className='text-muted-foreground hover:text-foreground w-full min-w-0 shrink justify-start gap-2 font-normal'
           >
             <SearchIcon aria-hidden='true' />
             <span className='min-w-0 flex-1 truncate text-start'>
@@ -114,7 +121,12 @@ export function DocsNav(props: DocsNavProps) {
         ))}
       </div>
 
-      <DocsCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <DocsCommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        onOpenSection={props.onOpenSection}
+        supportedEndpoint={props.supportedEndpoint}
+      />
     </nav>
   )
 }

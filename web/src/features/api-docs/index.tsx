@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useLocation } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from '@tanstack/react-router'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
@@ -44,6 +44,7 @@ import {
   type ApiProtocolId,
 } from './constants'
 import { groupSummary, groupTitle } from './lib/copy'
+import type { SupportedEndpointMap } from './lib/command-index'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
 export function ApiDocs(props: { initialGroup?: string } = {}) {
@@ -51,6 +52,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { status } = useStatus()
   const { auth } = useAuthStore()
   const hash = useLocation({ select: (location) => location.hash })
+  const navigate = useNavigate()
   const anchoredProtocol = protocolIdFromHash(hash)
   const [filter, setFilter] = useState<ApiProtocolFilter>('all')
   const [pendingAnchor, setPendingAnchor] = useState<ApiProtocolId | null>(null)
@@ -77,6 +79,23 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
     })
     setPendingAnchor(null)
   }, [pendingAnchor, filter, reducedMotion])
+
+  /**
+   * Opens one protocol from the search panel. A hidden protocol has no section
+   * to scroll to, and the address may already name it, in which case no hash
+   * change reaches the block above: clearing the filter and queueing the anchor
+   * here is what mounts the section before the scroll effect runs.
+   */
+  const openSection = useCallback(
+    (anchor: ApiProtocolId) => {
+      if (protocolIdFromHash(hash) !== anchor) {
+        void navigate({ to: '/docs', hash: anchor })
+      }
+      if (!isProtocolVisible(filter, anchor)) setFilter('all')
+      setPendingAnchor(anchor)
+    },
+    [filter, hash, navigate]
+  )
 
   const groups = useMemo(() => groupsForFilter(filter), [filter])
   // The page is public, and `/api/pricing` needs a session: asking for it while
@@ -118,7 +137,11 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
         </div>
 
         <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10'>
-          <DocsNav groups={groups} />
+          <DocsNav
+            groups={groups}
+            onOpenSection={openSection}
+            supportedEndpoint={endpointMap as SupportedEndpointMap}
+          />
 
           <div className='flex min-w-0 flex-col gap-10'>
             <ProtocolFilterBar value={filter} onChange={setFilter} />

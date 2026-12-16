@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -25,52 +26,54 @@ import {
 } from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { DocsCommandPalette } from '../components/docs-command-palette'
+import { ApiDocs } from '..'
 import { DocsNav } from '../components/docs-nav'
-import { ProtocolSection } from '../components/protocol-section'
-import { API_PROTOCOL_GROUPS, API_PROTOCOLS } from '../constants'
+import { API_PROTOCOL_GROUPS } from '../constants'
 
-function protocol(id: string) {
-  const match = API_PROTOCOLS.find((entry) => entry.id === id)
-  if (!match) throw new Error(`missing protocol ${id}`)
-  return match
+type DocsRenderOptions = {
+  hash?: string
+  /** The paths `/api/pricing` reports, keyed by endpoint type. */
+  supportedEndpoint?: Record<string, { path?: string }>
 }
 
 /**
- * The palette on `/docs` beside the Anthropic section it can open, so a result
- * has a real scroll target and a real ring to show.
+ * The whole docs page on `/docs`, so the panel runs against the page that owns
+ * the protocol filter and the scroll.
  */
-async function renderDocsPalette() {
-  function DocsPage() {
-    const [open, setOpen] = useState(false)
-    return (
-      <>
-        <ProtocolSection
-          baseUrl='https://gateway.example.com'
-          model='claude-sonnet-5-5'
-          protocol={protocol('anthropic')}
-          supportedEndpoint={{}}
-        />
-        <DocsCommandPalette open={open} onOpenChange={setOpen} />
-      </>
-    )
+function renderDocsPage(options: DocsRenderOptions = {}) {
+  const queryClient = new QueryClient()
+  queryClient.setQueryData(['status'], {
+    server_address: 'https://gateway.example.com',
+  })
+  queryClient.setQueryData(['notice'], { success: true, data: '' })
+  if (options.supportedEndpoint) {
+    queryClient.setQueryData(['pricing'], {
+      data: [],
+      vendors: [],
+      group_ratio: {},
+      usable_group: {},
+      supported_endpoint: options.supportedEndpoint,
+    })
   }
-
   const root = createRootRoute()
   const docs = createRoute({
     getParentRoute: () => root,
     path: '/docs',
-    component: DocsPage,
+    component: ApiDocs,
   })
   const router = createRouter({
     routeTree: root.addChildren([docs]),
-    history: createMemoryHistory({ initialEntries: ['/docs'] }),
+    history: createMemoryHistory({
+      initialEntries: [options.hash ? `/docs#${options.hash}` : '/docs'],
+    }),
   })
-  await router.load()
-  render(<RouterProvider router={router} />)
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
   return { router }
 }
 
@@ -92,7 +95,8 @@ function optionsIn(group: string) {
 describe('DocsCommandPalette', () => {
   it('opens with Cmd+K and closes with it again', async () => {
     const user = userEvent.setup()
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
 
@@ -107,7 +111,8 @@ describe('DocsCommandPalette', () => {
 
   it('answers Ctrl+K as well, so the shortcut works off macOS', async () => {
     const user = userEvent.setup()
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await user.keyboard('{Control>}k{/Control}')
 
@@ -115,7 +120,8 @@ describe('DocsCommandPalette', () => {
   })
 
   it('finds a protocol by the name a reader arrives with', async () => {
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await searchDocs('anthropic')
 
@@ -125,7 +131,8 @@ describe('DocsCommandPalette', () => {
   })
 
   it('finds an endpoint by the path a client calls', async () => {
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await searchDocs('/v1/responses/compact')
 
@@ -134,8 +141,22 @@ describe('DocsCommandPalette', () => {
     expect(match).toHaveTextContent('Compact a conversation')
   })
 
+  it('finds an endpoint by the path this deployment serves', async () => {
+    renderDocsPage({
+      supportedEndpoint: { 'openai-response-compact': { path: '/v1/compact' } },
+    })
+    await screen.findByRole('main')
+
+    await searchDocs('/v1/compact')
+
+    const [match] = optionsIn('Endpoints')
+    expect(match).toHaveTextContent('/v1/compact')
+    expect(match).toHaveTextContent('Compact a conversation')
+  })
+
   it('finds the protocol that answers a client by the client name', async () => {
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await searchDocs('claude code')
 
@@ -152,7 +173,8 @@ describe('DocsCommandPalette', () => {
   })
 
   it('reports when nothing in the docs matches the query', async () => {
-    await renderDocsPalette()
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await searchDocs('zzznotadocumentedthing')
 
@@ -166,8 +188,11 @@ describe('DocsCommandPalette', () => {
     const scrollIntoView = vi
       .spyOn(HTMLElement.prototype, 'scrollIntoView')
       .mockImplementation(() => undefined)
-    const { router } = await renderDocsPalette()
-    const section = screen.getByRole('region', { name: 'Anthropic Messages' })
+    const { router } = renderDocsPage()
+    const main = await screen.findByRole('main')
+    const section = await within(main).findByRole('region', {
+      name: 'Anthropic Messages',
+    })
 
     const { user } = await searchDocs('anthropic')
     await user.click(optionsIn('Protocols')[0])
@@ -186,8 +211,33 @@ describe('DocsCommandPalette', () => {
     )
   })
 
-  it('finds a protocol the page is not currently showing', async () => {
-    await renderDocsPalette()
+  it('opens a protocol the filter hides, resetting the filter first', async () => {
+    const scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => undefined)
+    const user = userEvent.setup()
+    renderDocsPage({ hash: 'mcp' })
+
+    const main = await screen.findByRole('main')
+    await user.click(screen.getByRole('button', { name: /Model protocols/ }))
+    expect(
+      within(main).queryByRole('region', { name: 'MCP Server' })
+    ).not.toBeInTheDocument()
+
+    const { user: paletteUser } = await searchDocs('mcp')
+    await paletteUser.click(optionsIn('Protocols')[0])
+
+    const mcp = await within(main).findByRole('region', { name: 'MCP Server' })
+    await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(mcp))
+    expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+  })
+
+  it('finds a protocol the filter is not showing', async () => {
+    renderDocsPage()
+    await screen.findByRole('main')
 
     await searchDocs('mcp')
 
@@ -205,7 +255,9 @@ describe('DocsNav search trigger', () => {
     const docs = createRoute({
       getParentRoute: () => root,
       path: '/docs',
-      component: () => <DocsNav groups={API_PROTOCOL_GROUPS} />,
+      component: () => (
+        <DocsNav groups={API_PROTOCOL_GROUPS} onOpenSection={() => undefined} />
+      ),
     })
     const router = createRouter({
       routeTree: root.addChildren([docs]),

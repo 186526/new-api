@@ -156,14 +156,16 @@ function responsePreview(protocol: ApiProtocolDoc): string {
         id: 'resp_8f2c1d',
         object: 'response',
         status: 'completed',
+        model: 'gpt-6-luna',
         output: [
           {
             type: 'message',
+            id: 'msg_8f2c1d',
             role: 'assistant',
             content: [{ type: 'output_text', text: 'Hi, glad to meet you.' }],
           },
         ],
-        output_text: 'Hi, glad to meet you.',
+        usage: { input_tokens: 9, output_tokens: 7, total_tokens: 16 },
       },
       null,
       2
@@ -196,7 +198,25 @@ function responsePreview(protocol: ApiProtocolDoc): string {
     ),
     systemone: JSON.stringify(
       {
-        answers: { verdict: 'lossy', confidence: 0.86 },
+        model: 'jev-latest',
+        answers: {
+          // One answer per question name the request asked, and each names its
+          // own type: a `noul` carries the probability itself, a `choice` the
+          // label it picked, a `score` the level index.
+          verdict: {
+            type: 'choice',
+            choice: 'lossy',
+            confidence: 0.86,
+            probabilities: { lossy: 0.86, reliable: 0.14 },
+          },
+          confidence: {
+            type: 'score',
+            score: 2,
+            confidence: 0.74,
+            probabilities: { '0': 0.04, '1': 0.22, '2': 0.74 },
+          },
+        },
+        usage: { input_tokens: 274, output_tokens: 20 },
       },
       null,
       2

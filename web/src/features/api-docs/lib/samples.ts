@@ -334,7 +334,7 @@ function systemOneDecideSamples(
     '    json=body,',
     '    timeout=120,',
     ')',
-    'print(response.json()["answers"]["verdict"])',
+    'print(response.json()["answers"]["verdict"]["choice"])',
   ].join('\n')
 }
 

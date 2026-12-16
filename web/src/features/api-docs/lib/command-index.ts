@@ -29,6 +29,7 @@ import {
   type ApiProtocolId,
 } from '../constants'
 import { clientRouteLabel, endpointDescription, protocolTitle } from './copy'
+import { resolveEndpointPath } from './models'
 
 export type DocsCommandKind = 'protocol' | 'endpoint' | 'client'
 
@@ -55,6 +56,9 @@ export type DocsCommandGroup = {
   commands: DocsCommand[]
 }
 
+/** The endpoint paths `/api/pricing` reports, keyed by endpoint type. */
+export type SupportedEndpointMap = Record<string, { path?: string }>
+
 /**
  * What each protocol is called outside this page. These are the words a reader
  * arrives with, so they stay untranslated and are searched as written.
@@ -79,13 +83,19 @@ const CLIENT_ALIASES: Record<ApiClientRouteId, string[]> = {
   mcp: ['mcp', 'ide', 'agent', 'mcp servers', 'cursor'],
 }
 
-function protocolCommand(t: TFunction, protocol: ApiProtocolDoc): DocsCommand {
+function protocolCommand(
+  t: TFunction,
+  protocol: ApiProtocolDoc,
+  supportedEndpoint: SupportedEndpointMap | undefined
+): DocsCommand {
   return {
     id: `protocol:${protocol.id}`,
     kind: 'protocol',
     label: protocolTitle(t, protocol.id),
     detail: protocol.endpoints
-      .map((endpoint) => endpoint.path)
+      .map((endpoint) =>
+        resolveEndpointPath(endpoint.path, endpoint.endpointType, supportedEndpoint)
+      )
       .join(' · '),
     anchor: protocol.id,
     keywords: [
@@ -98,23 +108,32 @@ function protocolCommand(t: TFunction, protocol: ApiProtocolDoc): DocsCommand {
 
 function endpointCommands(
   t: TFunction,
-  protocol: ApiProtocolDoc
+  protocol: ApiProtocolDoc,
+  supportedEndpoint: SupportedEndpointMap | undefined
 ): DocsCommand[] {
-  return protocol.endpoints.map((endpoint) => ({
-    id: `endpoint:${protocol.id}:${endpoint.id}`,
-    kind: 'endpoint',
-    label: endpointDescription(t, endpoint.id),
-    detail: `${endpoint.method} ${endpoint.path}`,
-    anchor: protocol.id,
-    keywords: [
-      endpoint.id,
-      endpoint.method,
+  return protocol.endpoints.map((endpoint) => {
+    const path = resolveEndpointPath(
       endpoint.path,
-      protocolTitle(t, protocol.id),
-      endpointDescription(t, endpoint.id),
-      ...PROTOCOL_ALIASES[protocol.id],
-    ],
-  }))
+      endpoint.endpointType,
+      supportedEndpoint
+    )
+    return {
+      id: `endpoint:${protocol.id}:${endpoint.id}`,
+      kind: 'endpoint',
+      label: endpointDescription(t, endpoint.id),
+      detail: `${endpoint.method} ${path}`,
+      anchor: protocol.id,
+      keywords: [
+        endpoint.id,
+        endpoint.method,
+        path,
+        endpoint.path,
+        protocolTitle(t, protocol.id),
+        endpointDescription(t, endpoint.id),
+        ...PROTOCOL_ALIASES[protocol.id],
+      ],
+    }
+  })
 }
 
 function clientCommand(t: TFunction, route: ApiClientRoute): DocsCommand {
@@ -138,20 +157,27 @@ function clientCommand(t: TFunction, route: ApiClientRoute): DocsCommand {
  * Everything the docs palette can open, grouped so the panel lists protocols
  * first, then their endpoints, then the clients that speak them. The index is
  * built from the same `API_PROTOCOLS` the page renders, so a protocol the
- * filter currently hides is still findable.
+ * filter currently hides is still findable, and it resolves each path the way
+ * the tables do, so a deployment that moves a path is searched by the path it
+ * serves.
  */
-export function buildCommandIndex(t: TFunction): DocsCommandGroup[] {
+export function buildCommandIndex(
+  t: TFunction,
+  supportedEndpoint?: SupportedEndpointMap
+): DocsCommandGroup[] {
   return [
     {
       kind: 'protocol',
       label: t('apiDocs.palette.protocols', { defaultValue: 'Protocols' }),
-      commands: API_PROTOCOLS.map((protocol) => protocolCommand(t, protocol)),
+      commands: API_PROTOCOLS.map((protocol) =>
+        protocolCommand(t, protocol, supportedEndpoint)
+      ),
     },
     {
       kind: 'endpoint',
       label: t('apiDocs.palette.endpoints', { defaultValue: 'Endpoints' }),
       commands: API_PROTOCOLS.flatMap((protocol) =>
-        endpointCommands(t, protocol)
+        endpointCommands(t, protocol, supportedEndpoint)
       ),
     },
     {
