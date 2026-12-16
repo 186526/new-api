@@ -174,9 +174,9 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			// reader of ContentLength would otherwise reason about the compressed
 			// length as if it were the payload's: common/gin.go passes it to
 			// CreateBodyStorageFromReader as the storage hint, and
-			// middleware/task_plugin.go reads it to decide whether a body exists.
-			// The declaration stays under keyDeclaredContentLength for the checks
-			// that still need it.
+			// middleware/task_plugin_request.go:62 reads it to decide whether a
+			// body exists. The declaration stays under keyDeclaredContentLength
+			// for the checks that still need it.
 			c.Request.ContentLength = -1
 			c.Request.Header.Del("Content-Length")
 		}
