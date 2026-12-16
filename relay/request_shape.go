@@ -466,7 +466,7 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 //
 // Surviving tools are spliced back as raw bytes rather than decoded and
 // re-encoded, because a map round trip sorts object keys and rounds integers
-// through float64; relaykit/dto/openai_request.go:438-440 states the invariant
+// through float64; relaykit/dto/openai_request_tool.go:34-35 states the invariant
 // that round trip would break.
 //
 // This runs on the native lane only. A request the bridge converts to Chat
