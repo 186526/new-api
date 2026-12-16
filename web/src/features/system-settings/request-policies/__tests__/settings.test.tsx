@@ -412,7 +412,9 @@ describe('request policy settings', () => {
     expect(
       screen.getByRole('spinbutton', { name: 'Low watermark (%)' })
     ).toBeEnabled()
-    expect(screen.getByRole('textbox', { name: 'Placeholder text' })).toBeEnabled()
+    expect(
+      screen.getByRole('textbox', { name: 'Placeholder text' })
+    ).toBeEnabled()
 
     await userEvent.click(evictionSwitch)
     expect(imageLimit).toBeDisabled()

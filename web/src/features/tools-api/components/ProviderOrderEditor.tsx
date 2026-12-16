@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
+import type { ProviderSummary } from '../lib/admin'
 import {
   parseProviderOrder,
   supportsToolContract,
@@ -13,7 +14,6 @@ import {
   normalizeProviderOrder,
   type ToolContract,
 } from '../lib/group-policies'
-import type { ProviderSummary } from '../lib/admin'
 
 type ProviderOrderEditorProps = {
   id?: string
@@ -33,13 +33,21 @@ export function ProviderOrderEditor(props: ProviderOrderEditorProps) {
   const { t } = useTranslation()
   const [announcement, setAnnouncement] = useState('')
   const id = useId()
-  const providers = normalizeProviderOrder(parseProviderOrder(props.value), props.contract)
-  const available = (props.directory?.map((entry) => entry.provider) ?? TOOL_PROVIDERS).filter(
+  const providers = normalizeProviderOrder(
+    parseProviderOrder(props.value),
+    props.contract
+  )
+  const available = (
+    props.directory?.map((entry) => entry.provider) ?? TOOL_PROVIDERS
+  ).filter(
     (provider) =>
       !providers.includes(provider) &&
       supportsToolContract(provider, props.contract, props.directory) &&
-      !(!props.directory && props.contract?.endsWith('/fetch') &&
-        (provider === 'antigravity' || provider === 'codex'))
+      !(
+        !props.directory &&
+        props.contract?.endsWith('/fetch') &&
+        (provider === 'antigravity' || provider === 'codex')
+      )
   )
   const isPinned = (_provider: string) => false
 
@@ -94,9 +102,13 @@ export function ProviderOrderEditor(props: ProviderOrderEditorProps) {
       {providers.length > 0 && (
         <ol className='flex flex-col gap-1.5'>
           {providers.map((provider, index) => {
-            const supply = props.directory?.find((entry) => entry.provider === provider)
+            const supply = props.directory?.find(
+              (entry) => entry.provider === provider
+            )
             const channelCount = props.contract
-              ? supply?.contract_details?.find((detail) => detail.contract === props.contract)?.available_channels
+              ? supply?.contract_details?.find(
+                  (detail) => detail.contract === props.contract
+                )?.available_channels
               : supply?.available_channels
             const moveUpDisabled =
               index === 0 ||
@@ -115,17 +127,22 @@ export function ProviderOrderEditor(props: ProviderOrderEditorProps) {
                   {index + 1}
                 </span>
                 <div className='me-auto flex min-w-0 flex-wrap items-center gap-1.5'>
-                  <code className='text-sm font-medium wrap-anywhere'>{provider}</code>
-                  {props.contract && supply?.native_contracts?.includes(props.contract) && (
-                    <Badge variant='outline' className='h-5 text-[11px]'>
-                      {t('Native')}
-                    </Badge>
-                  )}
-                  {channelCount === 0 && !supply?.global_credential_configured && provider !== 'local' && (
-                    <Badge variant='secondary' className='h-5 text-[11px]'>
-                      {t('No configured channels')}
-                    </Badge>
-                  )}
+                  <code className='text-sm font-medium wrap-anywhere'>
+                    {provider}
+                  </code>
+                  {props.contract &&
+                    supply?.native_contracts?.includes(props.contract) && (
+                      <Badge variant='outline' className='h-5 text-[11px]'>
+                        {t('Native')}
+                      </Badge>
+                    )}
+                  {channelCount === 0 &&
+                    !supply?.global_credential_configured &&
+                    provider !== 'local' && (
+                      <Badge variant='secondary' className='h-5 text-[11px]'>
+                        {t('No configured channels')}
+                      </Badge>
+                    )}
                 </div>
                 <div className='flex shrink-0 items-center gap-1'>
                   <Button
@@ -167,7 +184,9 @@ export function ProviderOrderEditor(props: ProviderOrderEditorProps) {
                     disabled={props.disabled}
                     className='text-muted-foreground hover:text-destructive'
                     onClick={() =>
-                      update(providers.filter((_, position) => position !== index))
+                      update(
+                        providers.filter((_, position) => position !== index)
+                      )
                     }
                   >
                     <X className='size-3.5' aria-hidden='true' />

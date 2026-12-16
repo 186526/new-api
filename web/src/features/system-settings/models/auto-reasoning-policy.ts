@@ -145,5 +145,10 @@ export function previewDraftDecision(
     }
     return { tier, target, effort: target, reason: 'capped' }
   }
-  return { tier, target, effort: target, reason: explicit ? 'overridden' : 'applied' }
+  return {
+    tier,
+    target,
+    effort: target,
+    reason: explicit ? 'overridden' : 'applied',
+  }
 }

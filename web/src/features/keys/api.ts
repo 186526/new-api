@@ -49,7 +49,9 @@ export async function searchApiKeys(
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
-  if (redactionEnabled !== undefined) queryParams.set('redaction_enabled', String(redactionEnabled))
+  if (redactionEnabled !== undefined) {
+    queryParams.set('redaction_enabled', String(redactionEnabled))
+  }
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
   const res = await api.get(`/api/token/search?${queryParams.toString()}`)
@@ -88,11 +90,18 @@ export async function updateApiKey(
   return res.data
 }
 
-export async function batchUpdateApiKeyRedaction(items: Array<{
-  id: number
-  redaction_revision: number
-  redaction_enabled: boolean
-}>): Promise<ApiResponse<{ items: Array<ApiResponse & { id: number; code?: string }>; updated: number }>> {
+export async function batchUpdateApiKeyRedaction(
+  items: Array<{
+    id: number
+    redaction_revision: number
+    redaction_enabled: boolean
+  }>
+): Promise<
+  ApiResponse<{
+    items: Array<ApiResponse & { id: number; code?: string }>
+    updated: number
+  }>
+> {
   const response = await api.put('/api/token/redaction/batch', { items })
   return response.data
 }

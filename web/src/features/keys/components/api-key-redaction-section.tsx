@@ -17,10 +17,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import {
-  Field,
-  FieldLabel,
-} from '@/components/ui/field'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
@@ -29,12 +26,14 @@ import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { attachRedactionError, redactionErrorMessage } from '../lib/redaction-feedback'
-
 import {
   DEFAULT_REDACTION_CONFIG,
   type ApiKeyFormValues,
 } from '../lib/api-key-form'
+import {
+  attachRedactionError,
+  redactionErrorMessage,
+} from '../lib/redaction-feedback'
 import {
   redactionRuleIDs,
   type ApiResponse,
@@ -47,20 +46,25 @@ type PreviewSegment = { text: string; rule?: string }
 
 function renderPreviewSegments(segments: PreviewSegment[]) {
   let offset = 0
-  return segments.filter((segment) => segment.text.length > 0).map((segment) => {
-    const start = offset
-    offset += segment.text.length
-    return segment.rule ? (
-      <mark key={start} className='bg-accent text-accent-foreground'>
-        {segment.text}
-      </mark>
-    ) : (
-      <span key={start}>{segment.text}</span>
-    )
-  })
+  return segments
+    .filter((segment) => segment.text.length > 0)
+    .map((segment) => {
+      const start = offset
+      offset += segment.text.length
+      return segment.rule ? (
+        <mark key={start} className='bg-accent text-accent-foreground'>
+          {segment.text}
+        </mark>
+      ) : (
+        <span key={start}>{segment.text}</span>
+      )
+    })
 }
 
-export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactNode }) {
+export function ApiKeyRedactionSection(props: {
+  open: boolean
+  children?: ReactNode
+}) {
   const { t } = useTranslation()
   const id = useId()
   const form = useFormContext<ApiKeyFormValues>()
@@ -73,7 +77,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
   const [result, setResult] = useState('')
   const [hits, setHits] = useState<number | null>(null)
   const [counts, setCounts] = useState<Record<string, number>>({})
-  const [segments, setSegments] = useState<{ text: string; rule?: string }[]>([])
+  const [segments, setSegments] = useState<{ text: string; rule?: string }[]>(
+    []
+  )
   const [expanded, setExpanded] = useState<boolean | undefined>(undefined)
   const ruleLabels = {
     email: t('Email addresses'),
@@ -120,7 +126,11 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
   }
   const update = (patch: Partial<RedactionConfig>) => {
     form.clearErrors('redaction_config')
-    form.setValue('redaction_config', { ...config, ...patch }, { shouldDirty: true })
+    form.setValue(
+      'redaction_config',
+      { ...config, ...patch },
+      { shouldDirty: true }
+    )
     invalidatePreview()
   }
 
@@ -133,7 +143,11 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
     const fallback = t('Could not preview request redaction')
     try {
       const { data } = await api.post<
-        ApiResponse<{ text: string; counts: Record<string, number>; segments?: PreviewSegment[] }>
+        ApiResponse<{
+          text: string
+          counts: Record<string, number>
+          segments?: PreviewSegment[]
+        }>
       >('/api/token/redaction/preview', { config, text })
       if (generation !== previewGeneration.current) return
       if (data.success && data.data) {
@@ -194,7 +208,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                 {t('Redact requests before forwarding')}
               </FieldLabel>
               <span className='text-muted-foreground text-xs'>
-                {t('Replace personal info and credentials before upstream dispatch.')}
+                {t(
+                  'Replace personal info and credentials before upstream dispatch.'
+                )}
               </span>
             </div>
             <Switch
@@ -202,7 +218,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
               checked={enabled}
               disabled={!enabled && !guardrails?.available}
               onCheckedChange={(checked) => {
-                form.setValue('redaction_enabled', checked, { shouldDirty: true })
+                form.setValue('redaction_enabled', checked, {
+                  shouldDirty: true,
+                })
                 if (checked && !form.getValues('redaction_config')) {
                   update(DEFAULT_REDACTION_CONFIG)
                 }
@@ -223,7 +241,7 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                 errors?.restore_pii_in_response?.message) && (
                 <ul
                   role='alert'
-                  className='bg-destructive/10 text-destructive rounded-md border border-destructive/20 p-2.5 text-xs'
+                  className='bg-destructive/10 text-destructive border-destructive/20 rounded-md border p-2.5 text-xs'
                 >
                   {(
                     [
@@ -241,7 +259,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
               )}
 
               <div className='space-y-2'>
-                <span className='text-sm font-medium'>{t('Replacement style')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Replacement style')}
+                </span>
                 <RadioGroup
                   value={config.strategy}
                   onValueChange={(value) => {
@@ -257,7 +277,11 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                 >
                   {(
                     [
-                      ['typed_placeholder', t('Typed placeholder'), '<EMAIL_1>'],
+                      [
+                        'typed_placeholder',
+                        t('Typed placeholder'),
+                        '<EMAIL_1>',
+                      ],
                       ['mask', t('Fixed mask'), '[REDACTED]'],
                       ['hmac_short', t('Short fingerprint'), '<EMAIL#a93f>'],
                     ] as const
@@ -273,7 +297,10 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                       )}
                     >
                       <div className='flex items-center gap-2'>
-                        <RadioGroupItem value={strategy} id={`${id}-${strategy}`} />
+                        <RadioGroupItem
+                          value={strategy}
+                          id={`${id}-${strategy}`}
+                        />
                         <span className='text-xs font-medium'>{label}</span>
                       </div>
                       <code className='text-muted-foreground ps-6 text-[11px]'>
@@ -286,13 +313,17 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
 
               <div className='space-y-2.5 rounded-lg border p-3'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
-                  <span className='text-sm font-medium'>{t('Redaction rules')}</span>
+                  <span className='text-sm font-medium'>
+                    {t('Redaction rules')}
+                  </span>
                   <div className='flex flex-wrap gap-1.5'>
                     <Button
                       type='button'
                       variant='outline'
                       size='xs'
-                      onClick={() => update({ builtin_rules: [...redactionRuleIDs] })}
+                      onClick={() =>
+                        update({ builtin_rules: [...redactionRuleIDs] })
+                      }
                     >
                       {t('All protection')}
                     </Button>
@@ -338,7 +369,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                             update({
                               builtin_rules: checked
                                 ? [...config.builtin_rules, rule]
-                                : config.builtin_rules.filter((entry) => entry !== rule),
+                                : config.builtin_rules.filter(
+                                    (entry) => entry !== rule
+                                  ),
                             })
                           }
                         />
@@ -366,7 +399,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                             update({
                               builtin_rules: checked
                                 ? [...config.builtin_rules, rule]
-                                : config.builtin_rules.filter((entry) => entry !== rule),
+                                : config.builtin_rules.filter(
+                                    (entry) => entry !== rule
+                                  ),
                             })
                           }
                         />
@@ -379,7 +414,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
 
               <div className='space-y-2.5 rounded-lg border p-3'>
                 <div className='flex items-center justify-between gap-2'>
-                  <span className='text-sm font-medium'>{t('Custom RE2 rules')}</span>
+                  <span className='text-sm font-medium'>
+                    {t('Custom RE2 rules')}
+                  </span>
                   <Button
                     type='button'
                     variant='outline'
@@ -405,12 +442,19 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                   <div className='space-y-2'>
                     {config.custom_rules.map((rule, index) => {
                       const labelError =
-                        form.formState.errors.redaction_config?.custom_rules?.[index]?.label?.message
+                        form.formState.errors.redaction_config?.custom_rules?.[
+                          index
+                        ]?.label?.message
                       const patternError =
-                        form.formState.errors.redaction_config?.custom_rules?.[index]?.pattern?.message
+                        form.formState.errors.redaction_config?.custom_rules?.[
+                          index
+                        ]?.pattern?.message
                       const replacementError =
-                        form.formState.errors.redaction_config?.custom_rules?.[index]?.replacement?.message
-                      const rowError = labelError || patternError || replacementError
+                        form.formState.errors.redaction_config?.custom_rules?.[
+                          index
+                        ]?.replacement?.message
+                      const rowError =
+                        labelError || patternError || replacementError
                       return (
                         <div key={rule.id} className='space-y-1'>
                           <div className='grid grid-cols-1 gap-1.5 sm:grid-cols-[1fr_1.5fr_1fr_auto] sm:items-center'>
@@ -425,10 +469,14 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                               className='h-8 text-xs'
                               onChange={(event) =>
                                 update({
-                                  custom_rules: config.custom_rules.map((entry, position) =>
-                                    position === index
-                                      ? { ...entry, label: event.target.value }
-                                      : entry
+                                  custom_rules: config.custom_rules.map(
+                                    (entry, position) =>
+                                      position === index
+                                        ? {
+                                            ...entry,
+                                            label: event.target.value,
+                                          }
+                                        : entry
                                   ),
                                 })
                               }
@@ -444,10 +492,14 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                               className='h-8 font-mono text-xs'
                               onChange={(event) =>
                                 update({
-                                  custom_rules: config.custom_rules.map((entry, position) =>
-                                    position === index
-                                      ? { ...entry, pattern: event.target.value }
-                                      : entry
+                                  custom_rules: config.custom_rules.map(
+                                    (entry, position) =>
+                                      position === index
+                                        ? {
+                                            ...entry,
+                                            pattern: event.target.value,
+                                          }
+                                        : entry
                                   ),
                                 })
                               }
@@ -463,10 +515,14 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                               className='h-8 text-xs'
                               onChange={(event) =>
                                 update({
-                                  custom_rules: config.custom_rules.map((entry, position) =>
-                                    position === index
-                                      ? { ...entry, replacement: event.target.value }
-                                      : entry
+                                  custom_rules: config.custom_rules.map(
+                                    (entry, position) =>
+                                      position === index
+                                        ? {
+                                            ...entry,
+                                            replacement: event.target.value,
+                                          }
+                                        : entry
                                   ),
                                 })
                               }
@@ -489,7 +545,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                             </Button>
                           </div>
                           {rowError && (
-                            <p className='text-destructive text-xs'>{rowError}</p>
+                            <p className='text-destructive text-xs'>
+                              {rowError}
+                            </p>
                           )}
                         </div>
                       )
@@ -556,13 +614,25 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
 
                     <div className={sideDrawerSwitchItemClassName()}>
                       <div className='flex flex-col gap-0.5'>
-                        <FieldLabel htmlFor={`${id}-restore`} className='text-xs'>
-                          {t('Restore supported personal information in responses')}
+                        <FieldLabel
+                          htmlFor={`${id}-restore`}
+                          className='text-xs'
+                        >
+                          {t(
+                            'Restore supported personal information in responses'
+                          )}
                         </FieldLabel>
-                        <span id={`${id}-restore-help`} className='text-muted-foreground text-[11px]'>
+                        <span
+                          id={`${id}-restore-help`}
+                          className='text-muted-foreground text-[11px]'
+                        >
                           {guardrails?.allow_response_restore
-                            ? t('Only supported personal information is restored. Credentials are never restored.')
-                            : t('Response restoration is currently unavailable')}
+                            ? t(
+                                'Only supported personal information is restored. Credentials are never restored.'
+                              )
+                            : t(
+                                'Response restoration is currently unavailable'
+                              )}
                         </span>
                       </div>
                       <Switch
@@ -581,7 +651,10 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                     </div>
 
                     <Field>
-                      <FieldLabel htmlFor={`${id}-allowlist`} className='text-xs'>
+                      <FieldLabel
+                        htmlFor={`${id}-allowlist`}
+                        className='text-xs'
+                      >
                         {t('Allowlist, one entry per line')}
                       </FieldLabel>
                       <Textarea
@@ -591,19 +664,26 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                         defaultValue={config.allowlist.join('\n')}
                         aria-invalid={!!errors?.allowlist?.message}
                         aria-describedby={
-                          errors?.allowlist?.message ? `${id}-allowlist-error` : undefined
+                          errors?.allowlist?.message
+                            ? `${id}-allowlist-error`
+                            : undefined
                         }
                         spellCheck={false}
                         autoComplete='off'
                         className='min-h-14 text-xs'
                         onChange={(event) =>
                           update({
-                            allowlist: event.target.value.split('\n').filter(Boolean),
+                            allowlist: event.target.value
+                              .split('\n')
+                              .filter(Boolean),
                           })
                         }
                       />
                       {errors?.allowlist?.message && (
-                        <p id={`${id}-allowlist-error`} className='text-destructive text-xs'>
+                        <p
+                          id={`${id}-allowlist-error`}
+                          className='text-destructive text-xs'
+                        >
                           {errors.allowlist.message}
                         </p>
                       )}
@@ -614,7 +694,10 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
 
               <Field className='bg-muted/20 rounded-lg border p-3'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
-                  <FieldLabel htmlFor={`${id}-preview`} className='text-xs font-medium'>
+                  <FieldLabel
+                    htmlFor={`${id}-preview`}
+                    className='text-xs font-medium'
+                  >
                     {t('Preview sample')}
                   </FieldLabel>
                   <div className='flex flex-wrap gap-1.5'>
@@ -667,7 +750,9 @@ export function ApiKeyRedactionSection(props: { open: boolean; children?: ReactN
                         <span key={rule} className='me-3'>
                           {rule === 'custom'
                             ? t('Custom RE2 rules')
-                            : ruleLabels[rule as keyof typeof ruleLabels] ?? rule}: {count}
+                            : (ruleLabels[rule as keyof typeof ruleLabels] ??
+                              rule)}
+                          : {count}
                         </span>
                       ))}
                     </span>

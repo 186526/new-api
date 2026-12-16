@@ -28,8 +28,8 @@ import {
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
 import { createChannelFormSchema, type ChannelFormValues } from './channel-form'
 import { parseModelsString } from './model-mapping-validation'
-import { supportsResponsesWebSocket } from './responses-websocket'
 import { supportsResponsesCompactionMode } from './responses-compaction'
+import { supportsResponsesWebSocket } from './responses-websocket'
 import {
   CODEX_SEARCH_MAPPING_REQUIRED,
   isToolModel,

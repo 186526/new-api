@@ -193,7 +193,8 @@ export function buildApiParams(config: {
     ...(isAdmin && searchParams.username
       ? { username: String(searchParams.username) }
       : {}),
-    ...(typeof searchParams.toolContract === 'string' && searchParams.toolContract
+    ...(typeof searchParams.toolContract === 'string' &&
+    searchParams.toolContract
       ? { tool_contract: searchParams.toolContract }
       : {}),
     ...(searchParams.requestId

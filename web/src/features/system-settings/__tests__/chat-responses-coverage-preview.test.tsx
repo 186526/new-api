@@ -86,9 +86,7 @@ describe('Chat to Responses coverage preview', () => {
     ).toBeVisible()
     expect(rowValue('Channels that will upgrade')).toBe('5')
     expect(
-      rowValue(
-        'Matched, but the channel type is outside the upgrade list'
-      )
+      rowValue('Matched, but the channel type is outside the upgrade list')
     ).toBe('2')
     expect(
       rowValue(

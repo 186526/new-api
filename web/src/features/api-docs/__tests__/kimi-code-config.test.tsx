@@ -102,7 +102,9 @@ it('lets users clear a linked group that has no enabled keys without reading cre
   signInWithExampleKey()
   renderConfig('trial')
 
-  const group = await screen.findByRole('combobox', { name: 'Filter keys by group' })
+  const group = await screen.findByRole('combobox', {
+    name: 'Filter keys by group',
+  })
   expect(group).toHaveValue('trial')
   expect(screen.getByRole('button', { name: 'Copy with key' })).toBeDisabled()
   await user.selectOptions(group, '')

@@ -23,7 +23,11 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { getProviderSummary, summaryKey, type ProviderSummary } from '../lib/admin'
+import {
+  getProviderSummary,
+  summaryKey,
+  type ProviderSummary,
+} from '../lib/admin'
 
 function isConfiguredProvider(item: ProviderSummary) {
   return (
@@ -74,7 +78,9 @@ export function ToolsDiagnostics() {
       <CardContent className='flex flex-col gap-3 p-4'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div className='flex items-center gap-2'>
-            <h3 className='text-sm font-medium'>{t('Tool provider readiness')}</h3>
+            <h3 className='text-sm font-medium'>
+              {t('Tool provider readiness')}
+            </h3>
             {summary.isPending && (
               <span role='status' className='text-muted-foreground text-xs'>
                 {t('Loading...')}
@@ -94,7 +100,10 @@ export function ToolsDiagnostics() {
             onClick={() => void summary.refetch()}
           >
             <RefreshCw
-              className={cn('mr-1 size-3', summary.isFetching && 'animate-spin')}
+              className={cn(
+                'mr-1 size-3',
+                summary.isFetching && 'animate-spin'
+              )}
               aria-hidden='true'
             />
             {t('Refresh')}
@@ -102,7 +111,9 @@ export function ToolsDiagnostics() {
         </div>
 
         {items.length === 0 && !summary.isPending && !summary.isError && (
-          <p className='text-muted-foreground text-sm'>{t('No tool providers')}</p>
+          <p className='text-muted-foreground text-sm'>
+            {t('No tool providers')}
+          </p>
         )}
 
         {items.length > 0 && (
@@ -111,12 +122,17 @@ export function ToolsDiagnostics() {
               <div className='bg-muted/20 flex flex-col gap-2 rounded-lg border p-3'>
                 <div className='flex items-center justify-between gap-2'>
                   <span className='flex items-center gap-1.5 text-sm font-medium'>
-                    <Search className='text-muted-foreground size-4' aria-hidden='true' />
+                    <Search
+                      className='text-muted-foreground size-4'
+                      aria-hidden='true'
+                    />
                     {t('Search')}
                   </span>
                   <Badge
                     variant={
-                      searchChannels > 0 || globalExaReady ? 'default' : 'secondary'
+                      searchChannels > 0 || globalExaReady
+                        ? 'default'
+                        : 'secondary'
                     }
                   >
                     {searchChannels > 0 || globalExaReady
@@ -131,7 +147,9 @@ export function ToolsDiagnostics() {
                     })}
                   </Badge>
                   {globalExaReady && (
-                    <Badge variant='secondary'>{t('Global key configured')}</Badge>
+                    <Badge variant='secondary'>
+                      {t('Global key configured')}
+                    </Badge>
                   )}
                   {missingMappings > 0 && (
                     <Badge variant='destructive'>
@@ -143,7 +161,9 @@ export function ToolsDiagnostics() {
                 </div>
                 {activeSearchProviders.length > 0 && (
                   <p className='text-muted-foreground text-xs'>
-                    {activeSearchProviders.map((item) => item.provider).join(' · ')}
+                    {activeSearchProviders
+                      .map((item) => item.provider)
+                      .join(' · ')}
                   </p>
                 )}
               </div>
@@ -151,13 +171,18 @@ export function ToolsDiagnostics() {
               <div className='bg-muted/20 flex flex-col gap-2 rounded-lg border p-3'>
                 <div className='flex items-center justify-between gap-2'>
                   <span className='flex items-center gap-1.5 text-sm font-medium'>
-                    <Globe className='text-muted-foreground size-4' aria-hidden='true' />
+                    <Globe
+                      className='text-muted-foreground size-4'
+                      aria-hidden='true'
+                    />
                     {t('Fetch')}
                   </span>
                   <Badge variant='default'>{t('Built-in local default')}</Badge>
                 </div>
                 <div className='flex flex-wrap items-center gap-1.5 text-xs'>
-                  <Badge variant='secondary'>{t('Built-in fetch fallback')}</Badge>
+                  <Badge variant='secondary'>
+                    {t('Built-in fetch fallback')}
+                  </Badge>
                   {activeFetchProviders.map((item) => (
                     <Badge key={item.provider} variant='outline'>
                       {item.provider}
@@ -176,7 +201,12 @@ export function ToolsDiagnostics() {
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <CollapsibleTrigger
                   render={
-                    <Button type='button' variant='ghost' size='xs' className='px-1.5' />
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='xs'
+                      className='px-1.5'
+                    />
                   }
                 >
                   <span>{t('Provider details')}</span>
@@ -197,7 +227,9 @@ export function ToolsDiagnostics() {
                   >
                     {showUnconfigured
                       ? t('Hide unconfigured')
-                      : t('Show unconfigured ({{count}})', { count: hiddenCount })}
+                      : t('Show unconfigured ({{count}})', {
+                          count: hiddenCount,
+                        })}
                   </Button>
                 )}
               </div>
@@ -206,8 +238,12 @@ export function ToolsDiagnostics() {
                   <Table withContainer={false}>
                     <TableHeader className='bg-muted/40'>
                       <TableRow>
-                        <TableHead className='text-xs'>{t('Provider')}</TableHead>
-                        <TableHead className='text-xs'>{t('Capabilities')}</TableHead>
+                        <TableHead className='text-xs'>
+                          {t('Provider')}
+                        </TableHead>
+                        <TableHead className='text-xs'>
+                          {t('Capabilities')}
+                        </TableHead>
                         <TableHead className='text-xs'>{t('Status')}</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -235,13 +271,19 @@ export function ToolsDiagnostics() {
                             <TableCell>
                               <div className='flex flex-wrap gap-1.5'>
                                 {hasSearch && (
-                                  <Badge variant='outline' className='text-[11px]'>
+                                  <Badge
+                                    variant='outline'
+                                    className='text-[11px]'
+                                  >
                                     {t('Search')}
                                     {nativeSearch && ` · ${t('Native')}`}
                                   </Badge>
                                 )}
                                 {hasFetch && (
-                                  <Badge variant='outline' className='text-[11px]'>
+                                  <Badge
+                                    variant='outline'
+                                    className='text-[11px]'
+                                  >
                                     {t('Fetch')}
                                     {nativeFetch && ` · ${t('Native')}`}
                                   </Badge>
@@ -251,7 +293,10 @@ export function ToolsDiagnostics() {
                             <TableCell>
                               <div className='flex flex-wrap items-center gap-1.5'>
                                 {item.available_channels > 0 && (
-                                  <Badge variant='outline' className='text-[11px]'>
+                                  <Badge
+                                    variant='outline'
+                                    className='text-[11px]'
+                                  >
                                     {t('Channels: {{countText}}', {
                                       countText: formatNumber(
                                         item.available_channels,
@@ -261,17 +306,26 @@ export function ToolsDiagnostics() {
                                   </Badge>
                                 )}
                                 {item.global_credential_configured && (
-                                  <Badge variant='secondary' className='text-[11px]'>
+                                  <Badge
+                                    variant='secondary'
+                                    className='text-[11px]'
+                                  >
                                     {t('Global key configured')}
                                   </Badge>
                                 )}
                                 {item.local_fallback && (
-                                  <Badge variant='secondary' className='text-[11px]'>
+                                  <Badge
+                                    variant='secondary'
+                                    className='text-[11px]'
+                                  >
                                     {t('Built-in fetch fallback')}
                                   </Badge>
                                 )}
                                 {item.missing_mapping_channels > 0 && (
-                                  <Badge variant='destructive' className='text-[11px]'>
+                                  <Badge
+                                    variant='destructive'
+                                    className='text-[11px]'
+                                  >
                                     {t('Missing mappings: {{countText}}', {
                                       countText: formatNumber(
                                         item.missing_mapping_channels,
@@ -281,7 +335,9 @@ export function ToolsDiagnostics() {
                                   </Badge>
                                 )}
                                 {!isConfiguredProvider(item) && (
-                                  <span className='text-muted-foreground text-xs'>—</span>
+                                  <span className='text-muted-foreground text-xs'>
+                                    —
+                                  </span>
                                 )}
                               </div>
                             </TableCell>

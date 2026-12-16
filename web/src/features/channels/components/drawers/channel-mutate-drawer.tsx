@@ -250,8 +250,8 @@ import {
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
-import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { ResponsesCompactionSetting } from '../responses-compaction-setting'
+import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import { WebSearchSetting } from '../websearch-setting'
 import {
@@ -2452,8 +2452,15 @@ export function ChannelMutateDrawer({
         )}
         {currentUser?.role === ROLE.SUPER_ADMIN && !!currentRow?.id && (
           <RouteSimulator
-            groups={[...new Set([...(groupsData?.data ?? []), ...(currentGroups ?? [])])]}
-            selectedGroup={currentGroups?.[0] || groupsData?.data?.[0] || 'default'}
+            groups={[
+              ...new Set([
+                ...(groupsData?.data ?? []),
+                ...(currentGroups ?? []),
+              ]),
+            ]}
+            selectedGroup={
+              currentGroups?.[0] || groupsData?.data?.[0] || 'default'
+            }
             fixedChannelId={currentRow.id}
           />
         )}

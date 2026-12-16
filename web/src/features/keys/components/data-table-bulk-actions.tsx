@@ -128,13 +128,26 @@ export function DataTableBulkActions<TData>({
             <p>{t('Delete selected API keys')}</p>
           </TooltipContent>
         </Tooltip>
-        <Button type='button' variant='outline' size='icon' className='size-8' aria-label={t('Configure selected keys’ redaction')} title={t('Configure selected keys’ redaction')} onClick={() => setRedactionKeys(selectedRows.map((row) => row.original as ApiKey))}>
+        <Button
+          type='button'
+          variant='outline'
+          size='icon'
+          className='size-8'
+          aria-label={t('Configure selected keys’ redaction')}
+          title={t('Configure selected keys’ redaction')}
+          onClick={() =>
+            setRedactionKeys(selectedRows.map((row) => row.original as ApiKey))
+          }
+        >
           <Shield aria-hidden='true' />
         </Button>
       </BulkActionsToolbar>
 
       {redactionKeys && (
-        <ApiKeysBatchRedactionDialog keys={redactionKeys} onClose={() => setRedactionKeys(null)} />
+        <ApiKeysBatchRedactionDialog
+          keys={redactionKeys}
+          onClose={() => setRedactionKeys(null)}
+        />
       )}
       <ApiKeysMultiDeleteDialog
         open={showDeleteConfirm}

@@ -209,7 +209,21 @@ test('a provider absent from the loaded directory is rejected and nothing is sav
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/option/') return { data: { success: true, data: [] } }
     if (url === '/api/tools-api/summary') {
-      return { data: { success: true, data: { providers: [{ provider: 'exa', contracts: [], native_contracts: [], available_channels: 0 }] } } }
+      return {
+        data: {
+          success: true,
+          data: {
+            providers: [
+              {
+                provider: 'exa',
+                contracts: [],
+                native_contracts: [],
+                available_channels: 0,
+              },
+            ],
+          },
+        },
+      }
     }
     return { data: { success: false } }
   })
@@ -268,8 +282,12 @@ test('legacy retry settings are displayed as read-only', async () => {
   await user.click(
     screen.getByRole('button', { name: 'Advanced network & legacy settings' })
   )
-  expect(screen.getByRole('spinbutton', { name: 'Retry attempts' })).toHaveAttribute('readonly')
-  expect(screen.getByRole('spinbutton', { name: 'Retry base delay (milliseconds)' })).toHaveAttribute('readonly')
+  expect(
+    screen.getByRole('spinbutton', { name: 'Retry attempts' })
+  ).toHaveAttribute('readonly')
+  expect(
+    screen.getByRole('spinbutton', { name: 'Retry base delay (milliseconds)' })
+  ).toHaveAttribute('readonly')
 })
 
 test('a configured key reads as configured and an empty field is not sent', async () => {

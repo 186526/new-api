@@ -20,6 +20,7 @@ import { useId } from 'react'
 import { useController, type Control } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import {
   Field,
   FieldError,
@@ -27,8 +28,6 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-
-import { Badge } from '@/components/ui/badge'
 
 import type { ProviderSummary } from '../lib/admin'
 import {
@@ -65,17 +64,19 @@ export function ToolEndpointRule(props: ToolEndpointRuleProps) {
 
   return (
     <div className='grid min-w-0 gap-3 py-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @3xl:items-start'>
-      <h3
-        className='flex flex-wrap items-center gap-2 text-sm font-medium @3xl:min-h-8'
-      >
-        <span>{props.contract.endsWith('/fetch') ? t('Fetch') : t('Search')}</span>
+      <h3 className='flex flex-wrap items-center gap-2 text-sm font-medium @3xl:min-h-8'>
+        <span>
+          {props.contract.endsWith('/fetch') ? t('Fetch') : t('Search')}
+        </span>
         <code id={titleId} dir='ltr' className='wrap-anywhere'>
           {TOOL_ENDPOINTS[props.contract]}
         </code>
         <Badge variant='outline'>
           {props.contract === 'alpha/search' && 'web_search_preview'}
           {props.contract !== 'alpha/search' &&
-            (props.contract.endsWith('/fetch') ? 'tools-fetch' : 'tools-search')}
+            (props.contract.endsWith('/fetch')
+              ? 'tools-fetch'
+              : 'tools-search')}
         </Badge>
       </h3>
       <FieldGroup className='min-w-0 gap-3'>
@@ -141,7 +142,9 @@ export function ToolEndpointRule(props: ToolEndpointRuleProps) {
             <p id={modeHelpId} className='text-muted-foreground text-sm'>
               {mode.field.value === 'only'
                 ? t('Unlisted providers are never used.')
-                : t('Other eligible providers can be used if the preferred providers are unavailable before sending.')}
+                : t(
+                    'Other eligible providers can be used if the preferred providers are unavailable before sending.'
+                  )}
             </p>
             {error && <FieldError id={errorId}>{error.message}</FieldError>}
           </Field>

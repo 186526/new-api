@@ -74,7 +74,9 @@ describe('Responses compaction channel setting', () => {
   test.each(supportedChannelTypes)(
     'channel type %s shows the selector with the native default',
     (channelType) => {
-      render(<SettingsForm channelType={channelType} onSave={() => undefined} />)
+      render(
+        <SettingsForm channelType={channelType} onSave={() => undefined} />
+      )
       expect(
         screen.getByRole('combobox', { name: 'Responses compaction' })
       ).toHaveTextContent('Channel endpoint')

@@ -37,12 +37,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-
-import {
-  ATTACHMENT_ACTIONS,
-  getAttachmentActionNotice,
-} from '../../lib'
 import { cn } from '@/lib/utils'
+
+import { ATTACHMENT_ACTIONS, getAttachmentActionNotice } from '../../lib'
 import type { ParameterEnabled, PlaygroundConfig } from '../../types'
 import { PlaygroundParameterPanel } from './playground-parameter-panel'
 

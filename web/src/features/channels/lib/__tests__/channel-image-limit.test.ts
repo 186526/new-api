@@ -59,9 +59,9 @@ function formValues(overrides: Partial<ChannelFormValues>): ChannelFormValues {
 test('a stored image limit hydrates the form field', () => {
   const channel = createChannel({ max_images_per_request: 20 })
 
-  expect(
-    transformChannelToFormDefaults(channel).max_images_per_request
-  ).toBe(20)
+  expect(transformChannelToFormDefaults(channel).max_images_per_request).toBe(
+    20
+  )
 })
 
 test('a missing or nonpositive image limit reads as no limit', () => {
@@ -81,7 +81,9 @@ test('the form writes the limit into the setting JSON', () => {
 
 test('an empty or zero limit stores no key', () => {
   expect(
-    JSON.parse(buildSettingJSON(formValues({ max_images_per_request: undefined })))
+    JSON.parse(
+      buildSettingJSON(formValues({ max_images_per_request: undefined }))
+    )
   ).not.toHaveProperty('max_images_per_request')
   expect(
     JSON.parse(buildSettingJSON(formValues({ max_images_per_request: 0 })))

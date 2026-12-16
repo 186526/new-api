@@ -39,7 +39,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { TOOL_CONTRACTS, TOOL_ENDPOINTS } from '@/features/tools-api/lib/group-policies'
+import {
+  TOOL_CONTRACTS,
+  TOOL_ENDPOINTS,
+} from '@/features/tools-api/lib/group-policies'
 import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserGroups } from '@/lib/api'

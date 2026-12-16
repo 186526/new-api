@@ -37,7 +37,10 @@ import {
   type SystemOneTranslator,
 } from '../../lib/systemone-schema'
 
-function typeLabel(type: SystemOneQuestionType, t: SystemOneTranslator): string {
+function typeLabel(
+  type: SystemOneQuestionType,
+  t: SystemOneTranslator
+): string {
   switch (type) {
     case 'noul':
       return t('Noul')
@@ -113,7 +116,10 @@ function ChoiceOptions(props: {
               disabled={props.disabled}
               onChange={(event) => {
                 const next = [...props.options]
-                next[index] = { ...option, description: event.currentTarget.value }
+                next[index] = {
+                  ...option,
+                  description: event.currentTarget.value,
+                }
                 props.onChange(next)
               }}
             />
@@ -141,7 +147,13 @@ function ChoiceOptions(props: {
           onClick={() =>
             props.onChange([
               ...props.options,
-              { name: uniqueName('option', props.options.map((o) => o.name)), description: '' },
+              {
+                name: uniqueName(
+                  'option',
+                  props.options.map((o) => o.name)
+                ),
+                description: '',
+              },
             ])
           }
         >
@@ -333,7 +345,10 @@ function QuestionCard(props: {
           value={question.instructions ?? ''}
           disabled={props.disabled}
           onChange={(event) =>
-            props.onChange({ ...question, instructions: event.currentTarget.value })
+            props.onChange({
+              ...question,
+              instructions: event.currentTarget.value,
+            })
           }
         />
       </Field>
@@ -341,7 +356,9 @@ function QuestionCard(props: {
       {question.type === 'noul' && (
         <div className='grid gap-2 sm:grid-cols-2'>
           <Field>
-            <FieldLabel htmlFor={`${baseId}-true`}>{t('True criteria')}</FieldLabel>
+            <FieldLabel htmlFor={`${baseId}-true`}>
+              {t('True criteria')}
+            </FieldLabel>
             <Textarea
               id={`${baseId}-true`}
               rows={2}
@@ -473,7 +490,13 @@ export function QuestionBuilder(props: {
         onClick={() => {
           props.onChange([
             ...props.questions,
-            { name: uniqueName('question', props.questions.map((entry) => entry.name)), type: 'noul' },
+            {
+              name: uniqueName(
+                'question',
+                props.questions.map((entry) => entry.name)
+              ),
+              type: 'noul',
+            },
           ])
         }}
       >

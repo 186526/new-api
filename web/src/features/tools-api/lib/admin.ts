@@ -128,10 +128,17 @@ export async function getSimulatorChannels(signal: AbortSignal) {
   const channels = new Map<number, { id: number; type: number; name: string }>()
   for (let page = 1; !signal.aborted; page += 1) {
     const { data } = requireServerSuccess(
-      await getChannels({ p: page, page_size: 100, status: 'enabled', id_sort: true })
+      await getChannels({
+        p: page,
+        page_size: 100,
+        status: 'enabled',
+        id_sort: true,
+      })
     )
     if (!data?.items?.length) break
-    for (const { id, type, name } of data.items) channels.set(id, { id, type, name })
+    for (const { id, type, name } of data.items) {
+      channels.set(id, { id, type, name })
+    }
     if (data.page_size <= 0 || page * data.page_size >= data.total) break
   }
   return [...channels.values()]

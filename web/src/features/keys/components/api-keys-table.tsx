@@ -261,8 +261,11 @@ export function ApiKeysTable() {
     onColumnFiltersChange,
   })
   const [redactionFilter, setRedactionFilter] = useState('all')
-  const redactionEnabled = redactionFilter === 'all' ? undefined : redactionFilter === 'enabled'
-  const shouldSearch = Boolean(globalFilter?.trim() || tokenFilter.trim() || redactionEnabled !== undefined)
+  const redactionEnabled =
+    redactionFilter === 'all' ? undefined : redactionFilter === 'enabled'
+  const shouldSearch = Boolean(
+    globalFilter?.trim() || tokenFilter.trim() || redactionEnabled !== undefined
+  )
 
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -379,9 +382,15 @@ export function ApiKeysTable() {
                 setRedactionFilter(event.target.value)
               }}
             >
-              <NativeSelectOption value='all'>{t('All redaction states')}</NativeSelectOption>
-              <NativeSelectOption value='enabled'>{t('Redaction enabled')}</NativeSelectOption>
-              <NativeSelectOption value='disabled'>{t('Redaction disabled')}</NativeSelectOption>
+              <NativeSelectOption value='all'>
+                {t('All redaction states')}
+              </NativeSelectOption>
+              <NativeSelectOption value='enabled'>
+                {t('Redaction enabled')}
+              </NativeSelectOption>
+              <NativeSelectOption value='disabled'>
+                {t('Redaction disabled')}
+              </NativeSelectOption>
             </NativeSelect>
           </div>
         ),

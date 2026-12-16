@@ -47,8 +47,8 @@ import {
 } from './advanced-custom'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { parseModelsString } from './model-mapping-validation'
-import { supportsResponsesWebSocket } from './responses-websocket'
 import { supportsResponsesCompactionMode } from './responses-compaction'
+import { supportsResponsesWebSocket } from './responses-websocket'
 import {
   CODEX_SEARCH_MAPPING_REQUIRED,
   getChannelToolAvailability,
@@ -616,7 +616,11 @@ const baseChannelFormSchema = z
 
 export const createChannelFormSchema = (catalog?: ChannelToolCatalog) =>
   baseChannelFormSchema.superRefine((data, ctx) => {
-    const availability = getChannelToolAvailability(data.type, catalog, data.websearch_provider)
+    const availability = getChannelToolAvailability(
+      data.type,
+      catalog,
+      data.websearch_provider
+    )
     const models = parseModelsString(data.models)
     const mapping = data.model_mapping ?? ''
     if (
@@ -624,9 +628,10 @@ export const createChannelFormSchema = (catalog?: ChannelToolCatalog) =>
       models.includes(TOOLS_SEARCH_MODEL) &&
       !validToolModelMapping(mapping, TOOLS_SEARCH_MODEL)
     ) {
-      const message = data.type === CHANNEL_TYPE_CODEX
-        ? CODEX_SEARCH_MAPPING_REQUIRED
-        : 'Enter a valid upstream search model.'
+      const message =
+        data.type === CHANNEL_TYPE_CODEX
+          ? CODEX_SEARCH_MAPPING_REQUIRED
+          : 'Enter a valid upstream search model.'
       addRequiredIssue(ctx, 'model_mapping', message)
     }
     if (
@@ -634,7 +639,11 @@ export const createChannelFormSchema = (catalog?: ChannelToolCatalog) =>
       models.includes(TOOLS_FETCH_MODEL) &&
       !validToolModelMapping(mapping, TOOLS_FETCH_MODEL)
     ) {
-      addRequiredIssue(ctx, 'model_mapping', 'Enter a valid upstream fetch model.')
+      addRequiredIssue(
+        ctx,
+        'model_mapping',
+        'Enter a valid upstream fetch model.'
+      )
     }
   })
 

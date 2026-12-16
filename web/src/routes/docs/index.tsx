@@ -22,7 +22,9 @@ import { z } from 'zod'
 import { ApiDocs } from '@/features/api-docs'
 
 export const Route = createFileRoute('/docs/')({
-  validateSearch: z.object({ group: z.string().max(255).optional().catch(undefined) }),
+  validateSearch: z.object({
+    group: z.string().max(255).optional().catch(undefined),
+  }),
   component: DocsPage,
 })
 

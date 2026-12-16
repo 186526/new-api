@@ -239,10 +239,9 @@ describe('DocsCommandPalette', () => {
 
     const mcp = await within(main).findByRole('region', { name: 'MCP Server' })
     await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(mcp))
-    expect(screen.getByRole('button', { name: /All protocols/ })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
+    expect(
+      screen.getByRole('button', { name: /All protocols/ })
+    ).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('finds a protocol the filter is not showing', async () => {
@@ -390,7 +389,9 @@ describe('DocsCommandPalette shortcut ownership', () => {
 
     // Clicking the frame moves focus out of the command root, where cmdk's own
     // key handler no longer sees the keypress; only a document listener can.
-    const frame = screen.getByRole('dialog').closest('[data-slot="dialog-content"]')
+    const frame = screen
+      .getByRole('dialog')
+      .closest('[data-slot="dialog-content"]')
     expect(frame).toBeInstanceOf(HTMLElement)
     await user.click(frame as HTMLElement)
     expect(frame).toHaveFocus()

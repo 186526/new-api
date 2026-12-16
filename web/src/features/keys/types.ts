@@ -65,17 +65,19 @@ export type RedactionConfig = z.output<typeof redactionConfigSchema>
 export const apiKeySchema = z.object({
   redaction_enabled: z.boolean().optional(),
   redaction_revision: z.number().int().nonnegative().optional(),
-  redaction_summary: z.object({
-    builtin_rules: z.number(),
-    custom_rules: z.number(),
-    scopes: z.object({
-      user_messages: z.boolean(),
-      tool_io: z.boolean(),
-      system_prompt: z.boolean(),
-      assistant_messages: z.boolean().optional(),
-      tool_definitions: z.boolean().optional(),
-    }),
-  }).optional(),
+  redaction_summary: z
+    .object({
+      builtin_rules: z.number(),
+      custom_rules: z.number(),
+      scopes: z.object({
+        user_messages: z.boolean(),
+        tool_io: z.boolean(),
+        system_prompt: z.boolean(),
+        assistant_messages: z.boolean().optional(),
+        tool_definitions: z.boolean().optional(),
+      }),
+    })
+    .optional(),
   redaction_config: redactionConfigSchema.optional(),
   id: z.number(),
   name: z.string(),

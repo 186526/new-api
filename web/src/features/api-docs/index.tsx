@@ -43,8 +43,8 @@ import {
   type ApiProtocolFilter,
   type ApiProtocolId,
 } from './constants'
-import { groupSummary, groupTitle } from './lib/copy'
 import type { SupportedEndpointMap } from './lib/command-index'
+import { groupSummary, groupTitle } from './lib/copy'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
 export function ApiDocs(props: { initialGroup?: string } = {}) {

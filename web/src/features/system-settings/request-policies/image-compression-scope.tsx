@@ -61,7 +61,9 @@ function ChannelPicker(props: ChannelPickerProps) {
   const { t } = useTranslation()
   const anchor = useComboboxAnchor()
   const selected = [
-    ...new Set(splitCompressionScope(props.value).map((id) => id.replace(/^\+?0*/, ''))),
+    ...new Set(
+      splitCompressionScope(props.value).map((id) => id.replace(/^\+?0*/, ''))
+    ),
   ]
   const items = [...new Set([...(props.directory?.keys() ?? []), ...selected])]
   const label = (id: string) => props.directory?.get(id) ?? `#${id}`
@@ -77,9 +79,11 @@ function ChannelPicker(props: ChannelPickerProps) {
     >
       <ComboboxChips ref={anchor}>
         <ComboboxValue>
-          {(values: string[]) => values.map((id) => (
-            <ComboboxChip key={id}>{label(id)}</ComboboxChip>
-          ))}
+          {(values: string[]) =>
+            values.map((id) => (
+              <ComboboxChip key={id}>{label(id)}</ComboboxChip>
+            ))
+          }
         </ComboboxValue>
         <FormControl>
           <ComboboxChipsInput
@@ -93,7 +97,11 @@ function ChannelPicker(props: ChannelPickerProps) {
         <ComboboxEmpty>{t('No channels found')}</ComboboxEmpty>
         <ComboboxList>
           <ComboboxCollection>
-            {(id: string) => <ComboboxItem key={id} value={id}>{label(id)}</ComboboxItem>}
+            {(id: string) => (
+              <ComboboxItem key={id} value={id}>
+                {label(id)}
+              </ComboboxItem>
+            )}
           </ComboboxCollection>
         </ComboboxList>
       </ComboboxContent>
@@ -113,38 +121,74 @@ export function ImageCompressionScope(props: { disabled: boolean }) {
   })
   return (
     <>
-      {([
-        ['channel_ids', t('Included channels'), t('All channels when empty.')],
-        ['exclude_channel_ids', t('Excluded channels'), t('Excluded channels take precedence.')],
-      ] as const).map(([name, label, description]) => (
-        <FormField key={name} control={control} name={name} render={({ field }) => (
-          <FormItem>
-            <FormLabel>{label}</FormLabel>
-            <ChannelPicker
-              value={field.value}
-              onChange={field.onChange}
-              disabled={props.disabled || directory.isPending || directory.isError}
-              directory={directory.data}
-            />
-            <FormDescription>
-              {directory.isError ? t('Could not load channels.') : description}
-            </FormDescription>
-            <FormMessage />
-          </FormItem>
-        )} />
+      {(
+        [
+          [
+            'channel_ids',
+            t('Included channels'),
+            t('All channels when empty.'),
+          ],
+          [
+            'exclude_channel_ids',
+            t('Excluded channels'),
+            t('Excluded channels take precedence.'),
+          ],
+        ] as const
+      ).map(([name, label, description]) => (
+        <FormField
+          key={name}
+          control={control}
+          name={name}
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{label}</FormLabel>
+              <ChannelPicker
+                value={field.value}
+                onChange={field.onChange}
+                disabled={
+                  props.disabled || directory.isPending || directory.isError
+                }
+                directory={directory.data}
+              />
+              <FormDescription>
+                {directory.isError
+                  ? t('Could not load channels.')
+                  : description}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
       ))}
-      {([
-        ['model_patterns', t('Model globs (comma separated)'), t('All models when empty.')],
-        ['exclude_model_patterns', t('Excluded model globs'), t('Excluded model globs take precedence.')],
-      ] as const).map(([name, label, description]) => (
-        <FormField key={name} control={control} name={name} render={({ field }) => (
-          <FormItem>
-            <FormLabel>{label}</FormLabel>
-            <FormControl><Input {...field} disabled={props.disabled} /></FormControl>
-            <FormDescription>{description}</FormDescription>
-            <FormMessage />
-          </FormItem>
-        )} />
+      {(
+        [
+          [
+            'model_patterns',
+            t('Model globs (comma separated)'),
+            t('All models when empty.'),
+          ],
+          [
+            'exclude_model_patterns',
+            t('Excluded model globs'),
+            t('Excluded model globs take precedence.'),
+          ],
+        ] as const
+      ).map(([name, label, description]) => (
+        <FormField
+          key={name}
+          control={control}
+          name={name}
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{label}</FormLabel>
+              <FormControl>
+                <Input {...field} disabled={props.disabled} />
+              </FormControl>
+              <FormDescription>{description}</FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
       ))}
     </>
   )
