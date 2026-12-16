@@ -8292,7 +8292,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "示例响应",
     "apiDocs.protocol.openaiChat.whenToUse": "你的客户端使用 chat completions，希望它无需修改即可继续工作。",
-    "apiDocs.protocol.openaiResponses.whenToUse": "你的客户端读取 output_text，或通过保存压缩后的对话来维持长会话。",
+    "apiDocs.protocol.openaiResponses.whenToUse": "你的客户端从 output 数组中读取回答，或通过保存压缩后的对话来维持长会话。",
     "apiDocs.protocol.anthropic.whenToUse": "你在运行 Claude Code 或 Anthropic SDK 客户端，只需要更换地址。",
     "apiDocs.protocol.gemini.whenToUse": "你使用 Google GenAI SDK，或直接调用 generateContent。",
     "apiDocs.protocol.systemone.whenToUse": "你需要结构化的答案（标签、选项或分值），不需要自由文本。",

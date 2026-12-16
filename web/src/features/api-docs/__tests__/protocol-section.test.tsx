@@ -21,7 +21,9 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
 import { ProtocolSection } from '../components/protocol-section'
+import { SystemOneBodyExample } from '../components/systemone-body-example'
 import { API_PROTOCOLS } from '../constants'
+import { buildEndpointSample } from '../lib/samples'
 
 function protocol(id: string) {
   const match = API_PROTOCOLS.find((entry) => entry.id === id)
@@ -354,7 +356,73 @@ describe('ProtocolSection four blocks', () => {
       type: 'choice',
       choice: 'lossy',
     })
-    expect(body.answers.confidence).toMatchObject({ type: 'score', score: 2 })
+    // The question is named after what it asks, so the answer's own
+    // `confidence` field is not shadowed by a question of the same name.
+    expect(body.answers.quality).toMatchObject({ type: 'score', score: 2 })
+    expect(body.answers.quality.confidence).toBe(0.74)
+    expect(body.answers).not.toHaveProperty('confidence')
     expect(body.usage).toEqual({ input_tokens: 274, output_tokens: 20 })
+  })
+
+  it('names the same questions in the System One request body and its answer', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='jev-latest'
+        protocol={protocol('systemone')}
+        supportedEndpoint={{}}
+      >
+        <SystemOneBodyExample />
+      </ProtocolSection>
+    )
+
+    const request = JSON.parse(
+      screen.getByRole('region', { name: 'Request body' }).textContent ?? ''
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const answer = JSON.parse(preview.textContent ?? '')
+    // Answers are keyed by question name, so one page showing a request and a
+    // response only adds up when both name the same set.
+    expect(Object.keys(answer.answers).sort()).toEqual(
+      Object.keys(request.questions).sort()
+    )
+  })
+
+  it('writes the same question name into the runnable System One example', () => {
+    const python = buildEndpointSample('systemone-decide', 'python', {
+      baseUrl: 'https://gateway.example.com',
+      apiKeyEnv: 'NEW_API_KEY',
+      model: 'jev-latest',
+      path: '/systemone/v1/systemone',
+    })
+
+    expect(python).toContain('"quality"')
+    expect(python).not.toContain('"confidence"')
+  })
+
+  it('points the Responses reader at the output array rather than output_text', () => {
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='gpt-6-luna'
+        protocol={protocol('openai-responses')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    const reachForIt = screen.getByText(/Reach for it/).closest('p')
+    if (!reachForIt) throw new Error('the when-to-use line is missing')
+    expect(reachForIt).toHaveTextContent(
+      /reads the answer from the output array/
+    )
+    expect(reachForIt).not.toHaveTextContent('output_text')
   })
 })

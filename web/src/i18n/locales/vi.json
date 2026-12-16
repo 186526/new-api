@@ -8292,7 +8292,7 @@
     "apiDocs.response.status": "200 OK",
     "apiDocs.response.title": "Phản hồi mẫu",
     "apiDocs.protocol.openaiChat.whenToUse": "Ứng dụng khách của bạn dùng chat completions và bạn muốn nó tiếp tục chạy mà không phải sửa gì.",
-    "apiDocs.protocol.openaiResponses.whenToUse": "Ứng dụng khách của bạn đọc output_text, hoặc giữ một cuộc hội thoại dài bằng cách lưu dạng đã nén.",
+    "apiDocs.protocol.openaiResponses.whenToUse": "Ứng dụng khách của bạn đọc câu trả lời trong mảng output, hoặc giữ một cuộc hội thoại dài bằng cách lưu dạng đã nén.",
     "apiDocs.protocol.anthropic.whenToUse": "Bạn chạy Claude Code hoặc ứng dụng Anthropic SDK và chỉ cần đổi địa chỉ.",
     "apiDocs.protocol.gemini.whenToUse": "Bạn dùng Google GenAI SDK hoặc gọi generateContent trực tiếp.",
     "apiDocs.protocol.systemone.whenToUse": "Bạn cần một câu trả lời có kiểu — nhãn, lựa chọn hay điểm số — thay vì văn bản tự do.",
