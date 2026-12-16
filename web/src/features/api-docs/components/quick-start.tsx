@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { createLink } from '@tanstack/react-router'
 import { ChevronDownIcon } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ComponentProps, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -47,6 +48,10 @@ import {
   buildQuickStartSample,
 } from '../lib/samples'
 import { DocsCode } from './docs-code'
+
+const KeysLink = createLink(function KeysAnchor(props: ComponentProps<'a'>) {
+  return <a {...props} />
+})
 
 type QuickStartProps = {
   baseUrl: string
@@ -131,14 +136,14 @@ export function QuickStart(props: QuickStartProps) {
           <code className='bg-muted/60 rounded px-1.5 py-0.5 font-mono text-[13px] wrap-anywhere'>
             export {API_KEY_ENV}="sk-…"
           </code>
-          <a
-            href='/keys'
+          <KeysLink
+            to='/keys'
             className='focus-visible:outline-ring text-muted-foreground hover:text-foreground rounded underline underline-offset-4 focus-visible:outline-2 focus-visible:-outline-offset-2'
           >
             {t('apiDocs.quickStart.step.credentials.openKeys', {
               defaultValue: 'Create a key',
             })}
-          </a>
+          </KeysLink>
         </div>
       </section>
 
@@ -156,7 +161,7 @@ export function QuickStart(props: QuickStartProps) {
           aria-label={t('apiDocs.quickStart.entryListLabel', {
             defaultValue: 'Client entry points',
           })}
-          className='h-auto w-fit flex-wrap'
+          className='w-fit flex-wrap group-data-horizontal/tabs:h-auto'
         >
           {QUICK_START_ENTRIES.map((candidate) => (
             <TabsTrigger key={candidate} value={candidate}>

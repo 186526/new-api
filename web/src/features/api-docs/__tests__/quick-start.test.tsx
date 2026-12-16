@@ -16,17 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 
-import { QuickStart } from '../components/quick-start'
 import { fallbackModelOf } from '../constants'
+import { renderQuickStart } from './quick-start-fixture'
 
 const GATEWAY = 'https://gateway.example.com'
 
-it('puts the key, the client choice and one message in that order', () => {
-  render(<QuickStart baseUrl={GATEWAY} />)
+it('puts the key, the client choice and one message in that order', async () => {
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   const headings = screen
     .getAllByRole('heading')
@@ -48,7 +48,7 @@ it('puts the key, the client choice and one message in that order', () => {
 
 it('sends the conversation through the protocol of the chosen client', async () => {
   const user = userEvent.setup()
-  render(<QuickStart baseUrl={GATEWAY} />)
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   const chat = screen.getByRole('tabpanel')
   expect(chat).toHaveTextContent('/v1/chat/completions')
@@ -62,7 +62,7 @@ it('sends the conversation through the protocol of the chosen client', async () 
 
 it('keeps the expected response collapsed until the reader asks for it', async () => {
   const user = userEvent.setup()
-  render(<QuickStart baseUrl={GATEWAY} />)
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   const trigger = screen.getByRole('button', {
     name: 'Show the expected response',
@@ -76,8 +76,8 @@ it('keeps the expected response collapsed until the reader asks for it', async (
   expect(screen.getByText(/"content": "Hi, glad to meet you."/)).toBeVisible()
 })
 
-it('leaves the model list as the check to run when a step fails', () => {
-  render(<QuickStart baseUrl={GATEWAY} />)
+it('leaves the model list as the check to run when a step fails', async () => {
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   const troubleshoot = screen.getByRole('region', {
     name: 'Check the connection',
@@ -98,7 +98,7 @@ it('leaves the model list as the check to run when a step fails', () => {
 
 it('names the model of the protocol each tab sends to', async () => {
   const user = userEvent.setup()
-  render(<QuickStart baseUrl={GATEWAY} />)
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   expect(screen.getByRole('tabpanel')).toHaveTextContent(
     fallbackModelOf('openai-chat')
@@ -113,7 +113,7 @@ it('names the model of the protocol each tab sends to', async () => {
 
 it('copies exactly the request the step shows', async () => {
   const user = userEvent.setup()
-  render(<QuickStart baseUrl={GATEWAY} />)
+  await renderQuickStart({ baseUrl: GATEWAY })
 
   const shown = within(screen.getByRole('tabpanel')).getByRole(
     'code'
@@ -121,4 +121,25 @@ it('copies exactly the request the step shows', async () => {
   await user.click(screen.getByRole('button', { name: 'Copy cURL request' }))
 
   await expect(navigator.clipboard.readText()).resolves.toBe(shown)
+})
+
+it('lets the entry tabs list grow past the bar height the base style fixes', async () => {
+  await renderQuickStart({ baseUrl: GATEWAY })
+
+  const list = screen.getByRole('tablist', { name: 'Client entry points' })
+  // `tabs.tsx` sets `group-data-horizontal/tabs:h-8` in the same specificity
+  // band as a bare `h-auto`, so only this variant utility beside it wins.
+  expect(list).toHaveClass('group-data-horizontal/tabs:h-auto')
+})
+
+it('opens the key page through the router instead of reloading the shell', async () => {
+  const user = userEvent.setup()
+  const { router } = await renderQuickStart({ baseUrl: GATEWAY })
+
+  const link = screen.getByRole('link', { name: 'Create a key' })
+  expect(link).toHaveAttribute('href', '/keys')
+
+  await user.click(link)
+
+  await waitFor(() => expect(router.state.location.pathname).toBe('/keys'))
 })
