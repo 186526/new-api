@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
@@ -166,5 +166,195 @@ describe('ProtocolSection', () => {
     )
 
     expect(screen.getByText('/v1/messages-v2')).toBeInTheDocument()
+  })
+})
+
+describe('ProtocolSection four blocks', () => {
+  it('copies the full address of the protocol anchor from the heading', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='claude-sonnet-5-5'
+        protocol={protocol('anthropic')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Copy the link to this protocol' })
+    )
+
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe(
+        `${window.location.origin}/docs#anthropic`
+      )
+    )
+  })
+
+  it('names the family a protocol belongs to beside its heading', () => {
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='tools-search'
+        protocol={protocol('moonshot-service')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    expect(screen.getByText('Only this gateway serves it')).toBeInTheDocument()
+    expect(screen.getByText('One response body')).toBeInTheDocument()
+  })
+
+  it('marks a streaming protocol and says when to pick it', () => {
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='gpt-6-luna'
+        protocol={protocol('openai-chat')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    expect(screen.getByText('Streams tokens')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Your client speaks chat completions/)
+    ).toBeInTheDocument()
+  })
+
+  it('keeps the connection facts and the clients that speak the protocol together', () => {
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='claude-sonnet-5-5'
+        protocol={protocol('anthropic')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    const facts = screen.getByText('Base URL').closest('dl')
+    if (!facts) throw new Error('the metadata strip is missing')
+    expect(within(facts).getByText('https://gateway.example.com')).toBeVisible()
+    expect(within(facts).getByText(/x-api-key/)).toBeInTheDocument()
+    expect(
+      within(facts).getByText('Compatible clients')
+    ).toBeInTheDocument()
+    expect(
+      within(facts).getByText(/Claude Code and Anthropic SDK/)
+    ).toBeInTheDocument()
+  })
+
+  it('tells a documented model name apart from one this site offers', () => {
+    const fallback = render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='claude-sonnet-5-5'
+        protocol={protocol('anthropic')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    expect(screen.getByText('Documented name')).toBeInTheDocument()
+    expect(screen.queryByText('Offered by this site')).not.toBeInTheDocument()
+    fallback.unmount()
+
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='claude-opus-5-1'
+        protocol={protocol('anthropic')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    expect(screen.getByText('Offered by this site')).toBeInTheDocument()
+    expect(screen.queryByText('Documented name')).not.toBeInTheDocument()
+  })
+
+  it('opens the expected 200 answer of the protocol first endpoint', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='gpt-6-luna'
+        protocol={protocol('openai-chat')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    expect(
+      screen.queryByRole('region', { name: 'Example response' })
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const caption = preview.parentElement?.querySelector('figcaption')
+    expect(caption).toHaveTextContent('POST /v1/chat/completions')
+    expect(caption).toHaveTextContent('200 OK')
+    expect(preview).toHaveTextContent('chat.completion')
+    expect(preview).toHaveTextContent('Hi, glad to meet you.')
+  })
+
+  it('answers with the raw Responses body, which carries no top-level output_text', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='gpt-6-luna'
+        protocol={protocol('openai-responses')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const body = JSON.parse(preview.textContent ?? '')
+    // `output_text` is an SDK convenience property; an HTTP client reading the
+    // body gets undefined, so the preview must not promise it.
+    expect(body).not.toHaveProperty('output_text')
+    expect(body.output[0].content[0]).toEqual({
+      type: 'output_text',
+      text: 'Hi, glad to meet you.',
+    })
+    expect(body.usage.total_tokens).toBe(16)
+  })
+
+  it('answers each System One question with an object that names its own type', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProtocolSection
+        baseUrl='https://gateway.example.com'
+        model='jev-latest'
+        protocol={protocol('systemone')}
+        supportedEndpoint={{}}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Show the expected response' })
+    )
+
+    const preview = await screen.findByRole('region', {
+      name: 'Example response',
+    })
+    const body = JSON.parse(preview.textContent ?? '')
+    expect(body.model).toBe('jev-latest')
+    // A scalar answer reads as a string to a client that then indexes it.
+    expect(body.answers.verdict).toMatchObject({
+      type: 'choice',
+      choice: 'lossy',
+    })
+    expect(body.answers.confidence).toMatchObject({ type: 'score', score: 2 })
+    expect(body.usage).toEqual({ input_tokens: 274, output_tokens: 20 })
   })
 })

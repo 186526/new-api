@@ -70,7 +70,7 @@ it('keeps the protocol directory in document order and targets the existing sect
   expect(directory).toHaveClass('lg:sticky')
   expect(directory.parentElement).toHaveClass(
     'grid-cols-1',
-    'lg:grid-cols-[12rem_minmax(0,1fr)]'
+    'lg:grid-cols-[13rem_minmax(0,1fr)]'
   )
   expect(
     within(directory)
@@ -105,6 +105,33 @@ it('keeps the protocol directory in document order and targets the existing sect
   expect(
     within(mcpSection).queryByText('Example model')
   ).not.toBeInTheDocument()
+})
+
+it('gives the sidebar the column width its search trigger needs', async () => {
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  // A 12rem column leaves the trigger's label 93px, and "Search the docs" needs
+  // 101px, so the label ellipsized at every width from lg up. 13rem leaves
+  // 109px, which the label fills without truncating in English and zh-TW.
+  expect(directory.parentElement).toHaveClass(
+    'lg:grid-cols-[13rem_minmax(0,1fr)]'
+  )
+  const trigger = within(directory).getByRole('button', {
+    name: 'Search the docs',
+  })
+  // Shrinking is what lets the label absorb the leftover space: without it the
+  // Button base class's `shrink-0` keeps the intrinsic width and the grid
+  // column overflows instead of the label fitting.
+  expect(trigger).toHaveClass('w-full', 'min-w-0', 'shrink')
+  expect(within(trigger).getByText('Search the docs')).toHaveClass(
+    'min-w-0',
+    'flex-1',
+    'truncate'
+  )
 })
 
 it('nests each protocol under its group and each endpoint under its protocol', async () => {
