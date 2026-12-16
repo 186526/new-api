@@ -315,9 +315,11 @@ const (
 // mechanism.
 func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 	webSearch := []string{"web_search"}
-	// openAIDialect is the published OpenAI Tool union, one entry per member,
-	// minus the client-run function and custom. It is written here rather than
-	// read from the production helper, so the helper and this list are two
+	// openAIDialect is the subset of the published OpenAI Tool union this relay
+	// declares, minus the client-run function and custom. The union's remaining
+	// three members — clock, programmatic_tool_calling and video_read — are left
+	// out because nothing here runs them. It is written here rather than read
+	// from the production helper, so the helper and this list are two
 	// independent statements of the same set.
 	openAIDialect := []string{
 		"web_search",
@@ -344,19 +346,10 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 		{constant.ChannelTypeOpenAI, vendorDoc + ": platform.openai.com Tool union, and service/websearch/hosted_tools.go:21 sends web_search to it", openAIDialect},
 		{constant.ChannelTypeMoonshot, vendorDoc + ": platform.kimi.ai/docs/api/responses lists web_search and namespace as server-run; relay/channel/moonshot/adaptor.go:119 forwards to that endpoint", []string{"web_search", "namespace"}},
 		{constant.ChannelTypeZhipu_v4, vendorDoc + ": docs.bigmodel.cn Response API lists web_search and namespace as server-run; relay/channel/zhipu_4v/adaptor.go:85 builds that endpoint", []string{"web_search", "namespace"}},
-		{constant.ChannelTypeCodex, vendorDoc + ": OpenAI Codex serialises ToolSpec::WebSearch into each Responses request (codex-rs/tools/src/tool_spec.rs); codex2api PR #970 records the backend accepting it, and the forwarded set is the shared hosted list", []string{
+		{constant.ChannelTypeCodex, vendorDoc + ": the endpoint OpenAI's own Codex client talks to (relay/channel/codex/adaptor.go:184); its ToolSpec vocabulary is web_search, namespace and tool_search (codex-rs/tools/src/tool_spec.rs:21-55), serialised whole by core/src/client.rs:1414", []string{
 			"web_search",
-			"web_search_2025_08_26",
-			"web_search_preview",
-			"web_search_preview_2025_03_11",
-			"file_search",
-			"code_interpreter",
-			"image_generation",
-			"computer_use",
-			"computer_use_preview",
-			"mcp",
-			"local_shell",
-			"apply_patch",
+			"namespace",
+			"tool_search",
 		}},
 		{constant.ChannelTypePerplexity, testCaseWithoutEvidence + ": /search is a side REST endpoint", nil},
 		{constant.ChannelTypeNewAPI, testCaseWithoutEvidence + ": an aggregate over another new-api leaves the peer to decide", nil},
@@ -603,13 +596,15 @@ func TestNativeResponsesDropsToolChoiceNamingAStrippedType(t *testing.T) {
 }
 
 // TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives pins the counter
-// the cleanup reads: a surviving tool this layer passes through has no name,
-// yet it is still a tool upstream, so tool_choice and parallel_tool_calls keep
-// their referent. Only a request with no tool at all loses them. Moonshot is the
-// channel here because it declares namespace: the mcp tool beside it is stripped
-// so the cleanup runs, while namespace survives without a name of its own.
+// the cleanup reads: a surviving tool this layer passes through has no name of
+// its own, yet it is still a tool upstream, so tool_choice and parallel_tool_calls
+// keep their referent. Only a request with no tool at all loses them. Moonshot is
+// the channel here because it declares namespace: the mcp tool beside it is
+// stripped so the cleanup runs, while the namespace tool survives with no `name`
+// member to add to the surviving set, so only the kept-tool count can tell the
+// cleanup that a tool is still there.
 func TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives(t *testing.T) {
-	const payload = `{"model":"kimi-k3","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"mcp","server_label":"files"},{"type":"namespace","name":"files","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
+	const payload = `{"model":"kimi-k3","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"mcp","server_label":"files"},{"type":"namespace","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
 
 	capture, info := runResponsesAttempt(t, constant.ChannelTypeMoonshot, payload)
 

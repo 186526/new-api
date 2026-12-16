@@ -279,22 +279,35 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// endpoint those documents describe.
 		return responsesToolTypes("web_search", responsesToolTypeNamespace)
 	case constant.ChannelTypeCodex:
-		// Vendor source: OpenAI's own Codex client serialises ToolSpec::WebSearch
-		// into every Responses request while web_search_mode is not disabled
-		// (codex-rs/tools/src/tool_spec.rs, core/src/tools/spec.rs), and the
-		// codex2api proxy records the same backend accepting those fields
-		// (james-6-23/codex2api PR #970). Codex carries a TODO of its own that
-		// some provider combinations answer web_search with an error although the
-		// docs list it, so acceptance is not unconditional; this entry claims the
-		// forwarded tool set, not a guarantee for every upstream behind it.
-		return responsesAllHostedTools()
+		// Vendor source: the endpoint is the one OpenAI's own Codex client talks
+		// to (relay/channel/codex/adaptor.go:184 builds
+		// /backend-api/codex/responses), and that client's tool vocabulary is the
+		// three types below and nothing else:
+		//
+		//   - web_search is ToolSpec::WebSearch
+		//     (codex-rs/tools/src/tool_spec.rs:21-55), which the spec builder
+		//     injects into every Responses request while web search is not
+		//     disabled. The client sends the whole array as it stands
+		//     (codex-rs/core/src/client.rs:1414, create_tools_raw_json_for_responses_api),
+		//     so the backend accepts what it wrote.
+		//   - namespace is ToolSpec::Namespace, which the spec plan synthesises by
+		//     merging grouped tools (codex-rs/core/src/tools/spec_plan.rs:918,
+		//     merge_into_namespaces) before the same serialisation.
+		//   - tool_search is ToolSpec::ToolSearch, the discovery tool the client's
+		//     own vocabulary carries beside the other two.
+		//
+		// Codex carries a TODO of its own that some provider combinations answer
+		// web_search with an error although the docs list it, so acceptance is not
+		// unconditional; this entry claims the three types the client itself
+		// writes, not a guarantee for every upstream behind it.
+		return responsesToolTypes("web_search", responsesToolTypeNamespace, responsesToolTypeToolSearch)
 	}
 	return nil
 }
 
-// responsesOpenAIHostedTools is the set the OpenAI Responses dialect serves, one
-// entry per member of the published Tool union. Each line names the member and
-// the evidence for it:
+// responsesOpenAIHostedTools is the subset of the OpenAI Responses Tool union
+// this relay declares for that dialect. Each line names the member and the
+// evidence for it:
 //
 //   - web_search, web_search_2025_08_26: the current search tool and its dated
 //     form, and the tool this relay itself posts to the endpoint
@@ -314,6 +327,12 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 //   - tool_search: the hosted tool-discovery member.
 //   - namespace: the tool-group member, which relaykit expands into its member
 //     tools (relaykit/relayconvert/internal/toolconv/decode.go:337-380).
+//
+// Three union members are not declared, because nothing here shows this
+// endpoint running them: clock, programmatic_tool_calling and video_read have no
+// handler in this tree and no request of this relay ever sends one, so listing
+// them would claim an execution path that does not exist. A request carrying one
+// of the three is stripped as unsupported_hosted_tool.
 //
 // web_fetch and web_fetch_20250910 are not on it: the union does not name them,
 // and in this tree they are Anthropic tool names (service/websearch/
@@ -341,8 +360,8 @@ func responsesOpenAIHostedTools() map[string]struct{} {
 	)
 }
 
-// responsesAllHostedTools is the Chat lane's hosted list, used where the
-// evidence covers the whole forwarded set rather than a named tool.
+// responsesAllHostedTools is the Chat lane's hosted list, the part of the
+// native lane's vocabulary both lanes share.
 func responsesAllHostedTools() map[string]struct{} {
 	hosted := make(map[string]struct{})
 	for _, toolType := range relayconvert.ResponsesHostedToolTypes() {
@@ -427,17 +446,12 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	executed := responsesHostedToolsFor(info.GetChannelType())
 	var diagnostics []types.ConversionDiagnostic
 	kept := make([]json.RawMessage, 0, len(tools))
-	// keptIndexes holds the position each kept tool had in the request. The
-	// diagnostics below name a tool by the index the client wrote it at, so a
-	// stripped tool must not shift the ones behind it.
-	keptIndexes := make([]int, 0, len(tools))
 	surviving := make(map[string]struct{}, len(tools))
 	stripped := make(map[string]struct{}, len(tools))
 	for index, tool := range tools {
 		toolType := responsesToolTypeOf(tool)
 		if toolType == "" || toolType == responsesToolTypeFunction || toolType == responsesToolTypeCustom {
 			kept = append(kept, tool)
-			keptIndexes = append(keptIndexes, index)
 			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
 				surviving[name] = struct{}{}
 			}
@@ -447,7 +461,6 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 		_, runs := executed[toolType]
 		if isHosted && runs {
 			kept = append(kept, tool)
-			keptIndexes = append(keptIndexes, index)
 			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
 				surviving[name] = struct{}{}
 			}
