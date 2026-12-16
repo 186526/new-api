@@ -74,7 +74,11 @@ func compactionChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto
 	responsesRequest := responsesRequestFromCompaction(req)
 	result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAI, responsesRequest)
 	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed)
+		// A body the converter rejected fails the same way on every channel, so it
+		// is answered by the same classification every other handler step uses: a
+		// converter's client-input rejection reads as the client's own 400 and no
+		// channel is charged for it.
+		return nil, newConvertRequestFailedError(c, info, err)
 	}
 	chatReq, ok := result.Value.(*dto.GeneralOpenAIRequest)
 	if !ok {
