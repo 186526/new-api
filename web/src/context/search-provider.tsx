@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 
 type SearchContextType = {
   open: boolean
@@ -29,18 +29,28 @@ type SearchProviderProps = {
   children: React.ReactNode
 }
 
+/** Whether the keypress landed inside a panel that is already mounted. */
+function targetIsInsidePanel(target: EventTarget | null) {
+  if (!(target instanceof Element)) return false
+  return target.closest('[data-slot="dialog-content"]') !== null
+}
+
 export function SearchProvider({ children }: SearchProviderProps) {
   const [open, setOpen] = useState(false)
+  const openRef = useRef(open)
+  openRef.current = open
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
-        // Another panel, such as the docs search, may already have taken this
-        // keypress: answering it here too would open both panels at once.
-        if (e.defaultPrevented) return
-        e.preventDefault()
-        setOpen((open) => !open)
-      }
+      if (e.key !== 'k' || (!e.metaKey && !e.ctrlKey)) return
+      // An open panel owns its own shortcut. cmdk's command input cancels
+      // Ctrl+K itself (its vim bindings), so a cancelled keypress that landed
+      // inside that panel must still close it. Any other cancelled keypress
+      // was taken by a different panel first, and must not open this one too.
+      const ownsTheKey = openRef.current && targetIsInsidePanel(e.target)
+      if (e.defaultPrevented && !ownsTheKey) return
+      e.preventDefault()
+      setOpen((open) => !open)
     }
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
