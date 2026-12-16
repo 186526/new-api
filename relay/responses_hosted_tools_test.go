@@ -12,6 +12,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -88,11 +90,7 @@ func runResponsesAttempt(t *testing.T, channelType int, payload string) (*respon
 // diagnosticCodes lists the codes the attempt reported, so a test names the
 // diagnostic it expects instead of indexing a struct.
 func diagnosticCodes(info *relaycommon.RelayInfo) []string {
-	codes := make([]string, 0, len(info.ConversionDiagnostics()))
-	for _, diagnostic := range info.ConversionDiagnostics() {
-		codes = append(codes, diagnostic.Code)
-	}
-	return codes
+	return diagnosticCodesOf(info.ConversionDiagnostics())
 }
 
 // stripChannel is a channel whose native Responses upstream cannot run a hosted
@@ -882,4 +880,94 @@ func TestNativeResponsesCapturedBodyForTheRecord(t *testing.T) {
 	const schema = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
 	capture, _ = runResponsesAttempt(t, stripChannel, schema)
 	t.Logf("wire body with a schema: %s", capture.body)
+}
+
+// TestStripReturnsTheRequestItRewrote pins the contract the two call shapes
+// share: the strip hands back the request that carries the rewrite, so a
+// diagnostic can never describe a change the wire does not show.
+//
+// The value row is the trap this test exists for. responsesRequestValue turns a
+// value answer into a pointer into the strip's own copy, so a rewrite applied in
+// place is discarded when the function returns; an earlier version reported the
+// strip and left the tool on the wire for any caller that did not write the
+// request back by hand. Asserting the diagnostics alone passes on that version,
+// so each row asserts the returned request as well.
+func TestStripReturnsTheRequestItRewrote(t *testing.T) {
+	const hostedPayload = `{"model":"deepseek-v4-pro","input":"hi","tool_choice":{"type":"web_search"},"parallel_tool_calls":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	// The strip channel declares no hosted type and no namespace, so both the
+	// hosted tool and the container are removed here.
+	minimalInfo := func() *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: stripChannel}}
+	}
+	decode := func(t *testing.T, request any) string {
+		t.Helper()
+		encoded, err := common.Marshal(request)
+		require.NoError(t, err)
+		return string(encoded)
+	}
+
+	t.Run("value answer", func(t *testing.T) {
+		var request dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(hostedPayload, &request))
+
+		rewritten, diagnostics := stripUnsupportedResponsesHostedTools(request, minimalInfo())
+
+		require.NotEmpty(t, diagnostics, "the strip reports what it removed")
+		assert.Contains(t, diagnosticCodesOf(diagnostics), "unsupported_hosted_tool")
+		assert.NotContains(t, decode(t, rewritten), `"web_search"`,
+			"the returned request is the one to send, so it must no longer carry the stripped tool")
+		assert.Contains(t, decode(t, rewritten), `"parallel_tool_calls"`,
+			"the function tool survives, so the control keeps its referent")
+		assert.Contains(t, decode(t, rewritten), `"lookup"`, "the surviving function tool stays")
+	})
+
+	t.Run("pointer answer", func(t *testing.T) {
+		var request dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(hostedPayload, &request))
+
+		rewritten, diagnostics := stripUnsupportedResponsesHostedTools(&request, minimalInfo())
+
+		require.NotEmpty(t, diagnostics, "the strip reports what it removed")
+		assert.NotContains(t, decode(t, rewritten), `"web_search"`,
+			"the returned request is the one to send, so it must no longer carry the stripped tool")
+		// The caller keeps the pointer, so the request it passed in is the same
+		// object the strip wrote: both views carry the strip.
+		assert.Same(t, &request, rewritten, "a pointer answer is rewritten in place")
+		assert.NotContains(t, decode(t, request), `"web_search"`)
+	})
+
+	t.Run("namespace container", func(t *testing.T) {
+		const namespacedPayload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"namespace","name":"fs","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
+		var request dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(namespacedPayload, &request))
+
+		rewritten, diagnostics := stripUnsupportedResponsesHostedTools(request, minimalInfo())
+
+		require.NotEmpty(t, diagnostics, "a dissolved container is reported")
+		assert.Contains(t, diagnosticCodesOf(diagnostics), "tool_namespace_flattened")
+		rewrittenBody := decode(t, rewritten)
+		assert.NotContains(t, rewrittenBody, `"namespace"`, "the container is gone from the returned request")
+		assert.Contains(t, rewrittenBody, convmeta.NamespacedToolName("fs", "read"),
+			"its member is hoisted into the returned request")
+	})
+
+	t.Run("nothing to strip", func(t *testing.T) {
+		var request dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(`{"model":"deepseek-v4-pro","input":"hi"}`, &request))
+
+		rewritten, diagnostics := stripUnsupportedResponsesHostedTools(request, minimalInfo())
+
+		assert.Empty(t, diagnostics)
+		assert.Equal(t, request, rewritten, "a request with no tools comes back unchanged")
+	})
+}
+
+// diagnosticCodesOf lists the codes in one strip's answer, so a direct caller
+// names the diagnostic it expects without going through a RelayInfo.
+func diagnosticCodesOf(diagnostics []types.ConversionDiagnostic) []string {
+	codes := make([]string, 0, len(diagnostics))
+	for _, diagnostic := range diagnostics {
+		codes = append(codes, diagnostic.Code)
+	}
+	return codes
 }
