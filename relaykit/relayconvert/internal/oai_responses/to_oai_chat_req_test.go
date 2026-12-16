@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -951,4 +952,122 @@ func mustRawMessage(t *testing.T, value any) []byte {
 	raw, err := kitutil.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+// A field the client sent that the Chat converter cannot carry is the client's
+// own invalid request: the marker lets the host answer 400 instead of the 500 a
+// converter failure would get, and a request that passes must not carry it.
+func TestResponsesRequestToChatCompletionsRequestMarksClientInputErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		req  *dto.OpenAIResponsesRequest
+		want string
+	}{
+		{
+			name: "previous response",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), PreviousResponseID: "resp_1"},
+			want: "previous_response_id",
+		},
+		{
+			name: "conversation",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Conversation: mustRawMessage(t, "conv_1")},
+			want: "conversation",
+		},
+		{
+			name: "prompt",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Prompt: mustRawMessage(t, map[string]any{"id": "pmpt_1"})},
+			want: "prompt",
+		},
+		{
+			name: "context management",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", ContextManagement: mustRawMessage(t, map[string]any{"type": "auto"})},
+			want: "context_management",
+		},
+		{
+			name: "malformed instructions",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Instructions: json.RawMessage(`"a\q"`), Input: mustRawMessage(t, "hi")},
+			want: "invalid instructions",
+		},
+		{
+			name: "malformed input string",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: json.RawMessage(`"a\q"`)},
+			want: "invalid input string",
+		},
+		{
+			name: "unsupported input type",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, 123)},
+			want: "unsupported responses input type",
+		},
+		{
+			name: "malformed input array",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: json.RawMessage(`[1]`)},
+			want: "invalid responses input array",
+		},
+		{
+			name: "malformed tools",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), Tools: mustRawMessage(t, map[string]any{"a": 1})},
+			want: "invalid tools",
+		},
+		{
+			name: "malformed tool entry",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), Tools: json.RawMessage(`[123]`)},
+			want: "invalid tools",
+		},
+		{
+			name: "malformed tool choice",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), ToolChoice: mustRawMessage(t, 123)},
+			want: "invalid tool_choice",
+		},
+		{
+			name: "malformed tool choice string",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), ToolChoice: json.RawMessage(`"a\q"`)},
+			want: "invalid tool_choice",
+		},
+		{
+			name: "malformed text config",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), Text: mustRawMessage(t, []any{1})},
+			want: "invalid text config",
+		},
+		{
+			name: "malformed frequency penalty",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), FrequencyPenalty: json.RawMessage(`"not-a-number"`)},
+			want: "frequency_penalty",
+		},
+		{
+			name: "malformed presence penalty",
+			req:  &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, "hi"), PresencePenalty: json.RawMessage(`"not-a-number"`)},
+			want: "presence_penalty",
+		},
+		{
+			name: "nameless function call",
+			req: &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, []any{
+				map[string]any{"type": "function_call", "call_id": "call_1", "arguments": "{}"},
+			})},
+			want: "function_call item is missing name",
+		},
+		{
+			name: "nameless custom tool call",
+			req: &dto.OpenAIResponsesRequest{Model: "gpt-test", Input: mustRawMessage(t, []any{
+				map[string]any{"type": "custom_tool_call", "call_id": "call_1", "input": "{}"},
+			})},
+			want: "custom_tool_call item is missing name",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), tt.req)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+			assert.True(t, reasoning.IsClientError(err), "the client's own field is what the converter rejected")
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestLeavesPassingRequestUnmarked(t *testing.T) {
+	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hi"),
+	})
+	require.NoError(t, err)
 }

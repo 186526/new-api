@@ -26,9 +26,12 @@ type Mode string
 
 type Source string
 
-// ClientError marks invalid user-supplied reasoning controls so host handlers
-// can return a 4xx without classifying unrelated adapter failures as client
-// errors.
+// ClientError marks a request a converter rejected because of what the client
+// sent, so host handlers can answer it as a 4xx without classifying unrelated
+// adapter failures as client errors. Invalid reasoning controls are one such
+// rejection; a converter also uses it for any other client-supplied field it
+// cannot carry, such as a Responses request that names stateful state the Chat
+// upstream does not keep.
 type ClientError struct {
 	err error
 }
