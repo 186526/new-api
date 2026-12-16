@@ -66,12 +66,12 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 
 		if googleBody, ok := extraBody["google"].(map[string]any); ok {
 			if _, hasErrorParam := googleBody["thinkingConfig"]; hasErrorParam {
-				return nil, errors.New("extra_body.google.thinkingConfig is not supported, use extra_body.google.thinking_config instead")
+				return nil, reasoning.AsClientError(errors.New("extra_body.google.thinkingConfig is not supported, use extra_body.google.thinking_config instead"))
 			}
 
 			if thinkingConfig, ok := googleBody["thinking_config"].(map[string]any); ok {
 				if _, hasErrorParam := thinkingConfig["thinkingBudget"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.thinking_config.thinkingBudget is not supported, use extra_body.google.thinking_config.thinking_budget instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinkingBudget is not supported, use extra_body.google.thinking_config.thinking_budget instead"))
 				}
 				var hasThinkingConfig bool
 				var tempThinkingConfig dto.GeminiThinkingConfig
@@ -80,7 +80,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					v, ok := thinkingBudget.(float64)
 					maxInt := int(^uint(0) >> 1)
 					if !ok || math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v > float64(maxInt) || v < float64(-maxInt-1) {
-						return nil, errors.New("extra_body.google.thinking_config.thinking_budget must be an integer")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinking_budget must be an integer"))
 					}
 					budgetInt := int(v)
 					tempThinkingConfig.ThinkingBudget = kitutil.GetPointer(budgetInt)
@@ -92,7 +92,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 						tempThinkingConfig.IncludeThoughts = kitutil.GetPointer(v)
 						hasThinkingConfig = true
 					} else {
-						return nil, errors.New("extra_body.google.thinking_config.include_thoughts must be a boolean")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.include_thoughts must be a boolean"))
 					}
 				}
 				if thinkingLevel, exists := thinkingConfig["thinking_level"]; exists {
@@ -100,7 +100,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 						tempThinkingConfig.ThinkingLevel = v
 						hasThinkingConfig = true
 					} else {
-						return nil, errors.New("extra_body.google.thinking_config.thinking_level must be a string")
+						return nil, reasoning.AsClientError(errors.New("extra_body.google.thinking_config.thinking_level must be a string"))
 					}
 				}
 
@@ -110,15 +110,15 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			}
 
 			if _, hasErrorParam := googleBody["imageConfig"]; hasErrorParam {
-				return nil, errors.New("extra_body.google.imageConfig is not supported, use extra_body.google.image_config instead")
+				return nil, reasoning.AsClientError(errors.New("extra_body.google.imageConfig is not supported, use extra_body.google.image_config instead"))
 			}
 
 			if imageConfig, ok := googleBody["image_config"].(map[string]any); ok {
 				if _, hasErrorParam := imageConfig["aspectRatio"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.image_config.aspectRatio is not supported, use extra_body.google.image_config.aspect_ratio instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.image_config.aspectRatio is not supported, use extra_body.google.image_config.aspect_ratio instead"))
 				}
 				if _, hasErrorParam := imageConfig["imageSize"]; hasErrorParam {
-					return nil, errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead")
+					return nil, reasoning.AsClientError(errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead"))
 				}
 
 				geminiImageConfig := make(map[string]any)
@@ -164,10 +164,13 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		for _, tool := range textRequest.Tools {
 			parameters, err := sharedgemini.CleanFunctionParametersJSON(tool.Function.Parameters)
 			if err != nil {
-				// Not a client error: ExtractRequest already decoded this schema, and
-				// the parameters reaching here were rewritten by the tool pipeline, so
-				// the failure is a serialization problem on this side.
-				return nil, fmt.Errorf("invalid tool parameters: %w", err)
+				// The schema is the bytes the client wrote, so one this converter
+				// cannot read or rewrite is the client's error, as toolconv/encode.go
+				// marks the same class for the Responses target. Defensive in
+				// practice: the registry takes the tools out of the request before
+				// this converter runs and writes them into the converted body after
+				// it, so only a direct call reaches this.
+				return nil, reasoning.AsClientError(fmt.Errorf("invalid tool parameters: %w", err))
 			}
 			tool.Function.Parameters = parameters
 			functions = append(functions, tool.Function)
@@ -408,7 +411,8 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 //
 // A URL source is a resource outside the request. Its fetch can fail because
 // DNS, a timeout or an upstream 5xx is briefly unhappy, and the same request
-// may succeed later, so it keeps its internal status and stays retryable.
+// may succeed later, so it is left bare: the host answers it as a conversion
+// failure of the relay rather than as the client's bytes.
 //
 // The base64 decode failure is checked as well, so a resolver that reports a
 // malformed inline body under another error type is still classified by the

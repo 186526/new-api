@@ -2,10 +2,12 @@ package relayconvert
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -93,10 +95,15 @@ func TestConvertRequestMarksUndecodableChatMembersAsClientErrors(t *testing.T) {
 	}
 }
 
-// The Gemini target reads two more client members while it builds its body: the
-// extra body object, and the arguments an assistant turn replays for a call the
-// client recorded. Neither comes from an upstream answer, so both are the
-// client's own and answer 400 on the lane that reads them.
+// The Gemini target reads more client members while it builds its body: the
+// extra body object with every shape it checks inside that object, and the
+// arguments an assistant turn replays for a call the client recorded. None comes
+// from an upstream answer, so each is the client's own and answers 400 on the
+// lane that reads them.
+//
+// The extra body checks are listed one by one because the same block holds a
+// host-side failure, the marshal of the image config this host assembles, and a
+// block-wide marker would have classified that one as the client's too.
 func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -107,6 +114,46 @@ func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 			name:    "extra body that is not an object",
 			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":[1]}`,
 			want:    "invalid extra body",
+		},
+		{
+			name:    "camelCase thinkingConfig instead of thinking_config",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinkingConfig":{}}}}`,
+			want:    "extra_body.google.thinkingConfig is not supported",
+		},
+		{
+			name:    "camelCase thinkingBudget instead of thinking_budget",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinkingBudget":1}}}}`,
+			want:    "extra_body.google.thinking_config.thinkingBudget is not supported",
+		},
+		{
+			name:    "thinking_budget that is not an integer",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinking_budget":"big"}}}}`,
+			want:    "extra_body.google.thinking_config.thinking_budget must be an integer",
+		},
+		{
+			name:    "include_thoughts that is not a boolean",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"include_thoughts":"yes"}}}}`,
+			want:    "extra_body.google.thinking_config.include_thoughts must be a boolean",
+		},
+		{
+			name:    "thinking_level that is not a string",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinking_level":5}}}}`,
+			want:    "extra_body.google.thinking_config.thinking_level must be a string",
+		},
+		{
+			name:    "camelCase imageConfig instead of image_config",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"imageConfig":{}}}}`,
+			want:    "extra_body.google.imageConfig is not supported",
+		},
+		{
+			name:    "camelCase aspectRatio instead of aspect_ratio",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"image_config":{"aspectRatio":"1:1"}}}}`,
+			want:    "extra_body.google.image_config.aspectRatio is not supported",
+		},
+		{
+			name:    "camelCase imageSize instead of image_size",
+			payload: `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"image_config":{"imageSize":"2K"}}}}`,
+			want:    "extra_body.google.image_config.imageSize is not supported",
 		},
 		{
 			name: "replayed tool call with arguments that are not JSON",
@@ -126,6 +173,28 @@ func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 	}
 }
 
+// A function schema the Gemini converter cannot decode carries the client
+// marker, as toolconv/encode.go marks the same class for the Responses target
+// and the Claude target marks an object it cannot read (encode.go:578).
+//
+// The converter is called directly because the registry takes the tools out of
+// the request before any target converter runs and writes them into the
+// converted body after it, so a request that reaches this loop over
+// textRequest.Tools has schema bytes no decode has vouched for. That also makes
+// the branch unreachable from a client body, which is why the production entry
+// is covered by the undecodable-schema row in relay/chat_client_input_test.go.
+func TestOpenAIChatToGeminiMarksUndecodableFunctionSchema(t *testing.T) {
+	request := *chatRequest(t, `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`)
+	request.Tools[0].Function.Parameters = json.RawMessage("{bad")
+
+	_, err := oaichat.OpenAIChatRequestToGeminiGenerateContent(context.Background(), request, conversionTestInfo("gpt-test"))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid tool parameters")
+	assert.True(t, reasoning.IsClientError(err),
+		"the schema is the client's own bytes, so the host answers 400")
+}
+
 // A body every target can read must not carry the marker: the classification
 // above would otherwise be true of any conversion failure at all.
 func TestConvertRequestLeavesReadableChatBodyUnmarked(t *testing.T) {
@@ -143,7 +212,8 @@ func TestConvertRequestLeavesReadableChatBodyUnmarked(t *testing.T) {
 // An image the client embedded can only be read from the body, so a read
 // failure is the client's: no retry of the same bytes can make them readable.
 // A URL source is a resource outside the request whose fetch can fail for a
-// while, so the same request may succeed later and it keeps its internal status.
+// while, so the same request may succeed later and the failure is attributed to
+// the relay rather than to the client's bytes.
 //
 // The two are told apart by types.FileSource alone, which is what the marker
 // follows; the table below fixes that split on both sides, plus the markdown
@@ -192,7 +262,7 @@ func TestConvertRequestSplitsChatMediaReadFailureBySource(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.Equal(t, tc.clientErr, reasoning.IsClientError(err),
-				"the marker follows where the bytes came from: the body answers 400, a fetch outside it stays retryable")
+				"the marker follows where the bytes came from: the body is the client's, a fetch outside it is not")
 		})
 	}
 }

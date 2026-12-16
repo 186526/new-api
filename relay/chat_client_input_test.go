@@ -50,6 +50,26 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 			wantText: `tools[0] has unsupported type "web_search" without a native payload`,
 		},
 		{
+			name:     "tool whose custom payload is not an object",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search","custom":123}]}`,
+			wantText: "tools[0]: ",
+		},
+		{
+			name:     "function tool_choice without a name",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"function","function":{}}}`,
+			wantText: "Chat function tool_choice requires function.name",
+		},
+		{
+			name:     "legacy function_call of the wrong JSON type",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"function_call":123}`,
+			wantText: "invalid legacy function_call",
+		},
+		{
+			name:     "legacy function_call without a name",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"function_call":{"name":""}}`,
+			wantText: "legacy function_call requires name",
+		},
+		{
 			name:     "tool_choice of the wrong JSON type",
 			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"tool_choice":123}`,
 			wantText: "invalid Chat tool_choice",
@@ -64,6 +84,14 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"web_search_options":{"user_location":123}}`,
 			wantText: "invalid web_search_options.user_location",
 		},
+		{
+			// A number too large for float64 passes the request decode, because
+			// the schema is kept as raw bytes, and fails when the tool pipeline
+			// reads it. Each lane refuses it at its own boundary.
+			name:     "function schema that is not decodable JSON",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":1e999}}]}`,
+			wantText: "tools[0].",
+		},
 	} {
 		for _, channelType := range convertedChatLanes {
 			t.Run(tc.name+"/"+constant.ChannelTypeNames[channelType], func(t *testing.T) {
@@ -73,10 +101,14 @@ func TestTextHelperChatClientInputErrorsAnswer400(t *testing.T) {
 	}
 }
 
-// The Gemini converter reads three more client members while it builds its
-// body: the extra body object, the arguments an assistant turn replays for a
-// call the client recorded, and the images the messages carry. The Anthropic
-// converter reads none of them, so these rows run on the Gemini lane only.
+// The Gemini converter reads more client members while it builds its body: the
+// extra body object with every shape it checks inside that object, the
+// arguments an assistant turn replays for a call the client recorded, and the
+// images the messages carry. The Anthropic converter reads none of them, so
+// these rows run on the Gemini lane only.
+//
+// The extra body checks are listed one by one because the same block also holds
+// a failure this side owns, the marshal of the image config the host assembles.
 func TestTextHelperChatGeminiInputErrorsAnswer400(t *testing.T) {
 	service.InitHttpClient()
 	previousDisable := common.AutomaticDisableChannelEnabled
@@ -92,6 +124,46 @@ func TestTextHelperChatGeminiInputErrorsAnswer400(t *testing.T) {
 			name:     "extra body that is not an object",
 			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":[1]}`,
 			wantText: "invalid extra body",
+		},
+		{
+			name:     "camelCase thinkingConfig instead of thinking_config",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinkingConfig":{}}}}`,
+			wantText: "extra_body.google.thinkingConfig is not supported",
+		},
+		{
+			name:     "camelCase thinkingBudget instead of thinking_budget",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinkingBudget":1}}}}`,
+			wantText: "extra_body.google.thinking_config.thinkingBudget is not supported",
+		},
+		{
+			name:     "thinking_budget that is not an integer",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinking_budget":"big"}}}}`,
+			wantText: "extra_body.google.thinking_config.thinking_budget must be an integer",
+		},
+		{
+			name:     "include_thoughts that is not a boolean",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"include_thoughts":"yes"}}}}`,
+			wantText: "extra_body.google.thinking_config.include_thoughts must be a boolean",
+		},
+		{
+			name:     "thinking_level that is not a string",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"thinking_config":{"thinking_level":5}}}}`,
+			wantText: "extra_body.google.thinking_config.thinking_level must be a string",
+		},
+		{
+			name:     "camelCase imageConfig instead of image_config",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"imageConfig":{}}}}`,
+			wantText: "extra_body.google.imageConfig is not supported",
+		},
+		{
+			name:     "camelCase aspectRatio instead of aspect_ratio",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"image_config":{"aspectRatio":"1:1"}}}}`,
+			wantText: "extra_body.google.image_config.aspectRatio is not supported",
+		},
+		{
+			name:     "camelCase imageSize instead of image_size",
+			payload:  `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}],"extra_body":{"google":{"image_config":{"imageSize":"2K"}}}}`,
+			wantText: "extra_body.google.image_config.imageSize is not supported",
 		},
 		{
 			name: "replayed tool call with arguments that are not JSON",
