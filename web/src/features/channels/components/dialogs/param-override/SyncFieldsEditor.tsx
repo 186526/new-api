@@ -33,7 +33,7 @@ import { SYNC_TARGET_TYPE_OPTIONS } from './constants'
 import { buildSyncTargetSpec } from './helpers'
 import type { ParamOverrideOperation } from './types'
 
-export type SyncFieldsEditorProps = {
+type SyncFieldsEditorProps = {
   operationId: string
   syncFromTarget: { type: string; key: string }
   syncToTarget: { type: string; key: string }

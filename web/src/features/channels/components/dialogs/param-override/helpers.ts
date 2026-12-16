@@ -41,7 +41,7 @@ import type {
 let localIdSeed = 0
 export const nextLocalId = () => `po_${Date.now()}_${localIdSeed++}`
 
-export const toValueText = (value: unknown): string => {
+const toValueText = (value: unknown): string => {
   if (value === undefined) return ''
   if (typeof value === 'string') return value
   try {
@@ -78,7 +78,7 @@ export const verifyJSON = (text: string): boolean => {
   }
 }
 
-export const normalizeCondition = (
+const normalizeCondition = (
   condition: Record<string, unknown> = {}
 ): ParamOverrideCondition => ({
   id: nextLocalId(),
@@ -461,7 +461,7 @@ export const buildPruneObjectsValueText = (
 
 // pass_headers helpers
 
-export const parsePassHeaderNames = (rawValue: unknown): string[] => {
+const parsePassHeaderNames = (rawValue: unknown): string[] => {
   if (Array.isArray(rawValue)) {
     return rawValue.map((i) => String(i ?? '').trim()).filter(Boolean)
   }
@@ -486,7 +486,7 @@ export const parsePassHeaderNames = (rawValue: unknown): string[] => {
 }
 
 // Condition payload builder
-export const buildConditionPayload = (
+const buildConditionPayload = (
   condition: ParamOverrideCondition
 ): Record<string, unknown> | null => {
   const path = condition.path.trim()
@@ -503,7 +503,7 @@ export const buildConditionPayload = (
 
 // Validation
 
-export const validateOperations = (
+const validateOperations = (
   operations: ParamOverrideOperation[],
   t: (key: string, options?: Record<string, unknown>) => string
 ): string => {

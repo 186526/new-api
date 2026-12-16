@@ -25,7 +25,7 @@ import { Textarea } from '@/components/ui/textarea'
 
 import type { ReturnErrorDraft } from './types'
 
-export type ReturnErrorEditorProps = {
+type ReturnErrorEditorProps = {
   operationId: string
   draft: ReturnErrorDraft
   updateDraft: (

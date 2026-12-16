@@ -33,7 +33,7 @@ import { Switch } from '@/components/ui/switch'
 import { CONDITION_MODE_OPTIONS } from './constants'
 import type { ParamOverrideCondition } from './types'
 
-export type ConditionEditorProps = {
+type ConditionEditorProps = {
   condition: ParamOverrideCondition
   conditionIndex: number
   operationId: string

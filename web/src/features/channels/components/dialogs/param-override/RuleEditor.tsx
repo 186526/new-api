@@ -64,7 +64,7 @@ import type {
   ReturnErrorDraft,
 } from './types'
 
-export type RuleEditorProps = {
+type RuleEditorProps = {
   operation: ParamOverrideOperation
   operationIndex: number
   operations: ParamOverrideOperation[]
