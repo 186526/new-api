@@ -37,8 +37,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 // SetupRequestHeader sets the headers that do not depend on the request body.
-// The jimeng signature covers the body, so signing stays in DoRequest, which
-// reads the body once and then buffers it for the transport.
+// The jimeng signature covers the body, so signing stays in DoRequest, where
+// the body is already installed on the request and can be hashed from a replay
+// cursor of its own.
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, header)
 	return nil
@@ -112,15 +113,21 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	// The client's own context, so a client disconnect cancels the upstream call.
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	channel.ApplyUpstreamBodyMetadata(req, requestBody)
+	// Signing happens between the install and the send and can fail, and the
+	// reader installed above is one only the transport closes otherwise.
+	body := channel.HandOverBody(req)
+	defer body.Close()
 	err = Sign(c, req, info.ApiKey)
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	body.Hand()
 	resp, err := channel.DoRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

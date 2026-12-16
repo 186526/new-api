@@ -59,20 +59,10 @@ func getPayloadHash(c *gin.Context) string {
 func Sign(c *gin.Context, req *http.Request, apiKey string) error {
 	header := req.Header
 
-	var bodyBytes []byte
-	var err error
-
-	if req.Body != nil {
-		bodyBytes, err = io.ReadAll(req.Body)
-		if err != nil {
-			return err
-		}
-		_ = req.Body.Close()
-		req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes)) // Rewind
+	hexPayloadHash, err := payloadHashHex(req)
+	if err != nil {
+		return err
 	}
-
-	payloadHash := sha256.Sum256(bodyBytes)
-	hexPayloadHash := hex.EncodeToString(payloadHash[:])
 
 	method := c.Request.Method
 	u := req.URL
@@ -168,6 +158,48 @@ func Sign(c *gin.Context, req *http.Request, apiKey string) error {
 	)
 	header.Set("Authorization", authorization)
 	return nil
+}
+
+// payloadHashHex returns the sha256 of the body this request will send, in hex.
+//
+// ApplyUpstreamBodyMetadata installs GetBody for a replayable body, so the hash
+// is computed from a cursor of its own and req.Body is left streaming: a
+// disk-spilled body stays on disk instead of being read into one heap buffer,
+// and the reader the transport closes stays the one the metadata step installed.
+// A body without a replay source is read here and rewound, which is all that
+// shape allows; the read is closed on the failing path as well, because only the
+// transport closes an installed reader and this request may never reach it.
+func payloadHashHex(req *http.Request) (string, error) {
+	if req.Body == nil {
+		sum := sha256.Sum256(nil)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	if req.GetBody != nil {
+		cursor, err := req.GetBody()
+		if err != nil {
+			return "", fmt.Errorf("replay request body failed: %w", err)
+		}
+		hash := sha256.New()
+		_, readErr := io.Copy(hash, cursor)
+		closeErr := cursor.Close()
+		if readErr != nil {
+			return "", fmt.Errorf("read request body failed: %w", readErr)
+		}
+		if closeErr != nil {
+			return "", fmt.Errorf("close request body failed: %w", closeErr)
+		}
+		return hex.EncodeToString(hash.Sum(nil)), nil
+	}
+
+	bodyBytes, err := io.ReadAll(req.Body)
+	if err != nil {
+		_ = req.Body.Close()
+		return "", fmt.Errorf("read request body failed: %w", err)
+	}
+	_ = req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	sum := sha256.Sum256(bodyBytes)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // hmacSHA256 计算 HMAC-SHA256
