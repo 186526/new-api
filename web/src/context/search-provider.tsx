@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 
 type SearchContextType = {
   open: boolean
@@ -29,26 +29,34 @@ type SearchProviderProps = {
   children: React.ReactNode
 }
 
-/** Whether the keypress landed inside a panel that is already mounted. */
-function targetIsInsidePanel(target: EventTarget | null) {
-  if (!(target instanceof Element)) return false
-  return target.closest('[data-slot="dialog-content"]') !== null
+/**
+ * cmdk cancels Ctrl+K from its own command input, wherever that input lives —
+ * inside this provider's dialog, inside a table filter's popover, anywhere. So
+ * a cancelled keypress with an editable element focused is that search field's
+ * own shortcut, not another panel's claim on it. Identity comes from cmdk here,
+ * never from where the element sits in the tree.
+ */
+function keyBelongsToFocusedSearch(event: KeyboardEvent) {
+  if (!event.defaultPrevented) return true
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement)) return false
+  return (
+    active.closest(
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+    ) !== null
+  )
 }
 
 export function SearchProvider({ children }: SearchProviderProps) {
   const [open, setOpen] = useState(false)
-  const openRef = useRef(open)
-  openRef.current = open
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key !== 'k' || (!e.metaKey && !e.ctrlKey)) return
-      // An open panel owns its own shortcut. cmdk's command input cancels
-      // Ctrl+K itself (its vim bindings), so a cancelled keypress that landed
-      // inside that panel must still close it. Any other cancelled keypress
-      // was taken by a different panel first, and must not open this one too.
-      const ownsTheKey = openRef.current && targetIsInsidePanel(e.target)
-      if (e.defaultPrevented && !ownsTheKey) return
+      // A panel that already answered this keypress keeps it: answering it here
+      // too would open two panels from one key. The exception is a focused
+      // command input, whose own cmdk cancel must not swallow the shortcut.
+      if (!keyBelongsToFocusedSearch(e)) return
       e.preventDefault()
       setOpen((open) => !open)
     }
