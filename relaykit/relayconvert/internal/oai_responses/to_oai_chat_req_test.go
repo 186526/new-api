@@ -231,8 +231,57 @@ func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t 
 	}, got.ToolChoice)
 	require.NotNil(t, got.ResponseFormat)
 	assert.Equal(t, "json_schema", got.ResponseFormat.Type)
-	assert.Equal(t, "answer", gjson.GetBytes(got.ResponseFormat.JsonSchema, "name").String())
-	assert.True(t, gjson.GetBytes(got.ResponseFormat.JsonSchema, "strict").Bool())
+	assert.Equal(t, `{"name":"answer","schema":{"type":"object"},"strict":true}`, string(got.ResponseFormat.JsonSchema))
+}
+
+// Chat's response_format.json_schema object has no "type" member; an upstream
+// that validates it strictly, such as Mistral, rejects the extra member with
+// 422 and the retry loop turns that into a 500.
+func TestResponsesRequestToChatCompletionsRequestJSONSchemaDropsInnerType(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Text: json.RawMessage(`{"format":{"type":"json_schema","name":"answer","strict":true,` +
+			`"description":"the answer","schema":{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"string"}}}}}`),
+	})
+	require.NoError(t, err)
+
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.Equal(t, `{"description":"the answer","name":"answer",`+
+		`"schema":{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"string"}}},"strict":true}`,
+		gjson.GetBytes(encoded, "response_format.json_schema").Raw)
+	assert.False(t, gjson.GetBytes(encoded, "response_format.json_schema.type").Exists())
+	assert.Equal(t, "json_schema", gjson.GetBytes(encoded, "response_format.type").String())
+}
+
+func TestResponsesRequestToChatCompletionsRequestJSONObjectFormatIsUnchanged(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Text:  mustRawMessage(t, map[string]any{"format": map[string]any{"type": "json_object"}}),
+	})
+	require.NoError(t, err)
+
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.Equal(t, `{"type":"json_object"}`, gjson.GetBytes(encoded, "response_format").Raw)
+}
+
+// text is what a Chat upstream returns when response_format is absent, and
+// some OpenAI-compatible upstreams reject an explicit {"type":"text"}.
+func TestResponsesRequestToChatCompletionsRequestTextFormatOmitsResponseFormat(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, "hello"),
+		Text:  mustRawMessage(t, map[string]any{"format": map[string]any{"type": "text"}}),
+	})
+	require.NoError(t, err)
+
+	assert.Nil(t, got.ResponseFormat)
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.False(t, gjson.GetBytes(encoded, "response_format").Exists())
 }
 
 func TestResponsesRequestToChatCompletionsRequestEncodesCustomToolHistoryAsFunction(t *testing.T) {
