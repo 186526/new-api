@@ -1072,9 +1072,16 @@ func TestResponsesRequestToChatCompletionsRequestLeavesPassingRequestUnmarked(t 
 	require.NoError(t, err)
 }
 
-// The three helpers below are called by the Claude and Gemini converters too,
-// so a body they reject reaches the client as a 500 unless the return carries
-// the client marker. Each shape is a well-formed JSON body the client can send.
+// These three helpers are the Claude, Gemini and Chat converters' own decode
+// steps for a Responses body, so they answer for a shape the conversion
+// registry has already accepted. The marker is what the host reads as 400, and
+// it is carried here rather than in toolconv because reachability differs by
+// member and lane: the registry decodes tools, tool_choice and input before any
+// converter runs, so those rejections surface from toolconv (see
+// relayconvert/responses_client_input_error_test.go), while text is read only by
+// the Gemini and Chat converters — the Anthropic one never reads it — after the
+// registry let the body through. Each shape below is a well-formed JSON body the
+// client can send.
 func TestResponsesHelpersMarkClientInputErrors(t *testing.T) {
 	tests := []struct {
 		name string

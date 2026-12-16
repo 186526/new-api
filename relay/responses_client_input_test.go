@@ -1,0 +1,120 @@
+package relay
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A Responses body the client wrote in a shape no protocol can read is the
+// client's own mistake, so every lane answers it as a 400 that names the field
+// instead of a 500 that blames the channel.
+//
+// These drive PrepareResponsesRequest, the funnel ResponsesHelper uses, rather
+// than a format converter. The tools, tool_choice and input members are decoded
+// by toolconv.ExtractRequest inside the conversion registry, before any lane's
+// converter runs, so a test that calls the converter directly never reaches the
+// decode that rejects these bodies — that is exactly how the first attempt at
+// this fix passed while the production path still answered 500.
+func TestPrepareResponsesRequestClientInputErrorsAnswer400OnEveryLane(t *testing.T) {
+	service.InitHttpClient()
+	previousDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousDisable })
+
+	for _, tc := range []struct {
+		name     string
+		payload  string
+		wantText string
+	}{
+		{name: "malformed tools object", payload: `{"model":"fixture-model","input":"hi","tools":{"a":1}}`, wantText: "invalid Responses tools"},
+		{name: "malformed tools entry", payload: `{"model":"fixture-model","input":"hi","tools":[123]}`, wantText: "tools[0]"},
+		{name: "malformed tool_choice", payload: `{"model":"fixture-model","input":"hi","tool_choice":123}`, wantText: "invalid Responses tool_choice"},
+		{name: "malformed input entry", payload: `{"model":"fixture-model","input":[1]}`, wantText: "input[0]"},
+	} {
+		for _, channelType := range convertedResponsesLanes {
+			t.Run(tc.name+"/"+constant.ChannelTypeNames[channelType], func(t *testing.T) {
+				apiErr := prepareResponsesRequestError(t, channelType, tc.payload)
+
+				require.NotNil(t, apiErr, "the request must be refused before any channel is contacted")
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Equal(t, "invalid_request_error", apiErr.ToOpenAIError().Type,
+					"an OpenAI client reads a request error")
+				assert.Equal(t, "invalid_request_error", apiErr.ToClaudeError().Type,
+					"a Claude client reads a type Anthropic defines")
+				assert.Contains(t, apiErr.Error(), tc.wantText)
+				assert.True(t, types.IsSkipRetryError(apiErr),
+					"the same client body fails the same way on every channel")
+			})
+		}
+	}
+}
+
+// convertedResponsesLanes are the channel types whose adaptor answers a
+// Responses body with its own request type: Anthropic converts to Messages,
+// Gemini to generateContent, and Mistral bridges onto a chat body. A native
+// Responses channel (OpenAI, Codex) is not listed because it forwards the
+// client's bytes untouched, so no converter can reject them there.
+var convertedResponsesLanes = []int{
+	constant.ChannelTypeAnthropic,
+	constant.ChannelTypeGemini,
+	constant.ChannelTypeMistral,
+}
+
+// The contrast that keeps the classification honest: a body every lane can read
+// reaches its converter, so a failure from here on is not the client's. The
+// upstream address is a closed port, which makes the attempt fail after the
+// conversion instead of before it.
+func TestPrepareResponsesRequestReadableBodyIsNotAClientInputError(t *testing.T) {
+	service.InitHttpClient()
+	for _, channelType := range convertedResponsesLanes {
+		t.Run(constant.ChannelTypeNames[channelType], func(t *testing.T) {
+			apiErr := prepareResponsesRequestError(t, channelType, `{"model":"fixture-model","input":"hi"}`)
+			if apiErr == nil {
+				return
+			}
+			assert.NotEqual(t, http.StatusBadRequest, apiErr.StatusCode,
+				"a readable body must not be refused as client input: %s", apiErr.Error())
+		})
+	}
+}
+
+// prepareResponsesRequestError runs one request through the production funnel
+// and returns the error it refused with, or nil when the request converted.
+func prepareResponsesRequestError(t *testing.T, channelType int, payload string) *types.NewAPIError {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "http://127.0.0.1:1")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(channelType))
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "fixture-model")
+
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	info := relaycommon.GenRelayInfoResponses(c, &request)
+	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &request)
+	if closer != nil {
+		t.Cleanup(func() { _ = closer.Close() })
+	}
+	if body != nil {
+		if closer, ok := body.(interface{ Close() error }); ok {
+			t.Cleanup(func() { _ = closer.Close() })
+		}
+	}
+	return apiErr
+}
