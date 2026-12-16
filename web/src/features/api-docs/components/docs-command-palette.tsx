@@ -72,16 +72,30 @@ function ResultItem(
   )
 }
 
+/** The keypress lands in a field that is typing something of its own. */
+function keyLandsInTextField(event: KeyboardEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return false
+  return (
+    target.closest(
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+    ) !== null
+  )
+}
+
 /**
- * The docs search panel: `Cmd`/`Ctrl`+`K` from anywhere on the page, then a
- * protocol name, an endpoint path or a client name. The index is built in the
- * browser from `API_PROTOCOLS`, so no request is made and every protocol is
- * findable even while the filter bar shows one group.
+ * The docs search panel: `Cmd`/`Ctrl`+`K` from the page, then a protocol name,
+ * an endpoint path or a client name. The index is built in the browser from
+ * `API_PROTOCOLS`, so no request is made and every protocol is findable even
+ * while the filter bar shows one group.
  *
  * This is not `web/src/components/command-menu.tsx`: that panel lists dashboard
  * routes and theme switches for the sidebar's search, while this one indexes
  * the protocols, endpoints and clients of one page, puts the chosen protocol in
  * the URL hash through the page's own filter logic, and rings it for a moment.
+ * Both listen for the same shortcut, so this handler only takes it when nobody
+ * else did, when no text field has focus, and when no other panel is open: one
+ * keypress must never toggle two panels or steal a key from a field.
  */
 export function DocsCommandPalette(props: DocsCommandPaletteProps) {
   const { t } = useTranslation()
@@ -96,8 +110,22 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'k') return
       if (!event.metaKey && !event.ctrlKey) return
+      if (open) {
+        // Closing must come first: the palette's own field holds focus, and the
+        // command input cancels this key itself, so both the text-field guard
+        // and the defaultPrevented guard would otherwise keep the panel open.
+        event.preventDefault()
+        onOpenChange(false)
+        return
+      }
+      // A handler that was registered earlier, such as the dashboard's own
+      // search, already answered this keypress: answering it again would open
+      // both panels from one key.
+      if (event.defaultPrevented) return
+      if (keyLandsInTextField(event)) return
+      if (document.querySelector('[data-slot="dialog-content"]')) return
       event.preventDefault()
-      onOpenChange(!open)
+      onOpenChange(true)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)

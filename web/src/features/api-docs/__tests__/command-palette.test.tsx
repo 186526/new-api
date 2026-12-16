@@ -24,11 +24,21 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+
 import { ApiDocs } from '..'
+import { DocsCommandPalette } from '../components/docs-command-palette'
 import { DocsNav } from '../components/docs-nav'
 import { API_PROTOCOL_GROUPS } from '../constants'
 
@@ -245,6 +255,117 @@ describe('DocsCommandPalette', () => {
       (option) => option.textContent ?? ''
     )
     expect(protocols[0]).toContain('MCP Server')
+  })
+})
+
+describe('DocsCommandPalette shortcut ownership', () => {
+  /**
+   * The panel beside a text field, with the panel's open/close requests recorded
+   * so a keypress can be attributed without waiting on the dialog to mount.
+   */
+  function renderPalette() {
+    const requests: boolean[] = []
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <input aria-label='Paste a key' />
+          <DocsCommandPalette
+            open={open}
+            onOpenChange={(next) => {
+              requests.push(next)
+              setOpen(next)
+            }}
+            onOpenSection={() => undefined}
+          />
+        </>
+      )
+    }
+    render(<Harness />)
+    return { requests }
+  }
+
+  function pressK(target: EventTarget, modifier: KeyboardEventInit) {
+    const keydown = new KeyboardEvent('keydown', {
+      key: 'k',
+      bubbles: true,
+      cancelable: true,
+      ...modifier,
+    })
+    target.dispatchEvent(keydown)
+    return keydown
+  }
+
+  it.each([
+    ['Meta', { metaKey: true }],
+    ['Control', { ctrlKey: true }],
+  ])(
+    'leaves Cmd/Ctrl+K to a focused text field instead of opening the panel',
+    (_name, modifier) => {
+      const { requests } = renderPalette()
+      const field = screen.getByRole('textbox', { name: 'Paste a key' })
+      field.focus()
+
+      const keydown = pressK(field, modifier)
+
+      // The field keeps the keypress: the browser still runs it, and the panel
+      // neither opens nor intercepts it.
+      expect(keydown.defaultPrevented).toBe(false)
+      expect(requests).toEqual([])
+    }
+  )
+
+  it('stays closed when an earlier handler already answered the shortcut', () => {
+    // Registered before the palette mounts, which is the order of a handler the
+    // page attached first, such as the dashboard's own search.
+    const claimShortcut = (event: KeyboardEvent) => event.preventDefault()
+    document.addEventListener('keydown', claimShortcut)
+    const { requests } = renderPalette()
+
+    const keydown = pressK(document.body, { ctrlKey: true })
+
+    document.removeEventListener('keydown', claimShortcut)
+    expect(keydown.defaultPrevented).toBe(true)
+    expect(requests).toEqual([])
+  })
+
+  it('does not open on top of a dialog that is already up', () => {
+    const requests: boolean[] = []
+    render(
+      <>
+        <Dialog open onOpenChange={() => undefined}>
+          <DialogContent>
+            <DialogTitle>Sign in to continue</DialogTitle>
+          </DialogContent>
+        </Dialog>
+        <DocsCommandPalette
+          open={false}
+          onOpenChange={(next) => requests.push(next)}
+          onOpenSection={() => undefined}
+        />
+      </>
+    )
+
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })
+
+    // The dialog above owns the page, so the shortcut must not put a second one
+    // over it.
+    expect(requests).toEqual([])
+    expect(
+      screen.getByRole('dialog', { name: 'Sign in to continue' })
+    ).toBeInTheDocument()
+  })
+
+  it('still closes from its own field, where the shortcut lands in an input', async () => {
+    // The text-field guard must not keep Cmd+K from closing the panel it opened.
+    const user = userEvent.setup()
+    const { requests } = renderPalette()
+    await user.keyboard('{Meta>}k{/Meta}')
+    expect(await screen.findByRole('combobox')).toHaveFocus()
+
+    await user.keyboard('{Control>}k{/Control}')
+
+    expect(requests).toEqual([true, false])
   })
 })
 
