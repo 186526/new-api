@@ -93,6 +93,71 @@ func TestNormalizeGeminiResponseSchemaTypesLowersSubschemaLists(t *testing.T) {
 	assert.Equal(t, []any{"string", "null"}, properties["maybe"].(map[string]any)["type"])
 }
 
+// TestNormalizeGeminiResponseSchemaTypesLowersEverySubschemaMember covers the
+// members whose value is itself a schema. A client sending a JSON Schema
+// through responseJsonSchema may use any of them, and an uppercase type left in
+// one of them reaches the upstream unchanged.
+func TestNormalizeGeminiResponseSchemaTypesLowersEverySubschemaMember(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","prefixItems":[{"type":"STRING"},{"type":"NUMBER"}],"additionalItems":{"type":"BOOLEAN"},"not":{"type":"STRING"},"if":{"type":"OBJECT"},"then":{"type":"INTEGER"},"else":{"type":"NULL"},"contains":{"type":"NUMBER"},"propertyNames":{"type":"STRING"},"additionalProperties":{"type":"STRING"},"unevaluatedProperties":{"type":"INTEGER"},"unevaluatedItems":{"type":"ARRAY"},"contentSchema":{"type":"BOOLEAN"}}`)
+	want := `{"type":"object","prefixItems":[{"type":"string"},{"type":"number"}],"additionalItems":{"type":"boolean"},"not":{"type":"string"},"if":{"type":"object"},"then":{"type":"integer"},"else":{"type":"null"},"contains":{"type":"number"},"propertyNames":{"type":"string"},"additionalProperties":{"type":"string"},"unevaluatedProperties":{"type":"integer"},"unevaluatedItems":{"type":"array"},"contentSchema":{"type":"boolean"}}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+	assertNoUppercaseType(t, decodeSchema(t, normalized), "responseSchema")
+}
+
+// TestNormalizeGeminiResponseSchemaTypesKeepsBooleanSubschemas pins that a
+// member may hold a boolean in place of a schema: JSON Schema reads true and
+// false as the two schemas that accept and reject everything, so the walker
+// copies them through rather than reading them as a broken schema.
+func TestNormalizeGeminiResponseSchemaTypesKeepsBooleanSubschemas(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","additionalProperties":false,"unevaluatedProperties":true,"unevaluatedItems":false,"items":false,"not":true,"if":false,"then":true,"else":false,"contains":false,"propertyNames":true,"contentSchema":false}`)
+	want := `{"type":"object","additionalProperties":false,"unevaluatedProperties":true,"unevaluatedItems":false,"items":false,"not":true,"if":false,"then":true,"else":false,"contains":false,"propertyNames":true,"contentSchema":false}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+}
+
+// TestNormalizeGeminiResponseSchemaTypesLowersPrefixItems covers the tuple
+// member: every entry is a schema of its own, and an entry may nest further.
+func TestNormalizeGeminiResponseSchemaTypesLowersPrefixItems(t *testing.T) {
+	schema := json.RawMessage(`{"type":"ARRAY","prefixItems":[{"type":"STRING"},{"type":"OBJECT","prefixItems":[{"type":"BOOLEAN"}],"items":{"type":"INTEGER"}}]}`)
+	want := `{"type":"array","prefixItems":[{"type":"string"},{"type":"object","prefixItems":[{"type":"boolean"}],"items":{"type":"integer"}}]}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+}
+
+// TestNormalizeGeminiResponseSchemaTypesLowersSchemaMaps covers the members
+// whose value maps client-chosen names to schemas. $defs and definitions hold
+// reusable schemas a $ref points at, patternProperties and dependentSchemas map
+// a pattern or property name to the schema it applies.
+func TestNormalizeGeminiResponseSchemaTypesLowersSchemaMaps(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","properties":{"p":{"type":"STRING"}},"$defs":{"Thing":{"type":"OBJECT","properties":{"n":{"type":"INTEGER"}}}},"definitions":{"Legacy":{"type":"NUMBER"}},"patternProperties":{"^x-":{"type":"BOOLEAN"}},"dependentSchemas":{"trigger":{"type":"ARRAY","items":{"type":"STRING"}}},"dependencies":{"other":{"type":"NULL"},"listed":["a","b"]}}`)
+	want := `{"type":"object","properties":{"p":{"type":"string"}},"$defs":{"Thing":{"type":"object","properties":{"n":{"type":"integer"}}}},"definitions":{"Legacy":{"type":"number"}},"patternProperties":{"^x-":{"type":"boolean"}},"dependentSchemas":{"trigger":{"type":"array","items":{"type":"string"}}},"dependencies":{"other":{"type":"null"},"listed":["a","b"]}}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+}
+
+// TestNormalizeGeminiResponseSchemaTypesKeepsSchemaMapNames pins that a
+// definition named after a schema member is still a definition: its value is a
+// schema root, not this schema's member of that name. Reading $defs as a
+// subschema would take the "type" entry's object for the schema's type and
+// reject the request.
+func TestNormalizeGeminiResponseSchemaTypesKeepsSchemaMapNames(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","$defs":{"type":{"type":"STRING"},"properties":{"type":"INTEGER"},"items":{"type":"BOOLEAN"},"not":{"type":"NUMBER"}},"definitions":{"type":{"type":"NULL"}},"patternProperties":{"type":{"type":"STRING"}},"dependentSchemas":{"items":{"type":"ARRAY"}}}`)
+	want := `{"type":"object","$defs":{"type":{"type":"string"},"properties":{"type":"integer"},"items":{"type":"boolean"},"not":{"type":"number"}},"definitions":{"type":{"type":"null"}},"patternProperties":{"type":{"type":"string"}},"dependentSchemas":{"items":{"type":"array"}}}`
+
+	normalized, err := NormalizeGeminiResponseSchemaTypes(schema)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(normalized))
+}
+
 // TestNormalizeGeminiResponseSchemaTypesRejectsUnknownType pins the error: a
 // type naming no JSON Schema type is client input, so it must be reported with
 // the path that carries it instead of reaching the upstream as a 500.

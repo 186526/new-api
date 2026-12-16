@@ -572,15 +572,45 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 // consumer such as the Chat Completions json_schema member accepts only these.
 var jsonSchemaTypeNames = []string{"object", "array", "string", "integer", "number", "boolean", "null"}
 
-// schemaSubschemaMembers name the schema members that hold a subschema. The
-// walker descends into each of them; any other member is carried verbatim.
-var schemaSubschemaMembers = []string{"items", "anyOf", "oneOf", "allOf"}
+// schemaSubschemaMembers name the schema members whose value is a subschema, a
+// list of subschemas, or a boolean standing for one. The walker descends into
+// each of them, so a schema written against any draft keeps its types
+// lowercase; additionalItems and contentSchema are the Draft-07 and 2019-09
+// spellings, which a client may still send in either request member.
+var schemaSubschemaMembers = []string{
+	"items",
+	"prefixItems",
+	"additionalItems",
+	"anyOf",
+	"oneOf",
+	"allOf",
+	"not",
+	"if",
+	"then",
+	"else",
+	"contains",
+	"propertyNames",
+	"additionalProperties",
+	"unevaluatedProperties",
+	"unevaluatedItems",
+	"contentSchema",
+}
 
-// NormalizeGeminiResponseSchemaTypes rewrites every type in a Gemini
-// responseSchema to the lowercase spelling JSON Schema defines. Gemini's typed
-// Schema uses an uppercase enum (OBJECT, STRING, NUMBER, INTEGER, BOOLEAN,
-// ARRAY, NULL), and passing that spelling on to a JSON Schema consumer makes
-// the upstream reject the request.
+// schemaMapMembers name the schema members whose value maps client-chosen names
+// to subschemas. Those names are not schema members, so each value is walked as
+// a schema root of its own rather than as a member of this schema. dependencies
+// is the Draft-07 spelling of dependentSchemas; its value may instead be a list
+// of property names, which the walker copies through untouched.
+var schemaMapMembers = []string{"properties", "$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
+
+// NormalizeGeminiResponseSchemaTypes rewrites every type in a Gemini response
+// schema to the lowercase spelling JSON Schema defines. Gemini's typed Schema
+// uses an uppercase enum (OBJECT, STRING, NUMBER, INTEGER, BOOLEAN, ARRAY,
+// NULL), and passing that spelling on to a JSON Schema consumer makes the
+// upstream reject the request. Both members that carry a schema reach this
+// function — responseJsonSchema, which holds a whole JSON Schema document, and
+// responseSchema, which holds the typed subset — so the walker covers every
+// place either grammar allows a subschema.
 //
 // The rewrite is done on the client's bytes: only the quoted type values are
 // replaced and every other byte is copied through, so a number wider than a
@@ -697,8 +727,8 @@ func (r *schemaTypeRewriter) rewriteObjectMembers(path string) error {
 			if err := r.rewriteTypeMember(path); err != nil {
 				return err
 			}
-		case member == "properties":
-			if err := r.rewriteProperties(path); err != nil {
+		case slices.Contains(schemaMapMembers, member):
+			if err := r.rewriteSchemaMap(path, member); err != nil {
 				return err
 			}
 		case slices.Contains(schemaSubschemaMembers, member):
@@ -717,9 +747,10 @@ func (r *schemaTypeRewriter) rewriteObjectMembers(path string) error {
 	}
 }
 
-// rewriteProperties walks the property schemas. Their names are the client's,
-// so each value is a schema root of its own rather than a member of this one.
-func (r *schemaTypeRewriter) rewriteProperties(path string) error {
+// rewriteSchemaMap walks the schemas behind a member whose value maps names to
+// schemas. The names belong to the client, so a definition called "type" is a
+// schema root rather than this schema's type member.
+func (r *schemaTypeRewriter) rewriteSchemaMap(path string, member string) error {
 	token, err := r.decoder.Token()
 	if err != nil {
 		return fmt.Errorf("the schema is not valid JSON: %w", err)
@@ -737,13 +768,13 @@ func (r *schemaTypeRewriter) rewriteProperties(path string) error {
 		}
 		name, isString := token.(string)
 		if !isString {
-			return fmt.Errorf("the schema is not valid JSON: expected a property name at %s", responseSchemaPath(path))
+			return fmt.Errorf("the schema is not valid JSON: expected a name at %s", responseSchemaPath(path))
 		}
 		value, err := r.decoder.Token()
 		if err != nil {
 			return fmt.Errorf("the schema is not valid JSON: %w", err)
 		}
-		if err := r.rewriteConsumed(value, joinSchemaPath(path, "properties."+name)); err != nil {
+		if err := r.rewriteConsumed(value, joinSchemaPath(path, member+"."+name)); err != nil {
 			return err
 		}
 	}
