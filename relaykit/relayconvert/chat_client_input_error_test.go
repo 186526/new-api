@@ -96,20 +96,27 @@ func TestConvertRequestMarksUndecodableChatMembersAsClientErrors(t *testing.T) {
 	}
 }
 
-// The Gemini target reads more client members while it builds its body: the
-// extra body object with every shape it checks inside that object, and the
-// arguments an assistant turn replays for a call the client recorded. None comes
-// from an upstream answer, so each is the client's own and answers 400 on the
-// lane that reads them.
+// A target converter reads more client members while it builds its body, and
+// each rejection below is the client's own: the Gemini extra body object with
+// every shape it checks inside that object, the arguments an assistant turn
+// replays for a call the client recorded, the choice count and the model name
+// the Responses converter refuses.
 //
 // The extra body checks are listed one by one because the same block holds a
 // host-side failure, the marshal of the image config this host assembles, and a
 // block-wide marker would have classified that one as the client's too.
+//
+// The Responses rows name their lane because that converter is the only one that
+// reads a choice count or a model name; the other targets carry both members
+// without reading them.
 func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload string
 		want    string
+		// targets narrows the row to the lanes whose converter reads it; an
+		// empty list runs it on every lane a Chat body is converted for.
+		targets []types.RelayFormat
 	}{
 		{
 			name:    "extra body that is not an object",
@@ -162,16 +169,43 @@ func TestConvertRequestMarksChatTargetRejectionsAsClientErrors(t *testing.T) {
 				`{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{bad"}}]}]}`,
 			want: "invalid arguments for function lookup",
 		},
+		{
+			// Responses returns one choice from one request, so the converter
+			// refuses the count the client asked for.
+			name:    "more than one choice",
+			payload: `{"model":"gpt-test","n":2,"messages":[{"role":"user","content":"hi"}]}`,
+			want:    "n>1 is not supported in responses compatibility mode",
+			targets: []types.RelayFormat{types.RelayFormatOpenAIResponses},
+		},
+		{
+			name:    "empty model",
+			payload: `{"model":"","messages":[{"role":"user","content":"hi"}]}`,
+			want:    "model is required",
+			targets: []types.RelayFormat{types.RelayFormatOpenAIResponses},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), types.RelayFormatGemini, chatRequest(t, tc.payload))
+		for _, target := range chatTargetLanes(tc.targets) {
+			t.Run(tc.name+"/"+string(target), func(t *testing.T) {
+				_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), target, chatRequest(t, tc.payload))
 
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.want)
-			assert.True(t, reasoning.IsClientError(err),
-				"the client's own body was rejected by the Gemini target, so the host answers 400")
-		})
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+				assert.True(t, reasoning.IsClientError(err),
+					"the client's own body was rejected by the target, so the host answers 400")
+			})
+		}
 	}
+}
+
+// chatTargetLanes is the lanes a row runs on. A row without targets runs on the
+// Gemini lane, whose converter reads the members the rows above name; the
+// Responses rows name their own lane because it is the one that reads a choice
+// count or a model name.
+func chatTargetLanes(narrowed []types.RelayFormat) []types.RelayFormat {
+	if len(narrowed) > 0 {
+		return narrowed
+	}
+	return []types.RelayFormat{types.RelayFormatGemini}
 }
 
 // A function schema the Gemini converter cannot decode carries the client

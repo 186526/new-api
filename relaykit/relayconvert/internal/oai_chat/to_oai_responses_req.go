@@ -128,14 +128,20 @@ func appendFunctionCalls(inputItems []map[string]any, msg dto.Message) []map[str
 }
 
 func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
+	// The two rejections below read the client's own Chat body: the model it
+	// named and the number of choices it asked for. Marking them is what makes
+	// the host answer 400 instead of blaming the channel; a bridge that reaches
+	// this converter from another protocol carries the choice count over, and
+	// that count is the client's too. The nil check stays plain because reaching
+	// this converter with no request at all is the host's own calling mistake.
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
 	if req.Model == "" {
-		return nil, errors.New("model is required")
+		return nil, reasoning.AsClientError(errors.New("model is required"))
 	}
 	if lo.FromPtrOr(req.N, 1) > 1 {
-		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
+		return nil, reasoning.AsClientError(fmt.Errorf("n>1 is not supported in responses compatibility mode"))
 	}
 
 	var instructionsParts []string
