@@ -523,17 +523,22 @@ func extractGeminiRequest(request any) (any, Set, error) {
 		source = &value
 	}
 
+	// As in extractOpenAIChatRequest and extractClaudeRequest, the tool
+	// rejections below read the client's own body. The registry returns this
+	// error ahead of the target converter, so marking it here is what makes a
+	// Gemini client's malformed tools answer 400 on every lane instead of a 500
+	// that blames the channel; the leaf decoders keep plain errors.
 	set := Set{Source: types.RelayFormatGemini}
 	if source.ToolConfig != nil {
 		set.NativeToolConfig, _ = rawJSON(source.ToolConfig)
 	}
 	if rawToolList, err := geminiToolList(source.Tools); err != nil {
-		return nil, Set{}, err
+		return nil, Set{}, reasoning.AsClientError(err)
 	} else if len(rawToolList) > 0 {
 		for index, rawTool := range rawToolList {
 			definitions, err := decodeGeminiDefinitions(rawTool)
 			if err != nil {
-				return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
+				return nil, Set{}, reasoning.AsClientError(fmt.Errorf("tools[%d]: %w", index, err))
 			}
 			for definitionIndex := range definitions {
 				definitions[definitionIndex].Group = index

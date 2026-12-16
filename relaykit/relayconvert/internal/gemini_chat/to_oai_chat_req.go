@@ -198,7 +198,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	}
 	jsonObjectOnly, err := applyStructuredOutput(ctx, geminiRequest, openaiRequest)
 	if err != nil {
-		return nil, reasoning.AsClientError(err)
+		return nil, err
 	}
 
 	if len(geminiRequest.GetTools()) > 0 {
@@ -336,7 +336,14 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 	}
 	normalizedSchema, err := dto.NormalizeGeminiResponseSchemaTypes(rawSchema)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", schemaPath, err)
+		// The schema is the client's own bytes on this lane: it is either the
+		// responseJsonSchema member or the responseSchema member this function
+		// re-encodes, and no host code writes either before the converter runs.
+		// A schema the walker cannot read is therefore the client's request, so
+		// it is marked here rather than at the call site. The two marshal
+		// failures above are host-side re-encodes and stay diagnostics instead
+		// of errors, so they never reach this marker.
+		return false, reasoning.AsClientError(fmt.Errorf("%s: %w", schemaPath, err))
 	}
 	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: normalizedSchema})
 	if err != nil {
