@@ -46,10 +46,10 @@ func newClaudeSearchFixture(t *testing.T, channelType int, reply claudeSearchUps
 	initLegacyWebsearchTest(t)
 	db := setupRelayChannelDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Log{}, &model.User{}))
-	oldLogDB, oldRedis := model.LOG_DB, common.RedisEnabled
-	model.LOG_DB, common.RedisEnabled = db, false
+	oldLogDB := model.LOG_DB
+	model.LOG_DB = db
 	common.LogConsumeEnabled = true
-	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = oldLogDB, oldRedis })
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "claude-search-test"}).Error)
 
 	fixture := &claudeSearchFixture{

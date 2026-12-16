@@ -59,6 +59,35 @@ func newCloudflareRefusingContext(t *testing.T) *gin.Context {
 	return c
 }
 
+// doneRefusingCloudflareWriter delivers every frame but the terminal marker,
+// the way a connection that breaks after the answer reached the client looks to
+// the handler. Refusing the content frame instead would stop the data-handler
+// goroutine before the scanner had read [DONE], so the recorded end reason would
+// depend on which goroutine got there first.
+type doneRefusingCloudflareWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *doneRefusingCloudflareWriter) Write(body []byte) (int, error) {
+	if bytes.Contains(body, []byte("[DONE]")) {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *doneRefusingCloudflareWriter) WriteString(body string) (int, error) {
+	return w.Write([]byte(body))
+}
+
+func newCloudflareDoneRefusingContext(t *testing.T) *gin.Context {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/completions", nil)
+	c.Writer = &doneRefusingCloudflareWriter{ResponseWriter: c.Writer}
+	return c
+}
+
 func cloudflareChatRelayInfo() *relaycommon.RelayInfo {
 	info := &relaycommon.RelayInfo{
 		RelayMode: relayconstant.RelayModeChatCompletions,
@@ -154,7 +183,7 @@ func TestCompletionsStreamKeepsADeliveredAnswer(t *testing.T) {
 	gin.DefaultErrorWriter = &logs
 	t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
 
-	c := newCloudflareRefusingContext(t)
+	c := newCloudflareDoneRefusingContext(t)
 	info := newCompletionsRelayInfo(true)
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
