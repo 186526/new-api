@@ -21,6 +21,7 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { isModalPanelOpen, keyLandsInTextField } from '@/lib/keyboard'
 import { cn } from '@/lib/utils'
 
 export interface SearchBarProps {
@@ -34,12 +35,23 @@ export interface SearchBarProps {
 export function SearchBar(props: SearchBarProps) {
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
+  // One string for both, so what a reader hears and what the field shows agree.
+  const placeholder = props.placeholder || t('Search models...')
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      // Caps Lock reports the letter as typed, so compare it case-folded; the
+      // docs palette and the dashboard search do the same.
+      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
+        // A handler registered earlier already answered this keypress, a field
+        // is typing something of its own, or a panel owns the page: taking the
+        // key would pull focus away from where the reader put it.
+        if (e.defaultPrevented) return
+        if (keyLandsInTextField(e)) return
+        if (isModalPanelOpen()) return
         e.preventDefault()
         inputRef.current?.focus()
+        return
       }
       if (e.key === 'Escape' && document.activeElement === inputRef.current) {
         inputRef.current?.blur()
@@ -55,7 +67,7 @@ export function SearchBar(props: SearchBarProps) {
       <input
         ref={inputRef}
         type='text'
-        placeholder={props.placeholder || t('Search models...')}
+        placeholder={placeholder}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         className={cn(
@@ -64,7 +76,7 @@ export function SearchBar(props: SearchBarProps) {
           'focus:border-primary/50 focus:ring-primary/20 focus:ring-2',
           'h-10 w-full rounded-lg border pr-16 pl-10 text-sm transition-all outline-none'
         )}
-        aria-label={t('Search models')}
+        aria-label={placeholder}
       />
       <div className='absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1'>
         {props.value ? (
