@@ -31,10 +31,11 @@ export type HostProtocolEndpoint = {
 
 /**
  * The endpoints each host protocol serves, mirroring `hostProtocols` in
- * `pkg/jsplugin/routing.go`. The table is frozen under `apiVersion: 1`, so it is
- * mapped client-side rather than fetched: a plugin's `meta.protocols` claim
- * carries only the protocol name, and the gateway derives these paths from it.
- * Colon path params are written in `{brace}` form to match the public docs.
+ * `pkg/jsplugin/routing_host_protocol.go:25`. The table is frozen under
+ * `apiVersion: 1`, so it is mapped client-side rather than fetched: a plugin's
+ * `meta.protocols` claim carries only the protocol name, and the gateway
+ * derives these paths from it. Colon path params are written in `{brace}` form
+ * to match the public docs.
  */
 export const HOST_PROTOCOL_ENDPOINTS: Record<string, HostProtocolEndpoint[]> = {
   openai_responses: [
