@@ -69,33 +69,40 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 	}
 }
 
-// bodyHandoff owns an outbound request body until the request reaches the
+// BodyHandoff owns an outbound request body until the request reaches the
 // transport, the only other code that closes it. ApplyUpstreamBodyMetadata
 // installs a reader of its own — a separate descriptor for a disk body — so a
 // return before the send leaves that descriptor open until a garbage
 // collection runs the os.File finalizer, while the storage has already released
 // its own ledger claim on the same bytes.
-type bodyHandoff struct {
+//
+// It is exported for the adaptors that build their request by hand because they
+// have to inspect the body between the build and the send; HandOverBody and the
+// Close it defers keep that window leak-free.
+type BodyHandoff struct {
 	body   io.Closer
 	handed bool
 }
 
-func handOverBody(req *http.Request) *bodyHandoff {
-	handoff := &bodyHandoff{}
+// HandOverBody takes ownership of the body installed on req. Call it right
+// after the body is on the request and defer Close; Hand once the send is about
+// to happen.
+func HandOverBody(req *http.Request) *BodyHandoff {
+	handoff := &BodyHandoff{}
 	if req != nil {
 		handoff.body = req.Body
 	}
 	return handoff
 }
 
-// hand marks the body handed to the transport, which closes it from here on.
-func (h *bodyHandoff) hand() {
+// Hand marks the body handed to the transport, which closes it from here on.
+func (h *BodyHandoff) Hand() {
 	h.handed = true
 }
 
-// close closes the body of an attempt that never reached the transport. Call it
+// Close closes the body of an attempt that never reached the transport. Call it
 // deferred, right after the body is installed on the request.
-func (h *bodyHandoff) close() {
+func (h *BodyHandoff) Close() {
 	if h == nil || h.handed || h.body == nil {
 		return
 	}
@@ -459,8 +466,8 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
-	body := handOverBody(req)
-	defer body.close()
+	body := HandOverBody(req)
+	defer body.Close()
 	headers := req.Header
 	err = a.SetupRequestHeader(c, &headers, info)
 	if err != nil {
@@ -472,7 +479,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	req = attachUpstreamTrace(req)
-	body.hand()
+	body.Hand()
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
@@ -491,8 +498,8 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
-	body := handOverBody(req)
-	defer body.close()
+	body := HandOverBody(req)
+	defer body.Close()
 	// set form data
 	req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
 	headers := req.Header
@@ -506,7 +513,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, err
 	}
 	req = attachUpstreamTrace(req)
-	body.hand()
+	body.Hand()
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
@@ -595,8 +602,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// DoFormRequest already close an attempt that never got here, and DoRequest
 	// callers hand over a body they built; this gate covers the one return left
 	// in this function, the proxy client that failed to build.
-	body := handOverBody(req)
-	defer body.close()
+	body := HandOverBody(req)
+	defer body.Close()
 	// A handler may rewrite info.IsStream from the answer's media type once this
 	// call returns (chat_completions_via_responses, gemini_handler, image_handler),
 	// so the release decision below is taken on the flag the request was sent with.
@@ -611,7 +618,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	body.hand()
+	body.Hand()
 	// Clients are cached and shared across channels, so override redirect
 	// behavior on a shallow copy instead of mutating the cached client. This
 	// still reuses its transport and connection pools, including HTTP/2's
@@ -748,8 +755,8 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
-	body := handOverBody(req)
-	defer body.close()
+	body := HandOverBody(req)
+	defer body.Close()
 	// Do NOT wrap requestBody in a GetBody closure here: returning the same
 	// (already consumed) reader would make any transport-level retry silently
 	// replay an empty body. http.NewRequest already derives a correct,
@@ -766,7 +773,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
-	body.hand()
+	body.Hand()
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
