@@ -44,6 +44,9 @@ const SHORTCUTS = [
   ['Control', '{Control>}k{/Control}'],
 ] as const
 
+type User = ReturnType<typeof userEvent.setup>
+type Shortcut = (typeof SHORTCUTS)[number][1]
+
 // jsdom lacks the Web Animations API the panel's scroll area waits on.
 const getAnimationsDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -102,7 +105,7 @@ function ClaimShortcut() {
 
 /**
  * The dashboard's own panel, mounted the way the signed-in layout mounts it, so
- * keypresses meet the real command input rather than a stand-in.
+ * keypresses meet the real command input and the real command root.
  */
 async function renderDashboardSearch() {
   useAuthStore
@@ -130,9 +133,23 @@ async function renderDashboardSearch() {
   )
 }
 
+function commandList(scope: ParentNode = document) {
+  const list = scope.querySelector('[cmdk-list]')
+  if (!(list instanceof HTMLElement)) {
+    throw new Error('the command widget is not on screen')
+  }
+  return list
+}
+
+async function closeDashboardSearch() {
+  await waitFor(() =>
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  )
+}
+
 const rows = [{ status: 'enabled' }]
 
-/** A table toolbar's column filter: a command input inside a popover. */
+/** A table toolbar's column filter: a command widget inside a popover. */
 function FacetedFilterFixture() {
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const table = useReactTable({
@@ -154,49 +171,95 @@ function FacetedFilterFixture() {
   )
 }
 
-describe('SearchProvider shortcut', () => {
-  it.each(SHORTCUTS)(
-    'opens with %s+K and closes with it again from its own field',
-    async (_name, shortcut) => {
-      const user = userEvent.setup()
+/**
+ * The states the shortcut has to answer from. Each one arranges the page and
+ * leaves the keypress to the table; what the keypress must leave on screen is
+ * the assertion.
+ */
+const STATES: Array<{
+  name: string
+  arrange: (user: User, shortcut: Shortcut) => Promise<void>
+  assert: () => Promise<void>
+}> = [
+  {
+    name: 'opens from anywhere on the page while its panel is closed',
+    arrange: async () => {
       await renderDashboardSearch()
-
+    },
+    assert: async () => {
+      expect(await screen.findByRole('combobox')).toBeInTheDocument()
+    },
+  },
+  {
+    name: 'closes from its own input while the panel is open',
+    arrange: async (user, shortcut) => {
+      await renderDashboardSearch()
       await user.keyboard(shortcut)
       expect(await screen.findByRole('combobox')).toHaveFocus()
-
-      // The second keypress lands in the panel's command input, whose cmdk
-      // bindings cancel Ctrl+K themselves.
+    },
+    assert: closeDashboardSearch,
+  },
+  {
+    name: 'closes from the list it focuses when the panel is clicked off its input',
+    arrange: async (user, shortcut) => {
+      await renderDashboardSearch()
       await user.keyboard(shortcut)
-      await waitFor(() =>
-        expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
-      )
-    }
-  )
+      await screen.findByRole('combobox')
 
-  it.each(SHORTCUTS)(
-    'opens the panel with %s+K pressed inside a table filter popover',
-    async (_name, shortcut) => {
-      // Every faceted filter renders a command input inside a popover, and cmdk
-      // cancels Ctrl+K there too. That cancel was the reason Ctrl+K did nothing
-      // on the pages with a toolbar.
-      const user = userEvent.setup()
+      // Clicking the list rather than an item moves focus out of the input and
+      // onto the list, which is the state the shortcut used to be refused in.
+      const list = commandList()
+      await user.click(list)
+      expect(list).toHaveFocus()
+    },
+    assert: closeDashboardSearch,
+  },
+  {
+    name: 'opens the dashboard search from a table filter that keeps its popover',
+    arrange: async (user) => {
       render(<FacetedFilterFixture />)
-
       await user.click(screen.getByRole('button', { name: 'Status' }))
-      const filter = await screen.findByRole('dialog')
-      const field = within(filter).getByRole('combobox')
-      expect(field).toHaveFocus()
+      const popover = await screen.findByRole('dialog')
 
-      await user.keyboard(shortcut)
-
+      // Choosing an option leaves the popover up with the option list focused,
+      // which is the state the shortcut gave no answer at all in.
+      await user.click(within(popover).getByRole('option'))
+      expect(popover).toBeInTheDocument()
+      expect(commandList(popover)).toHaveFocus()
       expect(screen.getByLabelText('Dashboard search')).toHaveTextContent(
-        'open'
+        'closed'
       )
-    }
-  )
+    },
+    assert: async () => {
+      await waitFor(() =>
+        expect(screen.getByLabelText('Dashboard search')).toHaveTextContent(
+          'open'
+        )
+      )
+    },
+  },
+]
+
+const CASES = STATES.flatMap((state) =>
+  SHORTCUTS.map(([modifier, shortcut]) => ({
+    label: `${state.name} on ${modifier}+K`,
+    state,
+    shortcut,
+  }))
+)
+
+describe('SearchProvider shortcut', () => {
+  it.each(CASES)('$label', async ({ state, shortcut }) => {
+    const user = userEvent.setup()
+    await state.arrange(user, shortcut)
+
+    await user.keyboard(shortcut)
+
+    await state.assert()
+  })
 
   it.each(SHORTCUTS)(
-    'stays closed when %s+K was already claimed outside any field',
+    'stays closed on %s+K that another panel already answered',
     async (_name, shortcut) => {
       const user = userEvent.setup()
       render(
@@ -206,7 +269,6 @@ describe('SearchProvider shortcut', () => {
         </SearchProvider>
       )
       const state = screen.getByLabelText('Dashboard search')
-      expect(state).toHaveTextContent('closed')
 
       await user.keyboard(shortcut)
 
@@ -214,20 +276,4 @@ describe('SearchProvider shortcut', () => {
       expect(state).toHaveTextContent('closed')
     }
   )
-
-  it('does not answer Ctrl+K twice when its own panel is closed', async () => {
-    const user = userEvent.setup()
-    render(
-      <SearchProvider>
-        <DashboardPanelState />
-      </SearchProvider>
-    )
-    const state = screen.getByLabelText('Dashboard search')
-
-    await user.keyboard('{Control>}k{/Control}')
-    expect(state).toHaveTextContent('open')
-
-    await user.keyboard('{Control>}k{/Control}')
-    expect(state).toHaveTextContent('closed')
-  })
 })

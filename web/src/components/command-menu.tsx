@@ -54,9 +54,19 @@ export function CommandMenu() {
     [setOpen]
   )
 
+  // cmdk cancels Ctrl+K from inside its own root, whichever of its elements has
+  // focus, and a cancel there means "do nothing" rather than "close". It runs
+  // this handler before that branch, so the panel answers the shortcut itself
+  // from the input or from the list it focuses on click.
+  const closeOnShortcut = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'k' || (!event.metaKey && !event.ctrlKey)) return
+    event.preventDefault()
+    setOpen(false)
+  }
+
   return (
     <CommandDialog modal open={open} onOpenChange={setOpen}>
-      <Command>
+      <Command onKeyDown={closeOnShortcut}>
         <CommandInput placeholder={t('Type a command or search...')} />
         <CommandList>
           <ScrollArea className='h-72 pe-1'>

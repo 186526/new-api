@@ -30,20 +30,17 @@ type SearchProviderProps = {
 }
 
 /**
- * cmdk cancels Ctrl+K from its own command input, wherever that input lives —
- * inside this provider's dialog, inside a table filter's popover, anywhere. So
- * a cancelled keypress with an editable element focused is that search field's
- * own shortcut, not another panel's claim on it. Identity comes from cmdk here,
- * never from where the element sits in the tree.
+ * cmdk cancels Ctrl+K from inside its own root (its vim bindings), whichever of
+ * its elements holds focus — the input, or the list it focuses on click. That
+ * cancel belongs to a filter widget, not to a search panel answering the key.
+ *
+ * This provider only ever *opens* its panel, and it does so only while the panel
+ * is closed; the panel closes itself from its own command root instead.
  */
-function keyBelongsToFocusedSearch(event: KeyboardEvent) {
-  if (!event.defaultPrevented) return true
-  const active = document.activeElement
-  if (!(active instanceof HTMLElement)) return false
+function cancelsFromCommandWidget(event: KeyboardEvent) {
   return (
-    active.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
-    ) !== null
+    event.target instanceof Element &&
+    event.target.closest('[cmdk-root]') !== null
   )
 }
 
@@ -51,18 +48,22 @@ export function SearchProvider({ children }: SearchProviderProps) {
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
+    // While the panel is open its own root owns the keypress, including the
+    // close, so this listener stays out of the way entirely.
+    if (open) return
     const down = (e: KeyboardEvent) => {
       if (e.key !== 'k' || (!e.metaKey && !e.ctrlKey)) return
-      // A panel that already answered this keypress keeps it: answering it here
-      // too would open two panels from one key. The exception is a focused
-      // command input, whose own cmdk cancel must not swallow the shortcut.
-      if (!keyBelongsToFocusedSearch(e)) return
+      // A search panel that was registered earlier already answered this
+      // keypress and opened its own panel: opening this one too would put two
+      // panels on screen from one key. A command widget's own cancel is not
+      // such an answer, so it does not stop us.
+      if (e.defaultPrevented && !cancelsFromCommandWidget(e)) return
       e.preventDefault()
-      setOpen((open) => !open)
+      setOpen(true)
     }
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
-  }, [])
+  }, [open])
 
   return (
     <SearchContext.Provider value={{ open, setOpen }}>
