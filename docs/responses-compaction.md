@@ -130,6 +130,24 @@ This is a visible change for existing callers: before the refusal was added, a
 `stream: true` on this endpoint was ignored and the caller received one JSON body
 anyway; it now receives the 400 above.
 
+## A malformed input is the client's own request error
+
+A compact input the Chat converter cannot carry — an `input` that is neither a
+message nor an array of items, or an array item the Chat protocol has no shape for
+such as a `function_call` without a `name` — fails the same way on every channel.
+It is answered as the client's own invalid request: 400 with `type` and `code`
+`invalid_request_error` (the Anthropic error type `ToClaudeError` writes is the
+same string), marked skip-retry, so no other channel is asked to serve the same
+body and the channel it landed on is not counted as failing. A conversion that
+rejected an optional capability instead keeps its
+`conversion_diagnostics` on the admin record.
+
+This is a visible change for existing callers: the summarization round on a
+channel without a compact endpoint used to report every conversion failure as a
+retryable 500 `new_api_error` with the internal code `convert_request_failed`,
+whatever the cause. Only the client-input case changed; an upstream failure of the
+same round keeps the status the upstream answered with and stays retryable.
+
 ## Tests
 
 `relay/responses_compaction_trigger_test.go` drives the real handler and the real
@@ -156,3 +174,18 @@ anyway; it now receives the 400 above.
   whether the request is a compaction round.
 - `TestCompactEndpointRefusesAStream` / `TestCompactEndpointAcceptsAnExplicitNonStream`
   — the compact endpoint's stream rule.
+
+`relay/responses_compaction_client_input_test.go` drives the same handler and
+upstream to pin the error classification above:
+
+- `TestCompactionSummarizerAnswersClientInputAsAResponseError` — two malformed
+  compact inputs, one that is neither a message nor an array and one whose
+  `function_call` item has no `name`, on `POST /v1/responses/compact`: 400 with
+  `invalid_request_error` on both the OpenAI and Claude frames, skip-retry, `stop`
+  from the retry decision, no upstream call and no answer body.
+- `TestCompactionTriggerAnswersClientInputAsAResponseError` — the same malformed
+  input behind a `compaction_trigger` on `POST /v1/responses`, so the trigger path
+  reads the same frame.
+- `TestCompactionSummarizerKeepsAnUpstreamFailureRetryable` — the contrast: an
+  upstream 500 and 502 of the same round keep their own status and stay
+  retryable, so the classification is not applied to every failure.

@@ -21,8 +21,12 @@ import (
 const compactionClientInputBody = `[{"type":"function_call","call_id":"call_1"}]`
 
 // assertClientInputRejection pins the frame a converter's client-input rejection
-// reads as: a 400 whose type the client's protocol defines, with no retry on
-// another channel and no charge against this one.
+// reads as: a 400 whose type the client's protocol defines, which is neither
+// retried on another channel nor counted against this one. The skip-retry flag
+// is what carries both consequences, so it is asserted directly. Only the error
+// object is read here: ShouldDisableChannel answers false for this frame whether
+// the flag is set (the flag short-circuits it) or not (the error source is then
+// local), so asserting on it would pass for a frame that is neither.
 func assertClientInputRejection(t *testing.T, c *gin.Context, apiErr *types.NewAPIError, message string) {
 	t.Helper()
 	require.NotNil(t, apiErr)
@@ -35,8 +39,6 @@ func assertClientInputRejection(t *testing.T, c *gin.Context, apiErr *types.NewA
 	assert.Contains(t, apiErr.Error(), message)
 	assert.True(t, types.IsSkipRetryError(apiErr),
 		"the same body fails the same way on every channel")
-	assert.False(t, service.ShouldDisableChannel(apiErr),
-		"a client input error must not count against the channel")
 	assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
 }
 
