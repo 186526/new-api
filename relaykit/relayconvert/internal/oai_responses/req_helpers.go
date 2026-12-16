@@ -2,13 +2,16 @@ package oairesponses
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -29,6 +32,11 @@ func OpenAIResponsesRequestFromAny(request any) (*dto.OpenAIResponsesRequest, er
 	return openAIResponsesRequestFromAny(request)
 }
 
+// responsesInputItems decodes the client's input field. A body this package
+// cannot read is the client's own invalid request: the same body fails the same
+// way on every channel, so each rejection is marked with reasoning.AsClientError
+// and the host answers 400 without charging the channel for it. Failures that
+// are not caused by the body, such as an unreadable media URL, stay unmarked.
 func responsesInputItems(raw []byte) ([]map[string]any, error) {
 	if !rawJSONPresent(raw) {
 		return nil, nil
@@ -38,7 +46,7 @@ func responsesInputItems(raw []byte) ([]map[string]any, error) {
 	case "string":
 		input, err := responsesJSONString(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid input string: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid input string: %w", err))
 		}
 		return []map[string]any{
 			{
@@ -53,11 +61,11 @@ func responsesInputItems(raw []byte) ([]map[string]any, error) {
 		// such as an Advanced Custom route or a hosted-tool history append.
 		items, _, err := dto.ResponsesInputItems(raw)
 		if err != nil {
-			return nil, err
+			return nil, reasoning.AsClientError(err)
 		}
 		return items, nil
 	default:
-		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(raw))
+		return nil, reasoning.AsClientError(fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(raw)))
 	}
 }
 
@@ -133,14 +141,14 @@ func responsesRequestFunctionDeclarations(raw []byte) ([]dto.FunctionRequest, er
 
 	var tools []json.RawMessage
 	if err := kitutil.Unmarshal(raw, &tools); err != nil {
-		return nil, fmt.Errorf("invalid tools: %w", err)
+		return nil, reasoning.AsClientError(fmt.Errorf("invalid tools: %w", err))
 	}
 
 	functions := make([]dto.FunctionRequest, 0, len(tools))
 	for _, rawTool := range tools {
 		var tool map[string]any
 		if err := kitutil.Unmarshal(rawTool, &tool); err != nil {
-			return nil, fmt.Errorf("invalid tools: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid tools: %w", err))
 		}
 		if strings.TrimSpace(kitutil.Interface2String(tool["type"])) != "function" {
 			continue
@@ -294,4 +302,17 @@ func responsesPartDataAndMime(part map[string]any, keys ...string) (string, stri
 		}
 	}
 	return "", mimeType
+}
+
+// responsesMediaReadError splits a media read failure by what can fix it.
+// Malformed base64 is decided by the body alone: no retry of the same request
+// can decode it, so the client is told it sent something unreadable. Every
+// other failure, including a URL fetch that may succeed later, keeps its
+// internal status and stays retryable.
+func responsesMediaReadError(err error) error {
+	var corrupt base64.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return reasoning.AsClientError(err)
+	}
+	return err
 }

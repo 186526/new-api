@@ -109,7 +109,7 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 	if RawJSONPresent(req.Instructions) {
 		instructions, err := JSONString(req.Instructions)
 		if err != nil {
-			return nil, fmt.Errorf("invalid instructions: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid instructions: %w", err))
 		}
 		if strings.TrimSpace(instructions) != "" {
 			systemTexts = append(systemTexts, instructions)
@@ -235,10 +235,10 @@ func responsesContentPartToGeminiParts(c context.Context, part map[string]any) (
 		}
 		base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses input for Gemini")
 		if err != nil {
-			return nil, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err)
+			return nil, responsesMediaReadError(fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err))
 		}
 		if !sharedgemini.IsSupportedMimeType(mimeType) {
-			return nil, fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList())
+			return nil, reasoning.AsClientError(fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList()))
 		}
 		return []dto.GeminiPart{
 			{
@@ -256,7 +256,7 @@ func responsesContentPartToGeminiParts(c context.Context, part map[string]any) (
 func responsesFunctionCallItemToGeminiPart(item map[string]any, itemType string) (dto.GeminiPart, string, error) {
 	name := responsesCallName(item)
 	if name == "" {
-		return dto.GeminiPart{}, "", fmt.Errorf("%s item is missing name", itemType)
+		return dto.GeminiPart{}, "", reasoning.AsClientError(fmt.Errorf("%s item is missing name", itemType))
 	}
 	var arguments map[string]any
 	if itemType == ResponsesInputTypeCustomToolCall {

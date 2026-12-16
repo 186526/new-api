@@ -80,7 +80,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if RawJSONPresent(req.Instructions) {
 		instructions, err := JSONString(req.Instructions)
 		if err != nil {
-			return nil, fmt.Errorf("invalid instructions: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid instructions: %w", err))
 		}
 		if strings.TrimSpace(instructions) != "" {
 			systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
@@ -102,7 +102,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		case ResponsesInputTypeCustomToolCall:
 			name := responsesCallName(item)
 			if name == "" {
-				return nil, fmt.Errorf("custom_tool_call item is missing name")
+				return nil, reasoning.AsClientError(fmt.Errorf("custom_tool_call item is missing name"))
 			}
 			// The custom tool is declared as a function taking one string
 			// argument, so its raw input is replayed in that shape.
@@ -213,7 +213,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 			if partType == "input_image" || partType == "input_file" {
 				base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses input for Claude")
 				if err != nil {
-					return nil, fmt.Errorf("get file data failed: %s", err.Error())
+					return nil, responsesMediaReadError(fmt.Errorf("get file data failed: %w", err))
 				}
 				block, reason = sharedclaude.MediaBlock(base64Data, mimeType, partType == "input_image")
 			}

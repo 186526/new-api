@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -135,30 +136,36 @@ func extractOpenAIResponsesRequest(request any) (any, Set, error) {
 		source = &value
 	}
 
+	// Every rejection below reads the client's own body: tools, tool_choice and
+	// input are decoded here before any format converter runs, so the registry
+	// returns this error to the host ahead of the Claude, Gemini or Chat
+	// converter. Marking it a client error is what makes that 400 on all three
+	// lanes; the leaf decoders keep plain errors and the marking happens at the
+	// boundary that knows the value came from the request.
 	set := Set{Source: types.RelayFormatOpenAIResponses}
 	set.ParallelAllowed = rawBoolPointer(source.ParallelToolCalls)
 	if len(source.Tools) > 0 {
 		var rawTools []json.RawMessage
 		if err := kitutil.Unmarshal(source.Tools, &rawTools); err != nil {
-			return nil, Set{}, fmt.Errorf("invalid Responses tools: %w", err)
+			return nil, Set{}, reasoning.AsClientError(fmt.Errorf("invalid Responses tools: %w", err))
 		}
 		for index, rawTool := range rawTools {
 			definitions, err := decodeOpenAIResponsesDefinitions(rawTool)
 			if err != nil {
-				return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
+				return nil, Set{}, reasoning.AsClientError(fmt.Errorf("tools[%d]: %w", index, err))
 			}
 			set.Definitions = append(set.Definitions, definitions...)
 		}
 	}
 	choice, err := decodeOpenAIResponsesChoice(source.ToolChoice)
 	if err != nil {
-		return nil, Set{}, err
+		return nil, Set{}, reasoning.AsClientError(err)
 	}
 	set.Choice = choice
 
 	input, additionalDefinitions, additionalDiagnostics, history, err := extractOpenAIResponsesInput(source.Input)
 	if err != nil {
-		return nil, Set{}, err
+		return nil, Set{}, reasoning.AsClientError(err)
 	}
 	set.Definitions = append(set.Definitions, additionalDefinitions...)
 	set.Diagnostics = append(set.Diagnostics, additionalDiagnostics...)

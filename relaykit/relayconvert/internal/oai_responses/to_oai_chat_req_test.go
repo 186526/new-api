@@ -1071,3 +1071,61 @@ func TestResponsesRequestToChatCompletionsRequestLeavesPassingRequestUnmarked(t 
 	})
 	require.NoError(t, err)
 }
+
+// These three helpers are the Claude, Gemini and Chat converters' own decode
+// steps for a Responses body, so they answer for a shape the conversion
+// registry has already accepted. The marker is what the host reads as 400, and
+// it is carried here rather than in toolconv because reachability differs by
+// member and lane: the registry decodes tools, tool_choice and input before any
+// converter runs, so those rejections surface from toolconv (see
+// relayconvert/responses_client_input_error_test.go), while text is read only by
+// the Gemini and Chat converters — the Anthropic one never reads it — after the
+// registry let the body through. Each shape below is a well-formed JSON body the
+// client can send.
+func TestResponsesHelpersMarkClientInputErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{
+			name: "stateful previous_response_id",
+			run: func() error {
+				return validateResponsesRequestChatUnsupportedFields(&dto.OpenAIResponsesRequest{PreviousResponseID: "resp_1"})
+			},
+			want: "does not support stateful fields: previous_response_id",
+		},
+		{
+			name: "stateful conversation",
+			run: func() error {
+				return validateResponsesRequestChatUnsupportedFields(&dto.OpenAIResponsesRequest{Conversation: json.RawMessage(`"conv_1"`)})
+			},
+			want: "does not support stateful fields: conversation",
+		},
+		{
+			name: "numeric tool_choice",
+			run: func() error {
+				_, err := responsesRequestToolChoiceToChat(json.RawMessage(`123`))
+				return err
+			},
+			want: "invalid tool_choice",
+		},
+		{
+			name: "truncated text config",
+			run: func() error {
+				_, err := responsesRequestTextToChatResponseFormat(json.RawMessage(`[1]`))
+				return err
+			},
+			want: "invalid text config",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+			assert.True(t, reasoning.IsClientError(err))
+		})
+	}
+}
