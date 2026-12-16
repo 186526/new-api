@@ -35,6 +35,9 @@ export function SearchProvider({ children }: SearchProviderProps) {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
+        // Another panel, such as the docs search, may already have taken this
+        // keypress: answering it here too would open both panels at once.
+        if (e.defaultPrevented) return
         e.preventDefault()
         setOpen((open) => !open)
       }
