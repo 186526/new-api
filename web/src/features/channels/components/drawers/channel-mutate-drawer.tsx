@@ -23,7 +23,6 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   PanelLeftOpen,
-  AlertCircle,
   ChevronDown,
   ClipboardPaste,
   Loader2,
@@ -259,6 +258,23 @@ import {
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
 import { ChannelProviderPicker } from './channel-provider-picker'
+import {
+  AiProxyFields,
+  AwsFields,
+  AzureFields,
+  CloudflareFields,
+  CozeFields,
+  CustomFields,
+  FastGptFields,
+  GeneralBaseUrlFields,
+  OpenRouterFields,
+  SiliconFlowFields,
+  SunoFields,
+  VertexAiFields,
+  VolcEngineCustomUrlFields,
+  VolcEngineFields,
+  XunfeiFields,
+} from './mutate'
 import {
   ChannelApiAccessSection,
   ChannelAuthSection,
@@ -3863,734 +3879,88 @@ export function ChannelMutateDrawer({
             className='space-y-4 disabled:opacity-60'
           >
             {/* Azure (type 3) */}
-            {currentType === 3 && (
-              <>
-                <FormField
-                  control={form.control}
-                  name='base_url'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel required>
-                        {t('AZURE_OPENAI_ENDPOINT')}
-                      </FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder={t(
-                            'e.g., https://docs-test-001.openai.azure.com'
-                          )}
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Your Azure OpenAI endpoint URL')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='other'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel required>{t('Default API Version')}</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder={t('e.g., 2025-04-01-preview')}
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Default API version for this channel')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='azure_responses_version'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Responses API Version')}</FormLabel>
-                      <FormControl>
-                        <Input placeholder={t('e.g., preview')} {...field} />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'Default Responses API version, if empty, will use the API version above'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </>
-            )}
+            {currentType === 3 && <AzureFields control={form.control} />}
 
             {/* Custom (type 8) */}
-            {currentType === 8 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('Full Base URL (supports')} {'{'}
-                      {t('model')}
-                      {'}'} {t('variable)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.openai.com/v1/chat/completions'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the complete URL, supports')} {'{'}
-                      {t('model')}
-                      {'}'} {t('variable')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 8 && <CustomFields control={form.control} />}
 
             {/* Xunfei/Spark (type 18) */}
-            {currentType === 18 && (
-              <FormField
-                control={form.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Model Version')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t('e.g., v2.1')} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Spark model version, e.g., v2.1 (version number in API URL)'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 18 && <XunfeiFields control={form.control} />}
 
             {/* OpenRouter (type 20) */}
             {currentType === 20 && (
-              <FormField
+              <OpenRouterFields
                 control={form.control}
-                name='is_enterprise_account'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between'>
-                    <div className='space-y-0.5'>
-                      <FormLabel>{t('Enterprise Account')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Enable if this is an OpenRouter enterprise account with special response format'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
+                sensitiveLocked={sensitiveLocked}
               />
             )}
 
             {/* AWS (type 33) */}
             {currentType === 33 && (
-              <FormField
+              <AwsFields
                 control={form.control}
-                name='aws_api_type'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('AWS API')}</FormLabel>
-                    <Select
-                      disabled={sensitiveLocked}
-                      items={[
-                        {
-                          value: 'invoke_model',
-                          label: t('InvokeModel (legacy)'),
-                        },
-                        {
-                          value: 'mantle',
-                          label: t('Mantle (Messages API)'),
-                        },
-                      ]}
-                      onValueChange={field.onChange}
-                      value={field.value ?? 'invoke_model'}
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          <SelectItem value='invoke_model'>
-                            {t('InvokeModel (legacy)')}
-                          </SelectItem>
-                          <SelectItem value='mantle'>
-                            {t('Mantle (Messages API)')}
-                          </SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FormDescription>
-                      {t(
-                        'Use Mantle for supported Claude models and automatic prompt caching. Keep InvokeModel for older models and Amazon Nova.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-            {currentType === 33 && (
-              <FormField
-                control={form.control}
-                name='aws_key_type'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('AWS Key Format')}</FormLabel>
-                    <Select
-                      disabled={sensitiveLocked}
-                      items={[
-                        {
-                          value: 'ak_sk',
-                          label: t('AccessKey / SecretAccessKey'),
-                        },
-                        {
-                          value: 'api_key',
-                          label: t('API Key'),
-                        },
-                      ]}
-                      onValueChange={field.onChange}
-                      value={field.value}
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder={t('Select key format')} />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          <SelectItem value='ak_sk'>
-                            {t('AccessKey / SecretAccessKey')}
-                          </SelectItem>
-                          <SelectItem value='api_key'>
-                            {t('API Key')}
-                          </SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FormDescription>
-                      {field.value === 'api_key'
-                        ? t('API Key mode: use APIKey|Region')
-                        : t('AK/SK mode: use AccessKey|SecretAccessKey|Region')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
+                sensitiveLocked={sensitiveLocked}
               />
             )}
 
             {/* AI Proxy Library (type 21) */}
-            {currentType === 21 && (
-              <FormField
-                control={form.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Knowledge Base ID')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t('e.g., 123456')} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the knowledge base ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 21 && <AiProxyFields control={form.control} />}
 
             {/* FastGPT (type 22) */}
             {currentType === 22 && (
-              <FormField
+              <FastGptFields
                 control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Private Deployment URL')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'For private deployments, format: https://fastgpt.run/api/openapi'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
+                baseUrlPlaceholder={baseUrlPlaceholder}
               />
             )}
 
             {/* SunoAPI (type 36) */}
-            {currentType === 36 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('API Base URL (Important: Not Chat API)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.example.com (path before /suno)'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Enter the path before /suno, usually just the domain'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 36 && <SunoFields control={form.control} />}
 
             {/* Cloudflare Workers AI (type 39) */}
-            {currentType === 39 && (
-              <FormField
-                control={form.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Account ID')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('e.g., d6b5da8hk1awo8nap34ube6gh')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Your Cloudflare Account ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 39 && <CloudflareFields control={form.control} />}
 
             {/* SiliconFlow (type 40) */}
-            {currentType === 40 && (
-              <Alert>
-                <AlertDescription>
-                  {t('Referral link:')}{' '}
-                  <a
-                    href='https://cloud.siliconflow.cn/i/hij0YNTZ'
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    className='text-primary underline'
-                  >
-                    {t('https://cloud.siliconflow.cn/i/hij0YNTZ')}
-                  </a>
-                </AlertDescription>
-              </Alert>
-            )}
+            {currentType === 40 && <SiliconFlowFields />}
 
             {/* Vertex AI (type 41) */}
             {currentType === 41 && (
-              <>
-                <FormField
-                  control={form.control}
-                  name='vertex_key_type'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Vertex AI Key Format')}</FormLabel>
-                      <Select
-                        disabled={sensitiveLocked}
-                        items={[
-                          { value: 'json', label: t('JSON') },
-                          {
-                            value: 'api_key',
-                            label: t('API Key'),
-                          },
-                        ]}
-                        onValueChange={field.onChange}
-                        value={field.value}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent alignItemWithTrigger={false}>
-                          <SelectGroup>
-                            <SelectItem value='json'>{t('JSON')}</SelectItem>
-                            <SelectItem value='api_key'>
-                              {t('API Key')}
-                            </SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                      <FormDescription>
-                        {field.value === 'json'
-                          ? t('JSON format supports service account JSON files')
-                          : t('API Key mode (does not support batch creation)')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='vertex_api_version'
-                  render={({ field }) => (
-                    <FormItem className='flex items-center justify-between'>
-                      <div className='space-y-0.5'>
-                        <FormLabel>
-                          {t('Use Vertex AI v1beta1 endpoint')}
-                        </FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Switches Gemini and Imagen requests on this Vertex channel from v1 to v1beta1. Some features require v1beta1; check the Vertex AI documentation.'
-                          )}
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          disabled={sensitiveLocked}
-                          checked={field.value === 'v1beta1'}
-                          onCheckedChange={(checked) =>
-                            field.onChange(checked ? 'v1beta1' : 'v1')
-                          }
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-                {vertexKeyType === 'api_key' && (
-                  <FormField
-                    control={form.control}
-                    name='vertex_project_id'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Vertex AI Project ID')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t('e.g., my-project-123')}
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Optional. Without it, Google picks the region; with it, requests go to the deployment region below.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-                {vertexKeyType === 'json' && (
-                  <FormItem>
-                    <FormLabel>{t('Service account JSON file(s)')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='file'
-                        accept='.json,application/json'
-                        multiple={isBatchMode}
-                        onChange={async (e) => {
-                          const fileList = e.target.files
-                          const files = fileList ? [...fileList] : []
-                          // allow re-selecting the same file
-                          e.target.value = ''
-
-                          if (files.length === 0) {
-                            toast.info(t('Please upload key file(s)'))
-                            return
-                          }
-
-                          const keys: unknown[] = []
-                          for (const file of files) {
-                            try {
-                              const txt = await file.text()
-                              keys.push(JSON.parse(txt))
-                            } catch {
-                              toast.error(
-                                t('Failed to parse JSON file: {{name}}', {
-                                  name: file.name,
-                                })
-                              )
-                              return
-                            }
-                          }
-
-                          if (keys.length === 0) {
-                            toast.info(t('Please upload key file(s)'))
-                            return
-                          }
-
-                          const keyValue = isBatchMode
-                            ? JSON.stringify(keys)
-                            : JSON.stringify(keys[0])
-
-                          form.setValue('key', keyValue, {
-                            shouldDirty: true,
-                            shouldValidate: true,
-                          })
-
-                          toast.success(
-                            t('Parsed {{count}} service account file(s)', {
-                              count: keys.length,
-                            })
-                          )
-                        }}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {isBatchMode
-                        ? t('Upload multiple JSON files in batch modes')
-                        : t('Upload a single service account JSON file')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-                <FormField
-                  control={form.control}
-                  name='other'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel required>{t('Deployment Region')}</FormLabel>
-                      <FormControl>
-                        <Textarea
-                          placeholder={t(
-                            'e.g., us-central1 or JSON format for model-specific regions'
-                          )}
-                          rows={3}
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Enter deployment region or JSON mapping:')} {'{'}
-                        {t(
-                          '"default": "us-central1", "claude-3-5-sonnet-20240620": "europe-west1"'
-                        )}
-                        {'}'}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </>
+              <VertexAiFields
+                form={form}
+                sensitiveLocked={sensitiveLocked}
+                vertexKeyType={vertexKeyType}
+                isBatchMode={isBatchMode}
+              />
             )}
 
             {/* VolcEngine (type 45) */}
             {currentType === 45 && !doubaoApiEditUnlocked && (
-              <FormField
+              <VolcEngineFields
                 control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel
-                      required
-                      className='cursor-pointer select-none'
-                      onClick={handleApiConfigSecretClick}
-                    >
-                      {t('API Base URL')}
-                    </FormLabel>
-                    <Select
-                      disabled={sensitiveLocked}
-                      items={[
-                        {
-                          value: 'https://ark.cn-beijing.volces.com',
-                          label: t('https://ark.cn-beijing.volces.com'),
-                        },
-                        {
-                          value: 'https://ark.ap-southeast.bytepluses.com',
-                          label: t('https://ark.ap-southeast.bytepluses.com'),
-                        },
-                      ]}
-                      onValueChange={field.onChange}
-                      value={
-                        field.value === 'doubao-coding-plan'
-                          ? 'https://ark.cn-beijing.volces.com'
-                          : field.value || 'https://ark.cn-beijing.volces.com'
-                      }
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          <SelectItem value='https://ark.cn-beijing.volces.com'>
-                            {t('https://ark.cn-beijing.volces.com')}
-                          </SelectItem>
-                          <SelectItem value='https://ark.ap-southeast.bytepluses.com'>
-                            {t('https://ark.ap-southeast.bytepluses.com')}
-                          </SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FormDescription>
-                      {t('Select the API endpoint region')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
+                sensitiveLocked={sensitiveLocked}
+                onSecretClick={handleApiConfigSecretClick}
               />
             )}
 
             {/* VolcEngine (type 45) - Custom API URL (unlocked) */}
             {currentType === 45 && doubaoApiEditUnlocked && (
-              <FormField
+              <VolcEngineCustomUrlFields
                 control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('API Base URL')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter custom API endpoint URL')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
+                baseUrlPlaceholder={baseUrlPlaceholder}
               />
             )}
 
             {/* Coze (type 49) */}
-            {currentType === 49 && (
-              <FormField
-                control={form.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Agent ID')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('e.g., 7342866812345')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the Coze agent ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {currentType === 49 && <CozeFields control={form.control} />}
 
             {/* General base_url for other types */}
             {![3, 8, 22, 36, 45].includes(currentType) && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel
-                      required={
-                        currentType === CHANNEL_TYPE_TASK_PLUGIN ||
-                        currentType === CHANNEL_TYPE_VLLM ||
-                        currentType === CHANNEL_TYPE_SGLANG
-                      }
-                    >
-                      {t('Base URL')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
-                      <FormDescription>
-                        {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
-                        )}
-                      </FormDescription>
-                    )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      !boundTaskPlugin?.baseUrl && (
-                        <FormDescription>
-                          {t(
-                            'The upstream address this plugin sends requests to. The plugin declares no default, so it must be filled in.'
-                          )}
-                        </FormDescription>
-                      )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      boundTaskPlugin?.baseUrl && (
-                        <FormDescription className='flex flex-wrap items-center gap-x-1'>
-                          <span>{t('Plugin default')}:</span>
-                          <span className='font-mono break-all'>
-                            {boundTaskPlugin.baseUrl}
-                          </span>
-                          {(field.value ?? '').trim().replace(/\/+$/, '') !==
-                            boundTaskPlugin.baseUrl && (
-                            <Button
-                              type='button'
-                              variant='link'
-                              size='xs'
-                              className='h-auto p-0'
-                              onClick={() =>
-                                form.setValue(
-                                  'base_url',
-                                  boundTaskPlugin.baseUrl ?? '',
-                                  {
-                                    shouldDirty: true,
-                                    shouldValidate: true,
-                                  }
-                                )
-                              }
-                            >
-                              {t('Use default')}
-                            </Button>
-                          )}
-                        </FormDescription>
-                      )}
-                    <FormMessage />
-                    {(taskPluginBaseUrlTrust?.plainHttp ||
-                      taskPluginBaseUrlTrust?.privateHost) && (
-                      <Alert>
-                        <AlertCircle />
-                        <AlertDescription>
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            t(
-                              'This base URL uses plain HTTP, so the channel key is sent unencrypted.'
-                            )}
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            taskPluginBaseUrlTrust?.privateHost &&
-                            ' '}
-                          {taskPluginBaseUrlTrust?.privateHost &&
-                            t(
-                              'This base URL points at a private or local network host. Make sure it is an upstream you control.'
-                            )}
-                        </AlertDescription>
-                      </Alert>
-                    )}
-                  </FormItem>
-                )}
+              <GeneralBaseUrlFields
+                form={form}
+                currentType={currentType}
+                baseUrlPlaceholder={baseUrlPlaceholder}
+                boundTaskPlugin={boundTaskPlugin}
+                taskPluginBaseUrlTrust={taskPluginBaseUrlTrust}
               />
             )}
 
