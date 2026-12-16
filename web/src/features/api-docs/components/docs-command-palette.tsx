@@ -29,6 +29,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import { isModalPanelOpen, keyLandsInTextField } from '@/lib/keyboard'
 
 import type { ApiProtocolId } from '../constants'
 import {
@@ -67,17 +68,6 @@ function ResultItem(props: { command: DocsCommand } & { onOpen: () => void }) {
         </span>
       </span>
     </CommandItem>
-  )
-}
-
-/** The keypress lands in a field that is typing something of its own. */
-function keyLandsInTextField(event: KeyboardEvent) {
-  const target = event.target
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
-    ) !== null
   )
 }
 
@@ -123,7 +113,7 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
       // both panels from one key.
       if (event.defaultPrevented) return
       if (keyLandsInTextField(event)) return
-      if (document.querySelector('[data-slot="dialog-content"]')) return
+      if (isModalPanelOpen()) return
       event.preventDefault()
       onOpenChange(true)
     }
