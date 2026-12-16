@@ -198,7 +198,7 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 }
 
 // responsesHostedToolsFor is the hosted tool types each channel's own Responses
-// endpoint executes. A channel absent from the map executes none of them, and
+// endpoint accepts. A channel absent from the switch accepts none of them, and
 // every hosted type is then stripped.
 //
 // The gate answers one question: does this upstream accept this tool
@@ -209,12 +209,12 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 // fails the whole request, which the relay then reports as every channel
 // failing.
 //
-// The type set is what the same evidence covers. A channel that documents
-// web_search alone gets web_search alone: xAI's Responses reference lists
+// The set is what the same evidence covers, and nothing wider. One counter in a
+// billing reader proves the one tool it counts, so a channel whose reader reads
+// web_search alone declares web_search alone: xAI's Responses reference lists
 // functions and web search as the supported tool types and reports HTTP 400 for
-// an unrecognised tools[].type (docs.grok.com, "Inference / responses"), so
-// sending web_fetch_20250910 there would recreate the failure this strip exists
-// to prevent.
+// an unrecognised tools[].type (docs.grok.com, "Inference / responses"), so a
+// wider claim there would recreate the failure this strip exists to prevent.
 //
 // An entry rests on evidence that the endpoint accepts the tool. Forwarding a
 // request unchanged is not such evidence, and neither is a side REST search
@@ -236,10 +236,12 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		return responsesOpenAIHostedTools()
 	case constant.ChannelTypeDeepSeek:
 		// Vendor billing reader: deepseek's Init registers responsesToolUsage on
-		// RelayModeResponses (relay/channel/deepseek/adaptor.go:72). It counts a
-		// completed web_search_call item, and an open_page action counts as a
-		// fetch, so the endpoint runs both the search and the fetch tool.
-		return responsesSearchAndFetchTools()
+		// RelayModeResponses (relay/channel/deepseek/adaptor.go:72), and it counts
+		// a completed web_search_call item. That counter proves the search tool
+		// alone: an open_page action is an action of the web_search tool, not a
+		// separate {"type":"web_fetch"} definition, and no DeepSeek document
+		// lists web_fetch as a tool type.
+		return responsesToolTypes("web_search")
 	case constant.ChannelTypeAli:
 		// Vendor billing reader: ali's Init registers aliResponsesToolUsage on
 		// RelayModeResponses (relay/channel/ali/adaptor.go:97), and it reads
@@ -254,10 +256,9 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		return responsesToolTypes("web_search")
 	case constant.ChannelTypeOpenAI:
 		// Vendor documentation: the Responses API reference (platform.openai.com,
-		// "Responses / Create a response") lists web_search, web_search_preview,
-		// file_search, code_interpreter, image_generation, computer_use, mcp,
-		// local_shell and apply_patch as server-run tools, and this relay posts
-		// the same {"type":"web_search"} to the endpoint itself
+		// "Create a model response") enumerates the Tool union in
+		// responsesOpenAIHostedTools below, and this relay posts the same
+		// {"type":"web_search"} to the endpoint itself
 		// (service/websearch/hosted_search.go:52, registered for "openai" in
 		// service/websearch/hosted_tools.go:21).
 		return responsesOpenAIHostedTools()
@@ -268,7 +269,7 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// web_search runs on the server and puts a web_search_call item first in
 		// output. relay/channel/moonshot/adaptor.go:119 forwards to that very
 		// {base}/v1/responses.
-		return responsesToolTypes("web_search")
+		return responsesToolTypes("web_search", responsesToolTypeNamespace)
 	case constant.ChannelTypeZhipu_v4:
 		// Vendor documentation: the Zhipu Response API compatibility page and
 		// the create-response reference (docs.bigmodel.cn, "Response API" and
@@ -276,7 +277,7 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		// state that web_search runs on the server and produces a call in output.
 		// relay/channel/zhipu_4v/adaptor.go:85 builds the {base}/api/v1/responses
 		// endpoint those documents describe.
-		return responsesToolTypes("web_search")
+		return responsesToolTypes("web_search", responsesToolTypeNamespace)
 	case constant.ChannelTypeCodex:
 		// Vendor source: OpenAI's own Codex client serialises ToolSpec::WebSearch
 		// into every Responses request while web_search_mode is not disabled
@@ -291,35 +292,53 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 	return nil
 }
 
-// responsesOpenAIHostedTools is the set the OpenAI Responses dialect serves.
-// local_shell and apply_patch are on it: relaykit's own tool vocabulary carries
-// local_shell_call and apply_patch_call items
-// (relaykit/relayconvert/internal/toolconv/decode.go:1082), which an upstream
-// only emits for a tool it ran.
+// responsesOpenAIHostedTools is the set the OpenAI Responses dialect serves, one
+// entry per member of the published Tool union. Each line names the member and
+// the evidence for it:
+//
+//   - web_search, web_search_2025_08_26: the current search tool and its dated
+//     form, and the tool this relay itself posts to the endpoint
+//     (service/websearch/hosted_tools.go:21).
+//   - web_search_preview, web_search_preview_2025_03_11: the earlier preview
+//     pair the union still lists.
+//   - file_search, code_interpreter, image_generation: the server-run tools the
+//     union lists under those names.
+//   - mcp: the remote MCP server tool.
+//   - computer: the union's computer-use tool, whose name relaykit already
+//     recognises (relaykit/relayconvert/internal/toolconv/decode.go:1060).
+//   - local_shell and apply_patch: relaykit's own tool vocabulary carries
+//     local_shell_call and apply_patch_call items
+//     (relaykit/relayconvert/internal/toolconv/decode.go:1082), which an
+//     upstream only emits for a tool it ran.
+//   - shell: the hosted shell tool, listed beside local_shell.
+//   - tool_search: the hosted tool-discovery member.
+//   - namespace: the tool-group member, which relaykit expands into its member
+//     tools (relaykit/relayconvert/internal/toolconv/decode.go:337-380).
+//
+// web_fetch and web_fetch_20250910 are not on it: the union does not name them,
+// and in this tree they are Anthropic tool names (service/websearch/
+// hosted_claude.go:71) that the Claude lane handles, never an OpenAI type.
+// computer_use is not on it either, for the same reason: the union lists
+// computer and computer_use_preview, and nothing documents the undated
+// computer_use form.
 func responsesOpenAIHostedTools() map[string]struct{} {
 	return responsesToolTypes(
 		"web_search",
 		"web_search_2025_08_26",
 		"web_search_preview",
 		"web_search_preview_2025_03_11",
-		"web_fetch",
-		"web_fetch_20250910",
 		"file_search",
 		"code_interpreter",
 		"image_generation",
-		"computer_use",
-		"computer_use_preview",
 		"mcp",
+		"computer",
+		"computer_use_preview",
 		"local_shell",
 		"apply_patch",
+		"shell",
+		"tool_search",
+		responsesToolTypeNamespace,
 	)
-}
-
-// responsesSearchAndFetchTools is the pair whose execution a single reader can
-// distinguish: DeepSeek's reader counts a completed web_search_call either as a
-// search or, when its action is open_page, as a fetch.
-func responsesSearchAndFetchTools() map[string]struct{} {
-	return responsesToolTypes("web_search", "web_fetch")
 }
 
 // responsesAllHostedTools is the Chat lane's hosted list, used where the
@@ -327,6 +346,24 @@ func responsesSearchAndFetchTools() map[string]struct{} {
 func responsesAllHostedTools() map[string]struct{} {
 	hosted := make(map[string]struct{})
 	for _, toolType := range relayconvert.ResponsesHostedToolTypes() {
+		hosted[toolType] = struct{}{}
+	}
+	return hosted
+}
+
+// responsesHostedVocabulary is every type the native lane treats as running on
+// the provider side: the Chat lane's list plus the four members of the OpenAI
+// Tool union that list does not carry. A type on it is kept where the channel
+// declares it and stripped as unsupported_hosted_tool where it does not; a type
+// off it is unsupported_tool_type.
+func responsesHostedVocabulary() map[string]struct{} {
+	hosted := responsesAllHostedTools()
+	for _, toolType := range []string{
+		responsesToolTypeComputer,
+		responsesToolTypeShell,
+		responsesToolTypeToolSearch,
+		responsesToolTypeNamespace,
+	} {
 		hosted[toolType] = struct{}{}
 	}
 	return hosted
@@ -340,24 +377,29 @@ func responsesToolTypes(toolTypes ...string) map[string]struct{} {
 	return hosted
 }
 
-// stripUnsupportedResponsesHostedTools removes the hosted tool definitions the
-// upstream does not execute. The native Responses lane forwards the body, so
-// nothing upstream filters these types: a channel that rejects them fails every
-// request, which the relay reports as every channel failing.
+// stripUnsupportedResponsesHostedTools removes the tool definitions the
+// upstream cannot be shown to accept. The native Responses lane forwards the
+// body, so nothing upstream filters these types: a channel that rejects them
+// fails every request, which the relay reports as every channel failing.
 //
-// responsesHostedToolsFor decides per channel which hosted types the endpoint
-// runs, and the types it does not name are the ones removed. A channel with no
-// entry runs none of them. The hosted vocabulary comes from
-// relayconvert.ResponsesHostedToolTypes, the same list the Chat bridge lane
-// strips, so the two lanes cannot disagree about what counts as hosted.
+// Every tools[].type falls in exactly one of four buckets, and there is no
+// fifth answer:
 //
-// A type in neither list stays in the body. That deliberately departs from the
-// mission text, which asked for unknown types to be stripped too: the reported
-// gateway accepted three namespace tools the client sent while rejecting
-// web_search, so stripping an unrecognised type would break a path that works.
-// Keeping one is the departure, so it is reported as unknown_tool_type_kept on
-// every channel, the ones that run a hosted tool included — an operator reading
-// a successful request needs the same warning as one reading a stripped one.
+//   - function and custom are the client-run tools; they pass through untouched
+//     (relay/server_search.go:147 treats custom exactly as function).
+//   - hosted is a type on responsesHostedVocabulary: a tool the provider runs.
+//     responsesHostedToolsFor decides per channel which of them the endpoint
+//     accepts; the ones it does not name are removed as unsupported_hosted_tool.
+//   - unknown is any other type. Nothing in this relay has a rule for it, so it
+//     is removed as unsupported_tool_type.
+//
+// The unknown bucket used to be kept, on the report that a gateway accepted
+// three namespace tools while rejecting web_search. namespace is a recognized
+// type now (relaykit expands it at
+// relaykit/relayconvert/internal/toolconv/decode.go:337-380), so that report no
+// longer supports keeping anything: what remains in the bucket is a type with no
+// handler here, and forwarding it puts the whole request at risk on an upstream
+// that answers an unrecognised tools[].type with an error — xAI answers 400.
 //
 // Surviving tools are spliced back as raw bytes rather than decoded and
 // re-encoded, because a map round trip sorts object keys and rounds integers
@@ -381,10 +423,7 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 		// bytes alone is the only safe answer.
 		return nil
 	}
-	hosted := make(map[string]struct{})
-	for _, toolType := range relayconvert.ResponsesHostedToolTypes() {
-		hosted[toolType] = struct{}{}
-	}
+	hosted := responsesHostedVocabulary()
 	executed := responsesHostedToolsFor(info.GetChannelType())
 	var diagnostics []types.ConversionDiagnostic
 	kept := make([]json.RawMessage, 0, len(tools))
@@ -396,48 +435,33 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	stripped := make(map[string]struct{}, len(tools))
 	for index, tool := range tools {
 		toolType := responsesToolTypeOf(tool)
-		if _, isHosted := hosted[toolType]; isHosted {
-			if _, runs := executed[toolType]; runs {
-				kept = append(kept, tool)
-				keptIndexes = append(keptIndexes, index)
-				if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
-					surviving[name] = struct{}{}
-				}
-				continue
-			}
-			stripped[toolType] = struct{}{}
-			diagnostics = append(diagnostics, types.ConversionDiagnostic{
-				Code:     "unsupported_hosted_tool",
-				Path:     fmt.Sprintf("tools[%d]", index),
-				Message:  responsesHostedToolStrippedMessage(executed, toolType),
-				Severity: types.ConversionDiagnosticWarning,
-				From:     types.RelayFormatOpenAIResponses,
-				To:       types.RelayFormatOpenAIResponses,
-			})
-			continue
-		}
-		kept = append(kept, tool)
-		keptIndexes = append(keptIndexes, index)
-		if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
-			surviving[name] = struct{}{}
-		}
-	}
-	for position, tool := range kept {
-		toolType := responsesToolTypeOf(tool)
-		// An empty type, "function" and "custom" are the shapes this layer
-		// knows how to pass through; only a type in neither list is the
-		// departure this diagnostic exists to report. A hosted type this
-		// channel runs is not a departure either.
 		if toolType == "" || toolType == responsesToolTypeFunction || toolType == responsesToolTypeCustom {
+			kept = append(kept, tool)
+			keptIndexes = append(keptIndexes, index)
+			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
+				surviving[name] = struct{}{}
+			}
 			continue
 		}
-		if _, isHosted := hosted[toolType]; isHosted {
+		_, isHosted := hosted[toolType]
+		_, runs := executed[toolType]
+		if isHosted && runs {
+			kept = append(kept, tool)
+			keptIndexes = append(keptIndexes, index)
+			if name := strings.TrimSpace(gjson.GetBytes(tool, "name").String()); name != "" {
+				surviving[name] = struct{}{}
+			}
 			continue
+		}
+		stripped[toolType] = struct{}{}
+		code, message := "unsupported_tool_type", responsesUnsupportedToolTypeMessage(toolType)
+		if isHosted {
+			code, message = "unsupported_hosted_tool", responsesHostedToolStrippedMessage(executed, toolType)
 		}
 		diagnostics = append(diagnostics, types.ConversionDiagnostic{
-			Code:     "unknown_tool_type_kept",
-			Path:     fmt.Sprintf("tools[%d]", keptIndexes[position]),
-			Message:  fmt.Sprintf("the tool type %q is not one this relay knows; it was kept because a compatible upstream may execute it", toolType),
+			Code:     code,
+			Path:     fmt.Sprintf("tools[%d]", index),
+			Message:  message,
 			Severity: types.ConversionDiagnosticWarning,
 			From:     types.RelayFormatOpenAIResponses,
 			To:       types.RelayFormatOpenAIResponses,
@@ -456,6 +480,14 @@ func stripUnsupportedResponsesHostedTools(convertedRequest any, info *relaycommo
 	}
 	stripDanglingResponsesToolControls(typed, len(kept), surviving, stripped)
 	return diagnostics
+}
+
+// responsesUnsupportedToolTypeMessage names the reason a type outside every
+// bucket's vocabulary was omitted. It must not claim this relay does not know
+// the type: the relay knows the type by name and has no rule that can send it,
+// which is a different and narrower statement.
+func responsesUnsupportedToolTypeMessage(toolType string) string {
+	return fmt.Sprintf("this relay has no rule for the tool type %q, so the tool was omitted", toolType)
 }
 
 // responsesHostedToolStrippedMessage names the reason a hosted tool was
@@ -479,6 +511,22 @@ const responsesToolTypeFunction = "function"
 // exactly as it treats function, so this layer knows it and must not report it
 // as an unrecognised type.
 const responsesToolTypeCustom = "custom"
+
+// The four hosted members of the OpenAI Tool union that the Chat lane's list
+// does not carry. Each is a real type, not a name this relay invented:
+// computer is the union's computer-use tool and relaykit maps it to
+// KindComputerUse (relaykit/relayconvert/internal/toolconv/decode.go:1060);
+// shell and tool_search are listed beside local_shell in the same union; and
+// namespace is the tool-group member relaykit expands into its member tools
+// (relaykit/relayconvert/internal/toolconv/decode.go:337-380). They are named
+// here so the four-bucket classification can tell them apart from a type with
+// no handler at all.
+const (
+	responsesToolTypeComputer   = "computer"
+	responsesToolTypeShell      = "shell"
+	responsesToolTypeToolSearch = "tool_search"
+	responsesToolTypeNamespace  = "namespace"
+)
 
 // responsesToolTypeOf reads the one member the strip needs to decide on a tool.
 // The rest of the object stays raw so its bytes reach the upstream unchanged.

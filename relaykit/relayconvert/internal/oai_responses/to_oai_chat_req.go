@@ -24,13 +24,17 @@ const responsesToolTypeFunction = "function"
 // rejects the whole request when one appears, so they are stripped instead of
 // forwarded. The list is explicit so a known type is reported as a lost hosted
 // capability and an unrecognised one as an unknown type; both are stripped.
+//
+// web_fetch and web_fetch_20250910 are absent on purpose. They are Anthropic
+// tool names (the Claude lane writes {"type":"web_fetch_20250910"} at
+// service/websearch/hosted_claude.go:71), and no OpenAI-family document lists
+// either as a Responses tools[].type, so a Responses request cannot carry one as
+// a hosted definition this list would have to name.
 var responsesHostedToolTypes = []string{
 	"web_search",
 	"web_search_2025_08_26",
 	"web_search_preview",
 	"web_search_preview_2025_03_11",
-	"web_fetch",
-	"web_fetch_20250910",
 	"file_search",
 	"code_interpreter",
 	"image_generation",

@@ -145,13 +145,16 @@ func TestNativeResponsesUpstreamNeverReceivesAHostedTool(t *testing.T) {
 // sample so an emptied list cannot pass vacuously.
 func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 	hosted := relayconvert.ResponsesHostedToolTypes()
-	assert.GreaterOrEqual(t, len(hosted), 14, "the shared list is the one both lanes read")
+	assert.GreaterOrEqual(t, len(hosted), 12, "the shared list is the one both lanes read")
 	for _, toolType := range []string{
-		"web_search", "web_search_2025_08_26", "web_fetch_20250910",
+		"web_search", "web_search_2025_08_26",
 		"file_search", "code_interpreter", "image_generation",
 		"computer_use", "mcp", "local_shell", "apply_patch",
 	} {
 		assert.Contains(t, hosted, toolType, "the shared list must still name this hosted type")
+	}
+	for _, toolType := range []string{"web_fetch", "web_fetch_20250910"} {
+		assert.NotContains(t, hosted, toolType, "these are Anthropic tool names, not OpenAI Responses types")
 	}
 	for _, toolType := range hosted {
 		t.Run(toolType, func(t *testing.T) {
@@ -171,11 +174,12 @@ func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 	}
 }
 
-// TestNativeResponsesOnlyStripsKnownHostedTypes pins the boundary of the strip.
-// A compatible upstream may execute a tool this relay does not know (the
-// reported conformance run accepted the client's namespace tools), so an
-// unrecognised type stays in the body; only a type the relay already knows to be
-// hosted is removed, and the departure is reported so an operator sees it.
+// TestNativeResponsesOnlyStripsKnownHostedTypes pins the four-bucket boundary.
+// A type on the hosted vocabulary is removed as unsupported_hosted_tool; a type
+// off it has no rule in this relay and is removed as unsupported_tool_type.
+// Neither may reach the wire: an upstream that answers an unrecognised
+// tools[].type with an error would fail the whole request, and this relay has
+// nothing it could do with such a tool anyway.
 func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
@@ -184,21 +188,25 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.Contains(t, capture.body, `"frobnicate"`, "an unknown type is left for the upstream to judge")
+	assert.NotContains(t, capture.body, `"frobnicate"`, "a type with no rule here is omitted rather than forwarded")
 	assert.NotContains(t, capture.body, `"web_search"`)
+	assert.Contains(t, capture.body, `"lookup"`)
 
 	var codes []string
+	paths := make(map[string]string, len(info.ConversionDiagnostics()))
 	for _, diagnostic := range info.ConversionDiagnostics() {
 		codes = append(codes, diagnostic.Code)
+		paths[diagnostic.Code] = diagnostic.Path
 	}
-	assert.Contains(t, codes, "unknown_tool_type_kept", "keeping an unrecognised type is a deliberate departure and must be reported")
+	assert.Contains(t, codes, "unsupported_tool_type", "the omission must be reported, not silent")
+	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate is the one this bucket applies to")
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the hosted type")
 }
 
 // TestNativeResponsesDiagnosticsNameTheOriginalToolIndex pins the path of both
 // diagnostics: each one addresses a tool by the index the client wrote it at.
-// A kept tool is reported from the filtered slice, so a stripped tool ahead of
-// it must not shift its index — with one hosted tool removed, the third tool
-// stays tools[2] and only the hosted one answers to tools[1].
+// A stripped tool ahead of another must not shift the index — with the hosted
+// tool at tools[1] removed, the unrecognised tool after it stays tools[2].
 func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
@@ -212,7 +220,7 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 		paths[diagnostic.Code] = diagnostic.Path
 	}
 	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the second tool the client sent")
-	assert.Equal(t, "tools[2]", paths["unknown_tool_type_kept"], "frobnicate keeps its original index after web_search is removed")
+	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate keeps its original index after web_search is removed")
 }
 
 // TestNativeResponsesKeepsTheClientsToolBytes pins the byte invariant: a tool
@@ -295,6 +303,11 @@ const (
 // of positive evidence it rests on and where to check it; each stripped row
 // states that neither kind exists.
 //
+// A retained row is compared for equality, not containment: the production set
+// must be exactly the list the row writes, so adding a type to the production
+// table reddens this test until the row is edited too. A containment check would
+// pass on any superset, which is how an over-declared set goes unnoticed.
+//
 // Three rows are unreachable rather than stripped and say so: Anthropic, Gemini
 // and Antigravity convert a Responses request into their own request type, so
 // responsesRequestValue finds nothing and the strip returns before reading a
@@ -302,21 +315,49 @@ const (
 // mechanism.
 func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 	webSearch := []string{"web_search"}
-	fullDialect := []string{
-		"web_search", "web_search_2025_08_26", "web_search_preview",
-		"web_search_preview_2025_03_11", "web_fetch", "web_fetch_20250910",
-		"file_search", "code_interpreter", "image_generation", "computer_use",
-		"computer_use_preview", "mcp", "local_shell", "apply_patch",
+	// openAIDialect is the published OpenAI Tool union, one entry per member,
+	// minus the client-run function and custom. It is written here rather than
+	// read from the production helper, so the helper and this list are two
+	// independent statements of the same set.
+	openAIDialect := []string{
+		"web_search",
+		"web_search_2025_08_26",
+		"web_search_preview",
+		"web_search_preview_2025_03_11",
+		"file_search",
+		"code_interpreter",
+		"image_generation",
+		"mcp",
+		"computer",
+		"computer_use_preview",
+		"local_shell",
+		"apply_patch",
+		"shell",
+		"tool_search",
+		"namespace",
 	}
 	for _, testCase := range []hostedToolExpectation{
-		{constant.ChannelTypeAzure, readerBilling + ": relay/channel/openai/adaptor.go:101 registers azureResponsesToolUsage", fullDialect},
-		{constant.ChannelTypeDeepSeek, readerBilling + ": relay/channel/deepseek/adaptor.go:72 registers responsesToolUsage, whose open_page action counts a fetch", []string{"web_search", "web_fetch"}},
+		{constant.ChannelTypeAzure, readerBilling + ": relay/channel/openai/adaptor.go:101 registers azureResponsesToolUsage", openAIDialect},
+		{constant.ChannelTypeDeepSeek, readerBilling + ": relay/channel/deepseek/adaptor.go:72 registers responsesToolUsage, which counts a web_search_call", webSearch},
 		{constant.ChannelTypeAli, readerBilling + ": relay/channel/ali/adaptor.go:97 registers aliResponsesToolUsage", webSearch},
 		{constant.ChannelTypeXai, readerBilling + ": relay/channel/xai/adaptor.go:51 registers xaiResponsesToolUsage", webSearch},
-		{constant.ChannelTypeOpenAI, vendorDoc + ": platform.openai.com Responses reference lists the tool set, and service/websearch/hosted_tools.go:21 sends web_search to it", fullDialect},
-		{constant.ChannelTypeMoonshot, vendorDoc + ": platform.kimi.ai/docs/api/responses lists web_search as server-run; relay/channel/moonshot/adaptor.go:119 forwards to that endpoint", webSearch},
-		{constant.ChannelTypeZhipu_v4, vendorDoc + ": docs.bigmodel.cn Response API lists web_search as server-run; relay/channel/zhipu_4v/adaptor.go:85 builds that endpoint", webSearch},
-		{constant.ChannelTypeCodex, vendorDoc + ": OpenAI Codex serialises ToolSpec::WebSearch into each Responses request (codex-rs/tools/src/tool_spec.rs); codex2api PR #970 records the backend accepting it", fullDialect},
+		{constant.ChannelTypeOpenAI, vendorDoc + ": platform.openai.com Tool union, and service/websearch/hosted_tools.go:21 sends web_search to it", openAIDialect},
+		{constant.ChannelTypeMoonshot, vendorDoc + ": platform.kimi.ai/docs/api/responses lists web_search and namespace as server-run; relay/channel/moonshot/adaptor.go:119 forwards to that endpoint", []string{"web_search", "namespace"}},
+		{constant.ChannelTypeZhipu_v4, vendorDoc + ": docs.bigmodel.cn Response API lists web_search and namespace as server-run; relay/channel/zhipu_4v/adaptor.go:85 builds that endpoint", []string{"web_search", "namespace"}},
+		{constant.ChannelTypeCodex, vendorDoc + ": OpenAI Codex serialises ToolSpec::WebSearch into each Responses request (codex-rs/tools/src/tool_spec.rs); codex2api PR #970 records the backend accepting it, and the forwarded set is the shared hosted list", []string{
+			"web_search",
+			"web_search_2025_08_26",
+			"web_search_preview",
+			"web_search_preview_2025_03_11",
+			"file_search",
+			"code_interpreter",
+			"image_generation",
+			"computer_use",
+			"computer_use_preview",
+			"mcp",
+			"local_shell",
+			"apply_patch",
+		}},
 		{constant.ChannelTypePerplexity, testCaseWithoutEvidence + ": /search is a side REST endpoint", nil},
 		{constant.ChannelTypeNewAPI, testCaseWithoutEvidence + ": an aggregate over another new-api leaves the peer to decide", nil},
 		{constant.ChannelTypeSub2API, testCaseWithoutEvidence + ": Sub2API embeds the new-api adaptor and leaves the peer to decide", nil},
@@ -334,12 +375,54 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 		{constant.ChannelTypeAntigravity, "not applicable: encodes the upstream body, so the strip never reads a tool", nil},
 	} {
 		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
-			assert.Equal(t, len(testCase.executes) > 0, len(responsesHostedToolsFor(testCase.channelType)) > 0,
-				"channel %d: %s", testCase.channelType, testCase.evidence)
-			for _, toolType := range testCase.executes {
-				assert.Contains(t, responsesHostedToolsFor(testCase.channelType), toolType,
-					"channel %d runs %q: %s", testCase.channelType, toolType, testCase.evidence)
+			actual := make([]string, 0, len(testCase.executes))
+			for toolType := range responsesHostedToolsFor(testCase.channelType) {
+				actual = append(actual, toolType)
 			}
+			expected := testCase.executes
+			if expected == nil {
+				expected = []string{}
+			}
+			assert.ElementsMatch(t, expected, actual,
+				"channel %d runs exactly this set: %s", testCase.channelType, testCase.evidence)
+		})
+	}
+}
+
+// TestHostedUnionMembersAreClassifiedNotUnknown pins the four OpenAI Tool union
+// members that the Chat lane's hosted list does not carry. Each is a real type,
+// not an unrecognised one: namespace has its own expander in relaykit
+// (relaykit/relayconvert/internal/toolconv/decode.go:337-380) and computer maps
+// to KindComputerUse there. On OpenAI they must reach the wire and be reported
+// as nothing at all; on xAI, whose reference lists functions and web search
+// alone and answers an unrecognised tools[].type with 400, they must be stripped
+// as hosted types rather than forwarded as unknown ones.
+func TestHostedUnionMembersAreClassifiedNotUnknown(t *testing.T) {
+	unionMembers := []string{
+		responsesToolTypeComputer,
+		responsesToolTypeShell,
+		responsesToolTypeToolSearch,
+		responsesToolTypeNamespace,
+	}
+	for _, toolType := range unionMembers {
+		t.Run("OpenAI/"+toolType, func(t *testing.T) {
+			payload := `{"model":"gpt-test","input":"hi","tools":[{"type":"` + toolType + `"}]}`
+
+			capture, info := runResponsesAttempt(t, constant.ChannelTypeOpenAI, payload)
+
+			assert.Contains(t, capture.body, `"type":"`+toolType+`"`, "OpenAI lists this member of its Tool union")
+			assert.Empty(t, diagnosticCodes(info), "a declared hosted type is neither removed nor unknown")
+		})
+
+		t.Run("xAI/"+toolType, func(t *testing.T) {
+			payload := `{"model":"grok-test","input":"hi","tools":[{"type":"web_search"},{"type":"` + toolType + `"}]}`
+
+			capture, info := runResponsesAttempt(t, constant.ChannelTypeXai, payload)
+
+			assert.Contains(t, capture.body, `"web_search"`, "xAI documents web search")
+			assert.NotContains(t, capture.body, `"type":"`+toolType+`"`, "xAI documents functions and web search alone")
+			assert.Equal(t, []string{"unsupported_hosted_tool"}, diagnosticCodes(info),
+				"a union member is a hosted type, so its removal is reported as such and not as an unknown one")
 		})
 	}
 }
@@ -387,32 +470,38 @@ func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 }
 
 // TestChannelsThatProveItKeepTheToolsTheyDocument pins the wire result on each
-// retained channel: the type the vendor documents must survive the strip, and
-// nothing may be reported as removed. A channel-level gate that answered true
-// while an empty type set stripped everything would pass the table test above
-// and fail here.
+// retained channel, one subtest per type the channel declares: every declared
+// type must survive the strip and no removal may be reported for it. The row
+// set comes from responsesHostedToolsFor and the assertion is per type, so a
+// declared type that never reaches the wire fails here even though the table
+// test above only compares sets.
 func TestChannelsThatProveItKeepTheToolsTheyDocument(t *testing.T) {
-	for _, testCase := range []struct {
-		channelType int
-		toolType    string
-	}{
-		{constant.ChannelTypeOpenAI, "web_search"},
-		{constant.ChannelTypeAzure, "web_search"},
-		{constant.ChannelTypeAli, "web_search"},
-		{constant.ChannelTypeXai, "web_search"},
-		{constant.ChannelTypeDeepSeek, "web_search"},
-		{constant.ChannelTypeMoonshot, "web_search"},
-		{constant.ChannelTypeZhipu_v4, "web_search"},
-		{constant.ChannelTypeCodex, "web_search"},
+	for _, channelType := range []int{
+		constant.ChannelTypeOpenAI,
+		constant.ChannelTypeAzure,
+		constant.ChannelTypeAli,
+		constant.ChannelTypeXai,
+		constant.ChannelTypeDeepSeek,
+		constant.ChannelTypeMoonshot,
+		constant.ChannelTypeZhipu_v4,
+		constant.ChannelTypeCodex,
 	} {
-		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
-			payload := `{"model":"fixture-model","input":"hi","tools":[{"type":"` + testCase.toolType + `"}]}`
+		declared := make([]string, 0)
+		for toolType := range responsesHostedToolsFor(channelType) {
+			declared = append(declared, toolType)
+		}
+		require.NotEmpty(t, declared, "a retained channel declares at least one type")
 
-			capture, info := runResponsesAttempt(t, testCase.channelType, payload)
+		for _, toolType := range declared {
+			t.Run(constant.ChannelTypeNames[channelType]+"/"+toolType, func(t *testing.T) {
+				payload := `{"model":"fixture-model","input":"hi","tools":[{"type":"` + toolType + `"}]}`
 
-			assert.Contains(t, capture.body, `"`+testCase.toolType+`"`, "the vendor documents this tool, so it must reach the wire")
-			assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
-		})
+				capture, info := runResponsesAttempt(t, channelType, payload)
+
+				assert.Contains(t, capture.body, `"type":"`+toolType+`"`, "the channel declares this type, so it must reach the wire")
+				assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
+			})
+		}
 	}
 }
 
@@ -440,19 +529,20 @@ func TestRetainedChannelsStripTheHostedTypesTheyDoNotRun(t *testing.T) {
 		"each stripped type answers to its original index")
 }
 
-// TestRetainedChannelStillReportsAnUnknownToolType pins the other half of the
-// same gap: keeping an unrecognised type is the departure, whether or not the
-// channel runs some hosted tool, so a channel that runs a hosted tool must
-// report a type it kept but does not know. Without this the comment on the
-// diagnostic would describe behaviour the code did not have.
-func TestRetainedChannelStillReportsAnUnknownToolType(t *testing.T) {
+// TestRetainedChannelStripsAnUnknownToolType pins the unknown bucket on a
+// channel that runs hosted tools: the bucket is a property of the type, not of
+// the channel, so a type with no rule here is omitted whether or not the channel
+// declares a hosted tool. Keeping it would hand an upstream a tools[].type it
+// may answer with an error, which is the failure this strip exists to prevent.
+func TestRetainedChannelStripsAnUnknownToolType(t *testing.T) {
 	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"},{"type":"frobnicate"}]}`
 
 	capture, info := runResponsesAttempt(t, constant.ChannelTypeOpenAI, payload)
 
-	assert.Contains(t, capture.body, `"web_search"`)
-	assert.Contains(t, capture.body, `"frobnicate"`, "an unknown type is left for the upstream to judge")
-	assert.Contains(t, diagnosticCodes(info), "unknown_tool_type_kept", "keeping it is a departure on any channel")
+	assert.Contains(t, capture.body, `"web_search"`, "the declared type survives")
+	assert.NotContains(t, capture.body, `"frobnicate"`, "a type with no rule here is omitted")
+	assert.Contains(t, diagnosticCodes(info), "unsupported_tool_type", "the omission must be reported")
+	assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "frobnicate is not a hosted type")
 }
 
 // convertResponsesForTest runs the channel's own Responses conversion and
@@ -515,23 +605,21 @@ func TestNativeResponsesDropsToolChoiceNamingAStrippedType(t *testing.T) {
 // TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives pins the counter
 // the cleanup reads: a surviving tool this layer passes through has no name,
 // yet it is still a tool upstream, so tool_choice and parallel_tool_calls keep
-// their referent. Only a request with no tool at all loses them.
+// their referent. Only a request with no tool at all loses them. Moonshot is the
+// channel here because it declares namespace: the mcp tool beside it is stripped
+// so the cleanup runs, while namespace survives without a name of its own.
 func TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"},{"type":"namespace"}]}`
+	const payload = `{"model":"kimi-k3","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"mcp","server_label":"files"},{"type":"namespace","name":"files","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
 
-	capture, info := runResponsesAttempt(t, stripChannel, payload)
+	capture, info := runResponsesAttempt(t, constant.ChannelTypeMoonshot, payload)
 
-	assert.NotContains(t, capture.body, `"web_search"`, "the hosted type is stripped")
-	assert.Contains(t, capture.body, `"namespace"`, "an unnamed tool type survives")
+	assert.NotContains(t, capture.body, `"mcp"`, "the hosted type the channel does not declare is stripped")
+	assert.Contains(t, capture.body, `"namespace"`, "the declared hosted type survives")
 	assert.Contains(t, capture.body, `"parallel_tool_calls"`, "a tool survives, so the control keeps its referent")
 	assert.Contains(t, capture.body, `"tool_choice"`, "a tool survives, so the control keeps its referent")
 
-	var codes []string
-	for _, diagnostic := range info.ConversionDiagnostics() {
-		codes = append(codes, diagnostic.Code)
-	}
-	assert.Contains(t, codes, "unsupported_hosted_tool")
-	assert.Contains(t, codes, "unknown_tool_type_kept")
+	assert.Equal(t, []string{"unsupported_hosted_tool"}, diagnosticCodes(info),
+		"only the mcp removal is reported")
 }
 
 // TestNativeResponsesAllToolsStrippedLeavesNoToolsMember pins P2-4: when every
@@ -588,18 +676,22 @@ func TestMistralBridgeOmitsTheWebSearchOptionsItRejects(t *testing.T) {
 	t.Logf("wire body: %s", capture.body)
 }
 
-// TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne pins P2-1: the
-// strip returned before its unknown-type loop whenever nothing was stripped, so
-// a request of one unrecognised tool was kept with no diagnostic at all. The
-// departure from the mission text is deliberate, and an operator can only see
-// it if it is reported on its own.
+// TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne pins the unknown
+// bucket on its own: a request of one type with no rule here must be omitted and
+// reported, not forwarded silently. A request whose only tool disappears also
+// loses the tools member, which an upstream can reject as an empty array.
 func TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"frobnicate"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.Contains(t, capture.body, `"frobnicate"`, "an unknown type is left for the upstream to judge")
-	assert.Contains(t, diagnosticCodes(info), "unknown_tool_type_kept", "keeping it is a deliberate departure and must be reported even alone")
+	assert.NotContains(t, capture.body, `"frobnicate"`, "a type with no rule here is omitted")
+	assert.Contains(t, diagnosticCodes(info), "unsupported_tool_type", "the omission must be reported even alone")
+
+	var wire map[string]any
+	require.NoError(t, common.Unmarshal([]byte(capture.body), &wire))
+	_, present := wire["tools"]
+	assert.False(t, present, "an all-stripped request carries no tools member")
 }
 
 // TestNativeResponsesKeepsStrictAndDescriptionVerbatim pins P2-2 on the native

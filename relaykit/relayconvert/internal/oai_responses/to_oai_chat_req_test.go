@@ -734,8 +734,11 @@ func TestResponsesRequestToChatCompletionsRequestStripsHostedToolsWithDiagnostic
 		{name: "web_search", toolType: "web_search", wantCode: "unsupported_hosted_tool"},
 		{name: "web_search_2025_08_26", toolType: "web_search_2025_08_26", wantCode: "unsupported_hosted_tool"},
 		{name: "web_search_preview", toolType: "web_search_preview", wantCode: "unsupported_hosted_tool"},
-		{name: "web_fetch", toolType: "web_fetch", wantCode: "unsupported_hosted_tool"},
-		{name: "web_fetch_20250910", toolType: "web_fetch_20250910", wantCode: "unsupported_hosted_tool"},
+		// web_fetch and web_fetch_20250910 are Anthropic tool names, not
+		// Responses hosted types, so a Responses request carrying one falls in
+		// the unsupported-tool-type bucket rather than the hosted one.
+		{name: "web_fetch", toolType: "web_fetch", wantCode: "unsupported_tool_type"},
+		{name: "web_fetch_20250910", toolType: "web_fetch_20250910", wantCode: "unsupported_tool_type"},
 		{name: "file_search", toolType: "file_search", wantCode: "unsupported_hosted_tool"},
 		{name: "code_interpreter", toolType: "code_interpreter", wantCode: "unsupported_hosted_tool"},
 		{name: "image_generation", toolType: "image_generation", wantCode: "unsupported_hosted_tool"},
