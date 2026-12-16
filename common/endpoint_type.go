@@ -21,6 +21,20 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if IsSystemOneModel(modelName) && servesSystemOne(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeSystemOne}
 	}
+	// A video model is submitted through the task relay and polled through the
+	// OpenAI Video contract (relay/relay_task.go:489-498 serves /v1/videos/ from
+	// the task adaptor), and no text converter builds that body, so the model
+	// square must name that endpoint alone. Unlike an image model, which some
+	// channels also serve over a text protocol, a video model replaces the list:
+	// keeping the channel's text entries would advertise protocols the handler
+	// rejects. The branch is not gated on the channel type the way the System
+	// One branch is, because a task plugin also rides on a NewAPI channel that
+	// binds it (channelMatchesExpectedTaskPlugin in middleware/distributor.go),
+	// and it sits before the preset because a preset lists inbound text routes
+	// only.
+	if IsVideoGenerationModel(modelName) {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	}
 	// The preset replaces this channel's routes wholesale, so it lists the
 	// entries those routes name. The routes are matched on the inbound path, not
 	// on the format the bridge would convert to: relay/channel/advancedcustom

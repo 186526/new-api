@@ -325,3 +325,29 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
 }
+
+// A Veo ability keeps its row in the pricing list, because the list comes from
+// the enabled abilities, and the row's endpoints name the video contract alone
+// instead of the Gemini channel's four text protocols. The text model on the
+// same channel is the control: the name-keyed branch must not move it.
+func TestPricingVeoModelCarriesOnlyTheVideoEndpoint(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+
+	insertPricingEndpointChannel(t, 501, constant.ChannelTypeGemini, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 501, "veo-3.1-fast-generate-preview")
+	insertPricingEndpointAbility(t, 501, "gemini-3-pro-preview")
+
+	pricings := GetPricing()
+	byModel := pricingEndpointTypesFromPricing(pricings)
+
+	require.Contains(t, byModel, "veo-3.1-fast-generate-preview")
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, byModel["veo-3.1-fast-generate-preview"])
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeGemini,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+	}, byModel["gemini-3-pro-preview"])
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo},
+		GetModelSupportEndpointTypes("veo-3.1-fast-generate-preview"))
+}
