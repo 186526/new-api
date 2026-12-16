@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
+	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
@@ -95,4 +96,11 @@ func convertCompatRequest[T any](c context.Context, info convmeta.Meta, target t
 		return nil, fmt.Errorf("expected %s request, got %T", target, result.Value)
 	}
 	return converted, nil
+}
+
+// ResponsesHostedToolTypes returns the hosted Responses tool types both lanes
+// strip. The native lane cannot import the converter package, so the one list
+// is published here and read by both.
+func ResponsesHostedToolTypes() []string {
+	return oairesponses.ResponsesHostedToolTypes()
 }

@@ -62,6 +62,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
+	info.ConvOptions().WebSearch = encodeWebSearch()
 }
 
 // GetRequestURL is the upstream endpoint for the body this adaptor built.

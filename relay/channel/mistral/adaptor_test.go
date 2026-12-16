@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
@@ -133,6 +134,36 @@ func TestConvertOpenAIResponsesRequestRefusesTheProtocol(t *testing.T) {
 	}
 	if !types.IsSkipRetryError(apiErr) {
 		t.Error("SkipRetry = false, want true: no Mistral channel serves the Responses protocol")
+	}
+}
+
+// The chat body this channel sends must carry no web_search_options: Mistral
+// does not declare the member and answers 422 to the whole request. A bridged
+// Responses request reaches the encoder with the chat target set, so that is
+// the case the channel answers first; every other target keeps the default.
+func TestInitOmitsHostedWebSearchOnTheChatBody(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeMistral},
+	}
+	(&Adaptor{}).Init(info)
+	encoder := info.ConvOptions().WebSearch
+	if encoder == nil {
+		t.Fatal("Init registered no web-search encoder, so web_search_options reaches Mistral")
+	}
+
+	chat := &dto.GeneralOpenAIRequest{Model: "mistral-large-latest"}
+	encoding, err := encoder(convmeta.WebSearchCall{Chat: chat, Target: types.RelayFormatOpenAI})
+	if err != nil {
+		t.Fatalf("encoder error = %v, want the omission to be an ordinary answer", err)
+	}
+	if encoding == nil || !encoding.Omitted {
+		t.Fatalf("encoding = %+v, want Omitted so no web_search_options is written", encoding)
+	}
+
+	// A target that is not the chat body keeps relaykit's own encoding.
+	other, err := encoder(convmeta.WebSearchCall{Responses: &dto.OpenAIResponsesRequest{}, Target: types.RelayFormatOpenAIResponses})
+	if err != nil || other != nil {
+		t.Errorf("encoding for a Responses target = %+v, %v; want nil, nil", other, err)
 	}
 }
 
