@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -903,4 +905,142 @@ func TestApplyUpstreamBodyMetadataHandsTheTransportItsOwnReader(t *testing.T) {
 	replayed, err := io.ReadAll(body)
 	require.NoError(t, err)
 	assert.Equal(t, payload, replayed, "the shared reader is untouched by the attempt")
+}
+
+// headerFailingAdaptor is the shape of the adaptors whose SetupRequestHeader
+// rejects a channel key (a malformed key JSON, a missing token, an unsupported
+// endpoint): the request is built and its body installed, then the attempt ends
+// before it is ever sent.
+type headerFailingAdaptor struct {
+	Adaptor
+	// BaseURL is where the attempt would have been sent; the tests point it at a
+	// closed port so a path that does reach the network fails loudly.
+	BaseURL string
+	// setupErr is what SetupRequestHeader returns. A nil value lets the header
+	// step succeed, so the attempt reaches the client construction.
+	setupErr error
+}
+
+func (a *headerFailingAdaptor) GetRequestURL(*relaycommon.RelayInfo) (string, error) {
+	return a.BaseURL + "/v1/chat/completions", nil
+}
+
+func (a *headerFailingAdaptor) SetupRequestHeader(*gin.Context, *http.Header, *relaycommon.RelayInfo) error {
+	return a.setupErr
+}
+
+// countOpenDescriptors reads the process descriptor table. linux exposes it
+// per process; a port that does not is skipped by the caller.
+func countOpenDescriptors(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+	return len(entries)
+}
+
+// The reader ApplyUpstreamBodyMetadata installs is a separate descriptor for a
+// disk body, and only the transport closes it. An attempt that ends between the
+// install and the send therefore has to close it itself: the storage already
+// released its ledger claim on the bytes, so an unclosed descriptor keeps an
+// unlinked cache file alive with nothing accounting for it. The finalizer on
+// os.File would eventually collect it, which is why the check below disables
+// the collector for its duration rather than collecting and hoping.
+func TestRequestBuildersCloseBodyWhenHeaderSetupFails(t *testing.T) {
+	for _, builder := range []struct {
+		name string
+		send func(*headerFailingAdaptor, *gin.Context, common2.BodyStorage) (*http.Response, error)
+	}{
+		{
+			name: "api",
+			send: func(a *headerFailingAdaptor, c *gin.Context, storage common2.BodyStorage) (*http.Response, error) {
+				return DoApiRequest(a, c, streamChatInfo(), common2.NewReplayableBodyReader(storage))
+			},
+		},
+		{
+			name: "form",
+			send: func(a *headerFailingAdaptor, c *gin.Context, storage common2.BodyStorage) (*http.Response, error) {
+				return DoFormRequest(a, c, streamChatInfo(), common2.NewReplayableBodyReader(storage))
+			},
+		},
+	} {
+		t.Run(builder.name, func(t *testing.T) {
+			assertHeaderFailureClosesBody(t, builder.send)
+		})
+	}
+}
+
+func assertHeaderFailureClosesBody(t *testing.T, send func(*headerFailingAdaptor, *gin.Context, common2.BodyStorage) (*http.Response, error)) {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd is not available on this platform")
+	}
+	previousConfig := common2.GetDiskCacheConfig()
+	t.Cleanup(func() { common2.SetDiskCacheConfig(previousConfig) })
+	common2.SetDiskCacheConfig(common2.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
+
+	payload := largeStreamPayload(4 << 20)
+	c, storage := newChatContextWithStorage(t, payload)
+	require.True(t, storage.IsDisk(), "the regression only exists for a disk-backed body")
+
+	previousGC := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previousGC) })
+
+	adaptor := &headerFailingAdaptor{BaseURL: "http://127.0.0.1:1", setupErr: fmt.Errorf("channel key rejected")}
+	const iterations = 20
+	// The first attempt opens whatever the process needs and leaves it open, so
+	// the baseline is taken after one warm-up rather than before it.
+	_, err := send(adaptor, c, storage)
+	require.Error(t, err)
+	baseline := countOpenDescriptors(t)
+
+	for i := range iterations {
+		_, err := send(adaptor, c, storage)
+		require.Error(t, err, "attempt %d must fail at header setup", i+1)
+	}
+
+	assert.Equal(t, baseline, countOpenDescriptors(t),
+		"an attempt that never reached the transport must not leave its body open")
+}
+
+// The second gate is inside doRequest: the adaptor returned no error, the body
+// was handed over, and the send still never happened because the channel's
+// proxy URL is invalid. net/http's contract does not cover this return, so
+// doRequest has to close the body itself.
+func TestDoApiRequestClosesBodyWhenProxyClientFails(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd is not available on this platform")
+	}
+	previousConfig := common2.GetDiskCacheConfig()
+	t.Cleanup(func() { common2.SetDiskCacheConfig(previousConfig) })
+	common2.SetDiskCacheConfig(common2.DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
+
+	payload := largeStreamPayload(4 << 20)
+	c, storage := newChatContextWithStorage(t, payload)
+	require.True(t, storage.IsDisk(), "the regression only exists for a disk-backed body")
+
+	previousGC := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previousGC) })
+
+	adaptor := &headerFailingAdaptor{BaseURL: "http://127.0.0.1:1"}
+	info := streamChatInfo()
+	info.ChannelSetting.Proxy = "ftp://proxy.invalid:21"
+
+	const iterations = 20
+	_, err := DoApiRequest(adaptor, c, info, common2.NewReplayableBodyReader(storage))
+	require.Error(t, err)
+	baseline := countOpenDescriptors(t)
+
+	for i := range iterations {
+		_, err := DoApiRequest(adaptor, c, info, common2.NewReplayableBodyReader(storage))
+		require.Error(t, err, "attempt %d must fail while building the client", i+1)
+	}
+
+	assert.Equal(t, baseline, countOpenDescriptors(t),
+		"an attempt whose client failed to build must not leave its body open")
 }
