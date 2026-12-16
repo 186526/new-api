@@ -22,13 +22,13 @@ import { useTranslation } from 'react-i18next'
 
 import { DataTableColumnHeader } from '@/components/data-table'
 
+import type { PricingSyncRow } from '../types'
 import {
   SyncPriceCell,
   SyncSourceHeader,
   SyncSourcePriceCell,
 } from './upstream-price-cells'
 import { getUpstreamDisplayName } from './upstream-ratio-sync-helpers'
-import type { PricingSyncRow } from './upstream-ratio-sync-table'
 
 export function useUpstreamRatioSyncColumns(
   upstreamNames: string[],
