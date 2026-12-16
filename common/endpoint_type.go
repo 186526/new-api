@@ -74,24 +74,26 @@ func servesSystemOne(channelType int) bool {
 //	    in the registry (:159-169).
 //
 //	61 TaskPlugin
-//	    SetContextForSelectedChannel writes task_plugin_key from
+//	    SetupContextForSelectedChannel writes task_plugin_key from
 //	    channel.GetSetting().TaskPluginKey with no further condition
 //	    (middleware/distributor.go:546-547), and GetTaskPlatform reads that key
 //	    before its fallback (:134-135).
 //
 //	60 NewAPI
 //	    The same switch writes the key only while expected_task_plugin_key is
-//	    set (middleware/distributor.go:548-553), which the two task routes do for
-//	    the plugin they pinned (middleware/task_plugin.go:266-268, :788-790). A
-//	    type-60 submission that no pinned plugin drives reaches TaskPlatform("60"),
-//	    which taskPluginKeys does not carry, so ResolveTaskPluginForPlatform asks
-//	    generation.Get("60"). No shipped plugin is keyed "60"
-//	    (plugins/tasks/*/plugin.js), so with the shipped registry the submission
-//	    ends at TaskPlatformUnavailableError (relay/relay_adaptor.go:175-189) and
-//	    the badge is nominal: it holds for a model that a pinned plugin declares
-//	    and the channel binds. An uploaded plugin keyed "60" would serve that
-//	    submission instead, because the key pattern admits digits
-//	    (pkg/jsplugin/registry.go:39).
+//	    set (middleware/distributor.go:548-553). That key is set when a route
+//	    pins a plugin (middleware/task_plugin.go:266-268, :788-790), when a
+//	    submission names one in the URL (middleware/task_plugin.go:1541), and by
+//	    the rebind inside SetupContextForSelectedChannel
+//	    (middleware/distributor.go:523). A type-60 submission that leaves the key
+//	    empty reaches TaskPlatform("60"), which taskPluginKeys does not carry, so
+//	    ResolveTaskPluginForPlatform asks generation.Get("60"). No shipped plugin
+//	    is keyed "60" (plugins/tasks/*/plugin.js), so with the shipped registry
+//	    the submission ends at TaskPlatformUnavailableError
+//	    (relay/relay_adaptor.go:175-189) and the badge is nominal: it holds where
+//	    the channel binds the plugin the submission pins or names. An uploaded
+//	    plugin keyed "60" would serve that submission instead, because the key
+//	    pattern admits digits (pkg/jsplugin/registry.go:39).
 //
 // A pinned plugin drives channel types outside those groups as well; this
 // function answers false for them: the task routes select the channel by the

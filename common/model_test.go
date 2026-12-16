@@ -30,9 +30,10 @@ func TestWanEndpointsDistinguishImagesFromVideos(t *testing.T) {
 // A Veo model is submitted through the task relay and polled through the OpenAI
 // Video contract, and no text converter builds its body, so on a channel that
 // can resolve a task platform it carries that one endpoint instead of the
-// channel's text protocols. NewAPI and TaskPlugin are in the list because a
-// plugin bound in the channel settings serves there too, which is why the gate
-// is not Gemini-only.
+// channel's text protocols. TaskPlugin is in the list because the channel's own
+// settings name the plugin. NewAPI is in the list for the case the comment on
+// servesVideoGeneration calls nominal: the channel binds the plugin the
+// submission names or pins, so the badge holds only while that binding exists.
 func TestVeoModelsCarryOnlyTheVideoEndpoint(t *testing.T) {
 	for _, channelType := range []int{
 		constant.ChannelTypeGemini, constant.ChannelTypeVertexAi,
