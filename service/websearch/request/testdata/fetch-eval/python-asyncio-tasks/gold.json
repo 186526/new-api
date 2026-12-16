@@ -40,6 +40,6 @@
         "links": 40
       }
     },
-    "reason": "the Sphinx page's bottom <div> of unclassed siblings under <div class=\"related\" role=\"navigation\"> is not pruned, so \"Previous topic\" and \"Next topic\" reach the body. Pruning a role=navigation container is a local.go change owned by another task; delete this marker when it lands."
+    "reason": "the Sphinx page's bottom <div> of unclassed siblings under <div class=\"related\" role=\"navigation\"> is not pruned, so \"Previous topic\" and \"Next topic\" reach the body. Pruning a role=navigation container is a local_chrome.go change owned by another task; delete this marker when it lands."
   }
 }
