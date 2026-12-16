@@ -225,7 +225,7 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 // the strip keeps must reach the upstream byte for byte as the client wrote it.
 // A decode into map[string]any would sort the schema's property names and route
 // the integer through float64, which rounds it; both break the invariant
-// relaykit/dto/openai_request.go:438-440 states.
+// relaykit/dto/openai_request_tool.go:34-35 states.
 func TestNativeResponsesKeepsTheClientsToolBytes(t *testing.T) {
 	const clientTool = `{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}}`
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{` + `"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
