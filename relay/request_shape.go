@@ -694,25 +694,27 @@ func responsesUnsupportedToolTypeMessage(toolType string) string {
 }
 
 // responsesHostedToolStrippedMessage names the reason a hosted tool was
-// omitted. Two situations reach it, and they do not support the same claim.
+// omitted. Two situations reach it, and neither supports a claim about what the
+// upstream would have done with the tool.
 //
 // A channel that declares no hosted type has no evidence that its endpoint
-// executes any of them, so the omission is this relay's judgement about what the
-// upstream runs, and the message says so.
+// executes any of them, and no evidence that it refuses them either: the table
+// is built from positive evidence alone, so an empty set is the absence of an
+// entry, not an observation of refusal. The message therefore reports only what
+// this relay did — it did not forward the tool — and names the reason, that the
+// channel declares no hosted type.
 //
-// A channel that declares some other hosted type is a different case. The table
-// is built from positive evidence that an endpoint accepts the types it lists,
-// and the absence of a type from that list is not evidence that the endpoint
-// rejects it: no vendor document was consulted for this type either way. So the
-// message must not report a refusal that was never observed. It says what this
-// relay did — it did not forward the tool — and prints the declared set, so an
-// operator reads "we did not forward this" rather than "the upstream refused it".
+// A channel that declares some other hosted type is the same case with a
+// non-empty set. The absence of a type from that list is not evidence that the
+// endpoint rejects it: no vendor document was consulted for this type either
+// way. So the message prints the declared set, so an operator reads "we did not
+// forward this" rather than "the upstream refused it".
 func responsesHostedToolStrippedMessage(executed map[string]struct{}, toolType string) string {
 	if len(executed) > 0 {
 		return fmt.Sprintf("this relay does not forward the hosted tool %q on this channel; the channel's declared set is {%s}",
 			toolType, strings.Join(sortedToolTypes(executed), ", "))
 	}
-	return fmt.Sprintf("the upstream does not execute the hosted tool %q; the tool was omitted", toolType)
+	return fmt.Sprintf("this relay does not forward the hosted tool %q on this channel; no hosted tool is declared for it", toolType)
 }
 
 // sortedToolTypes lists a declared set in a fixed order, so the same channel

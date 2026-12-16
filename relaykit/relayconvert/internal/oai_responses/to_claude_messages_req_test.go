@@ -58,6 +58,18 @@ func TestOpenAIResponsesRequestToClaudeMessagesMarksClientInputErrors(t *testing
 				`[{"type":"custom_tool_call","call_id":"call_1","input":"{}"}]`)},
 			want: "custom_tool_call item is missing name",
 		},
+		{
+			name: "nameless function call",
+			req: &dto.OpenAIResponsesRequest{Model: "claude-test", Input: json.RawMessage(
+				`[{"type":"function_call","call_id":"call_1","arguments":"{}"}]`)},
+			want: "function_call item is missing name",
+		},
+		{
+			name: "function call with blank name",
+			req: &dto.OpenAIResponsesRequest{Model: "claude-test", Input: json.RawMessage(
+				`[{"type":"function_call","call_id":"call_1","name":"   ","arguments":"{}"}]`)},
+			want: "function_call item is missing name",
+		},
 	}
 
 	for _, tt := range tests {
@@ -174,4 +186,44 @@ func TestOpenAIResponsesRequestToClaudeMessagesOmitsUnsupportedMimeWithDiagnosti
 	diagnostics := collector.Diagnostics()
 	require.NotEmpty(t, diagnostics)
 	assert.Equal(t, "unsupported_media_type", diagnostics[0].Code)
+}
+
+// The classification follows the source: an inline body Claude cannot read is
+// the client's error even when the resolver reports it as an opaque failure,
+// while the same opaque failure on a URL keeps the request retryable. The
+// second case is the one that must not regress into a 400, because a timeout or
+// a 5xx on the other end is not the client's body.
+func TestOpenAIResponsesRequestToClaudeMessagesClassifiesMediaFailureBySource(t *testing.T) {
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{
+		GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
+			if source.IsURL() {
+				return "", "", errors.New("dial tcp: connection refused")
+			}
+			return "", "", errors.New("unexpected end of inline payload")
+		},
+	})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+
+	maxTokens := uint(64)
+	body := func(imageURL string) *dto.OpenAIResponsesRequest {
+		return &dto.OpenAIResponsesRequest{
+			Model:           "test-model",
+			MaxOutputTokens: &maxTokens,
+			Input:           json.RawMessage(`[{"role":"user","content":[{"type":"input_image","image_url":"` + imageURL + `"}]}]`),
+		}
+	}
+
+	t.Run("inline source is the client's error", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToClaudeMessages(context.Background(), &convmeta.Values{}, body("data:image/png;base64,AAAA"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexpected end of inline payload")
+		assert.True(t, reasoning.IsClientError(err))
+	})
+
+	t.Run("url source keeps its retryable status", func(t *testing.T) {
+		_, err := OpenAIResponsesRequestToClaudeMessages(context.Background(), &convmeta.Values{}, body("https://example.com/a.png"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dial tcp")
+		assert.False(t, reasoning.IsClientError(err))
+	})
 }

@@ -98,6 +98,9 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		switch itemType {
 		case ResponsesInputTypeFunctionCall:
+			if responsesCallName(item) == "" {
+				return nil, reasoning.AsClientError(fmt.Errorf("function_call item is missing name"))
+			}
 			claudeRequest.Messages = appendClaudeToolUse(claudeRequest.Messages, responsesFunctionCallItemToClaudeToolUse(item))
 		case ResponsesInputTypeCustomToolCall:
 			name := responsesCallName(item)
@@ -213,7 +216,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 			if partType == "input_image" || partType == "input_file" {
 				base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses input for Claude")
 				if err != nil {
-					return nil, responsesMediaReadError(fmt.Errorf("get file data failed: %w", err))
+					return nil, responsesMediaReadError(source, fmt.Errorf("get file data failed: %w", err))
 				}
 				block, reason = sharedclaude.MediaBlock(base64Data, mimeType, partType == "input_image")
 			}
