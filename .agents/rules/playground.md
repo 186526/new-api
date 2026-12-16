@@ -21,7 +21,7 @@ The console playground relays a signed-in dashboard session under `/pg`. Files: 
 | `/pg/moonshot.service/v1/search`, `/pg/moonshot.service/v1/fetch` | `/moonshot.service/v1/search`, `/moonshot.service/v1/fetch` |
 | `/pg/systemone/v1/models`, `/pg/systemone/v1/systemone` | `/systemone/v1/models`, `/systemone/v1/systemone` |
 
-- Every consumer asks `PlaygroundAPIPath` instead of trimming the prefix itself: `common.NormalizeRelayPath`, `getModelRequest` in `middleware/distributor.go`, `webSearchGroupPolicyContract`, `Path2RelayMode`, `relay_info.go` and `SystemOneUpstreamRequestPath`. A mapped path that no branch recognises falls through to `relay.TextHelper` with whatever model the body names, so a new playground route must be registered in `SetPlaygroundRouter` and must map onto a path the relay already serves.
+- Every consumer asks `PlaygroundAPIPath` instead of trimming the prefix itself: `common.NormalizeRelayPath`, `getModelRequest` in `middleware/distributor.go`, `webSearchGroupPolicyContract`, `Path2RelayMode`, `relay/common/relay_info_constructors.go` and `SystemOneUpstreamRequestPath`. A mapped path that no branch recognises falls through to `relay.TextHelper` with whatever model the body names, so a new playground route must be registered in `SetPlaygroundRouter` and must map onto a path the relay already serves.
 - A new first segment is an exception in the mapping switch; do not special-case the prefix at any other call site. Add the pair to `relay/constant/playground_path_test.go`.
 
 ## Group selection
