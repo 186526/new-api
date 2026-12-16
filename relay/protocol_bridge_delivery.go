@@ -112,9 +112,10 @@ func (w *bridgeResponseWriter) failTruncatedStream() error {
 	switch w.inbound {
 	case types.RelayFormatOpenAIResponses:
 		// The one frame the Responses protocol defines for a stream that failed
-		// after its first byte, the same one controller/relay.go writes. The
-		// converter's own Fail would also close the text and the item, which
-		// claims the answer finished; this stream's answer was cut short.
+		// after its first byte, the same one controller/relay_error_frame.go's
+		// writeRelayErrorFrame writes. The converter's own Fail would also close
+		// the text and the item, which claims the answer finished; this stream's
+		// answer was cut short.
 		if err := w.writeEventJSON("response.failed", gin.H{
 			"type": "response.failed",
 			"response": gin.H{

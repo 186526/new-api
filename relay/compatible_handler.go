@@ -48,7 +48,7 @@ func bridgeUnavailableError() *types.NewAPIError {
 // rejectUnsupportedInbound answers an inbound protocol the channel type has no
 // conversion for, before the adaptor's converter runs. The retry loop has
 // already pre-consumed the request's billing when the handler runs
-// (controller/relay.go:146), so this guard does not precede the reservation: it
+// (controller/relay.go:138), so this guard does not precede the reservation: it
 // makes the failure retry-free, which lets the attempt be refunded rather than
 // charged. An adaptor that refuses the endpoint itself reports the same
 // condition as a conversion failure with its own error code; the two layers do
