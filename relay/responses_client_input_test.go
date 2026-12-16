@@ -116,6 +116,27 @@ func TestResponsesToolRejectedByAttachRequestAnswers400(t *testing.T) {
 	}
 }
 
+// A hosted-tool continuation item the client wrote with a member no protocol
+// can read is the client's own bytes: the item travels in the request body, and
+// the branch that refuses it reads no upstream answer. The Anthropic lane maps
+// a Responses mcp_call into Claude blocks and is the lane that reaches this
+// rejection, so the funnel is driven through it here.
+func TestResponsesHostedHistoryRejectionAnswers400(t *testing.T) {
+	payload := `{"model":"fixture-model","input":[` +
+		`{"type":"mcp_call","id":"mcp_1","server_label":"fixture-server","name":"tool","arguments":"{}","output":"ok","approval_request_id":123},` +
+		`{"role":"user","content":"hi"}]}`
+
+	apiErr := prepareResponsesRequestError(t, constant.ChannelTypeAnthropic, payload)
+
+	require.NotNil(t, apiErr, "the request must be refused before any channel is contacted")
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode,
+		"the malformed item came from the client, so the answer is not a 500")
+	assert.Equal(t, clientInputErrorType, apiErr.ToOpenAIError().Type)
+	assert.Contains(t, apiErr.Error(), "hosted_history[0]")
+	assert.True(t, types.IsSkipRetryError(apiErr),
+		"the same client body fails the same way on every channel, so it must not be retried")
+}
+
 // The contrast that keeps the classification honest: a body every lane can read
 // is carried all the way to the channel, so a failure from there is the
 // upstream's and keeps its own status. The upstream is a real test server that

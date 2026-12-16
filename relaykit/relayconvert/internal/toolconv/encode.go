@@ -229,14 +229,14 @@ func toolChoiceWithoutToolsDiagnostics(set Set) []types.ConversionDiagnostic {
 // jsonSchemaParameters returns function parameters as JSON Schema for a
 // non-Gemini target, rewriting Gemini's OpenAPI schema subset.
 //
-// Both rejections are marked because they carry the client's own schema bytes
-// outward. The first is a real client condition: only a client that sent
-// Gemini's OpenAPI subset arrives here, and Parameters is a decoded
-// json.RawMessage member, so the decode fails only for bytes this host already
-// accepted as JSON but cannot read back as a value. The second re-encodes a
-// value this host built from those bytes; a decoded JSON value always
-// re-encodes, so the marker there is inert and exists to keep the pair
-// symmetric rather than to describe a failure a client can reach.
+// Both rejections are marked because the bytes they read are the client's own
+// schema, so a failure here belongs to the client rather than the channel.
+// Both are defensive and unreachable from a client body: only a Gemini client
+// takes this path, and decodeGeminiDefinitions decodes the same declaration
+// into a map through this same codec before it stores these bytes here, so a
+// number the value decode below cannot read is rejected there first. The second
+// re-encodes a value this host built from those bytes. The markers keep the
+// classification if a decoder later hands over bytes it has not read.
 func jsonSchemaParameters(index int, function *Function) (json.RawMessage, []types.ConversionDiagnostic, error) {
 	if !function.OpenAPISchema || function.Parameters == nil {
 		return function.Parameters, nil, nil
@@ -495,10 +495,11 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 				}
 				if len(webSearch.ReturnTokenBudget) > 0 {
 					var budget any
-					// Unreachable from a client body: the decoder stores the member's
-					// own bytes, which are valid JSON by construction. Marked because
-					// it reads the client's request, and marked nowhere else in this
-					// function may hide a real one later.
+					// Reads the client's request: the decoder stores this member's own
+					// bytes, so any failure here belongs to the client. Marked because
+					// it is the only decoder of this member in the function, and a
+					// decoder that rejected an unreadable value earlier is an
+					// implementation detail this line must not depend on.
 					if err := kitutil.Unmarshal(webSearch.ReturnTokenBudget, &budget); err != nil {
 						return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].return_token_budget: %w", index, err))
 					}
@@ -612,9 +613,13 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				toolType = options.Claude.WebSearchToolVersion
 			}
 			webSearch := definition.WebSearch
-			// Both rejections read the client's own web_search tool. They sit in
-			// AttachRequest rather than in a decoder because the specification is
-			// re-read here, after the target's web-search tool version is chosen.
+			// Both checks are defensive and unreachable from any client body.
+			// BlockedDomains and ResponseInclusion are assigned only by
+			// decodeClaudeDefinition, which rejects the same two conditions at its
+			// own decode site before this definition can reach AttachRequest, so
+			// no request can carry a value that trips them here. They stay marked
+			// so a decoder that stops checking cannot turn the rejection into a
+			// 500, and so the pair is not mistaken for the live check it mirrors.
 			if webSearch != nil && len(webSearch.AllowedDomains) > 0 && len(webSearch.BlockedDomains) > 0 {
 				return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d]: allowed_domains and blocked_domains are mutually exclusive", index))
 			}
@@ -740,10 +745,10 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 			parametersField, parameters := "parameters", any(nil)
 			if definition.Function.Parameters != nil {
 				var schema any
-				// Unreachable from a client body: the member's bytes are decoded
-				// JSON already, so only a broken re-encode fails here. Marked
-				// because it reads the client's request, so a future decoder that
-				// hands this a raw slice cannot turn a client error into a 500.
+				// Reads the client's request. A Chat or Responses client sends
+				// parameters as any JSON value, and a number too large for float64
+				// passes the request decode and fails here, so this rejection is
+				// reachable from a client body.
 				if err := kitutil.Unmarshal(definition.Function.Parameters, &schema); err != nil {
 					return nil, diagnostics, reasoning.AsClientError(fmt.Errorf("tools[%d].parameters: %w", index, err))
 				}
@@ -912,6 +917,13 @@ func rebuildGeminiToolGroups(definitions []Definition) ([]map[string]any, error)
 	return tools, nil
 }
 
+// appendHostedHistoryToOpenAIResponses rewrites the hosted-tool continuation
+// items of a request as Responses input items.
+//
+// Every rejection below is marked as a client error: the history entries come
+// from the client's own body (hostedHistoryItem and extractClaudeHostedHistory
+// both build them from the request), so a member this function cannot decode is
+// the client's bytes, not an upstream answer.
 func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, set Set) ([]types.ConversionDiagnostic, error) {
 	if len(set.History) == 0 {
 		return nil, nil
@@ -931,7 +943,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 		var item map[string]any
 		if set.Source == types.RelayFormatOpenAIResponses && len(history.Raw) > 0 {
 			if err := kitutil.Unmarshal(history.Raw, &item); err != nil {
-				return nil, fmt.Errorf("hosted_history[%d]: %w", index, err)
+				return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d]: %w", index, err))
 			}
 		} else {
 			outputType := responsesTypeFromHostedKind(history.Kind)
@@ -977,7 +989,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 							}
 							var value string
 							if err := kitutil.Unmarshal(encoded, &value); err != nil {
-								return nil, fmt.Errorf("hosted_history[%d].content: %w", index, err)
+								return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].content: %w", index, err))
 							}
 							if failed {
 								call["error"] = value
@@ -1014,11 +1026,11 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 			case KindWebSearch:
 				action, err := dto.NormalizeResponsesWebSearchAction(history.Action)
 				if err != nil {
-					return nil, fmt.Errorf("hosted_history[%d].action: %w", index, err)
+					return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].action: %w", index, err))
 				}
 				var actionValue any
 				if err := kitutil.Unmarshal(action, &actionValue); err != nil {
-					return nil, fmt.Errorf("hosted_history[%d].action: %w", index, err)
+					return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].action: %w", index, err))
 				}
 				item["action"] = actionValue
 			case KindMCP:
@@ -1044,7 +1056,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 					}
 					var value string
 					if err := kitutil.Unmarshal(arguments, &value); err != nil {
-						return nil, fmt.Errorf("hosted_history[%d].input: %w", index, err)
+						return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].input: %w", index, err))
 					}
 					item["arguments"] = value
 				} else {
@@ -1074,7 +1086,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 					}
 					var value string
 					if err := kitutil.Unmarshal(encoded, &value); err != nil {
-						return nil, fmt.Errorf("hosted_history[%d].content: %w", index, err)
+						return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].content: %w", index, err))
 					}
 					if failed {
 						item["error"] = value
@@ -1094,7 +1106,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 				if len(history.Caller) > 0 {
 					var caller any
 					if err := kitutil.Unmarshal(history.Caller, &caller); err != nil {
-						return nil, fmt.Errorf("hosted_history[%d].caller: %w", index, err)
+						return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].caller: %w", index, err))
 					}
 					item["caller"] = caller
 				}
@@ -1155,6 +1167,12 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 	return diagnostics, nil
 }
 
+// appendHostedHistoryToClaude rewrites the hosted-tool continuation items of a
+// request as Claude messages.
+//
+// Every rejection below is marked as a client error for the same reason as the
+// Responses counterpart: the history entries are built from the client's own
+// body, so a member this function cannot decode is the client's bytes.
 func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.ConversionDiagnostic, error) {
 	if len(set.History) == 0 {
 		return nil, nil
@@ -1170,7 +1188,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		if set.Source == types.RelayFormatClaude && len(history.Raw) > 0 {
 			var block any
 			if err := kitutil.Unmarshal(history.Raw, &block); err != nil {
-				return nil, fmt.Errorf("hosted_history[%d]: %w", index, err)
+				return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d]: %w", index, err))
 			}
 			blocksBySourceIndex[history.MessageIndex] = append(blocksBySourceIndex[history.MessageIndex], block)
 			continue
@@ -1220,7 +1238,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 					Error             json.RawMessage `json:"error"`
 				}
 				if err := kitutil.Unmarshal(history.Raw, &rawFields); err != nil {
-					return nil, fmt.Errorf("hosted_history[%d]: %w", index, err)
+					return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d]: %w", index, err))
 				}
 				if strings.TrimSpace(rawFields.ApprovalRequestID) != "" {
 					diagnostics = append(diagnostics, semanticLoss(
@@ -1262,7 +1280,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 			if len(history.Caller) > 0 {
 				var caller any
 				if err := kitutil.Unmarshal(history.Caller, &caller); err != nil {
-					return nil, fmt.Errorf("hosted_history[%d].caller: %w", index, err)
+					return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].caller: %w", index, err))
 				}
 				call["caller"] = caller
 			}
@@ -1319,7 +1337,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 			input = webInput
 		} else if len(history.Action) > 0 {
 			if err := kitutil.Unmarshal(history.Action, &input); err != nil {
-				return nil, fmt.Errorf("hosted_history[%d].action: %w", index, err)
+				return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].action: %w", index, err))
 			}
 		}
 		call := map[string]any{
@@ -1331,7 +1349,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		if len(history.Caller) > 0 {
 			var caller any
 			if err := kitutil.Unmarshal(history.Caller, &caller); err != nil {
-				return nil, fmt.Errorf("hosted_history[%d].caller: %w", index, err)
+				return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].caller: %w", index, err))
 			}
 			call["caller"] = caller
 		}
@@ -1339,7 +1357,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		if len(history.Results) > 0 && !(set.Source == types.RelayFormatOpenAIResponses && history.Kind == KindWebSearch) {
 			var content any
 			if err := kitutil.Unmarshal(history.Results, &content); err != nil {
-				return nil, fmt.Errorf("hosted_history[%d].results: %w", index, err)
+				return nil, reasoning.AsClientError(fmt.Errorf("hosted_history[%d].results: %w", index, err))
 			}
 			blocks = append(blocks, map[string]any{
 				"type":        claudeResultTypeFromHostedKind(history.Kind),

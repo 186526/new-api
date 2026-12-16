@@ -107,9 +107,11 @@ func TestConvertRequestMarksAttachRequestRejectionAsClientError(t *testing.T) {
 			want:   "tools[0].input_schema",
 		},
 		{
-			// The Gemini target keeps the client's own bytes in
-			// parametersJsonSchema, so it never has to reject this shape; see
-			// TestConvertRequestForwardsNonObjectParametersToGemini.
+			// Both cases below are rejected by decodeClaudeDefinition, not by
+			// AttachRequest: that decoder refuses these conditions before any
+			// definition reaches an encoder, so the encoder's mirror of both is
+			// defensive. They stay because they cover the inbound half on a lane
+			// other than Claude.
 			name: "Claude web search with both domain filters",
 			request: &dto.ClaudeRequest{
 				Model:     "claude-test",
@@ -181,6 +183,40 @@ func TestConvertRequestMarksAttachRequestRejectionAsClientError(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.want)
 			assert.True(t, reasoning.IsClientError(err),
 				"the client's own tool declaration was rejected, so the host answers 400 instead of blaming the channel")
+		})
+	}
+}
+
+// A hosted-tool continuation item is the client's own text: each entry of the
+// history is built from the request body, never from an upstream answer, so a
+// member the encoder cannot read is a client error on the lane that reads it.
+// Here a Claude server_tool_use carries a web-search action with an unknown
+// type, and the Responses target is the lane that decodes it.
+func TestConvertRequestMarksHostedHistoryRejectionAsClientError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request any
+		target  types.RelayFormat
+		want    string
+	}{
+		{
+			name: "Claude web-search action type the Responses target cannot represent",
+			request: func() any {
+				request := &dto.ClaudeRequest{Model: "claude-test", MaxTokens: uintPointer(16)}
+				require.NoError(t, json.Unmarshal([]byte(`[{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"type":"bogus"}}]}]`), &request.Messages))
+				return request
+			}(),
+			target: types.RelayFormatOpenAIResponses,
+			want:   `unsupported Responses web-search action type "bogus"`,
+		},
+	} {
+		t.Run(tc.name+"/"+string(tc.target), func(t *testing.T) {
+			_, err := ConvertRequest(context.Background(), conversionTestInfo("gpt-test"), tc.target, tc.request)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.True(t, reasoning.IsClientError(err),
+				"the client's own hosted-tool history was rejected, so the host answers 400 instead of blaming the channel")
 		})
 	}
 }
