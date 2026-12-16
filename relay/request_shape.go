@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -328,11 +329,13 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 //   - namespace: the tool-group member, which relaykit expands into its member
 //     tools (relaykit/relayconvert/internal/toolconv/decode.go:337-380).
 //
-// Three union members are not declared, because nothing here shows this
-// endpoint running them: clock, programmatic_tool_calling and video_read have no
-// handler in this tree and no request of this relay ever sends one, so listing
-// them would claim an execution path that does not exist. A request carrying one
-// of the three is stripped as unsupported_hosted_tool.
+// Three union members are not declared: clock, programmatic_tool_calling and
+// video_read. This tree has no handler for any of them — nothing writes such a
+// tool, nothing reads it back — so there is no execution path this relay could
+// claim, and listing them would only promise something the endpoint is never
+// asked for. A request carrying one is reported as unsupported_tool_type: the
+// relay knows the name from the union and has no rule that could send it, which
+// is the narrower statement the unknown bucket makes.
 //
 // web_fetch and web_fetch_20250910 are not on it: the union does not name them,
 // and in this tree they are Anthropic tool names (service/websearch/
@@ -504,14 +507,36 @@ func responsesUnsupportedToolTypeMessage(toolType string) string {
 }
 
 // responsesHostedToolStrippedMessage names the reason a hosted tool was
-// omitted. On a channel that runs some hosted tools, the type is outside the
-// documented set rather than unexecuted everywhere, so the message says which
-// set applies instead of repeating a claim the vendor documentation contradicts.
+// omitted. Two situations reach it, and they do not support the same claim.
+//
+// A channel that declares no hosted type has no evidence that its endpoint
+// executes any of them, so the omission is this relay's judgement about what the
+// upstream runs, and the message says so.
+//
+// A channel that declares some other hosted type is a different case. The table
+// is built from positive evidence that an endpoint accepts the types it lists,
+// and the absence of a type from that list is not evidence that the endpoint
+// rejects it: no vendor document was consulted for this type either way. So the
+// message must not report a refusal that was never observed. It says what this
+// relay did — it did not forward the tool — and prints the declared set, so an
+// operator reads "we did not forward this" rather than "the upstream refused it".
 func responsesHostedToolStrippedMessage(executed map[string]struct{}, toolType string) string {
 	if len(executed) > 0 {
-		return fmt.Sprintf("the upstream does not accept the hosted tool %q; the tool was omitted", toolType)
+		return fmt.Sprintf("this relay does not forward the hosted tool %q on this channel; the channel's declared set is {%s}",
+			toolType, strings.Join(sortedToolTypes(executed), ", "))
 	}
 	return fmt.Sprintf("the upstream does not execute the hosted tool %q; the tool was omitted", toolType)
+}
+
+// sortedToolTypes lists a declared set in a fixed order, so the same channel
+// always words its message the same way and a test can assert the text.
+func sortedToolTypes(toolTypes map[string]struct{}) []string {
+	sorted := make([]string, 0, len(toolTypes))
+	for toolType := range toolTypes {
+		sorted = append(sorted, toolType)
+	}
+	sort.Strings(sorted)
+	return sorted
 }
 
 // responsesToolTypeFunction is the tool type a Responses client declares for a

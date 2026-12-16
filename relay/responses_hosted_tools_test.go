@@ -390,6 +390,10 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 // as nothing at all; on xAI, whose reference lists functions and web search
 // alone and answers an unrecognised tools[].type with 400, they must be stripped
 // as hosted types rather than forwarded as unknown ones.
+//
+// A retained channel never claims the upstream refused the tool. xAI declares
+// web search, so the removal of computer is this relay not forwarding it, and the
+// message says exactly that, together with the set the channel does declare.
 func TestHostedUnionMembersAreClassifiedNotUnknown(t *testing.T) {
 	unionMembers := []string{
 		responsesToolTypeComputer,
@@ -416,8 +420,51 @@ func TestHostedUnionMembersAreClassifiedNotUnknown(t *testing.T) {
 			assert.NotContains(t, capture.body, `"type":"`+toolType+`"`, "xAI documents functions and web search alone")
 			assert.Equal(t, []string{"unsupported_hosted_tool"}, diagnosticCodes(info),
 				"a union member is a hosted type, so its removal is reported as such and not as an unknown one")
+			assert.Equal(t,
+				`this relay does not forward the hosted tool "`+toolType+`" on this channel; the channel's declared set is {web_search}`,
+				info.ConversionDiagnostics()[0].Message,
+				"xAI declares web search but nothing rejects the other types, so the message reports what this relay did, not a refusal")
 		})
 	}
+}
+
+// TestUnionMembersWithNoHandlerAreUnknownTypes pins the three union members this
+// relay has no handler for: clock, programmatic_tool_calling and video_read are
+// on the published Tool union, but nothing here writes or reads them, so they are
+// outside the hosted vocabulary and the strip reports the narrow fact it can
+// state — a tool type this relay has no rule for — rather than an upstream
+// refusal it never observed.
+func TestUnionMembersWithNoHandlerAreUnknownTypes(t *testing.T) {
+	for _, toolType := range []string{"clock", "programmatic_tool_calling", "video_read"} {
+		t.Run(toolType, func(t *testing.T) {
+			payload := `{"model":"gpt-test","input":"hi","tools":[{"type":"` + toolType + `"}]}`
+
+			capture, info := runResponsesAttempt(t, constant.ChannelTypeOpenAI, payload)
+
+			assert.NotContains(t, capture.body, `"type":"`+toolType+`"`, "a type with no handler here cannot be forwarded")
+			require.Len(t, info.ConversionDiagnostics(), 1)
+			assert.Equal(t, "unsupported_tool_type", info.ConversionDiagnostics()[0].Code,
+				"the type is outside the hosted vocabulary, so it is not reported as a hosted tool")
+			assert.Equal(t,
+				`this relay has no rule for the tool type "`+toolType+`", so the tool was omitted`,
+				info.ConversionDiagnostics()[0].Message)
+		})
+	}
+}
+
+// TestStripMessageOnAChannelWithoutHostedToolsClaimsNoExecution pins the other
+// branch of the same message. A channel that declares no hosted type has no
+// evidence its endpoint runs any, so there the omission is this relay's judgement
+// about what the upstream executes, and the message says that word.
+func TestStripMessageOnAChannelWithoutHostedToolsClaimsNoExecution(t *testing.T) {
+	const payload = `{"model":"x","input":"hi","tools":[{"type":"web_search"}]}`
+
+	_, info := runResponsesAttempt(t, stripChannel, payload)
+
+	require.Len(t, info.ConversionDiagnostics(), 1)
+	assert.Equal(t,
+		`the upstream does not execute the hosted tool "web_search"; the tool was omitted`,
+		info.ConversionDiagnostics()[0].Message)
 }
 
 // TestStripCannotReachAChannelThatConvertsAwayFromResponses pins the reason the
