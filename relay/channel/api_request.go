@@ -37,17 +37,35 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 		return
 	}
 
-	// BodyStorage structurally satisfies ReplayableBody, but it also exposes
-	// io.Closer. If a caller passes the storage directly instead of using
-	// NewReplayableBodyReader, hide Close before the transport takes ownership
-	// of req.Body so the shared replay source remains available to GetBody.
-	if _, rawStorage := body.(common2.BodyStorage); rawStorage {
-		req.Body = io.NopCloser(body)
-	}
-
 	req.ContentLength = replayable.Size()
 	if req.GetBody == nil {
 		req.GetBody = replayable.NewReader
+	}
+
+	// Each attempt reads from a cursor of its own. The transport copies req.Body
+	// from a goroutine of its own, and an upstream that answers before it drained
+	// the body leaves that goroutine reading while the relay starts the next
+	// attempt against the same storage. On one shared cursor the two readers split
+	// the bytes between them, so the retry declared the whole ContentLength and
+	// then sent a prefix ("ContentLength=N with Body length M").
+	//
+	// The reader is also what the transport closes, and that is safe: NewReader
+	// returns a new cursor over the same payload (a NopCloser over a fresh
+	// bytes.Reader for a memory body, a separate descriptor for a disk one), so
+	// closing it never closes the storage a retry still reads. It also closes at
+	// the right moment, once the write that reads it finished, where doRequest's
+	// own Close closed it while a full-duplex attempt was still copying.
+	if reader, err := replayable.NewReader(); err == nil {
+		req.Body = reader
+		return
+	}
+
+	// The storage is already closed and has no reader to give. Keep the request
+	// constructible, and hide Close from the transport when the caller passed the
+	// storage itself: BodyStorage satisfies ReplayableBody but also exposes
+	// io.Closer, so the transport would close the shared replay source.
+	if _, rawStorage := body.(common2.BodyStorage); rawStorage {
+		req.Body = io.NopCloser(body)
 	}
 }
 
@@ -642,7 +660,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
 
-	_ = req.Body.Close()
+	// Leave req.Body to the transport. It closes the body even on an error and
+	// may close it asynchronously after Do returns, so closing it here would end
+	// an attempt whose write goroutine is still copying a body the upstream
+	// answered before draining.
 	_ = c.Request.Body.Close()
 	return resp, nil
 }

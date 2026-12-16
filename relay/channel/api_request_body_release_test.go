@@ -810,3 +810,97 @@ func TestReleaseBillingRequestBodyDropsOnlyUnreadPayload(t *testing.T) {
 		assert.Equal(t, []byte(`{"a":1}`), info.BillingRequestInput.Body)
 	})
 }
+
+// A retried attempt must read the stored body from a reader of its own. The
+// transport copies req.Body from its own goroutine, and an upstream that
+// answers before it drained the body leaves that goroutine reading while the
+// relay starts the next attempt. With one shared cursor the two readers split
+// the bytes between them, so the retry declares the full ContentLength and then
+// sends a prefix: net/http fails it with "ContentLength=N with Body length M".
+func TestDoRequestRetryReplaysWholeBodyFromItsOwnReader(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	expectStorageCountsReturnToBaseline(t)
+
+	type upstreamRead struct {
+		n   int64
+		err error
+	}
+	read := make(chan upstreamRead, 1)
+	payload := largeStreamPayload(8 << 20)
+	var attempts atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			// A rate limiter in front of the application: it refuses on the
+			// headers without reading, so the relay's write goroutine is still
+			// copying the body when the retry starts against the same storage.
+			require.NoError(t, http.NewResponseController(w).EnableFullDuplex())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"message":"try later"}}`)
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+			_, _ = io.Copy(io.Discard, r.Body)
+			return
+		}
+		n, err := io.Copy(io.Discard, r.Body)
+		read <- upstreamRead{n: n, err: err}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	server.Start()
+	defer server.Close()
+
+	c, storage := newStreamChatContext(t, payload)
+	info := streamChatInfo()
+	resp, err := doRequest(c, newRelayRequestForStorage(t, c, server.URL, storage), info)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// The relay retries by re-reading the stored body, exactly as
+	// GetBodyStorage does.
+	retryStorage, err := common2.GetBodyStorage(c)
+	require.NoError(t, err)
+	resp, err = doRequest(c, newRelayRequestForStorage(t, c, server.URL, retryStorage), info)
+	require.NoError(t, err, "the retry must reach the upstream with the whole body")
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	sent := <-read
+	require.NoError(t, sent.err, "the upstream must read the whole retried body")
+	assert.EqualValues(t, len(payload), sent.n, "the retry must send every byte it declared")
+}
+
+// The transport closes req.Body once the request is sent, and net/http calls
+// that Close from its own goroutine. The body it is handed must therefore be a
+// reader whose Close releases nothing but that reader: closing it must neither
+// close the storage a retry still needs nor truncate an attempt whose write is
+// still in flight.
+func TestApplyUpstreamBodyMetadataHandsTheTransportItsOwnReader(t *testing.T) {
+	payload := []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)
+	storage, err := common2.CreateBodyStorage(payload)
+	require.NoError(t, err)
+	defer storage.Close()
+
+	body := common2.NewReplayableBodyReader(storage)
+	req, err := http.NewRequest(http.MethodPost, "http://example.com/v1/chat/completions", body)
+	require.NoError(t, err)
+	ApplyUpstreamBodyMetadata(req, body)
+
+	sent, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, payload, sent)
+	require.NoError(t, req.Body.Close(), "the transport closes the body it was handed")
+
+	kept, err := storage.Bytes()
+	require.NoError(t, err, "closing the transport's reader must not close the storage")
+	assert.Equal(t, payload, kept)
+
+	// The reader the transport consumed is not the one the next attempt reads:
+	// the shared reader still holds its own cursor over the payload.
+	replayed, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, payload, replayed, "the shared reader is untouched by the attempt")
+}
