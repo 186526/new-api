@@ -148,8 +148,7 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
   const fetchState = readCapabilityState(watchedRules, FETCH_CONTRACTS)
   const hasPerProtocolDiff = searchState.mixed || fetchState.mixed
   const hasRuleErrors = !!errors.rules
-  const showAdvanced =
-    advancedExpanded ?? (hasPerProtocolDiff || hasRuleErrors)
+  const showAdvanced = advancedExpanded ?? (hasPerProtocolDiff || hasRuleErrors)
 
   function applyRules(values: GroupPolicyFormValues) {
     for (const contract of TOOL_CONTRACTS) {
@@ -180,7 +179,9 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
   function keepDraft() {
     if (!conflictRules) return
     const draft = form.getValues()
-    const edited = TOOL_CONTRACTS.filter((contract) => dirtyFields.rules?.[contract])
+    const edited = TOOL_CONTRACTS.filter(
+      (contract) => dirtyFields.rules?.[contract]
+    )
     form.reset(conflictRules)
     for (const contract of edited) {
       form.setValue(`rules.${contract}.mode`, draft.rules[contract].mode, {
@@ -228,7 +229,10 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
       })
       queryClient.setQueryData(policiesKey, saved)
       form.reset(
-        groupPolicyFormValues(readGroupPolicies(saved.value) ?? next, props.group)
+        groupPolicyFormValues(
+          readGroupPolicies(saved.value) ?? next,
+          props.group
+        )
       )
     } catch (error) {
       const conflict = readPolicyConflict(error)
@@ -336,7 +340,9 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
             {directoryQuery.isError && (
               <Alert variant='destructive'>
                 <AlertDescription>
-                  {t('Provider directory is unavailable. Existing selections are preserved.')}
+                  {t(
+                    'Provider directory is unavailable. Existing selections are preserved.'
+                  )}
                 </AlertDescription>
                 <Button
                   type='button'
@@ -358,17 +364,18 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
                 <AlertDescription>
                   <p>{t('Current server rules')}</p>
                   <ul className='list-disc ps-5'>
-                    {TOOL_CONTRACTS.filter((contract) => dirtyFields.rules?.[contract]).map(
-                      (contract) => {
-                        const rule = conflictRules.rules[contract]
-                        return (
-                          <li key={contract}>
-                            {TOOL_ENDPOINTS[contract]}: {t(TOOL_POLICY_LABELS[rule.mode])}
-                            {rule.order && ` · ${rule.order}`}
-                          </li>
-                        )
-                      }
-                    )}
+                    {TOOL_CONTRACTS.filter(
+                      (contract) => dirtyFields.rules?.[contract]
+                    ).map((contract) => {
+                      const rule = conflictRules.rules[contract]
+                      return (
+                        <li key={contract}>
+                          {TOOL_ENDPOINTS[contract]}:{' '}
+                          {t(TOOL_POLICY_LABELS[rule.mode])}
+                          {rule.order && ` · ${rule.order}`}
+                        </li>
+                      )
+                    })}
                   </ul>
                 </AlertDescription>
                 <Button
@@ -393,7 +400,9 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
                 state={searchState}
                 disabled={isSubmitting}
                 directory={directory}
-                onModeChange={(mode) => applyCapabilityMode(SEARCH_CONTRACTS, mode)}
+                onModeChange={(mode) =>
+                  applyCapabilityMode(SEARCH_CONTRACTS, mode)
+                }
                 onOrderChange={(order) =>
                   applyCapabilityOrder(SEARCH_CONTRACTS, order)
                 }
@@ -401,14 +410,17 @@ function GroupPolicyForm(props: GroupPolicyFormProps) {
               <CapabilityPolicyCard
                 title={t('Fetch')}
                 description={t('toolsApi.fetchEndpoints', {
-                  defaultValue: 'Applies to /v1/tools/fetch and /moonshot.service/v1/fetch.',
+                  defaultValue:
+                    'Applies to /v1/tools/fetch and /moonshot.service/v1/fetch.',
                 })}
                 icon={<Globe className='text-muted-foreground size-4' />}
                 contract='tools/fetch'
                 state={fetchState}
                 disabled={isSubmitting}
                 directory={directory}
-                onModeChange={(mode) => applyCapabilityMode(FETCH_CONTRACTS, mode)}
+                onModeChange={(mode) =>
+                  applyCapabilityMode(FETCH_CONTRACTS, mode)
+                }
                 onOrderChange={(order) =>
                   applyCapabilityOrder(FETCH_CONTRACTS, order)
                 }
@@ -526,7 +538,8 @@ function CapabilityPolicyCard(props: {
   function modeHelp(): string {
     if (props.state.mixed) {
       return t('toolsApi.mixedModeHelp', {
-        defaultValue: 'Protocols use different rules. See per-protocol overrides.',
+        defaultValue:
+          'Protocols use different rules. See per-protocol overrides.',
       })
     }
     switch (props.state.mode) {
@@ -561,7 +574,10 @@ function CapabilityPolicyCard(props: {
     <div className='flex flex-col gap-3 rounded-lg border p-3.5'>
       <div className='flex items-start justify-between gap-2'>
         <div className='flex flex-col gap-0.5'>
-          <h4 id={titleId} className='flex items-center gap-1.5 text-sm font-medium'>
+          <h4
+            id={titleId}
+            className='flex items-center gap-1.5 text-sm font-medium'
+          >
             {props.icon}
             {props.title}
           </h4>
@@ -603,7 +619,11 @@ function CapabilityPolicyCard(props: {
             {t('Only listed providers')}
           </ToggleGroupItem>
         </ToggleGroup>
-        <p id={modeHelpId} role='status' className='text-muted-foreground text-xs'>
+        <p
+          id={modeHelpId}
+          role='status'
+          className='text-muted-foreground text-xs'
+        >
           {modeHelp()}
         </p>
       </div>

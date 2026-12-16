@@ -73,11 +73,21 @@ describe('automatic reasoning channel preview', () => {
   it('calculates the draft tier and retains an explicit effort without selecting a channel or posting', async () => {
     const post = vi.spyOn(api, 'post')
     await openPreview()
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: '' } })
-    fireEvent.change(screen.getByLabelText('Preview input'), { target: { value: 'scale' } })
-    fireEvent.change(screen.getByLabelText('Input size (Tokens)'), { target: { value: '1500' } })
-    fireEvent.change(screen.getByLabelText('Client reasoning effort'), { target: { value: 'high' } })
-    const estimate = screen.getByRole('region', { name: 'Draft reasoning estimate' })
+    fireEvent.change(screen.getByLabelText('Channel'), {
+      target: { value: '' },
+    })
+    fireEvent.change(screen.getByLabelText('Preview input'), {
+      target: { value: 'scale' },
+    })
+    fireEvent.change(screen.getByLabelText('Input size (Tokens)'), {
+      target: { value: '1500' },
+    })
+    fireEvent.change(screen.getByLabelText('Client reasoning effort'), {
+      target: { value: 'high' },
+    })
+    const estimate = screen.getByRole('region', {
+      name: 'Draft reasoning estimate',
+    })
     expect(estimate.textContent).toContain('Matched tier1')
     expect(estimate.textContent).toContain('Effective reasoning efforthigh')
     expect(post).not.toHaveBeenCalled()

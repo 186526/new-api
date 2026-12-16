@@ -126,7 +126,10 @@ export async function getChannelCustomTools(
     )
     return customToolsSchema.parse(requireServerSuccess(data).data)
   } catch (error) {
-    throw new CustomToolRequestError(error, t('Failed to load tool configuration.'))
+    throw new CustomToolRequestError(
+      error,
+      t('Failed to load tool configuration.')
+    )
   }
 }
 
@@ -152,7 +155,9 @@ export async function changeChannelCustomTool(
               : { enabled: false },
             config
           )
-    return customToolStatusSchema.parse(requireServerSuccess(response.data).data)
+    return customToolStatusSchema.parse(
+      requireServerSuccess(response.data).data
+    )
   } catch (error) {
     throw new CustomToolRequestError(
       error,

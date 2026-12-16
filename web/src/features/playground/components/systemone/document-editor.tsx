@@ -18,12 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/ui/tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
 import type {
@@ -99,7 +94,9 @@ export function DocumentEditor(props: {
           className='min-h-80 font-mono text-xs'
           value={props.jsonText}
           disabled={props.disabled}
-          onChange={(event) => props.onJsonTextChange(event.currentTarget.value)}
+          onChange={(event) =>
+            props.onJsonTextChange(event.currentTarget.value)
+          }
         />
       </TabsContent>
     </Tabs>

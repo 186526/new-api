@@ -52,7 +52,11 @@ export function BoxOverlay(props: {
   return (
     <figure className={cn('flex min-w-0 flex-col gap-2', props.className)}>
       <div className='bg-muted relative w-fit max-w-full overflow-hidden rounded-lg border'>
-        <img src={props.src} alt={props.alt} className='block max-h-96 max-w-full' />
+        <img
+          src={props.src}
+          alt={props.alt}
+          className='block max-h-96 max-w-full'
+        />
         {props.boxes.map((entry) => {
           const top = clampFraction(entry.box.top)
           const bottom = clampFraction(entry.box.bottom)

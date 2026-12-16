@@ -130,9 +130,16 @@ function ToolModelMappingField(props: {
               />
             </FormControl>
             <FormDescription>
-              {target === undefined && t('Fix the model mapping JSON in Routing & Mapping before editing this field.')}
-              {target !== undefined && props.model === TOOLS_SEARCH_MODEL && t('Maps tools-search to the upstream model.')}
-              {target !== undefined && props.model === TOOLS_FETCH_MODEL && t('Maps tools-fetch to the upstream model.')}
+              {target === undefined &&
+                t(
+                  'Fix the model mapping JSON in Routing & Mapping before editing this field.'
+                )}
+              {target !== undefined &&
+                props.model === TOOLS_SEARCH_MODEL &&
+                t('Maps tools-search to the upstream model.')}
+              {target !== undefined &&
+                props.model === TOOLS_FETCH_MODEL &&
+                t('Maps tools-fetch to the upstream model.')}
             </FormDescription>
             <FormMessage />
           </FormItem>
@@ -163,12 +170,14 @@ export function WebSearchSetting(props: {
     provider
   )
   const channelProvider = availability.provider
-  const preferredProvider = provider && provider !== 'local' ? provider : channelProvider?.provider
+  const preferredProvider =
+    provider && provider !== 'local' ? provider : channelProvider?.provider
   const antigravity = preferredProvider === 'antigravity'
-  const preferredMetadata = Object.values(props.toolCatalog?.channel_types ?? {}).find(
-    (item) => item.provider === preferredProvider
-  )
-  const fixedSearchModel = preferredMetadata?.search.fixed_model ??
+  const preferredMetadata = Object.values(
+    props.toolCatalog?.channel_types ?? {}
+  ).find((item) => item.provider === preferredProvider)
+  const fixedSearchModel =
+    preferredMetadata?.search.fixed_model ??
     (antigravity ? 'gemini-3.5-flash-lite' : undefined)
   const searchEnabled = models.includes(TOOLS_SEARCH_MODEL)
   const fetchEnabled = models.includes(TOOLS_FETCH_MODEL)
@@ -249,9 +258,11 @@ export function WebSearchSetting(props: {
           {availability.requiresSearchMapping && searchEnabled && (
             <ToolModelMappingField
               model={TOOLS_SEARCH_MODEL}
-              label={props.channelType === CHANNEL_TYPE_CODEX
-                ? t('Codex upstream search model')
-                : t('Upstream search model')}
+              label={
+                props.channelType === CHANNEL_TYPE_CODEX
+                  ? t('Codex upstream search model')
+                  : t('Upstream search model')
+              }
               disabled={props.disabled}
             />
           )}
@@ -321,7 +332,9 @@ export function WebSearchSetting(props: {
             {fixedSearchModel && searchEnabled && (
               <div className='bg-background flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm'>
                 <span className='font-medium'>
-                  {antigravity ? t('Antigravity search model') : t('Search model')}
+                  {antigravity
+                    ? t('Antigravity search model')
+                    : t('Search model')}
                 </span>
                 <Badge variant='secondary' className='font-mono text-xs'>
                   {fixedSearchModel}

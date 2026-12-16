@@ -51,9 +51,7 @@ type DocsCommandPaletteProps = {
   supportedEndpoint?: SupportedEndpointMap
 }
 
-function ResultItem(
-  props: { command: DocsCommand } & { onOpen: () => void }
-) {
+function ResultItem(props: { command: DocsCommand } & { onOpen: () => void }) {
   return (
     <CommandItem
       value={props.command.id}

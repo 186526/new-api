@@ -40,18 +40,30 @@ const stableMessages: Record<string, string> = {
   'redaction.disabled': 'request redaction is disabled by the administrator',
   'redaction.limit_exceeded': 'redaction processing limit exceeded',
   'redaction.invalid_document': 'invalid redaction document',
-  'redaction.unsupported_strategy': 'invalid redaction configuration: strategy: unsupported strategy',
-  'redaction.scope_required': 'invalid redaction configuration: scopes: select at least one scope',
-  'redaction.rule_required': 'invalid redaction configuration: builtin_rules: select at least one rule',
-  'redaction.too_many_rules': 'invalid redaction configuration: custom_rules: too many rules',
-  'redaction.too_many_allowlist_entries': 'invalid redaction configuration: allowlist: too many entries',
-  'redaction.invalid_builtin_rule': 'invalid redaction configuration: builtin_rules: unknown or repeated rule',
-  'redaction.invalid_rule_id': 'invalid redaction configuration: custom_rules.id: invalid or repeated rule ID',
-  'redaction.invalid_rule_label': 'invalid redaction configuration: custom_rules.label: use 2–24 uppercase letters, digits or underscores',
-  'redaction.replacement_too_long': 'invalid redaction configuration: custom_rules.replacement: replacement is too long',
-  'redaction.invalid_pattern': 'invalid redaction configuration: custom_rules.pattern: use a valid nonempty RE2 pattern',
-  'redaction.invalid_allowlist_entry': 'invalid redaction configuration: allowlist: entry must contain 1–128 bytes',
-  'redaction.restore_unavailable': 'invalid redaction configuration: restore_pii_in_response: response restoration is disabled for this policy',
+  'redaction.unsupported_strategy':
+    'invalid redaction configuration: strategy: unsupported strategy',
+  'redaction.scope_required':
+    'invalid redaction configuration: scopes: select at least one scope',
+  'redaction.rule_required':
+    'invalid redaction configuration: builtin_rules: select at least one rule',
+  'redaction.too_many_rules':
+    'invalid redaction configuration: custom_rules: too many rules',
+  'redaction.too_many_allowlist_entries':
+    'invalid redaction configuration: allowlist: too many entries',
+  'redaction.invalid_builtin_rule':
+    'invalid redaction configuration: builtin_rules: unknown or repeated rule',
+  'redaction.invalid_rule_id':
+    'invalid redaction configuration: custom_rules.id: invalid or repeated rule ID',
+  'redaction.invalid_rule_label':
+    'invalid redaction configuration: custom_rules.label: use 2–24 uppercase letters, digits or underscores',
+  'redaction.replacement_too_long':
+    'invalid redaction configuration: custom_rules.replacement: replacement is too long',
+  'redaction.invalid_pattern':
+    'invalid redaction configuration: custom_rules.pattern: use a valid nonempty RE2 pattern',
+  'redaction.invalid_allowlist_entry':
+    'invalid redaction configuration: allowlist: entry must contain 1–128 bytes',
+  'redaction.restore_unavailable':
+    'invalid redaction configuration: restore_pii_in_response: response restoration is disabled for this policy',
 }
 
 export function redactionErrorMessage(
@@ -59,11 +71,17 @@ export function redactionErrorMessage(
   response: Pick<ApiResponse, 'field' | 'message' | 'message_key'>,
   fallback: string
 ): string {
-  if (response.message_key && Object.hasOwn(stableMessages, response.message_key)) {
+  if (
+    response.message_key &&
+    Object.hasOwn(stableMessages, response.message_key)
+  ) {
     return t(stableMessages[response.message_key])
   }
   if (!response.message) return fallback
-  const match = /^invalid redaction configuration: ([a-z_]+(?:\.\d+(?:\.[a-z_]+)?)?): ([^.]+)$/.exec(response.message)
+  const match =
+    /^invalid redaction configuration: ([a-z_]+(?:\.\d+(?:\.[a-z_]+)?)?): ([^.]+)$/.exec(
+      response.message
+    )
   if (match && response.field === `redaction_config.${match[1]}`) {
     const normalizedField = match[1].replace(/\.\d+(?=\.|$)/, '')
     const key = `invalid redaction configuration: ${normalizedField}: ${match[2]}`
@@ -82,7 +100,10 @@ export function attachRedactionError(
 
   let field = response.field.slice(prefix.length)
   if (/^allowlist\.\d+$/.test(field)) field = 'allowlist'
-  if (!groupFields.has(field) && !/^custom_rules\.\d+\.(id|label|pattern|replacement)$/.test(field)) {
+  if (
+    !groupFields.has(field) &&
+    !/^custom_rules\.\d+\.(id|label|pattern|replacement)$/.test(field)
+  ) {
     return false
   }
 
@@ -97,5 +118,8 @@ export function needsRedactionRevision(patch: {
   redaction_enabled?: boolean
   redaction_config?: unknown
 }): boolean {
-  return patch.redaction_enabled !== undefined || patch.redaction_config !== undefined
+  return (
+    patch.redaction_enabled !== undefined ||
+    patch.redaction_config !== undefined
+  )
 }

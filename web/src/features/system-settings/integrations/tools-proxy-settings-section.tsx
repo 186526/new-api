@@ -53,17 +53,21 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { cn } from '@/lib/utils'
 import { ToolsApiContent } from '@/features/tools-api'
 import { ProviderOrderEditor } from '@/features/tools-api/components/ProviderOrderEditor'
 import { ToolsCache } from '@/features/tools-api/components/ToolsCache'
 import { ToolsDiagnostics } from '@/features/tools-api/components/ToolsDiagnostics'
 import { ToolsNavigation } from '@/features/tools-api/components/ToolsNavigation'
-import { getProviderSummary, summaryKey, type ProviderSummary } from '@/features/tools-api/lib/admin'
+import {
+  getProviderSummary,
+  summaryKey,
+  type ProviderSummary,
+} from '@/features/tools-api/lib/admin'
 import {
   parseProviderOrder,
   supportsToolContract,
 } from '@/features/tools-api/lib/group-policies'
+import { cn } from '@/lib/utils'
 
 import {
   SettingsForm,
@@ -78,7 +82,10 @@ import { useSystemOptions } from '../hooks/use-system-options'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
-const createToolsProxySchema = (t: (key: string) => string, directory?: ProviderSummary[]) =>
+const createToolsProxySchema = (
+  t: (key: string) => string,
+  directory?: ProviderSummary[]
+) =>
   z.object({
     websearch_setting: z.object({
       candidate_order: z.string().superRefine((value, ctx) => {
@@ -99,7 +106,12 @@ const createToolsProxySchema = (t: (key: string) => string, directory?: Provider
         }
       }),
       fallback_enabled: z.boolean().optional(),
-      local_fetch_max_bytes: z.number().int().min(1).max(8 * 1024 * 1024).optional(),
+      local_fetch_max_bytes: z
+        .number()
+        .int()
+        .min(1)
+        .max(8 * 1024 * 1024)
+        .optional(),
       native_first: z.boolean(),
       builtin_fallback_enabled: z.boolean(),
       search_cache_ttl_seconds: z.number().int().min(-1),
@@ -263,12 +275,18 @@ export function ToolsProxySettingsSection({
   )
 
   const options = useSystemOptions().data?.data
-  const searchFallback = options?.find(({ key }) => key === 'websearch_setting.fallback_enabled')?.value
-  const fetchLimit = options?.find(({ key }) => key === 'websearch_setting.local_fetch_max_bytes')?.value
+  const searchFallback = options?.find(
+    ({ key }) => key === 'websearch_setting.fallback_enabled'
+  )?.value
+  const fetchLimit = options?.find(
+    ({ key }) => key === 'websearch_setting.local_fetch_max_bytes'
+  )?.value
   const formDefaults = useMemo(() => {
     const defaults = buildFormDefaults(defaultValues)
-    defaults.websearch_setting.fallback_enabled = searchFallback === undefined ? undefined : searchFallback === 'true'
-    defaults.websearch_setting.local_fetch_max_bytes = fetchLimit === undefined ? undefined : Number(fetchLimit)
+    defaults.websearch_setting.fallback_enabled =
+      searchFallback === undefined ? undefined : searchFallback === 'true'
+    defaults.websearch_setting.local_fetch_max_bytes =
+      fetchLimit === undefined ? undefined : Number(fetchLimit)
     return defaults
   }, [defaultValues, searchFallback, fetchLimit])
 
@@ -278,7 +296,10 @@ export function ToolsProxySettingsSection({
     meta: { errorToast: false },
   })
   const directory = directoryQuery.isError ? undefined : directoryQuery.data
-  const toolsProxySchema = useMemo(() => createToolsProxySchema(t, directory), [t, directory])
+  const toolsProxySchema = useMemo(
+    () => createToolsProxySchema(t, directory),
+    [t, directory]
+  )
 
   const form = useForm<ToolsProxyFormValues>({
     resolver: zodResolver(toolsProxySchema),
@@ -324,12 +345,23 @@ export function ToolsProxySettingsSection({
     const normalized = normalizeFormValues(values)
     const fallback = values.websearch_setting.fallback_enabled
     const maxBytes = values.websearch_setting.local_fetch_max_bytes
-    const saveFallback = searchFallback !== undefined && fallback !== undefined && fallback !== (searchFallback === 'true')
-    const saveLimit = fetchLimit !== undefined && maxBytes !== undefined && maxBytes !== Number(fetchLimit)
+    const saveFallback =
+      searchFallback !== undefined &&
+      fallback !== undefined &&
+      fallback !== (searchFallback === 'true')
+    const saveLimit =
+      fetchLimit !== undefined &&
+      maxBytes !== undefined &&
+      maxBytes !== Number(fetchLimit)
     const updates = (
       Object.keys(normalized) as Array<keyof FlatToolsProxySettings>
     ).filter((key) => {
-      if (key === 'websearch_setting.retry_attempts' || key === 'websearch_setting.retry_base_delay_milliseconds') return false
+      if (
+        key === 'websearch_setting.retry_attempts' ||
+        key === 'websearch_setting.retry_base_delay_milliseconds'
+      ) {
+        return false
+      }
       if (normalized[key] === baselineRef.current[key]) return false
       // An empty key field means "leave the stored key alone".
       if (key === 'websearch_setting.exa_api_key' && normalized[key] === '') {
@@ -344,10 +376,16 @@ export function ToolsProxySettingsSection({
     }
 
     if (saveFallback) {
-      await updateOption.mutateAsync({ key: 'websearch_setting.fallback_enabled', value: fallback })
+      await updateOption.mutateAsync({
+        key: 'websearch_setting.fallback_enabled',
+        value: fallback,
+      })
     }
     if (saveLimit) {
-      await updateOption.mutateAsync({ key: 'websearch_setting.local_fetch_max_bytes', value: maxBytes })
+      await updateOption.mutateAsync({
+        key: 'websearch_setting.local_fetch_max_bytes',
+        value: maxBytes,
+      })
     }
 
     for (const key of updates) {
@@ -408,396 +446,446 @@ export function ToolsProxySettingsSection({
 
         <TabsContent value='default' className='mt-0'>
           <Form {...form}>
-            <SettingsForm onSubmit={form.handleSubmit(onSubmit)} autoComplete='off'>
+            <SettingsForm
+              onSubmit={form.handleSubmit(onSubmit)}
+              autoComplete='off'
+            >
               <SettingsPageFormActions
                 onSave={form.handleSubmit(onSubmit)}
                 isSaving={updateOption.isPending}
                 saveLabel='Save Tools Proxy settings'
               />
 
-          <div
-            role='group'
-            aria-labelledby={orderTitleId}
-            className='flex min-w-0 flex-col gap-4'
-          >
-            <h4 id={orderTitleId} className='font-medium'>
-              {t('Candidate order')}
-            </h4>
-            {directoryQuery.isError && (
-              <div className='flex flex-wrap items-center gap-2'>
-                <p role='status' className='text-muted-foreground text-sm'>
-                  {t('Provider directory is unavailable. Existing selections are preserved.')}
-                </p>
-                <Button type='button' variant='outline' size='sm' disabled={directoryQuery.isFetching} onClick={() => void directoryQuery.refetch()}>
-                  {t('Retry')}
-                </Button>
-              </div>
-            )}
-            <SettingsFormGrid>
-              <FormField
-                control={form.control}
-                name='websearch_setting.candidate_order'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Provider order')}</FormLabel>
-                    <FormControl>
-                      <ProviderOrderEditor
-                        value={field.value}
-                        directory={directory}
-                        onChange={field.onChange}
-                        onBlur={field.onBlur}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Leave the list empty to use the built-in order.')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='websearch_setting.native_first'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Prefer native providers')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Keep the provider whose upstream speaks the client contract ahead of the rest. Turn off to follow only the candidate order.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='websearch_setting.builtin_fallback_enabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>
-                        {t('Enable built-in tool fallback')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Use configured Exa or local fetch when no eligible channel is available. Group policies still apply.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        name={field.name}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-            </SettingsFormGrid>
-          </div>
-
-          <Separator />
-
-          <div
-            role='group'
-            aria-labelledby={cacheTitleId}
-            className='flex min-w-0 flex-col gap-4'
-          >
-            <h4 id={cacheTitleId} className='font-medium'>
-              {t('Cache and retries')}
-            </h4>
-            <SettingsFormGrid>
-              <FormField
-                control={form.control}
-                name='websearch_setting.search_cache_ttl_seconds'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Search cache TTL (seconds)')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        min={-1}
-                        step={1}
-                        {...safeNumberFieldProps(field)}
-                      />
-                    </FormControl>
-                    <FormDescription>
+              <div
+                role='group'
+                aria-labelledby={orderTitleId}
+                className='flex min-w-0 flex-col gap-4'
+              >
+                <h4 id={orderTitleId} className='font-medium'>
+                  {t('Candidate order')}
+                </h4>
+                {directoryQuery.isError && (
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <p role='status' className='text-muted-foreground text-sm'>
                       {t(
-                        '0 uses the built-in 600 seconds. -1 disables the search cache.'
+                        'Provider directory is unavailable. Existing selections are preserved.'
                       )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='websearch_setting.fetch_cache_ttl_seconds'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Fetch cache TTL (seconds)')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        min={-1}
-                        step={1}
-                        {...safeNumberFieldProps(field)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        '0 uses the built-in 3600 seconds. -1 disables the fetch cache.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </SettingsFormGrid>
-
-            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-              <div className='rounded-lg border px-3.5 py-2.5'>
-                <CollapsibleTrigger
-                  render={
-                    <button
+                    </p>
+                    <Button
                       type='button'
-                      className='flex w-full items-center justify-between gap-2 py-1 text-left text-sm font-medium'
-                    />
-                  }
-                >
-                  <span>{t('Advanced network & legacy settings')}</span>
-                  <ChevronDown
-                    className={cn(
-                      'text-muted-foreground size-4 transition-transform',
-                      advancedOpen && 'rotate-180'
+                      variant='outline'
+                      size='sm'
+                      disabled={directoryQuery.isFetching}
+                      onClick={() => void directoryQuery.refetch()}
+                    >
+                      {t('Retry')}
+                    </Button>
+                  </div>
+                )}
+                <SettingsFormGrid>
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.candidate_order'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Provider order')}</FormLabel>
+                        <FormControl>
+                          <ProviderOrderEditor
+                            value={field.value}
+                            directory={directory}
+                            onChange={field.onChange}
+                            onBlur={field.onBlur}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('Leave the list empty to use the built-in order.')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
                     )}
-                    aria-hidden='true'
                   />
-                </CollapsibleTrigger>
-                <CollapsibleContent className='pt-3'>
-                  <SettingsFormGrid>
-                    {searchFallback !== undefined && (
-                      <FormField control={form.control} name='websearch_setting.fallback_enabled' render={({ field }) => (
-                        <SettingsSwitchItem>
-                          <SettingsSwitchContent><FormLabel>{t('Inject default search parameters')}</FormLabel></SettingsSwitchContent>
-                          <FormControl><Switch checked={field.value ?? false} onCheckedChange={field.onChange} /></FormControl>
-                        </SettingsSwitchItem>
-                      )} />
-                    )}
-                    {fetchLimit !== undefined && (
-                      <FormField control={form.control} name='websearch_setting.local_fetch_max_bytes' render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Local fetch limit (bytes)')}</FormLabel>
-                          <FormControl><Input type='number' min={1} max={8 * 1024 * 1024} step={1} {...safeNumberFieldProps(field)} /></FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )} />
-                    )}
-                    <FormField
-                      control={form.control}
-                      name='websearch_setting.redirect_cache_ttl_seconds'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Redirect cache TTL (seconds)')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={-1}
-                              step={1}
-                              {...safeNumberFieldProps(field)}
-                            />
-                          </FormControl>
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.native_first'
+                    render={({ field }) => (
+                      <SettingsSwitchItem>
+                        <SettingsSwitchContent>
+                          <FormLabel>{t('Prefer native providers')}</FormLabel>
                           <FormDescription>
                             {t(
-                              '0 uses the built-in 86400 seconds. -1 disables the redirect cache.'
+                              'Keep the provider whose upstream speaks the client contract ahead of the rest. Turn off to follow only the candidate order.'
                             )}
                           </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='websearch_setting.response_header_timeout_seconds'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            {t('Response header timeout (seconds)')}
-                          </FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={0}
-                              step={1}
-                              {...safeNumberFieldProps(field)}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('0 uses the built-in 25 seconds.')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='websearch_setting.retry_attempts'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Retry attempts')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={0}
-                              max={5}
-                              readOnly
-                              step={1}
-                              {...safeNumberFieldProps(field)}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Legacy setting. Tool requests are not retried after sending.')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='websearch_setting.retry_base_delay_milliseconds'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            {t('Retry base delay (milliseconds)')}
-                          </FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              readOnly
-                              min={0}
-                              step={1}
-                              {...safeNumberFieldProps(field)}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Legacy setting. Tool requests are not retried after sending.')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </SettingsFormGrid>
-                </CollapsibleContent>
-              </div>
-            </Collapsible>
-          </div>
-
-          <Separator />
-
-          <div
-            role='group'
-            aria-labelledby={upstreamTitleId}
-            className='flex min-w-0 flex-col gap-4'
-          >
-            <h4 id={upstreamTitleId} className='font-medium'>
-              {t('Upstreams')}
-            </h4>
-            <SettingsFormGrid>
-              <FormField
-                control={form.control}
-                name='websearch_setting.exa_base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Exa base URL')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='url'
-                        inputMode='url'
-                        placeholder='https://api.exa.ai'
-                        autoComplete='off'
-                        {...field}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Leave blank to use https://api.exa.ai.')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name='websearch_setting.exa_api_key'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Exa API key')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='password'
-                        placeholder={t('Enter new key to update')}
-                        autoComplete='new-password'
-                        {...field}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {exaKeyConfigured
-                        ? t('Configured. Leave blank to keep the current key.')
-                        : t(
-                            'Leave blank to let only channels bound to Exa use it.'
-                          )}
-                    </FormDescription>
-                    <FormMessage />
-                    {exaKeyConfigured && (
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        className='justify-self-start'
-                        disabled={isSubmitting || updateOption.isPending}
-                        onClick={() => setClearKeyOpen(true)}
-                      >
-                        {t('Clear Exa key')}
-                      </Button>
+                        </SettingsSwitchContent>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </SettingsSwitchItem>
                     )}
-                  </FormItem>
-                )}
-              />
-              <div className='flex flex-col gap-2'>
-                <span className='text-sm font-medium leading-none'>
-                  {t('Antigravity search model')}
-                </span>
-                <div className='bg-muted/30 text-muted-foreground flex h-9 items-center rounded-md border px-3 font-mono text-sm'>
-                  gemini-3.5-flash-lite
-                </div>
+                  />
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.builtin_fallback_enabled'
+                    render={({ field }) => (
+                      <SettingsSwitchItem>
+                        <SettingsSwitchContent>
+                          <FormLabel>
+                            {t('Enable built-in tool fallback')}
+                          </FormLabel>
+                          <FormDescription>
+                            {t(
+                              'Use configured Exa or local fetch when no eligible channel is available. Group policies still apply.'
+                            )}
+                          </FormDescription>
+                        </SettingsSwitchContent>
+                        <FormControl>
+                          <Switch
+                            name={field.name}
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </SettingsSwitchItem>
+                    )}
+                  />
+                </SettingsFormGrid>
               </div>
-            </SettingsFormGrid>
-          </div>
-        </SettingsForm>
-      </Form>
-      <ConfirmDialog
-        open={clearKeyOpen}
-        onOpenChange={(open) => {
-          if (!updateOption.isPending) setClearKeyOpen(open)
-        }}
-        title={t('Clear Exa key?')}
-        desc={t('Tools Proxy will stop using the stored Exa key.')}
-        confirmText={t('Clear')}
-        destructive
-        isLoading={updateOption.isPending}
-        disabled={!exaKeyConfigured || isSubmitting}
-        handleConfirm={() => void clearExaKey()}
-      />
+
+              <Separator />
+
+              <div
+                role='group'
+                aria-labelledby={cacheTitleId}
+                className='flex min-w-0 flex-col gap-4'
+              >
+                <h4 id={cacheTitleId} className='font-medium'>
+                  {t('Cache and retries')}
+                </h4>
+                <SettingsFormGrid>
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.search_cache_ttl_seconds'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Search cache TTL (seconds)')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={-1}
+                            step={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            '0 uses the built-in 600 seconds. -1 disables the search cache.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.fetch_cache_ttl_seconds'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Fetch cache TTL (seconds)')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={-1}
+                            step={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            '0 uses the built-in 3600 seconds. -1 disables the fetch cache.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </SettingsFormGrid>
+
+                <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+                  <div className='rounded-lg border px-3.5 py-2.5'>
+                    <CollapsibleTrigger
+                      render={
+                        <button
+                          type='button'
+                          className='flex w-full items-center justify-between gap-2 py-1 text-left text-sm font-medium'
+                        />
+                      }
+                    >
+                      <span>{t('Advanced network & legacy settings')}</span>
+                      <ChevronDown
+                        className={cn(
+                          'text-muted-foreground size-4 transition-transform',
+                          advancedOpen && 'rotate-180'
+                        )}
+                        aria-hidden='true'
+                      />
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className='pt-3'>
+                      <SettingsFormGrid>
+                        {searchFallback !== undefined && (
+                          <FormField
+                            control={form.control}
+                            name='websearch_setting.fallback_enabled'
+                            render={({ field }) => (
+                              <SettingsSwitchItem>
+                                <SettingsSwitchContent>
+                                  <FormLabel>
+                                    {t('Inject default search parameters')}
+                                  </FormLabel>
+                                </SettingsSwitchContent>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value ?? false}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                              </SettingsSwitchItem>
+                            )}
+                          />
+                        )}
+                        {fetchLimit !== undefined && (
+                          <FormField
+                            control={form.control}
+                            name='websearch_setting.local_fetch_max_bytes'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>
+                                  {t('Local fetch limit (bytes)')}
+                                </FormLabel>
+                                <FormControl>
+                                  <Input
+                                    type='number'
+                                    min={1}
+                                    max={8 * 1024 * 1024}
+                                    step={1}
+                                    {...safeNumberFieldProps(field)}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        )}
+                        <FormField
+                          control={form.control}
+                          name='websearch_setting.redirect_cache_ttl_seconds'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                {t('Redirect cache TTL (seconds)')}
+                              </FormLabel>
+                              <FormControl>
+                                <Input
+                                  type='number'
+                                  min={-1}
+                                  step={1}
+                                  {...safeNumberFieldProps(field)}
+                                />
+                              </FormControl>
+                              <FormDescription>
+                                {t(
+                                  '0 uses the built-in 86400 seconds. -1 disables the redirect cache.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={form.control}
+                          name='websearch_setting.response_header_timeout_seconds'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                {t('Response header timeout (seconds)')}
+                              </FormLabel>
+                              <FormControl>
+                                <Input
+                                  type='number'
+                                  min={0}
+                                  step={1}
+                                  {...safeNumberFieldProps(field)}
+                                />
+                              </FormControl>
+                              <FormDescription>
+                                {t('0 uses the built-in 25 seconds.')}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={form.control}
+                          name='websearch_setting.retry_attempts'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{t('Retry attempts')}</FormLabel>
+                              <FormControl>
+                                <Input
+                                  type='number'
+                                  min={0}
+                                  max={5}
+                                  readOnly
+                                  step={1}
+                                  {...safeNumberFieldProps(field)}
+                                />
+                              </FormControl>
+                              <FormDescription>
+                                {t(
+                                  'Legacy setting. Tool requests are not retried after sending.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={form.control}
+                          name='websearch_setting.retry_base_delay_milliseconds'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                {t('Retry base delay (milliseconds)')}
+                              </FormLabel>
+                              <FormControl>
+                                <Input
+                                  type='number'
+                                  readOnly
+                                  min={0}
+                                  step={1}
+                                  {...safeNumberFieldProps(field)}
+                                />
+                              </FormControl>
+                              <FormDescription>
+                                {t(
+                                  'Legacy setting. Tool requests are not retried after sending.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </SettingsFormGrid>
+                    </CollapsibleContent>
+                  </div>
+                </Collapsible>
+              </div>
+
+              <Separator />
+
+              <div
+                role='group'
+                aria-labelledby={upstreamTitleId}
+                className='flex min-w-0 flex-col gap-4'
+              >
+                <h4 id={upstreamTitleId} className='font-medium'>
+                  {t('Upstreams')}
+                </h4>
+                <SettingsFormGrid>
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.exa_base_url'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Exa base URL')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='url'
+                            inputMode='url'
+                            placeholder='https://api.exa.ai'
+                            autoComplete='off'
+                            {...field}
+                            onChange={(event) =>
+                              field.onChange(event.target.value)
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('Leave blank to use https://api.exa.ai.')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='websearch_setting.exa_api_key'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Exa API key')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='password'
+                            placeholder={t('Enter new key to update')}
+                            autoComplete='new-password'
+                            {...field}
+                            onChange={(event) =>
+                              field.onChange(event.target.value)
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {exaKeyConfigured
+                            ? t(
+                                'Configured. Leave blank to keep the current key.'
+                              )
+                            : t(
+                                'Leave blank to let only channels bound to Exa use it.'
+                              )}
+                        </FormDescription>
+                        <FormMessage />
+                        {exaKeyConfigured && (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            className='justify-self-start'
+                            disabled={isSubmitting || updateOption.isPending}
+                            onClick={() => setClearKeyOpen(true)}
+                          >
+                            {t('Clear Exa key')}
+                          </Button>
+                        )}
+                      </FormItem>
+                    )}
+                  />
+                  <div className='flex flex-col gap-2'>
+                    <span className='text-sm leading-none font-medium'>
+                      {t('Antigravity search model')}
+                    </span>
+                    <div className='bg-muted/30 text-muted-foreground flex h-9 items-center rounded-md border px-3 font-mono text-sm'>
+                      gemini-3.5-flash-lite
+                    </div>
+                  </div>
+                </SettingsFormGrid>
+              </div>
+            </SettingsForm>
+          </Form>
+          <ConfirmDialog
+            open={clearKeyOpen}
+            onOpenChange={(open) => {
+              if (!updateOption.isPending) setClearKeyOpen(open)
+            }}
+            title={t('Clear Exa key?')}
+            desc={t('Tools Proxy will stop using the stored Exa key.')}
+            confirmText={t('Clear')}
+            destructive
+            isLoading={updateOption.isPending}
+            disabled={!exaKeyConfigured || isSubmitting}
+            handleConfirm={() => void clearExaKey()}
+          />
         </TabsContent>
 
         <TabsContent value='policies' className='mt-0'>

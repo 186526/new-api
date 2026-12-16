@@ -129,33 +129,42 @@ test.each([
   ['toolsApi.prefer', /unlisted eligible providers can still be used/i],
   ['Only listed providers', /listing a provider does not make it eligible/i],
   ['Disabled', /blocks requests to these endpoints for this group/i],
-])('selecting Fetch mode %s updates the live help without saving', async (mode, guidance) => {
-  mockOptions('{}')
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
-  renderToolsApi()
-  await screen.findByRole('combobox', { name: 'Group' })
-  const fetchMode = screen.getByRole('group', { name: 'Fetch' })
-  const button = within(fetchMode).getByRole('button', { name: mode })
-  const user = userEvent.setup()
+])(
+  'selecting Fetch mode %s updates the live help without saving',
+  async (mode, guidance) => {
+    mockOptions('{}')
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    renderToolsApi()
+    await screen.findByRole('combobox', { name: 'Group' })
+    const fetchMode = screen.getByRole('group', { name: 'Fetch' })
+    const button = within(fetchMode).getByRole('button', { name: mode })
+    const user = userEvent.setup()
 
-  button.focus()
-  await user.keyboard('[Space]')
+    button.focus()
+    await user.keyboard('[Space]')
 
-  expect(button).toHaveFocus()
-  expect(button).toHaveAttribute('aria-pressed', 'true')
-  expect(fetchMode).toHaveAccessibleDescription(guidance)
-  expect(screen.getByText(guidance)).toHaveAttribute('role', 'status')
-  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
-  expect(put).not.toHaveBeenCalled()
-})
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    expect(fetchMode).toHaveAccessibleDescription(guidance)
+    expect(screen.getByText(guidance)).toHaveAttribute('role', 'status')
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    expect(put).not.toHaveBeenCalled()
+  }
+)
 
 test('mixed Fetch rules refer to per-protocol overrides instead of a shared default', async () => {
-  mockOptions(JSON.stringify({ default: { 'tools/fetch': { mode: 'disabled' } } }))
+  mockOptions(
+    JSON.stringify({ default: { 'tools/fetch': { mode: 'disabled' } } })
+  )
   renderToolsApi()
   await screen.findByRole('combobox', { name: 'Group' })
 
   const fetchMode = screen.getByRole('group', { name: 'Fetch' })
-  expect(fetchMode).toHaveAccessibleDescription(/protocols use different rules/i)
+  expect(fetchMode).toHaveAccessibleDescription(
+    /protocols use different rules/i
+  )
   expect(within(fetchMode).queryByRole('button', { pressed: true })).toBeNull()
   expect(
     screen.getByRole('button', { name: /Per-protocol overrides \(Advanced\)/ })
@@ -350,27 +359,39 @@ test('an empty group response offers no rule editor', async () => {
 })
 
 test('an unavailable directory preserves a saved provider outside the fallback catalog', async () => {
-  mockOptions(JSON.stringify({
-    default: { 'tools/search': { mode: 'only', providers: ['new-provider'] } },
-  }))
+  mockOptions(
+    JSON.stringify({
+      default: {
+        'tools/search': { mode: 'only', providers: ['new-provider'] },
+      },
+    })
+  )
   const put = vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: true, data: { value: '{}', version: 'saved' } },
   })
   renderToolsApi()
   const user = userEvent.setup()
-  expect(await screen.findByText('Provider directory is unavailable. Existing selections are preserved.')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Remove: new-provider' })).toBeVisible()
+  expect(
+    await screen.findByText(
+      'Provider directory is unavailable. Existing selections are preserved.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Remove: new-provider' })
+  ).toBeVisible()
   await user.click(getRuleMode(toolsFetch, 'Disabled'))
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(put).toHaveBeenCalledWith(policiesPath, {
-    version,
-    value: JSON.stringify({
-      default: {
-        'tools/search': { mode: 'only', providers: ['new-provider'] },
-        'tools/fetch': { mode: 'disabled' },
-      },
-    }),
-  }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(policiesPath, {
+      version,
+      value: JSON.stringify({
+        default: {
+          'tools/search': { mode: 'only', providers: ['new-provider'] },
+          'tools/fetch': { mode: 'disabled' },
+        },
+      }),
+    })
+  )
 })
 
 test('a version conflict preserves the draft and does not retry the write', async () => {

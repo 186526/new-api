@@ -35,10 +35,7 @@ export const SEARCH_CONTRACTS: ToolContract[] = [
   'alpha/search',
   'moonshot/search',
 ]
-export const FETCH_CONTRACTS: ToolContract[] = [
-  'tools/fetch',
-  'moonshot/fetch',
-]
+export const FETCH_CONTRACTS: ToolContract[] = ['tools/fetch', 'moonshot/fetch']
 
 export const TOOL_PROVIDERS = [
   'antigravity',
@@ -116,7 +113,10 @@ export function parseProviderOrder(value: string): string[] {
     .filter(Boolean)
 }
 
-export function normalizeProviderOrder(providers: string[], _contract?: ToolContract): string[] {
+export function normalizeProviderOrder(
+  providers: string[],
+  _contract?: ToolContract
+): string[] {
   return providers
 }
 
@@ -178,7 +178,9 @@ export function groupPolicyFormValues(
           mode: policy?.mode ?? 'inherit',
           order:
             policy && usesProviderOrder(policy.mode)
-              ? normalizeProviderOrder(policy.providers ?? [], contract).join(', ')
+              ? normalizeProviderOrder(policy.providers ?? [], contract).join(
+                  ', '
+                )
               : '',
         },
       ]
@@ -210,7 +212,10 @@ export function updateGroupPolicies(
     } else {
       groupRules[contract] = {
         mode: rule.mode,
-        providers: normalizeProviderOrder(parseProviderOrder(rule.order), contract),
+        providers: normalizeProviderOrder(
+          parseProviderOrder(rule.order),
+          contract
+        ),
       }
     }
   }

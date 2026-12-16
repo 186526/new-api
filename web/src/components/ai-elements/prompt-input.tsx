@@ -690,9 +690,13 @@ export const PromptInput = ({
     const blob = await response.blob()
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
-      reader.addEventListener('loadend', () => resolve(reader.result as string), {
-        once: true,
-      })
+      reader.addEventListener(
+        'loadend',
+        () => resolve(reader.result as string),
+        {
+          once: true,
+        }
+      )
       reader.addEventListener('error', reject, { once: true })
       reader.readAsDataURL(blob)
     })
@@ -1040,7 +1044,8 @@ interface SpeechRecognition extends EventTarget {
     type: EventName,
     listener: (event: SpeechRecognitionEvents[EventName]) => void,
     options?: AddEventListenerOptions
-  ) => void) & EventTarget['addEventListener']
+  ) => void) &
+    EventTarget['addEventListener']
 }
 
 interface SpeechRecognitionEvents {

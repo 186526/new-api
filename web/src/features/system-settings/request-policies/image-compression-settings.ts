@@ -22,7 +22,11 @@ export function splitCompressionScope(value: string): string[] {
 }
 
 function readGlobCharacter(pattern: string[], index: number): number {
-  if (index >= pattern.length || pattern[index] === '-' || pattern[index] === ']') {
+  if (
+    index >= pattern.length ||
+    pattern[index] === '-' ||
+    pattern[index] === ']'
+  ) {
     return -1
   }
   if (pattern[index] !== '\\') return index + 1
@@ -51,24 +55,31 @@ function validGlob(value: string): boolean {
   return true
 }
 
-const channelScope = z.string().refine(
-  (value) =>
-    value.length <= 2048 && splitCompressionScope(value).every(
-      (id) => /^\+?0*[1-9]\d*$/.test(id) && BigInt(id) <= 9223372036854775807n
-    ),
-  { message: 'Enter positive channel IDs separated by commas.' }
-)
+const channelScope = z
+  .string()
+  .refine(
+    (value) =>
+      value.length <= 2048 &&
+      splitCompressionScope(value).every(
+        (id) => /^\+?0*[1-9]\d*$/.test(id) && BigInt(id) <= 9223372036854775807n
+      ),
+    { message: 'Enter positive channel IDs separated by commas.' }
+  )
 
-const modelScope = z.string().refine(
-  (value) => new TextEncoder().encode(value).length <= 4096 &&
-    splitCompressionScope(value).every(validGlob),
-  { message: 'Enter valid model globs within 4096 bytes.' }
-)
+const modelScope = z
+  .string()
+  .refine(
+    (value) =>
+      new TextEncoder().encode(value).length <= 4096 &&
+      splitCompressionScope(value).every(validGlob),
+    { message: 'Enter valid model globs within 4096 bytes.' }
+  )
 
-const evictPlaceholder = z.string().refine(
-  (value) => new TextEncoder().encode(value).length <= 512,
-  { message: 'Keep the placeholder within 512 bytes.' }
-)
+const evictPlaceholder = z
+  .string()
+  .refine((value) => new TextEncoder().encode(value).length <= 512, {
+    message: 'Keep the placeholder within 512 bytes.',
+  })
 
 export const imageCompressionSchema = z
   .object({
@@ -97,10 +108,15 @@ export const imageCompressionSchema = z
     evict_low_watermark_percent: z.number().int().min(10).max(90),
     evict_placeholder: evictPlaceholder,
   })
-  .refine((settings) => !settings.threshold_enabled || settings.max_dimension <= settings.min_dimension, {
-    path: ['max_dimension'],
-    message: 'The target edge cannot exceed the dimension threshold.',
-  })
+  .refine(
+    (settings) =>
+      !settings.threshold_enabled ||
+      settings.max_dimension <= settings.min_dimension,
+    {
+      path: ['max_dimension'],
+      message: 'The target edge cannot exceed the dimension threshold.',
+    }
+  )
 
 export type ImageCompressionSettings = z.infer<typeof imageCompressionSchema>
 

@@ -21,7 +21,11 @@ import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useForm, type Resolver, type SubmitErrorHandler } from 'react-hook-form'
+import {
+  useForm,
+  type Resolver,
+  type SubmitErrorHandler,
+} from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -323,8 +327,15 @@ export function ApiKeysMutateDrawer({
   }, [open])
 
   function reportSaveError(result: ApiResponse, fallback: string) {
-    if (result.field === 'count' && result.message_key === 'token.invalid_create_count') {
-      form.setError('tokenCount', { message: t('Token count must be between 1 and 100.') }, { shouldFocus: true })
+    if (
+      result.field === 'count' &&
+      result.message_key === 'token.invalid_create_count'
+    ) {
+      form.setError(
+        'tokenCount',
+        { message: t('Token count must be between 1 and 100.') },
+        { shouldFocus: true }
+      )
       return
     }
     const message = redactionErrorMessage(t, result, fallback)
@@ -399,12 +410,26 @@ export function ApiKeysMutateDrawer({
       const response = isAxiosError<ApiResponse & { code?: string }>(error)
         ? error.response
         : undefined
-      if (isUpdate && response?.status === 409 && response.data?.code === 'redaction_revision_conflict') {
+      if (
+        isUpdate &&
+        response?.status === 409 &&
+        response.data?.code === 'redaction_revision_conflict'
+      ) {
         setPolicyState({ target: formTarget, conflict: true })
-      } else if (!isUpdate && (!response || response.status === 408 || response.status >= 500)) {
+      } else if (
+        !isUpdate &&
+        (!response || response.status === 408 || response.status >= 500)
+      ) {
         leaveCreationUnconfirmed()
       } else if (response?.data?.success === false) {
-        reportSaveError(response.data, t(isUpdate ? ERROR_MESSAGES.UPDATE_FAILED : ERROR_MESSAGES.CREATE_FAILED))
+        reportSaveError(
+          response.data,
+          t(
+            isUpdate
+              ? ERROR_MESSAGES.UPDATE_FAILED
+              : ERROR_MESSAGES.CREATE_FAILED
+          )
+        )
       } else {
         handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
       }
@@ -665,7 +690,9 @@ export function ApiKeysMutateDrawer({
                           min={1}
                           max={100}
                           step={1}
-                          value={Number.isNaN(field.value) ? '' : field.value ?? ''}
+                          value={
+                            Number.isNaN(field.value) ? '' : (field.value ?? '')
+                          }
                           placeholder={t('Number of keys to create')}
                           onChange={(event) =>
                             field.onChange(event.target.valueAsNumber)
@@ -673,7 +700,9 @@ export function ApiKeysMutateDrawer({
                         />
                       </FormControl>
                       <FormDescription>
-                        {t('All keys in the batch share the same name and settings.')}
+                        {t(
+                          'All keys in the batch share the same name and settings.'
+                        )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -749,24 +778,47 @@ export function ApiKeysMutateDrawer({
             {open && (
               <ApiKeyRedactionSection open={open}>
                 {policy?.conflict && (
-                  <div role='alert' className='flex flex-col items-start gap-2 text-sm'>
+                  <div
+                    role='alert'
+                    className='flex flex-col items-start gap-2 text-sm'
+                  >
                     <p>{t('Redaction policy changed. Your draft was kept.')}</p>
                     {policy.conflict === true ? (
-                      <Button type='button' variant='outline' disabled={reviewingPolicy} onClick={() => void reviewLatestPolicy()}>
+                      <Button
+                        type='button'
+                        variant='outline'
+                        disabled={reviewingPolicy}
+                        onClick={() => void reviewLatestPolicy()}
+                      >
                         {t('Review latest policy')}
                       </Button>
                     ) : (
                       <>
-                        <p>{policy.conflict.redaction_enabled ? t('Redaction enabled') : t('Redaction disabled')}</p>
-                        <pre className='max-h-48 max-w-full overflow-auto rounded border p-2 whitespace-pre-wrap break-all'>
-                          {JSON.stringify(policy.conflict.redaction_config ?? {}, null, 2)}
+                        <p>
+                          {policy.conflict.redaction_enabled
+                            ? t('Redaction enabled')
+                            : t('Redaction disabled')}
+                        </p>
+                        <pre className='max-h-48 max-w-full overflow-auto rounded border p-2 break-all whitespace-pre-wrap'>
+                          {JSON.stringify(
+                            policy.conflict.redaction_config ?? {},
+                            null,
+                            2
+                          )}
                         </pre>
-                        <Button type='button' variant='outline' onClick={() => {
-                          const latest = policy.conflict
-                          if (latest && latest !== true) {
-                            setPolicyState({ target: formTarget, revision: latest.redaction_revision })
-                          }
-                        }}>
+                        <Button
+                          type='button'
+                          variant='outline'
+                          onClick={() => {
+                            const latest = policy.conflict
+                            if (latest && latest !== true) {
+                              setPolicyState({
+                                target: formTarget,
+                                revision: latest.redaction_revision,
+                              })
+                            }
+                          }}
+                        >
                           {t('Keep my redaction draft')}
                         </Button>
                       </>
@@ -872,11 +924,20 @@ export function ApiKeysMutateDrawer({
         </Form>
         <div role='status' className={cn(createUnconfirmed && 'px-6 text-sm')}>
           {createUnconfirmed &&
-            t('Creation could not be confirmed. Check the key list before submitting again.')}
+            t(
+              'Creation could not be confirmed. Check the key list before submitting again.'
+            )}
         </div>
         <SheetFooter className={sideDrawerFooterClassName()}>
           <SheetClose
-            render={<Button type='button' variant='outline' disabled={isSubmitting} className='w-full sm:w-auto' />}
+            render={
+              <Button
+                type='button'
+                variant='outline'
+                disabled={isSubmitting}
+                className='w-full sm:w-auto'
+              />
+            }
           >
             {t('Close')}
           </SheetClose>
@@ -884,7 +945,10 @@ export function ApiKeysMutateDrawer({
             type='submit'
             form={formId}
             disabled={
-              !isFormInitialized || isSubmitting || !!policy?.conflict || createUnconfirmed
+              !isFormInitialized ||
+              isSubmitting ||
+              !!policy?.conflict ||
+              createUnconfirmed
             }
             className='w-full sm:w-auto'
           >
@@ -945,7 +1009,9 @@ function ApiKeyAccessLimits(props: ApiKeyAccessLimitsProps) {
       </FormItem>
       <FieldSet aria-describedby={`${id}-status`} className='gap-2'>
         <FieldLegend variant='label'>
-          {t('keys.toolPermissions.title', { defaultValue: 'Tool permissions' })}
+          {t('keys.toolPermissions.title', {
+            defaultValue: 'Tool permissions',
+          })}
         </FieldLegend>
         <FieldGroup className='gap-2'>
           {tools.map((tool) => {

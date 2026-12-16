@@ -21,7 +21,9 @@ export function ApiKeyRedactionSummary(props: { apiKey: ApiKey }) {
       <Badge variant='secondary'>{t('Redaction enabled')}</Badge>
       {summary && (
         <span className='text-muted-foreground text-xs'>
-          {t('Rules: {{count}}', { count: summary.builtin_rules + summary.custom_rules })}
+          {t('Rules: {{count}}', {
+            count: summary.builtin_rules + summary.custom_rules,
+          })}
           {scopeLabels.length > 0 && <> · {scopeLabels.join(' / ')}</>}
         </span>
       )}

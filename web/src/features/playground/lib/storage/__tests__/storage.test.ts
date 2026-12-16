@@ -121,9 +121,7 @@ test('a stored server tool trace survives a save and load round trip', () => {
           query: 'weather tomorrow',
           status: 'ok',
           results_count: 1,
-          results: [
-            { title: 'Forecast', url: 'https://weather.example/' },
-          ],
+          results: [{ title: 'Forecast', url: 'https://weather.example/' }],
         },
       ],
     },

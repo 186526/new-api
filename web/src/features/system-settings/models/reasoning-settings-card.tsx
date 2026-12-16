@@ -151,10 +151,18 @@ export function ReasoningSettingsCard(props: { value: string }) {
   return (
     <SettingsSection title={t('Automatic reasoning')}>
       <div className='text-primary flex flex-wrap gap-4 text-sm'>
-        <Link className='underline underline-offset-4' to='/system-settings/models/$section' params={{ section: 'global' }}>
+        <Link
+          className='underline underline-offset-4'
+          to='/system-settings/models/$section'
+          params={{ section: 'global' }}
+        >
           {t('Thinking model blacklist')}
         </Link>
-        <Link className='underline underline-offset-4' to='/system-settings/models/$section' params={{ section: 'claude' }}>
+        <Link
+          className='underline underline-offset-4'
+          to='/system-settings/models/$section'
+          params={{ section: 'claude' }}
+        >
           {t('Claude thinking budget')}
         </Link>
       </div>
@@ -193,14 +201,21 @@ export function ReasoningSettingsCard(props: { value: string }) {
             <div className='grid gap-2 sm:grid-cols-3'>
               <Button
                 type='button'
-                variant={activePreset === 'economical' ? 'secondary' : 'outline'}
+                variant={
+                  activePreset === 'economical' ? 'secondary' : 'outline'
+                }
                 className='h-auto flex-col items-start gap-0.5 px-3 py-2.5 text-left'
                 disabled={!enabled || updateOption.isPending}
                 onClick={() =>
-                  applyPreset([3000, 12000, 32000], ['minimal', 'low', 'medium'])
+                  applyPreset(
+                    [3000, 12000, 32000],
+                    ['minimal', 'low', 'medium']
+                  )
                 }
               >
-                <span className='text-sm font-medium'>{t('Economical chat')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Economical chat')}
+                </span>
                 <span className='text-muted-foreground text-xs font-normal'>
                   minimal → low → medium
                 </span>
@@ -214,7 +229,9 @@ export function ReasoningSettingsCard(props: { value: string }) {
                   applyPreset([1500, 8000, 32000], ['low', 'medium', 'high'])
                 }
               >
-                <span className='text-sm font-medium'>{t('Balanced coding')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Balanced coding')}
+                </span>
                 <span className='text-muted-foreground text-xs font-normal'>
                   low → medium → high
                 </span>
@@ -228,7 +245,9 @@ export function ReasoningSettingsCard(props: { value: string }) {
                   applyPreset([1000, 6000, 24000], ['medium', 'high', 'xhigh'])
                 }
               >
-                <span className='text-sm font-medium'>{t('Deep analysis')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Deep analysis')}
+                </span>
                 <span className='text-muted-foreground text-xs font-normal'>
                   medium → high → xhigh
                 </span>
@@ -329,9 +348,12 @@ export function ReasoningSettingsCard(props: { value: string }) {
                 type='button'
                 variant='outline'
                 size='sm'
-                disabled={!enabled || updateOption.isPending || rows.fields.length >= 6}
+                disabled={
+                  !enabled || updateOption.isPending || rows.fields.length >= 6
+                }
                 onClick={() => {
-                  const previous = form.getValues('tiers').at(-1)?.max_scale || 0
+                  const previous =
+                    form.getValues('tiers').at(-1)?.max_scale || 0
                   rows.append({
                     max_scale: Math.min(previous + 1000, 1_000_000_000),
                     effort: 'high',
@@ -384,11 +406,17 @@ export function ReasoningSettingsCard(props: { value: string }) {
                                     max={1_000_000_000}
                                     inputMode='numeric'
                                     required
-                                    disabled={!enabled || updateOption.isPending}
+                                    disabled={
+                                      !enabled || updateOption.isPending
+                                    }
                                     aria-label={t('Reasoning tier {{index}}', {
                                       index: index + 1,
                                     })}
-                                    value={Number.isNaN(field.value) ? '' : field.value}
+                                    value={
+                                      Number.isNaN(field.value)
+                                        ? ''
+                                        : field.value
+                                    }
                                     onChange={(event) =>
                                       field.onChange(
                                         event.currentTarget.valueAsNumber
@@ -431,7 +459,10 @@ export function ReasoningSettingsCard(props: { value: string }) {
                     )
                   })}
                   <TableRow className='bg-muted/20'>
-                    <TableCell className='text-muted-foreground text-xs font-medium' colSpan={2}>
+                    <TableCell
+                      className='text-muted-foreground text-xs font-medium'
+                      colSpan={2}
+                    >
                       {t('Overflow effort')}
                     </TableCell>
                     <TableCell>
@@ -562,7 +593,10 @@ function ScopeFields(props: { control: PolicyControl; disabled?: boolean }) {
         {(
           [
             { name: 'model_patterns', label: t('Included model patterns') },
-            { name: 'exclude_model_patterns', label: t('Excluded model patterns') },
+            {
+              name: 'exclude_model_patterns',
+              label: t('Excluded model patterns'),
+            },
           ] as const
         ).map((item) => (
           <FormField

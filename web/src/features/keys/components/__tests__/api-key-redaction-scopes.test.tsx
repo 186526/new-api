@@ -22,9 +22,7 @@ await i18n.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-function Harness(props: {
-  onSubmit: (values: ApiKeyFormValues) => void
-}) {
+function Harness(props: { onSubmit: (values: ApiKeyFormValues) => void }) {
   const form = useForm<ApiKeyFormValues>({
     defaultValues: {
       ...getApiKeyFormDefaultValues(false),
@@ -78,7 +76,11 @@ test('lists all five request field scopes with the two new ones unchecked', asyn
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
-      data: { available: true, max_custom_rules_per_key: 5, allow_response_restore: true },
+      data: {
+        available: true,
+        max_custom_rules_per_key: 5,
+        allow_response_restore: true,
+      },
     },
   })
   renderSection()
@@ -89,7 +91,9 @@ test('lists all five request field scopes with the two new ones unchecked', asyn
   expect(
     screen.getByRole('checkbox', { name: 'Tool inputs and outputs' })
   ).toBeChecked()
-  expect(screen.getByRole('checkbox', { name: 'System prompt' })).not.toBeChecked()
+  expect(
+    screen.getByRole('checkbox', { name: 'System prompt' })
+  ).not.toBeChecked()
   expect(
     screen.getByRole('checkbox', { name: 'Assistant messages' })
   ).not.toBeChecked()
@@ -102,7 +106,11 @@ test('submitting after checking the new scopes sends both as enabled', async () 
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
-      data: { available: true, max_custom_rules_per_key: 5, allow_response_restore: true },
+      data: {
+        available: true,
+        max_custom_rules_per_key: 5,
+        allow_response_restore: true,
+      },
     },
   })
   const onSubmit = vi.fn()

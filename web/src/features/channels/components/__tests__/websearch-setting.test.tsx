@@ -65,7 +65,10 @@ const toolCatalog = {
     99: {
       provider: 'synthetic-provider',
       search: operation(true),
-      fetch: { ...operation(true), mapping_required_contracts: ['tools/fetch'] },
+      fetch: {
+        ...operation(true),
+        mapping_required_contracts: ['tools/fetch'],
+      },
     },
   },
   fallbacks: [
@@ -186,12 +189,18 @@ describe('Channel search and fetch settings values', () => {
     render(
       <SettingsForm
         channelType={99}
-        defaultValues={{ model_mapping: '{"tools-search":"search-model","chat":"upstream-chat"}' }}
+        defaultValues={{
+          model_mapping:
+            '{"tools-search":"search-model","chat":"upstream-chat"}',
+        }}
         onSave={(values) => saved.push(values)}
       />
     )
 
-    await user.type(screen.getByRole('textbox', { name: 'Upstream fetch model' }), 'fetch-model')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Upstream fetch model' }),
+      'fetch-model'
+    )
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(JSON.parse(saved[0].model_mapping ?? '')).toEqual({

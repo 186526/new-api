@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, it } from 'vitest'
 import i18next from 'i18next'
+import { describe, expect, it } from 'vitest'
 
 import {
   SYSTEM_ONE_REQUEST_PART,
@@ -41,7 +41,9 @@ function roundTrip(document: SystemOneJsonObject): SystemOneJsonObject {
   return visualToDocument(converted.model)
 }
 
-function modelWith(overrides: Partial<SystemOneVisualModel>): SystemOneVisualModel {
+function modelWith(
+  overrides: Partial<SystemOneVisualModel>
+): SystemOneVisualModel {
   return {
     model: 'jev-latest',
     state: { kind: 'string', text: 'anything' },
@@ -114,9 +116,7 @@ describe('System One visual/JSON round trip', () => {
 
   it('refuses a part named like the document part from either editor', () => {
     const model = modelWith({
-      assets: [
-        { name: 'page', part: SYSTEM_ONE_REQUEST_PART, file: null },
-      ],
+      assets: [{ name: 'page', part: SYSTEM_ONE_REQUEST_PART, file: null }],
     })
 
     // The visual editor's document, and the same field written by hand with

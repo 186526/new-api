@@ -44,7 +44,11 @@ async function listEnabledKeys(signal: AbortSignal): Promise<KeyOption[]> {
   return options
 }
 
-function KeyConfigCopy(props: { baseUrl: string; userId: number; initialGroup?: string }) {
+function KeyConfigCopy(props: {
+  baseUrl: string
+  userId: number
+  initialGroup?: string
+}) {
   const { t } = useTranslation()
   const selectId = useId()
   const [group, setGroup] = useState(props.initialGroup ?? '')
@@ -57,7 +61,9 @@ function KeyConfigCopy(props: { baseUrl: string; userId: number; initialGroup?: 
     retry: false,
     meta: { errorToast: false },
   })
-  const groups = [...new Set([group, ...(query.data ?? []).map((key) => key.group)])].filter(Boolean)
+  const groups = [
+    ...new Set([group, ...(query.data ?? []).map((key) => key.group)]),
+  ].filter(Boolean)
   const options = (query.data ?? [])
     .filter((key) => !group || key.group === group)
     .map((key) => ({
@@ -110,7 +116,9 @@ function KeyConfigCopy(props: { baseUrl: string; userId: number; initialGroup?: 
   return (
     <div className='flex flex-col gap-2'>
       <Field>
-        <FieldLabel htmlFor={`${selectId}-group`}>{t('Filter keys by group')}</FieldLabel>
+        <FieldLabel htmlFor={`${selectId}-group`}>
+          {t('Filter keys by group')}
+        </FieldLabel>
         <NativeSelect
           id={`${selectId}-group`}
           value={group}
@@ -123,11 +131,15 @@ function KeyConfigCopy(props: { baseUrl: string; userId: number; initialGroup?: 
         >
           <NativeSelectOption value=''>{t('All groups')}</NativeSelectOption>
           {groups.map((name) => (
-            <NativeSelectOption key={name} value={name}>{name}</NativeSelectOption>
+            <NativeSelectOption key={name} value={name}>
+              {name}
+            </NativeSelectOption>
           ))}
         </NativeSelect>
       </Field>
-      {!options.length && <p role='status'>{t('No enabled API keys match this group filter.')}</p>}
+      {!options.length && (
+        <p role='status'>{t('No enabled API keys match this group filter.')}</p>
+      )}
       <Field>
         <FieldLabel htmlFor={selectId}>{t('API Key')}</FieldLabel>
         <div className='flex flex-wrap items-center gap-2'>
@@ -184,7 +196,10 @@ function KeyConfigCopy(props: { baseUrl: string; userId: number; initialGroup?: 
   )
 }
 
-export function KimiCodeConfig(props: { baseUrl: string; initialGroup?: string }) {
+export function KimiCodeConfig(props: {
+  baseUrl: string
+  initialGroup?: string
+}) {
   const { t } = useTranslation()
   const userId = useAuthStore((state) => state.auth.user?.id)
 

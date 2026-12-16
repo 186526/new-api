@@ -401,7 +401,10 @@ export function AutoReasoningPreview(props: {
   )
 }
 
-function DraftDecision(props: { policy?: AutoReasoningPolicy; draft: PreviewForm }) {
+function DraftDecision(props: {
+  policy?: AutoReasoningPolicy
+  draft: PreviewForm
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const heading = useId()
@@ -409,29 +412,50 @@ function DraftDecision(props: { policy?: AutoReasoningPolicy; draft: PreviewForm
   const { draft, policy } = props
   const scale = Number(draft.scale)
   const decision =
-    policy?.enabled && draft.mode === 'scale' && /^\d+$/.test(draft.scale) && scale <= 10_000_000
+    policy?.enabled &&
+    draft.mode === 'scale' &&
+    /^\d+$/.test(draft.scale) &&
+    scale <= 10_000_000
       ? previewDraftDecision(policy, scale, draft.explicit_effort)
       : undefined
   return (
-    <section aria-labelledby={heading} aria-describedby={hint} className='flex flex-col gap-2 text-sm'>
-      <h4 id={heading} className='font-medium'>{t('Draft reasoning estimate')}</h4>
+    <section
+      aria-labelledby={heading}
+      aria-describedby={hint}
+      className='flex flex-col gap-2 text-sm'
+    >
+      <h4 id={heading} className='font-medium'>
+        {t('Draft reasoning estimate')}
+      </h4>
       <p id={hint} className='text-muted-foreground'>
-        {t('This estimate excludes model suffixes, scope and channel settings.')}{' '}
+        {t(
+          'This estimate excludes model suffixes, scope and channel settings.'
+        )}{' '}
         {t('Run the channel preview to inspect mapped reasoning fields.')}
       </p>
       <div aria-live='polite'>
         {decision ? (
           <dl className='grid grid-cols-[auto_1fr] gap-x-4 gap-y-1'>
             <dt>{t('Matched tier')}</dt>
-            <dd>{decision.tier ? formatNumber(decision.tier, locale) : t('Overflow effort')}</dd>
+            <dd>
+              {decision.tier
+                ? formatNumber(decision.tier, locale)
+                : t('Overflow effort')}
+            </dd>
             <dt>{t('Reasoning policy effort')}</dt>
             <dd>{decision.target}</dd>
             <dt>{t('Effective reasoning effort')}</dt>
             <dd>{decision.effort}</dd>
             <dt>{t('Reasoning conflict resolution')}</dt>
-            <dd>{t(`reasoning.preview.reason.${decision.reason}`, { defaultValue: decision.reason })}</dd>
+            <dd>
+              {t(`reasoning.preview.reason.${decision.reason}`, {
+                defaultValue: decision.reason,
+              })}
+            </dd>
           </dl>
-        ) : t('Enter a size to preview a tier.')}
+        ) : (
+          t('Enter a size to preview a tier.')
+        )}
       </div>
     </section>
   )

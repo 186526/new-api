@@ -264,7 +264,9 @@ describe('API keys mutate drawer Auto group integration', () => {
           'Creation could not be confirmed. Check the key list before submitting again.'
         )
       )
-      expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+      expect(
+        screen.getByRole('button', { name: 'Save changes' })
+      ).toBeDisabled()
       expect(name).toHaveValue('batch')
       expect(quantity).toHaveValue(3)
       expect(post).toHaveBeenCalledTimes(1)
@@ -292,7 +294,9 @@ describe('API keys mutate drawer Auto group integration', () => {
     expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled()
     expect(post).toHaveBeenCalledTimes(1)
     await act(async () => {
-      resolveRequest({ data: { success: true, data: { created: 1, redaction_enabled: false } } })
+      resolveRequest({
+        data: { success: true, data: { created: 1, redaction_enabled: false } },
+      })
     })
   })
 
@@ -544,7 +548,9 @@ describe('API key tool permissions', () => {
       currentRow: savedKey,
       models: ['current-model', 'tools-search', 'tools-fetch'],
     })
-    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
     const close = vi.fn()
     await renderKeyDrawer(close, savedKey)
 
@@ -557,7 +563,9 @@ describe('API key tool permissions', () => {
 
     await user.click(screen.getByRole('combobox', { name: 'Select models' }))
     const model = await screen.findByRole('option', { name: 'current-model' })
-    expect(screen.queryByRole('option', { name: /^tools-/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: /^tools-/ })
+    ).not.toBeInTheDocument()
     await user.click(model)
     expect(search).toBeChecked()
     await user.click(search)
@@ -580,7 +588,9 @@ describe('API key tool permissions', () => {
     const user = userEvent.setup()
     const currentRow = { ...savedKey, model_limits: 'retired-model' }
     installApiFixtures([], { currentRow })
-    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
     const close = vi.fn()
     await renderKeyDrawer(close, currentRow)
 
@@ -590,7 +600,9 @@ describe('API key tool permissions', () => {
     await user.keyboard('{Backspace}{Escape}')
     expect(screen.queryByText('retired-model')).not.toBeInTheDocument()
     const permissions = screen.getByRole('group', { name: 'Tool permissions' })
-    expect(within(permissions).getByRole('status')).toHaveTextContent('No limits:')
+    expect(within(permissions).getByRole('status')).toHaveTextContent(
+      'No limits:'
+    )
     expect(put).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
 

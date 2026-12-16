@@ -158,7 +158,10 @@ export function PlaygroundMessageContent(props: PlaygroundMessageContentProps) {
               <Response final={isMessageFinal}>{displayContent}</Response>
             </MessageContent>
           )}
-          <MessageMetadata alignment={props.alignment} message={props.message} />
+          <MessageMetadata
+            alignment={props.alignment}
+            message={props.message}
+          />
           {props.actions}
         </>
       )}

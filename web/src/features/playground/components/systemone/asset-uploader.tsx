@@ -133,9 +133,7 @@ function AssetRow(props: {
           className='max-h-40 w-fit max-w-full rounded border object-contain'
         />
       ) : (
-        <p className='text-muted-foreground text-xs'>
-          {t('PNG or JPEG')}
-        </p>
+        <p className='text-muted-foreground text-xs'>{t('PNG or JPEG')}</p>
       )}
       {props.problems.length > 0 && (
         <ul className='text-destructive flex flex-col gap-1 text-xs'>

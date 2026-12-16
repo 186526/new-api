@@ -64,7 +64,14 @@ export type SupportedEndpointMap = Record<string, { path?: string }>
  * arrives with, so they stay untranslated and are searched as written.
  */
 const PROTOCOL_ALIASES: Record<ApiProtocolId, string[]> = {
-  'openai-chat': ['openai', 'chat completions', 'gpt', 'sdk', 'cursor', 'chatbox'],
+  'openai-chat': [
+    'openai',
+    'chat completions',
+    'gpt',
+    'sdk',
+    'cursor',
+    'chatbox',
+  ],
   'openai-responses': ['openai', 'responses', 'codex', 'codex cli', 'compact'],
   anthropic: ['anthropic', 'claude', 'claude code', 'x-api-key'],
   gemini: ['gemini', 'google', 'genai', 'google genai', 'generatecontent'],
@@ -94,7 +101,11 @@ function protocolCommand(
     label: protocolTitle(t, protocol.id),
     detail: protocol.endpoints
       .map((endpoint) =>
-        resolveEndpointPath(endpoint.path, endpoint.endpointType, supportedEndpoint)
+        resolveEndpointPath(
+          endpoint.path,
+          endpoint.endpointType,
+          supportedEndpoint
+        )
       )
       .join(' · '),
     anchor: protocol.id,

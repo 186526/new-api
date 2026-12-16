@@ -161,7 +161,12 @@ export function parseProblems(body: unknown): {
 
 function requestHeaders(
   authHeaders: Record<string, string>,
-  options: { json: boolean; group: string; longContext: boolean; images: boolean }
+  options: {
+    json: boolean
+    group: string
+    longContext: boolean
+    images: boolean
+  }
 ): Record<string, string> {
   const headers = authorizationHeaders(authHeaders)
   // A multipart body names its own boundary, so the header is left to the

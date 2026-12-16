@@ -52,13 +52,19 @@ export function ImageCompressionSection(props: Props) {
     resolver: zodResolver(imageCompressionSchema),
   })
   const enabled = useWatch({ control: form.control, name: 'enabled' })
-  const thresholdEnabled = useWatch({ control: form.control, name: 'threshold_enabled' })
+  const thresholdEnabled = useWatch({
+    control: form.control,
+    name: 'threshold_enabled',
+  })
   const remote = useWatch({
     control: form.control,
     name: 'compress_remote_urls',
   })
   const format = useWatch({ control: form.control, name: 'target_format' })
-  const evictEnabled = useWatch({ control: form.control, name: 'evict_enabled' })
+  const evictEnabled = useWatch({
+    control: form.control,
+    name: 'evict_enabled',
+  })
   const { dirtyFields } = form.formState
   useEffect(() => {
     form.reset(props.defaultValues, { keepDirtyValues: true })
@@ -104,10 +110,19 @@ export function ImageCompressionSection(props: Props) {
     void form.trigger()
   }
 
-  const watchedMaxEdge = useWatch({ control: form.control, name: 'max_dimension' })
-  const watchedQuality = useWatch({ control: form.control, name: 'jpeg_quality' })
+  const watchedMaxEdge = useWatch({
+    control: form.control,
+    name: 'max_dimension',
+  })
+  const watchedQuality = useWatch({
+    control: form.control,
+    name: 'jpeg_quality',
+  })
   const watchedMinKb = useWatch({ control: form.control, name: 'min_bytes_kb' })
-  const watchedResampler = useWatch({ control: form.control, name: 'resampler' })
+  const watchedResampler = useWatch({
+    control: form.control,
+    name: 'resampler',
+  })
 
   let activePreset: 'smaller' | 'quality' | 'balanced' | null = null
   if (
@@ -150,7 +165,10 @@ export function ImageCompressionSection(props: Props) {
   return (
     <SettingsSection title={t('Image compression')}>
       <div className='flex flex-wrap gap-3 text-sm'>
-        <Link to='/channels' className='text-primary underline underline-offset-4'>
+        <Link
+          to='/channels'
+          className='text-primary underline underline-offset-4'
+        >
           {t('Channel image limits')}
         </Link>
         <Link
@@ -189,7 +207,9 @@ export function ImageCompressionSection(props: Props) {
                   <SettingsSwitchContent>
                     <FormLabel>{t('Enable image compression')}</FormLabel>
                     <FormDescription>
-                      {t('Compress oversized images before forwarding requests upstream.')}
+                      {t(
+                        'Compress oversized images before forwarding requests upstream.'
+                      )}
                     </FormDescription>
                   </SettingsSwitchContent>
                   <FormControl>
@@ -229,7 +249,9 @@ export function ImageCompressionSection(props: Props) {
                   })
                 }
               >
-                <span className='text-sm font-medium'>{t('Smaller files')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Smaller files')}
+                </span>
                 <span className='text-muted-foreground text-xs font-normal'>
                   1024px · Q62 · Bilinear
                 </span>
@@ -248,7 +270,9 @@ export function ImageCompressionSection(props: Props) {
                   })
                 }
               >
-                <span className='text-sm font-medium'>{t('Higher quality')}</span>
+                <span className='text-sm font-medium'>
+                  {t('Higher quality')}
+                </span>
                 <span className='text-muted-foreground text-xs font-normal'>
                   4096px · Q92 · Catmull–Rom
                 </span>
@@ -265,7 +289,9 @@ export function ImageCompressionSection(props: Props) {
                   <SettingsSwitchContent>
                     <FormLabel>{t('Use compression thresholds')}</FormLabel>
                     <FormDescription>
-                      {t('Only attempt compression when the image exceeds either threshold.')}
+                      {t(
+                        'Only attempt compression when the image exceeds either threshold.'
+                      )}
                     </FormDescription>
                   </SettingsSwitchContent>
                   <FormControl>
@@ -330,7 +356,9 @@ export function ImageCompressionSection(props: Props) {
                         <Button
                           key={edge}
                           type='button'
-                          variant={field.value === edge ? 'secondary' : 'outline'}
+                          variant={
+                            field.value === edge ? 'secondary' : 'outline'
+                          }
                           size='xs'
                           disabled={!enabled}
                           aria-label={t('Set target edge to {{edge}} pixels', {
@@ -634,11 +662,7 @@ export function ImageCompressionSection(props: Props) {
                 <FormItem>
                   <FormLabel>{t('Placeholder text')}</FormLabel>
                   <FormControl>
-                    <Textarea
-                      {...field}
-                      rows={2}
-                      disabled={!evictEnabled}
-                    />
+                    <Textarea {...field} rows={2} disabled={!evictEnabled} />
                   </FormControl>
                   <FormDescription>
                     {t('Placeholders: {{tokens}}', {

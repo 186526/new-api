@@ -31,11 +31,13 @@ describe('image compression settings', () => {
   })
 
   it('allows the target edge above an inactive threshold', () => {
-    expect(imageCompressionSchema.safeParse({
-      ...imageCompressionDefaults,
-      threshold_enabled: false,
-      max_dimension: 4096,
-    }).success).toBe(true)
+    expect(
+      imageCompressionSchema.safeParse({
+        ...imageCompressionDefaults,
+        threshold_enabled: false,
+        max_dimension: 4096,
+      }).success
+    ).toBe(true)
   })
 
   it('rejects malformed excluded model globs', () => {
@@ -113,9 +115,11 @@ describe('image compression settings', () => {
       '{id}',
     ])
     expect(defaultEvictPlaceholder).toContain('{path}')
-    expect(imageCompressionSchema.safeParse({
-      ...imageCompressionDefaults,
-      evict_placeholder: defaultEvictPlaceholder,
-    }).success).toBe(true)
+    expect(
+      imageCompressionSchema.safeParse({
+        ...imageCompressionDefaults,
+        evict_placeholder: defaultEvictPlaceholder,
+      }).success
+    ).toBe(true)
   })
 })

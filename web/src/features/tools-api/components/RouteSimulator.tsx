@@ -4,7 +4,12 @@ import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
@@ -25,7 +30,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CHANNEL_TYPE_OPTIONS } from '@/features/channels/constants'
-import { ChannelToolDebugger } from './ChannelToolDebugger'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -41,6 +45,7 @@ import {
   TOOL_ENDPOINTS,
   type ToolContract,
 } from '../lib/group-policies'
+import { ChannelToolDebugger } from './ChannelToolDebugger'
 
 function SimulationChannels(props: { channels: SimulationChannel[] }) {
   const { t, i18n } = useTranslation()
@@ -77,7 +82,9 @@ function SimulationChannels(props: { channels: SimulationChannel[] }) {
               <TableCell>{channel.matched_model}</TableCell>
               <TableCell>{formatNumber(channel.priority, locale)}</TableCell>
               <TableCell>{formatNumber(channel.weight, locale)}</TableCell>
-              <TableCell>{channel.providers.map(({ provider }) => provider).join(' → ')}</TableCell>
+              <TableCell>
+                {channel.providers.map(({ provider }) => provider).join(' → ')}
+              </TableCell>
               <TableCell>
                 {channel.first_attempt ? t('First attempt') : t('Eligible')}
               </TableCell>
@@ -108,7 +115,8 @@ export function RouteSimulator(props: {
     meta: { errorToast: false },
   })
   const channelType = (type: number) =>
-    CHANNEL_TYPE_OPTIONS.find((option) => option.value === type)?.label ?? t('Unknown')
+    CHANNEL_TYPE_OPTIONS.find((option) => option.value === type)?.label ??
+    t('Unknown')
   const simulation = useMutation({
     mutationFn: simulateToolRoute,
     onError: (error) =>
@@ -156,12 +164,18 @@ export function RouteSimulator(props: {
         ['eligible', t('Eligible')],
         ['channel_disabled', t('Channel disabled')],
         ['group_disabled', t('Tool disabled for group')],
-        ['ability_not_enabled', t('Model is not enabled for this channel and group')],
+        [
+          'ability_not_enabled',
+          t('Model is not enabled for this channel and group'),
+        ],
         ['unsupported_contract', t('Endpoint not supported')],
         ['provider_not_allowed', t('Provider not allowed by group policy')],
         ['missing_credential', t('Missing provider credential')],
         ['missing_model_mapping', t('Missing model mapping')],
-        ['missing_request_preparation', t('Provider cannot prepare this request')],
+        [
+          'missing_request_preparation',
+          t('Provider cannot prepare this request'),
+        ],
         ['builtin_fallback_disabled', t('Built-in fallback is disabled')],
       ]),
       unknown: t('Unknown'),
@@ -206,7 +220,9 @@ export function RouteSimulator(props: {
               simulation.mutate({
                 group,
                 contract,
-                channel_id: props.fixedChannelId ?? (channel ? Number(channel) : undefined),
+                channel_id:
+                  props.fixedChannelId ??
+                  (channel ? Number(channel) : undefined),
                 model: model || undefined,
                 user_group: userGroup || undefined,
               })
@@ -282,8 +298,14 @@ export function RouteSimulator(props: {
                   <FieldLabel htmlFor={`${id}-channel`}>
                     {t('Channel (optional)')}
                   </FieldLabel>
-                  <NativeSelect id={`${id}-channel`} name='channel' aria-describedby={`${id}-channel-help`}>
-                    <NativeSelectOption value=''>{t('Select channel automatically')}</NativeSelectOption>
+                  <NativeSelect
+                    id={`${id}-channel`}
+                    name='channel'
+                    aria-describedby={`${id}-channel-help`}
+                  >
+                    <NativeSelectOption value=''>
+                      {t('Select channel automatically')}
+                    </NativeSelectOption>
                     {channels.data?.map((channel) => (
                       <NativeSelectOption key={channel.id} value={channel.id}>
                         {`${channel.name} · ${channelType(channel.type)} (#${channel.id})`}
@@ -296,13 +318,19 @@ export function RouteSimulator(props: {
                       : t('Leave blank to preview automatic routing.')}
                   </FieldDescription>
                   {channels.isError && (
-                    <Button type='button' variant='outline' onClick={() => void channels.refetch()}>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      onClick={() => void channels.refetch()}
+                    >
                       {t('Retry')}
                     </Button>
                   )}
                 </Field>
               ) : (
-                <p className='text-sm'>{t('Channel')}: #{props.fixedChannelId}</p>
+                <p className='text-sm'>
+                  {t('Channel')}: #{props.fixedChannelId}
+                </p>
               )}
               <Button type='submit' disabled={simulation.isPending}>
                 {t('Run simulation')}
@@ -324,85 +352,122 @@ export function RouteSimulator(props: {
             <div className='flex flex-col gap-3 text-sm'>
               <div className='bg-muted/30 grid gap-3 rounded-lg border p-3 sm:grid-cols-2'>
                 <div className='flex flex-col gap-0.5'>
-                  <span className='text-muted-foreground text-xs'>{t('Group')}</span>
-                  <span className='font-medium'>{result.group ?? simulation.variables?.group}</span>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Group')}
+                  </span>
+                  <span className='font-medium'>
+                    {result.group ?? simulation.variables?.group}
+                  </span>
                 </div>
                 {result.source && (
                   <div className='flex flex-col gap-0.5'>
-                    <span className='text-muted-foreground text-xs'>{t('Rule source')}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Rule source')}
+                    </span>
                     <span className='font-medium'>
                       {labels.ruleSource.get(result.source) ?? labels.unknown}
                     </span>
                   </div>
                 )}
-                {result.channel_id !== undefined && (() => {
-                  const primary = result.candidates?.[0]
-                  const nonChannelBilling =
-                    result.source === 'builtin_fallback' ||
-                    primary?.origin === 'local' ||
-                    primary?.origin === 'global_credential'
-                  let channelHeading = t('Channel')
-                  if (nonChannelBilling) {
-                    channelHeading = t('Matched carrier channel (not billed)')
-                  } else if (result.channel_is_sample) {
-                    channelHeading = t('Sampled channel')
-                  }
-                  return (
-                    <div className='flex flex-col gap-0.5 sm:col-span-2'>
-                      <span className='text-muted-foreground text-xs'>
-                        {channelHeading}
-                      </span>
-                      <span className='font-medium'>
-                        {result.channel_name} (#{result.channel_id})
-                        {result.channel_type != null && ` · ${channelType(result.channel_type)}`}
-                      </span>
-                      {nonChannelBilling && (
+                {result.channel_id !== undefined &&
+                  (() => {
+                    const primary = result.candidates?.[0]
+                    const nonChannelBilling =
+                      result.source === 'builtin_fallback' ||
+                      primary?.origin === 'local' ||
+                      primary?.origin === 'global_credential'
+                    let channelHeading = t('Channel')
+                    if (nonChannelBilling) {
+                      channelHeading = t('Matched carrier channel (not billed)')
+                    } else if (result.channel_is_sample) {
+                      channelHeading = t('Sampled channel')
+                    }
+                    return (
+                      <div className='flex flex-col gap-0.5 sm:col-span-2'>
                         <span className='text-muted-foreground text-xs'>
-                          {primary?.origin === 'global_credential'
-                            ? t('Executed via global credential — no channel quota charged.')
-                            : t('Executed via built-in local fetcher — no channel quota charged.')}
+                          {channelHeading}
                         </span>
-                      )}
-                    </div>
-                  )
-                })()}
+                        <span className='font-medium'>
+                          {result.channel_name} (#{result.channel_id})
+                          {result.channel_type != null &&
+                            ` · ${channelType(result.channel_type)}`}
+                        </span>
+                        {nonChannelBilling && (
+                          <span className='text-muted-foreground text-xs'>
+                            {primary?.origin === 'global_credential'
+                              ? t(
+                                  'Executed via global credential — no channel quota charged.'
+                                )
+                              : t(
+                                  'Executed via built-in local fetcher — no channel quota charged.'
+                                )}
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })()}
                 <div className='flex flex-col gap-0.5'>
-                  <span className='text-muted-foreground text-xs'>{t('Billing model')}</span>
-                  <code className='text-xs font-medium'>{result.billing_model}</code>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Billing model')}
+                  </span>
+                  <code className='text-xs font-medium'>
+                    {result.billing_model}
+                  </code>
                 </div>
                 <div className='flex flex-col gap-0.5'>
-                  <span className='text-muted-foreground text-xs'>{t('Pricing status')}</span>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Pricing status')}
+                  </span>
                   <span className='font-medium'>
-                    {labels.pricingStatus.get(result.pricing_status) ?? labels.unknown}
+                    {labels.pricingStatus.get(result.pricing_status) ??
+                      labels.unknown}
                   </span>
                 </div>
                 {result.tool_price_per_thousand != null && (
                   <div className='flex flex-col gap-0.5'>
-                    <span className='text-muted-foreground text-xs'>{t('Tool price per 1,000 calls')}</span>
-                    <span className='font-mono text-xs font-medium'>{result.tool_price_per_thousand}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Tool price per 1,000 calls')}
+                    </span>
+                    <span className='font-mono text-xs font-medium'>
+                      {result.tool_price_per_thousand}
+                    </span>
                   </div>
                 )}
                 {result.group_ratio != null && (
                   <div className='flex flex-col gap-0.5'>
-                    <span className='text-muted-foreground text-xs'>{t('Group ratio')}</span>
-                    <span className='font-mono text-xs font-medium'>{result.group_ratio}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Group ratio')}
+                    </span>
+                    <span className='font-mono text-xs font-medium'>
+                      {result.group_ratio}
+                    </span>
                   </div>
                 )}
                 {result.legacy_price != null && (
                   <div className='flex flex-col gap-0.5'>
-                    <span className='text-muted-foreground text-xs'>{t('Model price')}</span>
-                    <span className='font-mono text-xs font-medium'>{result.legacy_price}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Model price')}
+                    </span>
+                    <span className='font-mono text-xs font-medium'>
+                      {result.legacy_price}
+                    </span>
                   </div>
                 )}
                 {result.legacy_model_ratio != null && (
                   <div className='flex flex-col gap-0.5'>
-                    <span className='text-muted-foreground text-xs'>{t('Model ratio')}</span>
-                    <span className='font-mono text-xs font-medium'>{result.legacy_model_ratio}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Model ratio')}
+                    </span>
+                    <span className='font-mono text-xs font-medium'>
+                      {result.legacy_model_ratio}
+                    </span>
                   </div>
                 )}
                 {result.billing_expression && (
                   <div className='flex flex-col gap-0.5 sm:col-span-2'>
-                    <span className='text-muted-foreground text-xs'>{t('Billing expression')}</span>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Billing expression')}
+                    </span>
                     <code className='bg-background rounded border px-2 py-1 text-xs wrap-anywhere'>
                       {result.billing_expression}
                     </code>
@@ -425,34 +490,52 @@ export function RouteSimulator(props: {
               )}
               {!!result.eligibility?.length && (
                 <div className='rounded-lg border p-3'>
-                  <p className='mb-1.5 text-xs font-medium'>{t('Eligibility details')}</p>
+                  <p className='mb-1.5 text-xs font-medium'>
+                    {t('Eligibility details')}
+                  </p>
                   <ul className='text-muted-foreground list-disc space-y-1 ps-5 text-xs'>
                     {result.eligibility.map((entry) => (
-                      <li key={JSON.stringify([entry.group, entry.channel_id, entry.provider, entry.origin, entry.reason])}>
+                      <li
+                        key={JSON.stringify([
+                          entry.group,
+                          entry.channel_id,
+                          entry.provider,
+                          entry.origin,
+                          entry.reason,
+                        ])}
+                      >
                         {entry.group}
                         {entry.channel_id != null && ` · #${entry.channel_id}`}
                         {entry.provider && ` · ${entry.provider}`}
-                        {entry.origin && ` · ${labels.candidateOrigin.get(entry.origin) ?? labels.unknown}`}
-                        {': '}{labels.eligibilityReason.get(entry.reason) ?? labels.unknown}
+                        {entry.origin &&
+                          ` · ${labels.candidateOrigin.get(entry.origin) ?? labels.unknown}`}
+                        {': '}
+                        {labels.eligibilityReason.get(entry.reason) ??
+                          labels.unknown}
                       </li>
                     ))}
                   </ul>
                 </div>
               )}
               <div className='rounded-lg border p-3'>
-                <p className='mb-1.5 text-xs font-medium'>{t('Candidate order')}</p>
+                <p className='mb-1.5 text-xs font-medium'>
+                  {t('Candidate order')}
+                </p>
                 {result.candidates?.length ? (
                   <ol className='list-decimal space-y-1 ps-5 text-xs'>
                     {result.candidates.map((entry) => (
                       <li key={`${entry.origin}-${entry.provider}`}>
                         {entry.provider} —{' '}
-                        {labels.candidateOrigin.get(entry.origin) ?? labels.unknown}
+                        {labels.candidateOrigin.get(entry.origin) ??
+                          labels.unknown}
                         {entry.native && ` · ${t('Native')}`}
                       </li>
                     ))}
                   </ol>
                 ) : (
-                  <p className='text-muted-foreground text-xs'>{t('No candidates')}</p>
+                  <p className='text-muted-foreground text-xs'>
+                    {t('No candidates')}
+                  </p>
                 )}
               </div>
               {!!result.steps?.length && (

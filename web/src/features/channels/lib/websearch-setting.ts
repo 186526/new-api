@@ -66,15 +66,21 @@ export function getChannelToolAvailability(
   preference?: string
 ) {
   const provider = catalog?.channel_types[channelType]
-  const candidates = catalog ? [...Object.values(catalog.channel_types), ...catalog.fallbacks] : []
-  const bound = preference === 'antigravity' || preference === 'deepseek' ||
+  const candidates = catalog
+    ? [...Object.values(catalog.channel_types), ...catalog.fallbacks]
+    : []
+  const bound =
+    preference === 'antigravity' ||
+    preference === 'deepseek' ||
     (preference === 'exa' && channelType !== CHANNEL_TYPE_ADVANCED_CUSTOM)
-    ? candidates.find((candidate) => candidate.provider === preference)
-    : undefined
+      ? candidates.find((candidate) => candidate.provider === preference)
+      : undefined
   const search = bound?.search.supported ? bound.search : provider?.search
   const fetch = bound?.fetch.supported ? bound.fetch : provider?.fetch
   const canConfigure = Boolean(
-    channelType === CHANNEL_TYPE_ADVANCED_CUSTOM || search?.supported || fetch?.supported
+    channelType === CHANNEL_TYPE_ADVANCED_CUSTOM ||
+    search?.supported ||
+    fetch?.supported
   )
   const localFetch = catalog?.fallbacks.some(
     (fallback) => fallback.provider === 'local' && fallback.fetch.supported
@@ -110,12 +116,19 @@ function readMapping(value: string): Record<string, string> | undefined {
   }
 }
 
-export function toolModelMapping(value: string, model: ToolModel): string | undefined {
+export function toolModelMapping(
+  value: string,
+  model: ToolModel
+): string | undefined {
   const mapping = readMapping(value)
   return mapping && (mapping[model] ?? '')
 }
 
-export function withToolModelMapping(value: string, model: ToolModel, target: string): string | undefined {
+export function withToolModelMapping(
+  value: string,
+  model: ToolModel,
+  target: string
+): string | undefined {
   const mapping = readMapping(value)
   if (!mapping) return undefined
   if (target) {
@@ -126,7 +139,10 @@ export function withToolModelMapping(value: string, model: ToolModel, target: st
   return JSON.stringify(mapping, null, 2)
 }
 
-export function validToolModelMapping(value: string, toolModel: ToolModel): boolean {
+export function validToolModelMapping(
+  value: string,
+  toolModel: ToolModel
+): boolean {
   const mapping = readMapping(value)
   if (!mapping) return false
   const visited = new Set<string>()

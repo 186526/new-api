@@ -238,9 +238,7 @@ describe('ProtocolSection four blocks', () => {
     if (!facts) throw new Error('the metadata strip is missing')
     expect(within(facts).getByText('https://gateway.example.com')).toBeVisible()
     expect(within(facts).getByText(/x-api-key/)).toBeInTheDocument()
-    expect(
-      within(facts).getByText('Compatible clients')
-    ).toBeInTheDocument()
+    expect(within(facts).getByText('Compatible clients')).toBeInTheDocument()
     expect(
       within(facts).getByText(/Claude Code and Anthropic SDK/)
     ).toBeInTheDocument()
