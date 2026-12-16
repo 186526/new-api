@@ -634,14 +634,12 @@ func flattenResponsesNamespaceTool(tool json.RawMessage, index int, surviving ma
 		flattenedChoices[responsesNamespaceToolKey{namespace: namespaceName, name: name}] = flattenedName
 		kept = append(kept, encoded)
 	}
-	// The container is gone, so the caller has to write the dissolved member
-	// list back. Every native Responses adaptor answers with the request by value
-	// rather than by pointer (relay/channel/ali/adaptor.go:209,
-	// relay/channel/deepseek/adaptor.go:225, relay/channel/xai/adaptor.go:106),
-	// and the caller keeps the rewritten value only when a diagnostic came back,
-	// so this report is what carries the rewrite. It is therefore emitted for
-	// every dissolved container, the default namespace included, where it states
-	// what happened to the container rather than claiming a name changed.
+	// The container is gone, so the member list this function returns is what
+	// the caller sends. The strip returns that request, so the rewrite needs no
+	// report to travel through; this diagnostic states what happened to the
+	// container and nothing else. It is emitted for every dissolved container,
+	// the default namespace included, where it states that the members are now
+	// top-level tools rather than claiming a name changed.
 	if namespaceName == "" {
 		diagnostics = append(diagnostics, responsesNamespaceFlattened(index,
 			"the namespace carries no name of its own, so its tools are sent as top-level tools"))
@@ -777,10 +775,13 @@ func responsesToolTypeOf(tool json.RawMessage) string {
 // answered with one. A converter that answered with raw bytes carries members
 // the typed request has no field for, so those bytes are left alone.
 //
-// Both shapes are accepted because the adaptors answer with both: the native
-// Responses adaptors return dto.OpenAIResponsesRequest by value
+// Both shapes are accepted. Every adaptor answers by value: the native
+// Responses ones return dto.OpenAIResponsesRequest itself
 // (relay/channel/ali/adaptor.go:209, relay/channel/deepseek/adaptor.go:225,
-// relay/channel/xai/adaptor.go:106), while others return a pointer.
+// relay/channel/xai/adaptor.go:106), and the rest return a non-Responses
+// request, nil or an error. The pointer case exists for direct callers that
+// already hold a request by pointer and pass it here rather than dereferencing
+// it, so it is served rather than rejected.
 //
 // The value case returns a pointer into a copy this function owns. That copy is
 // unreachable from the caller, so a rewrite applied through it survives only

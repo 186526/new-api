@@ -482,13 +482,14 @@ func TestNativeResponsesFlattensCodexNamespaceTools(t *testing.T) {
 	}
 }
 
-// TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue pins the write-back
-// the dissolved list needs on the channels whose adaptor returns the request by
-// value rather than by pointer (relay/channel/ali/adaptor.go:209,
+// TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue pins the wire
+// result on the channels whose adaptor returns the request by value rather than
+// by pointer (relay/channel/ali/adaptor.go:209,
 // relay/channel/deepseek/adaptor.go:225, relay/channel/moonshot/adaptor.go:119):
-// the handler keeps the rewritten value only when a diagnostic came back. A
-// default-namespace container renames nothing, so a flatten that reported
-// nothing would leave the container on the wire on exactly those channels.
+// the dissolved member list reaches the upstream because the strip returns the
+// request it rewrote. A default-namespace container renames nothing, so the
+// diagnostic below reports the container rather than a rename, and the wire
+// assertions are what prove the flatten landed.
 func TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"namespace","name":"functions","tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]}]}`
@@ -497,7 +498,7 @@ func TestNativeResponsesFlattensEvenWhereTheAdaptorAnswersByValue(t *testing.T) 
 
 	assert.NotContains(t, capture.body, `"type":"namespace"`, "the container must not reach an endpoint that does not parse it")
 	assert.Contains(t, capture.body, `"name":"read"`, "a member of the default namespace keeps its own name")
-	assert.Contains(t, diagnosticCodes(info), "tool_namespace_flattened", "the report is what carries the rewritten list back to the handler")
+	assert.Contains(t, diagnosticCodes(info), "tool_namespace_flattened", "the dissolved container is reported, so the operator sees what happened to it")
 }
 
 // TestNativeResponsesKeepsACodexNamespaceOnAChannelThatParsesIt pins the other
