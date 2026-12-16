@@ -108,12 +108,14 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Caps Lock reports the letter as typed, so compare it case-folded; the
+      // dashboard's search and its panel do the same.
       if (event.key.toLowerCase() !== 'k') return
       if (!event.metaKey && !event.ctrlKey) return
       if (open) {
-        // Closing must come first: the palette's own field holds focus, and the
-        // command input cancels this key itself, so both the text-field guard
-        // and the defaultPrevented guard would otherwise keep the panel open.
+        // Closing must come first: the palette is open, and the command input
+        // cancels this key itself, so the text-field guard and the
+        // defaultPrevented guard would otherwise keep the panel open.
         event.preventDefault()
         onOpenChange(false)
         return

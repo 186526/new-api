@@ -367,6 +367,38 @@ describe('DocsCommandPalette shortcut ownership', () => {
 
     expect(requests).toEqual([true, false])
   })
+
+  it('answers the shortcut typed under Caps Lock, like the dashboard panels do', async () => {
+    const user = userEvent.setup()
+    const { requests } = renderPalette()
+
+    // Caps Lock reports the letter as typed; the three shortcut handlers agree
+    // on the case, so opening also answers the key it opened with.
+    await user.keyboard('{Control>}K{/Control}')
+    expect(requests).toEqual([true])
+    await screen.findByRole('combobox')
+
+    await user.keyboard('{Control>}K{/Control}')
+    expect(requests).toEqual([true, false])
+  })
+
+  it('closes while the frame around its command widget holds focus', async () => {
+    const user = userEvent.setup()
+    const { requests } = renderPalette()
+    await user.keyboard('{Meta>}k{/Meta}')
+    await screen.findByRole('combobox')
+
+    // Clicking the frame moves focus out of the command root, where cmdk's own
+    // key handler no longer sees the keypress; only a document listener can.
+    const frame = screen.getByRole('dialog').closest('[data-slot="dialog-content"]')
+    expect(frame).toBeInstanceOf(HTMLElement)
+    await user.click(frame as HTMLElement)
+    expect(frame).toHaveFocus()
+
+    await user.keyboard('{Control>}k{/Control}')
+
+    expect(requests).toEqual([true, false])
+  })
 })
 
 describe('DocsNav search trigger', () => {

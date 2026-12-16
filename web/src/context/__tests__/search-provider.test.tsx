@@ -141,6 +141,19 @@ function commandList(scope: ParentNode = document) {
   return list
 }
 
+/**
+ * The frame the panel's command widget sits in. Clicking the panel off its
+ * widget puts focus on this frame rather than inside the widget, so a keypress
+ * here never reaches the command root.
+ */
+function commandFrame() {
+  const frame = document.querySelector('[data-slot="dialog-content"]')
+  if (!(frame instanceof HTMLElement)) {
+    throw new Error('the panel frame is not on screen')
+  }
+  return frame
+}
+
 async function closeDashboardSearch() {
   await waitFor(() =>
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
@@ -215,6 +228,21 @@ const STATES: Array<{
     assert: closeDashboardSearch,
   },
   {
+    name: 'closes from the frame around its command widget while the panel is open',
+    arrange: async (user, shortcut) => {
+      await renderDashboardSearch()
+      await user.keyboard(shortcut)
+      await screen.findByRole('combobox')
+
+      // The frame holds focus whenever the panel is clicked off its widget, and
+      // it sits outside the command root, so the keypress never reaches cmdk:
+      // the panel has to answer it from outside its own widget.
+      await user.click(commandFrame())
+      expect(commandFrame()).toHaveFocus()
+    },
+    assert: closeDashboardSearch,
+  },
+  {
     name: 'opens the dashboard search from a table filter that keeps its popover',
     arrange: async (user) => {
       render(<FacetedFilterFixture />)
@@ -276,4 +304,15 @@ describe('SearchProvider shortcut', () => {
       expect(state).toHaveTextContent('closed')
     }
   )
+
+  it('opens from anywhere while its panel is closed under Caps Lock', async () => {
+    const user = userEvent.setup()
+    await renderDashboardSearch()
+
+    // Caps Lock reports the letter as typed, and the panel must answer the
+    // shortcut whichever case it arrives in.
+    await user.keyboard('{Control>}K{/Control}')
+
+    expect(await screen.findByRole('combobox')).toBeInTheDocument()
+  })
 })
