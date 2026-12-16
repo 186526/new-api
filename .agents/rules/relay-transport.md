@@ -182,6 +182,6 @@ Files: `common/disk_cache_config.go`, `common/disk_cache.go`, `common/body_stora
 
 ## WebSocket username label
 
-Files: `relay/responses_websocket.go`.
+Files: `relay/responses_websocket_call.go`.
 
 - WebSocket relays carry a username label.
