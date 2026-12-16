@@ -28,14 +28,16 @@ func TestWanEndpointsDistinguishImagesFromVideos(t *testing.T) {
 }
 
 // A Veo model is submitted through the task relay and polled through the OpenAI
-// Video contract, and no text converter builds its body, so it carries that one
-// endpoint instead of the channel's text protocols. The list is not gated on the
-// channel type: the google and vertex-ai task plugins also ride on a NewAPI
-// channel that binds them, so a Gemini-only gate would drop the badge there.
+// Video contract, and no text converter builds its body, so on a channel that
+// can resolve a task platform it carries that one endpoint instead of the
+// channel's text protocols. NewAPI and TaskPlugin are in the list because a
+// plugin bound in the channel settings serves there too, which is why the gate
+// is not Gemini-only.
 func TestVeoModelsCarryOnlyTheVideoEndpoint(t *testing.T) {
 	for _, channelType := range []int{
 		constant.ChannelTypeGemini, constant.ChannelTypeVertexAi,
-		constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom,
+		constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI,
+		constant.ChannelTypeTaskPlugin,
 	} {
 		for _, name := range []string{
 			"veo-2.0-generate-001", "veo-3.0-generate-001", "veo-3.0-fast-generate-001",
@@ -45,6 +47,25 @@ func TestVeoModelsCarryOnlyTheVideoEndpoint(t *testing.T) {
 				common.GetEndpointTypesByChannelType(channelType, name),
 				"channel type %d with model %q must advertise the video endpoint alone", channelType, name)
 		}
+	}
+}
+
+// A channel type that cannot resolve a task platform answers a video submission
+// with "invalid api platform" before an adaptor exists (relay/relay_adaptor.go
+// 133-189), so its Veo badge would name an entry the gateway refuses. Those
+// channel types keep the list they had: the AdvancedCustom, VLLM and SGLang
+// presets are text routes only, so the models keep their text rows.
+func TestVeoModelsKeepTheChannelListWithoutATaskPlatform(t *testing.T) {
+	for _, channelType := range []int{
+		constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM,
+		constant.ChannelTypeSGLang, constant.ChannelTypeAnthropic,
+		constant.ChannelTypeJina,
+	} {
+		endpoints := common.GetEndpointTypesByChannelType(channelType, "veo-3.1-fast-generate-preview")
+		assert.NotContainsf(t, endpoints, constant.EndpointTypeOpenAIVideo,
+			"channel type %d cannot execute a video task", channelType)
+		assert.Equalf(t, common.GetEndpointTypesByChannelType(channelType, ""), endpoints,
+			"channel type %d must keep the list it gives every other model", channelType)
 	}
 }
 

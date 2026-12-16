@@ -27,12 +27,9 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	// square must name that endpoint alone. Unlike an image model, which some
 	// channels also serve over a text protocol, a video model replaces the list:
 	// keeping the channel's text entries would advertise protocols the handler
-	// rejects. The branch is not gated on the channel type the way the System
-	// One branch is, because a task plugin also rides on a NewAPI channel that
-	// binds it (channelMatchesExpectedTaskPlugin in middleware/distributor.go),
-	// and it sits before the preset because a preset lists inbound text routes
-	// only.
-	if IsVideoGenerationModel(modelName) {
+	// rejects. It sits before the preset because a preset lists inbound text
+	// routes only.
+	if IsVideoGenerationModel(modelName) && servesVideoGeneration(channelType) {
 		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 	}
 	// The preset replaces this channel's routes wholesale, so it lists the
@@ -61,6 +58,32 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 func servesSystemOne(channelType int) bool {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeAdvancedCustom:
+		return true
+	}
+	return false
+}
+
+// servesVideoGeneration reports whether the channel type can resolve a task
+// platform, which is what a video submission needs before an adaptor exists.
+// relay.RelayTaskSubmit takes the platform from GetTaskPlatform
+// (relay/relay_adaptor.go:133-141), which for a channel with no plugin key is
+// TaskPlatform(itoa(channelType)); taskPluginKeys (:144-157) maps the eleven
+// numeric types below, and ResolveTaskPluginForPlatform (:159-169) falls back to
+// generation.Get(that number), which names no plugin. Every other channel type
+// therefore ends at TaskPlatformUnavailableError with "invalid api platform"
+// (:175-189). A NewAPI or TaskPlugin channel carries the plugin key instead
+// (middleware/distributor.go:194-196 consults BindsTaskPlugin for exactly those
+// two), so those are listed too.
+func servesVideoGeneration(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeAli,
+		constant.ChannelTypeGemini, constant.ChannelTypeMiniMax,
+		constant.ChannelTypeVertexAi, constant.ChannelTypeVolcEngine,
+		constant.ChannelTypeKling, constant.ChannelTypeJimeng,
+		constant.ChannelTypeVidu, constant.ChannelTypeDoubaoVideo,
+		constant.ChannelTypeSora,
+		// These two serve a task plugin bound in the channel's own settings.
+		constant.ChannelTypeNewAPI, constant.ChannelTypeTaskPlugin:
 		return true
 	}
 	return false

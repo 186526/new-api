@@ -351,3 +351,35 @@ func TestPricingVeoModelCarriesOnlyTheVideoEndpoint(t *testing.T) {
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo},
 		GetModelSupportEndpointTypes("veo-3.1-fast-generate-preview"))
 }
+
+// The pricing row and the conversion preview read the same helper through
+// different doors: GetPricing short-circuits an AdvancedCustom channel with its
+// configured routes, while PreviewModelPricingConversion calls
+// common.GetEndpointTypesByChannelType directly. An AdvancedCustom channel
+// cannot resolve a task platform, so the helper must not call the Veo name a
+// video model there: the two consumers have to agree instead of one offering a
+// text price and the other refusing to convert a video one.
+func TestAdvancedCustomVeoModelAgreesBetweenPricingAndConversion(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	require.NoError(t, DB.AutoMigrate(&Option{}))
+
+	insertPricingEndpointChannel(t, 601, constant.ChannelTypeAdvancedCustom, pricingEndpointAdvancedCustomConfig(
+		dto.AdvancedCustomRoute{
+			IncomingPath: "/v1/chat/completions",
+			UpstreamPath: "/v1/chat/completions",
+		},
+	))
+	insertPricingEndpointAbility(t, 601, "veo-3.1-fast-generate-preview")
+	// PreviewModelPricingConversion skips a channel whose Models column does not
+	// carry the name, so the fixture must record it for the preview to be read.
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 601).
+		Update("models", "veo-3.1-fast-generate-preview").Error)
+	byModel := pricingEndpointTypesByModel(t)
+	require.Contains(t, byModel, "veo-3.1-fast-generate-preview")
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["veo-3.1-fast-generate-preview"])
+	assert.NotContains(t, byModel["veo-3.1-fast-generate-preview"], constant.EndpointTypeOpenAIVideo)
+
+	converted, err := PreviewModelPricingConversion("veo-3.1-fast-generate-preview", PricingValues{"ModelRatio": 0.75})
+	require.NoError(t, err)
+	assert.NotEqual(t, "Video pricing must be converted manually.", converted.UnsupportedReason)
+}
