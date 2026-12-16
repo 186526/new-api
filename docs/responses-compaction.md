@@ -136,17 +136,21 @@ A compact input the Chat converter cannot carry — an `input` that is neither a
 message nor an array of items, or an array item the Chat protocol has no shape for
 such as a `function_call` without a `name` — fails the same way on every channel.
 It is answered as the client's own invalid request: 400 with `type` and `code`
-`invalid_request_error` (the Anthropic error type `ToClaudeError` writes is the
-same string), marked skip-retry, so no other channel is asked to serve the same
-body and the channel it landed on is not counted as failing. A conversion that
-rejected an optional capability instead keeps its
+`invalid_request_error`, which is also the Anthropic error type `ToClaudeError`
+writes. The failure is local to this relay and never reached another channel, so
+it was already stopped there before this classification existed; what the
+skip-retry mark adds is that the stop is decided on the error itself rather than
+on its source. A conversion that rejected an optional capability instead keeps its
 `conversion_diagnostics` on the admin record.
 
 This is a visible change for existing callers: the summarization round on a
 channel without a compact endpoint used to report every conversion failure as a
-retryable 500 `new_api_error` with the internal code `convert_request_failed`,
-whatever the cause. Only the client-input case changed; an upstream failure of the
-same round keeps the status the upstream answered with and stays retryable.
+500 `new_api_error` with the internal code `convert_request_failed`, whatever the
+cause. Only the client-input case changed, and only in what the caller reads — the
+status and the error type become 400 and `invalid_request_error`. Such a request
+was not retried before the change either, because the relay had rejected it
+locally. An upstream failure of the same round is unaffected: it keeps the status
+the upstream answered with and stays retryable.
 
 ## Tests
 
