@@ -17,11 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createLink } from '@tanstack/react-router'
-import type { ComponentProps } from 'react'
+import { SearchIcon } from 'lucide-react'
+import { type ComponentProps, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+
+import { Button } from '@/components/ui/button'
+import { Kbd } from '@/components/ui/kbd'
 
 import type { ApiProtocolGroup } from '../constants'
 import { groupTitle, protocolTitle } from '../lib/copy'
+import { DocsCommandPalette } from './docs-command-palette'
 
 const ProtocolLink = createLink(function ProtocolAnchor(
   props: ComponentProps<'a'>
@@ -41,6 +46,7 @@ type DocsNavProps = {
 
 export function DocsNav(props: DocsNavProps) {
   const { t } = useTranslation()
+  const [paletteOpen, setPaletteOpen] = useState(false)
 
   return (
     <nav
@@ -50,6 +56,23 @@ export function DocsNav(props: DocsNavProps) {
       className='min-w-0 self-start border-b pb-5 text-sm lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-e lg:border-b-0 lg:pe-4 lg:pb-0'
     >
       <div className='flex flex-col gap-4'>
+        <div className='flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch'>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => setPaletteOpen(true)}
+            className='text-muted-foreground hover:text-foreground w-full justify-start gap-2 font-normal lg:w-auto'
+          >
+            <SearchIcon aria-hidden='true' />
+            <span className='min-w-0 flex-1 truncate text-start'>
+              {t('apiDocs.palette.trigger', {
+                defaultValue: 'Search the docs',
+              })}
+            </span>
+            <Kbd aria-hidden='true'>⌘K</Kbd>
+          </Button>
+        </div>
+
         {props.groups.map((group) => (
           <div key={group.id}>
             <p className='text-muted-foreground mb-2 px-2 text-xs font-medium tracking-wide uppercase'>
@@ -90,6 +113,8 @@ export function DocsNav(props: DocsNavProps) {
           </div>
         ))}
       </div>
+
+      <DocsCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </nav>
   )
 }

@@ -1,0 +1,226 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { DocsCommandPalette } from '../components/docs-command-palette'
+import { DocsNav } from '../components/docs-nav'
+import { ProtocolSection } from '../components/protocol-section'
+import { API_PROTOCOL_GROUPS, API_PROTOCOLS } from '../constants'
+
+function protocol(id: string) {
+  const match = API_PROTOCOLS.find((entry) => entry.id === id)
+  if (!match) throw new Error(`missing protocol ${id}`)
+  return match
+}
+
+/**
+ * The palette on `/docs` beside the Anthropic section it can open, so a result
+ * has a real scroll target and a real ring to show.
+ */
+async function renderDocsPalette() {
+  function DocsPage() {
+    const [open, setOpen] = useState(false)
+    return (
+      <>
+        <ProtocolSection
+          baseUrl='https://gateway.example.com'
+          model='claude-sonnet-5-5'
+          protocol={protocol('anthropic')}
+          supportedEndpoint={{}}
+        />
+        <DocsCommandPalette open={open} onOpenChange={setOpen} />
+      </>
+    )
+  }
+
+  const root = createRootRoute()
+  const docs = createRoute({
+    getParentRoute: () => root,
+    path: '/docs',
+    component: DocsPage,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([docs]),
+    history: createMemoryHistory({ initialEntries: ['/docs'] }),
+  })
+  await router.load()
+  render(<RouterProvider router={router} />)
+  return { router }
+}
+
+/** Opens the palette from the keyboard and types into it. */
+async function searchDocs(query: string) {
+  const user = userEvent.setup()
+  await user.keyboard('{Meta>}k{/Meta}')
+  await user.type(await screen.findByRole('combobox'), query)
+  return { user }
+}
+
+/** The results of one group, so a hit is never confused with a cross-reference. */
+function optionsIn(group: string) {
+  return within(screen.getByRole('group', { name: group })).getAllByRole(
+    'option'
+  )
+}
+
+describe('DocsCommandPalette', () => {
+  it('opens with Cmd+K and closes with it again', async () => {
+    const user = userEvent.setup()
+    await renderDocsPalette()
+
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+
+    await user.keyboard('{Meta>}k{/Meta}')
+    expect(await screen.findByRole('combobox')).toBeInTheDocument()
+
+    await user.keyboard('{Meta>}k{/Meta}')
+    await waitFor(() =>
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    )
+  })
+
+  it('answers Ctrl+K as well, so the shortcut works off macOS', async () => {
+    const user = userEvent.setup()
+    await renderDocsPalette()
+
+    await user.keyboard('{Control>}k{/Control}')
+
+    expect(await screen.findByRole('combobox')).toBeInTheDocument()
+  })
+
+  it('finds a protocol by the name a reader arrives with', async () => {
+    await renderDocsPalette()
+
+    await searchDocs('anthropic')
+
+    expect(optionsIn('Protocols').map((option) => option.textContent)).toEqual([
+      expect.stringContaining('Anthropic Messages'),
+    ])
+  })
+
+  it('finds an endpoint by the path a client calls', async () => {
+    await renderDocsPalette()
+
+    await searchDocs('/v1/responses/compact')
+
+    const [match] = optionsIn('Endpoints')
+    expect(match).toHaveTextContent('/v1/responses/compact')
+    expect(match).toHaveTextContent('Compact a conversation')
+  })
+
+  it('finds the protocol that answers a client by the client name', async () => {
+    await renderDocsPalette()
+
+    await searchDocs('claude code')
+
+    const protocols = optionsIn('Protocols').map(
+      (option) => option.textContent ?? ''
+    )
+    const clients = optionsIn('Clients').map(
+      (option) => option.textContent ?? ''
+    )
+    // Anthropic must outrank the other protocols for this query, and the client
+    // row that names Claude Code must be among the client hits.
+    expect(protocols[0]).toContain('Anthropic Messages')
+    expect(clients.join('\n')).toContain('Claude Code and Anthropic SDK')
+  })
+
+  it('reports when nothing in the docs matches the query', async () => {
+    await renderDocsPalette()
+
+    await searchDocs('zzznotadocumentedthing')
+
+    expect(
+      screen.getByText(/No protocol, endpoint or client matches/)
+    ).toBeInTheDocument()
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+  })
+
+  it('puts the chosen protocol in the URL hash, scrolls to it, rings it and closes', async () => {
+    const scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => undefined)
+    const { router } = await renderDocsPalette()
+    const section = screen.getByRole('region', { name: 'Anthropic Messages' })
+
+    const { user } = await searchDocs('anthropic')
+    await user.click(optionsIn('Protocols')[0])
+
+    await waitFor(() => expect(router.state.location.hash).toBe('anthropic'))
+    await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(section))
+    await waitFor(() =>
+      expect(section).toHaveAttribute('data-highlighted', 'true')
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    )
+    await waitFor(
+      () => expect(section).not.toHaveAttribute('data-highlighted'),
+      { timeout: 4000 }
+    )
+  })
+
+  it('finds a protocol the page is not currently showing', async () => {
+    await renderDocsPalette()
+
+    await searchDocs('mcp')
+
+    const protocols = optionsIn('Protocols').map(
+      (option) => option.textContent ?? ''
+    )
+    expect(protocols[0]).toContain('MCP Server')
+  })
+})
+
+describe('DocsNav search trigger', () => {
+  it('opens the palette from the button above the protocol links', async () => {
+    const user = userEvent.setup()
+    const root = createRootRoute()
+    const docs = createRoute({
+      getParentRoute: () => root,
+      path: '/docs',
+      component: () => <DocsNav groups={API_PROTOCOL_GROUPS} />,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([docs]),
+      history: createMemoryHistory({ initialEntries: ['/docs'] }),
+    })
+    await router.load()
+    render(<RouterProvider router={router} />)
+
+    const nav = screen.getByRole('navigation', { name: 'Protocol navigation' })
+    expect(within(nav).getAllByRole('link')).toHaveLength(8)
+
+    await user.click(
+      within(nav).getByRole('button', { name: 'Search the docs' })
+    )
+
+    expect(await screen.findByRole('combobox')).toBeInTheDocument()
+  })
+})
