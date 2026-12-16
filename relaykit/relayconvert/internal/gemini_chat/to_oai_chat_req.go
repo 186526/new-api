@@ -340,9 +340,10 @@ func applyStructuredOutput(ctx context.Context, geminiRequest *dto.GeminiChatReq
 		// responseJsonSchema member or the responseSchema member this function
 		// re-encodes, and no host code writes either before the converter runs.
 		// A schema the walker cannot read is therefore the client's request, so
-		// it is marked here rather than at the call site. The two marshal
-		// failures above are host-side re-encodes and stay diagnostics instead
-		// of errors, so they never reach this marker.
+		// it is marked here rather than at the call site. This is the function's
+		// only error exit: the marshal failure above this marker and the one
+		// below it are host-side re-encodes that record a warning, fall back to
+		// json_object and return true, nil, so they yield no error to mark.
 		return false, reasoning.AsClientError(fmt.Errorf("%s: %w", schemaPath, err))
 	}
 	jsonSchema, err := kitutil.Marshal(dto.FormatJsonSchema{Name: "response", Schema: normalizedSchema})
