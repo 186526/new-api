@@ -1,6 +1,7 @@
 package oaichat
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto.GeneralOpenAIRequest, info convmeta.Meta) (*dto.GeminiChatRequest, error) {
@@ -59,7 +61,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	if len(textRequest.ExtraBody) > 0 {
 		var extraBody map[string]any
 		if err := kitutil.Unmarshal(textRequest.ExtraBody, &extraBody); err != nil {
-			return nil, fmt.Errorf("invalid extra body: %w", err)
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid extra body: %w", err))
 		}
 
 		if googleBody, ok := extraBody["google"].(map[string]any); ok {
@@ -162,6 +164,9 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		for _, tool := range textRequest.Tools {
 			parameters, err := sharedgemini.CleanFunctionParametersJSON(tool.Function.Parameters)
 			if err != nil {
+				// Not a client error: ExtractRequest already decoded this schema, and
+				// the parameters reaching here were rewritten by the tool pipeline, so
+				// the failure is a serialization problem on this side.
 				return nil, fmt.Errorf("invalid tool parameters: %w", err)
 			}
 			tool.Function.Parameters = parameters
@@ -271,7 +276,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				args := map[string]any{}
 				if call.Function.Arguments != "" {
 					if kitutil.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
-						return nil, fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments)
+						return nil, reasoning.AsClientError(fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments))
 					}
 				}
 				toolCall := dto.GeminiPart{
@@ -326,7 +331,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					dataURL := text[bracketIdx+2 : closeIdx]
 					format, base64String, err := relaymedia.DecodeBase64FileData(dataURL)
 					if err != nil {
-						return nil, fmt.Errorf("decode markdown base64 image data failed: %s", err.Error())
+						return nil, reasoning.AsClientError(fmt.Errorf("decode markdown base64 image data failed: %s", err.Error()))
 					}
 					imgPart := dto.GeminiPart{
 						InlineData: &dto.GeminiInlineData{
@@ -352,11 +357,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				}
 				base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting image for Gemini")
 				if err != nil {
-					return nil, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err)
+					return nil, chatMediaReadError(source, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err))
 				}
 
 				if !sharedgemini.IsSupportedMimeType(mimeType) {
-					return nil, fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList())
+					return nil, reasoning.AsClientError(fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), sharedgemini.SupportedMimeTypesList()))
 				}
 
 				parts = append(parts, dto.GeminiPart{
@@ -392,4 +397,29 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	return &geminiRequest, nil
+}
+
+// chatMediaReadError splits a media read failure by what can fix it.
+//
+// An inline source is bytes the client put in the request body, so failing to
+// decode them is the client's error: no retry of the same request can make an
+// unreadable body readable. types.FileSource tells the two apart through IsURL,
+// which the source implementations set from the constructor that built them.
+//
+// A URL source is a resource outside the request. Its fetch can fail because
+// DNS, a timeout or an upstream 5xx is briefly unhappy, and the same request
+// may succeed later, so it keeps its internal status and stays retryable.
+//
+// The base64 decode failure is checked as well, so a resolver that reports a
+// malformed inline body under another error type is still classified by the
+// inline rule.
+func chatMediaReadError(source types.FileSource, err error) error {
+	if source != nil && !source.IsURL() {
+		return reasoning.AsClientError(err)
+	}
+	var corrupt base64.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return reasoning.AsClientError(err)
+	}
+	return err
 }

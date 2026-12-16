@@ -40,12 +40,18 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 		source = &value
 	}
 
+	// Every rejection below reads the client's own body: tools, tool_choice,
+	// function_call and web_search_options are decoded here before any format
+	// converter runs, so the registry returns this error to the host ahead of
+	// the Claude, Gemini or Chat converter. Marking it a client error is what
+	// makes that 400 on every lane; the leaf decoders keep plain errors and the
+	// marking happens at the boundary that knows the value came from the request.
 	set := Set{Source: types.RelayFormatOpenAI}
 	set.ParallelAllowed = source.ParallelTooCalls
 	if len(source.Functions) > 0 {
 		var functions []dto.FunctionRequest
 		if err := kitutil.Unmarshal(source.Functions, &functions); err != nil {
-			return nil, Set{}, fmt.Errorf("invalid legacy functions: %w", err)
+			return nil, Set{}, reasoning.AsClientError(fmt.Errorf("invalid legacy functions: %w", err))
 		}
 		for _, function := range functions {
 			set.Definitions = append(set.Definitions, Definition{
@@ -74,11 +80,11 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 			continue
 		}
 		if len(tool.Custom) == 0 {
-			return nil, Set{}, fmt.Errorf("tools[%d] has unsupported type %q without a native payload", index, tool.Type)
+			return nil, Set{}, reasoning.AsClientError(fmt.Errorf("tools[%d] has unsupported type %q without a native payload", index, tool.Type))
 		}
 		definition, err := decodeOpenAIResponsesDefinition(tool.Custom)
 		if err != nil {
-			return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
+			return nil, Set{}, reasoning.AsClientError(fmt.Errorf("tools[%d]: %w", index, err))
 		}
 		set.Definitions = append(set.Definitions, definition)
 	}
@@ -89,7 +95,7 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 		}
 		location, err := decodeOpenAIChatLocation(source.WebSearchOptions.UserLocation)
 		if err != nil {
-			return nil, Set{}, err
+			return nil, Set{}, reasoning.AsClientError(err)
 		}
 		webSearch.Location = location
 		set.Definitions = append(set.Definitions, Definition{
@@ -101,17 +107,17 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 	}
 
 	if choice, err := decodeOpenAIChatChoice(source.ToolChoice); err != nil {
-		return nil, Set{}, err
+		return nil, Set{}, reasoning.AsClientError(err)
 	} else if choice != nil {
 		set.Choice = choice
 	}
 	if len(source.FunctionCall) > 0 {
 		legacyChoice, err := decodeLegacyOpenAIFunctionChoice(source.FunctionCall)
 		if err != nil {
-			return nil, Set{}, err
+			return nil, Set{}, reasoning.AsClientError(err)
 		}
 		if set.Choice != nil && legacyChoice != nil {
-			return nil, Set{}, fmt.Errorf("tool_choice and legacy function_call cannot both be converted")
+			return nil, Set{}, reasoning.AsClientError(fmt.Errorf("tool_choice and legacy function_call cannot both be converted"))
 		}
 		set.Choice = legacyChoice
 	}
