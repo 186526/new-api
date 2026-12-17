@@ -326,22 +326,80 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 // runs a hosted web search itself, which is the question that decides whether
 // this relay serves one on the client's behalf.
 //
-// The evidence is the table the strip reads: a channel earns an entry there only
-// when its endpoint is documented, or proven by its own billing reader, to accept
-// the tool definition. Service capability is a different question and is answered
-// elsewhere (pkg/toolcatalog, .agents/rules/websearch.md:25), which is why the
-// answer here says nothing about whether some channel could proxy a search.
+// The evidence is what the converter actually writes into the upstream body, not
+// the channel type. responsesHostedToolsFor answers a narrower question — which
+// tool types an endpoint that reads a Responses body accepts in its tools[] —
+// and it is empty for every channel whose converter rewrites the body into
+// another protocol. Reading that empty answer as "cannot run the search" took a
+// search the vendor executes away from Anthropic, Gemini, Vertex, Aws and
+// Antigravity, and replaced its grounding and its billing with this relay's.
 //
-// Mistral is the case this predicate exists for: its encoder reports the hosted
-// search as omitted (relay/channel/mistral/web_search.go:20-25), so the endpoint
-// runs no search and a client's web_search tool would otherwise be forwarded to
-// an upstream that ignores it and a request that settles as if it had run.
+// The three protocols each answer differently:
+//
+//   - Claude. The encoder writes web_search_20250305
+//     (relaykit/relayconvert/internal/toolconv/encode_claude.go:55-70), and no
+//     channel registers an encoder for the Claude target that omits it: the
+//     encoders in relay/channel/{ali,mistral,zhipu_4v}/web_search.go all answer
+//     nil unless call.Chat is set. Every channel that reaches a Claude target
+//     here is also in toolcatalog's claudeWebSearchChannels
+//     (pkg/toolcatalog/catalog.go:211-218), so the two readings agree.
+//   - Gemini. The encoder writes {"googleSearch":{}} when the source is not
+//     Gemini (encode_gemini.go:90-108), and Gemini and Vertex ground on it.
+//   - Chat. The default encoding writes web_search_options, which is an OpenAI
+//     member and not evidence about the endpoint behind it. mistral is the case
+//     this predicate exists for: its encoder answers Omitted
+//     (relay/channel/mistral/web_search.go:20-25) because Mistral rejects an
+//     unknown member with 422, and no other chat-bridged channel documents a
+//     hosted search either, so the chat target stays with the middle layer.
+//   - Responses. The body is the client's own, so responsesHostedToolsFor is
+//     exactly the right evidence and the strip and this predicate share it.
 func responsesHostedSearchExecutableOn(info *relaycommon.RelayInfo) bool {
 	if info == nil {
 		return false
 	}
+	switch responsesHostedSearchEmittedFormat(info) {
+	case types.RelayFormatClaude, types.RelayFormatGemini:
+		return true
+	case types.RelayFormatOpenAI:
+		return false
+	}
 	_, declared := responsesHostedToolsFor(info.GetChannelType())[websearch.ServerSearchTool]
 	return declared
+}
+
+// responsesHostedSearchEmittedFormat is the protocol the attempt's converter
+// writes into the upstream body of a Responses request.
+//
+// On the bridged lane bridgeTarget names it, refined per model for the two
+// adaptors that dispatch on the model name (Vertex, Aws) by
+// nativeRelayFormatForRequest. On the native lane the adaptor's own
+// ConvertOpenAIResponsesRequest decides, and three adaptors answer with a
+// vendor request type rather than the Responses bytes:
+//
+//   - claude (relay/channel/claude/adaptor.go:145) converts to a Messages
+//     request.
+//   - gemini (relay/channel/gemini/adaptor.go:244) converts to a
+//     generateContent request.
+//   - antigravity (relay/channel/antigravity/adaptor.go:105) converts to a
+//     Gemini request and encodes it. common.NativeRelayFormatFor names OpenAI
+//     for it because that table describes what DoResponse writes, not what this
+//     converter emits, so the row is stated here.
+//
+// Every other adaptor that serves /v1/responses forwards the Responses body, so
+// the answer is RelayFormatOpenAIResponses.
+func responsesHostedSearchEmittedFormat(info *relaycommon.RelayInfo) types.RelayFormat {
+	if bridgeApplies(info, types.RelayFormatOpenAIResponses) {
+		if native, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses); ok {
+			return native
+		}
+	}
+	switch info.GetChannelType() {
+	case constant.ChannelTypeAnthropic:
+		return types.RelayFormatClaude
+	case constant.ChannelTypeGemini, constant.ChannelTypeAntigravity:
+		return types.RelayFormatGemini
+	}
+	return types.RelayFormatOpenAIResponses
 }
 
 // responsesToolTypesWithNamespace is a declared set plus the namespace

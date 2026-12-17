@@ -46,24 +46,60 @@ this loop exists to prevent.
 
 ### Whether the channel runs the tool itself
 
-`responsesHostedSearchExecutableOn` reads the same table the hosted-tool strip
-reads, `responsesHostedToolsFor` in `relay/request_shape.go`: a channel earns an
-entry there only when its endpoint is documented, or proven by its own billing
-reader, to accept the tool definition. Today that is Azure, DeepSeek, Ali, xAI,
-OpenAI, Moonshot, Zhipu v4 and Codex. On those types the client's bytes travel
-unchanged and nothing is executed here.
+`responsesHostedSearchExecutableOn` asks what the attempt's converter writes into
+the upstream body, not which channel type it is. Three protocols answer
+differently:
 
-Mistral is the case the predicate exists for: its encoder reports the hosted
-search as omitted (`relay/channel/mistral/web_search.go:20-25`), so the endpoint
-runs no search and the request would otherwise settle for one that never ran.
+- **Claude.** The encoder writes `web_search_20250305`
+  (`relaykit/relayconvert/internal/toolconv/encode_claude.go:55-70`), which the
+  Messages endpoint executes and bills. No channel registers an encoder for the
+  Claude target that omits it: the encoders in
+  `relay/channel/{ali,mistral,zhipu_4v}/web_search.go` all answer nil unless a
+  chat call is set. Every channel that reaches a Claude target here is also in
+  `toolcatalog.ServesClaudeWebSearch` (`pkg/toolcatalog/catalog.go:224`), which
+  is the independent statement of the same set.
+- **Gemini.** The encoder writes `{"googleSearch":{}}` when the source is not
+  Gemini (`encode_gemini.go:107`), and Gemini and Vertex ground and bill on it.
+- **Chat.** The default encoding writes `web_search_options`, which is an OpenAI
+  member and says nothing about the endpoint behind the chat body. Mistral is the
+  case this predicate exists for: its encoder reports the hosted search as
+  omitted (`relay/channel/mistral/web_search.go:20-25`), so the endpoint runs no
+  search and the request would otherwise settle for one that never ran.
+- **Responses.** The body is the client's own, so the table below is exactly the
+  right evidence, and the strip and this predicate share it.
+
+`responsesHostedToolsFor` (`relay/request_shape.go`) therefore answers only the
+Responses lane: a channel earns an entry there when its endpoint is documented, or
+proven by its own billing reader, to accept the tool definition. Today that is
+Azure, DeepSeek, Ali, xAI, OpenAI, Moonshot, Zhipu v4 and Codex. On those types
+the client's bytes travel unchanged and nothing is executed here.
+
+Anthropic, Gemini, Vertex and Aws are not in that table and do run the search:
+their converters rewrite the body into a Messages or `generateContent` request
+carrying the vendor's own hosted tool, so the gate leaves them alone. The lanes
+are pinned by `TestConvertingLanesKeepTheVendorHostedSearch`
+(`relay/responses_hosted_tools_test.go`), which asserts on the bytes each adaptor
+wrote.
+
+Reading the Responses table for the other lanes is the defect this section
+replaces: it answered "cannot run the search" for every channel that converts the
+body away from Responses, so the vendor's tool was stripped and the search, its
+grounding payload and its billing moved onto this relay's tools-search channel.
+
+Antigravity is reported as a Gemini target because its converter builds a Gemini
+request before encoding it
+(`relay/channel/antigravity/adaptor.go:105`); `common.NativeRelayFormatFor`
+answers OpenAI for that channel type because that table describes what
+`DoResponse` writes, not what this converter emits.
 
 Service capability is a different question and is answered elsewhere
 (`pkg/toolcatalog`, `.agents/rules/websearch.md`), which is why this predicate
 says nothing about whether some channel could proxy a search.
 
 There is no "off" value for this interception. To obtain the upstream's own
-behaviour, put the request on a channel of one of the types above, or turn on
-pass-through body for that channel.
+behaviour, put the request on a channel whose converter writes the vendor's own
+hosted tool (Anthropic, Gemini, Vertex, Aws) or a channel in the table above, or
+turn on pass-through body for that channel.
 
 ## The request a round sends
 
@@ -93,9 +129,12 @@ The schema offers only `query`, because the arguments are read with
 
 Every round is sent as one document (`stream: false`), whatever the client asked
 for, and the client's own `stream` value is restored before the answer is written.
-A bridged channel — one whose adaptor does not serve the Responses protocol —
-converts the round body into its native format and converts the answer back, the
-same way the ordinary relay does.
+A Gemini body has no `stream` member — that protocol picks streaming from the
+request URL and rejects an unknown top-level member — so the override stops short
+of it, exactly as `.agents/rules/websearch.md` requires; the round's URL carries
+`:generateContent` instead. A bridged channel — one whose adaptor does not serve
+the Responses protocol — converts the round body into its native format and
+converts the answer back, the same way the ordinary relay does.
 
 History inside the loop uses the ordinary item shapes: `function_call` items
 carrying the calls the model made, then one `function_call_output` per call

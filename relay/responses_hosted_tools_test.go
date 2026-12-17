@@ -21,24 +21,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// responsesUpstreamCapture answers any Responses request with a minimal body
-// and keeps the bytes the relay actually wrote, so a test asserts on the wire
-// document rather than on an intermediate struct.
+// responsesUpstreamReply is the Responses document a capture answers with unless
+// its attempt names another one: the lane under test may speak a vendor format
+// instead (a Messages or generateContent document), and the capture has to
+// answer in the protocol the adaptor's reader expects.
+const responsesUpstreamReply = `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"deepseek-v4-pro","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
+
+// responsesUpstreamCapture answers any request with one document and keeps the
+// bytes the relay actually wrote, so a test asserts on the wire document rather
+// than on an intermediate struct.
 type responsesUpstreamCapture struct {
-	path string
-	body string
+	path  string
+	body  string
+	reply string
 }
 
 func (c *responsesUpstreamCapture) server(t *testing.T) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(c.handler(t))
+}
+
+func (c *responsesUpstreamCapture) tlsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(c.handler(t))
+}
+
+func (c *responsesUpstreamCapture) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		c.path, c.body = r.URL.Path, string(body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"deepseek-v4-pro","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
-	}))
+		reply := c.reply
+		if reply == "" {
+			reply = responsesUpstreamReply
+		}
+		_, _ = io.WriteString(w, reply)
+	}
 }
 
 // channelKeyFor is the key an attempt needs on a channel whose header setup
@@ -55,9 +75,37 @@ func channelKeyFor(channelType int) string {
 	return "fixture-key"
 }
 
+// responsesAttempt is one driven /v1/responses request. A lane whose converter
+// writes a vendor protocol answers in that protocol, so the answer and the
+// transport are properties of the attempt rather than of the capture: a set
+// reply is what the adaptor's reader parses, and an HTTPS transport is what an
+// adaptor that refuses a plain base URL needs.
+type responsesAttempt struct {
+	channelType int
+	// upstreamModel is the model the channel is asked for, which the bridge's
+	// per-model dispatch reads (Vertex, Aws).
+	upstreamModel string
+	payload       string
+	reply         string
+	tls           bool
+	key           string
+	// prepare fills the channel settings an adaptor reads, such as a Vertex API
+	// key or an Aws Mantle endpoint.
+	prepare func(*gin.Context)
+}
+
 // runResponsesAttempt drives one /v1/responses request through ResponsesHelper
-// on the given channel type and returns the captured upstream bytes.
+// and returns the captured upstream bytes.
 func runResponsesAttempt(t *testing.T, channelType int, payload string) (*responsesUpstreamCapture, *relaycommon.RelayInfo) {
+	t.Helper()
+	return runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   channelType,
+		upstreamModel: "deepseek-v4-pro",
+		payload:       payload,
+	})
+}
+
+func runResponsesAttemptOn(t *testing.T, attempt responsesAttempt) (*responsesUpstreamCapture, *relaycommon.RelayInfo) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
@@ -67,21 +115,38 @@ func runResponsesAttempt(t *testing.T, channelType int, payload string) (*respon
 	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
 	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
 
-	capture := &responsesUpstreamCapture{}
-	upstream := capture.server(t)
+	capture := &responsesUpstreamCapture{reply: attempt.reply}
+	var upstream *httptest.Server
+	if attempt.tls {
+		upstream = capture.tlsServer(t)
+	} else {
+		upstream = capture.server(t)
+	}
 	t.Cleanup(upstream.Close)
+
+	key := attempt.key
+	if key == "" {
+		key = channelKeyFor(attempt.channelType)
+	}
+	upstreamModel := attempt.upstreamModel
+	if upstreamModel == "" {
+		upstreamModel = "deepseek-v4-pro"
+	}
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(attempt.payload))
 	c.Request.Header.Set("Content-Type", "application/json")
-	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelType, attempt.channelType)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
-	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(channelType))
-	common.SetContextKey(c, constant.ContextKeyOriginalModel, "deepseek-v4-pro")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, upstreamModel)
+	if attempt.prepare != nil {
+		attempt.prepare(c)
+	}
 
 	var request dto.OpenAIResponsesRequest
-	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	require.NoError(t, common.UnmarshalJsonStr(attempt.payload, &request))
 	info := relaycommon.GenRelayInfoResponses(c, &request)
 
 	require.Nil(t, ResponsesHelper(c, info), "the attempt must finish")
@@ -314,11 +379,13 @@ const (
 // table reddens this test until the row is edited too. A containment check would
 // pass on any superset, which is how an over-declared set goes unnoticed.
 //
-// Three rows are unreachable rather than stripped and say so: Anthropic, Gemini
-// and Antigravity convert a Responses request into their own request type, so
-// responsesRequestValue finds nothing and the strip returns before reading a
-// tool. TestStripCannotReachAChannelThatConvertsAwayFromResponses covers the
-// mechanism.
+// Three rows are outside the strip rather than stripped and say so: Anthropic,
+// Gemini and Antigravity convert a Responses request into their own request type,
+// so responsesRequestValue finds nothing and the strip returns before reading a
+// tool. Each of those lanes writes the vendor's own hosted tool instead, which is
+// what TestConvertingLanesKeepTheVendorHostedSearch pins; the strip's blindness
+// here is the mechanism TestStripCannotReachAChannelThatConvertsAwayFromResponses
+// covers.
 func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 	webSearch := []string{"web_search"}
 	// openAIDialect is the subset of the published OpenAI Tool union this relay
@@ -369,9 +436,9 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 		{constant.ChannelCloudflare, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
 		{constant.ChannelTypeMistral, testCaseWithoutEvidence + ": the hosted member is rejected and the lane is bridged to Chat", nil},
 		{constant.ChannelTypeXinference, testCaseWithoutEvidence + ": an inference server with no hosted tool", nil},
-		{constant.ChannelTypeAnthropic, "not applicable: converts to a Claude request, so the strip never reads a tool", nil},
-		{constant.ChannelTypeGemini, "not applicable: converts to a Gemini request, so the strip never reads a tool", nil},
-		{constant.ChannelTypeAntigravity, "not applicable: encodes the upstream body, so the strip never reads a tool", nil},
+		{constant.ChannelTypeAnthropic, "converts to a Claude request, so the strip never reads a tool; the endpoint runs the search itself (vendorDoc: the Messages hosted search tool, written by the encoder at relaykit/relayconvert/internal/toolconv/encode_claude.go:55)", nil},
+		{constant.ChannelTypeGemini, "converts to a Gemini request, so the strip never reads a tool; the endpoint runs the search itself (vendorDoc: googleSearch grounding, written by encode_gemini.go:107)", nil},
+		{constant.ChannelTypeAntigravity, "encodes the upstream body, so the strip never reads a tool; the encoded Gemini request carries googleSearch likewise", nil},
 	} {
 		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
 			actual := make([]string, 0, len(testCase.executes))
@@ -591,12 +658,13 @@ func TestStripMessageOnAChannelWithoutHostedToolsNamesThisRelay(t *testing.T) {
 }
 
 // TestStripCannotReachAChannelThatConvertsAwayFromResponses pins the reason the
-// Anthropic, Gemini and Antigravity rows read "not applicable" rather than
-// "stripped". Each adaptor converts a Responses request into its own request
+// Anthropic, Gemini and Antigravity rows declare no type rather than being
+// stripped. Each adaptor converts a Responses request into its own request
 // type, so responsesRequestValue finds no OpenAIResponsesRequest and the strip
 // returns before reading a tool: the converted value is a Claude or Gemini
-// request. The table answers empty and the answer changes nothing on the wire,
-// which is why the three are recorded as unreachable rather than as a strip.
+// request. The table answers empty and the answer changes nothing on the wire;
+// what those lanes write instead of a stripped tool is the vendor's own, pinned
+// by TestConvertingLanesKeepTheVendorHostedSearch.
 func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"}]}`
 	for _, testCase := range []struct {
@@ -831,6 +899,9 @@ func TestMoonshotKeepsTheHostedToolOnTheNativeResponsesLane(t *testing.T) {
 // The middle layer now takes the request over, so the hosted tool never reaches
 // that encoder: the upstream reads the injected function tool and no
 // web_search_options member, and nothing is reported as omitted.
+//
+// The chat lane's own encoder still runs for a request this loop leaves behind,
+// which TestMistralChatLaneOmitsTheHostedSearchItRejects pins.
 func TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder(t *testing.T) {
 	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
 
@@ -843,6 +914,258 @@ func TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder(t *testing.
 	assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
 		"nothing was dropped: the search is served here instead")
 	t.Logf("wire body: %s", capture.body)
+}
+
+// TestMistralChatLaneOmitsTheHostedSearchItRejects pins the encoder the search
+// loop bypasses. When the middle layer takes a Responses request over, the
+// chat body Mistral receives is built by this relay and the channel's encoder
+// never runs; the encoder still runs whenever a conversion to the chat target
+// does happen, and it must keep answering Omitted so no web_search_options
+// member reaches an upstream that answers 422 to it, with the loss recorded as
+// hosted_web_search_omitted.
+func TestMistralChatLaneOmitsTheHostedSearchItRejects(t *testing.T) {
+	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMistral)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "http://127.0.0.1:1")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(constant.ChannelTypeMistral))
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mistral-large-latest")
+
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	info := relaycommon.GenRelayInfoResponses(c, &request)
+	info.InitChannelMeta(c)
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeMistral)
+	require.True(t, ok)
+	adaptor := GetAdaptor(apiType)
+	adaptor.Init(info)
+
+	converted, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatOpenAIResponses, &request)
+	require.Nil(t, apiErr, "the chat conversion itself must succeed")
+	wire, ok := converted.([]byte)
+	require.True(t, ok, "the chat body is the bytes the adaptor built, got %T", converted)
+
+	assert.NotContains(t, string(wire), `"web_search_options"`, "Mistral rejects this member with 422, which the relay reports as a 500")
+	assert.NotContains(t, string(wire), `"web_search"`, "the hosted tool has no chat encoding on this channel")
+	assert.Contains(t, string(wire), `"lookup"`, "the client's function tool is untouched")
+	assert.Contains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+		"the omission must be reported, not silent")
+	t.Logf("wire body: %s", wire)
+}
+
+// TestConvertingLanesKeepTheVendorHostedSearch is the regression the first
+// version of the gate caused. A channel whose converter writes a vendor
+// protocol runs the hosted search itself: the Claude encoder writes
+// web_search_20250305, the Gemini encoder writes {"googleSearch":{}}, and the
+// vendor executes and bills the search. Reading the native-bytes table for that
+// question answers empty on every one of these lanes, so the gate used to strip
+// the vendor tool and move the search, its grounding and its billing onto this
+// relay's tools-search channel. Each row here drives the real ResponsesHelper
+// and asserts on the bytes the adaptor wrote.
+func TestConvertingLanesKeepTheVendorHostedSearch(t *testing.T) {
+	const payload = `{"model":"%s","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const claudeReply = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	const geminiReply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+
+	for _, testCase := range []struct {
+		name        string
+		channelType int
+		model       string
+		reply       string
+		tls         bool
+		key         string
+		vendorTool  string
+		wirePath    string
+		prepare     func(*gin.Context)
+	}{
+		{
+			name:        "Anthropic",
+			channelType: constant.ChannelTypeAnthropic,
+			model:       "claude-sonnet-4-5",
+			reply:       claudeReply,
+			vendorTool:  `web_search_20250305`,
+			wirePath:    "/v1/messages",
+		},
+		{
+			name:        "Gemini",
+			channelType: constant.ChannelTypeGemini,
+			model:       "gemini-2.5-pro",
+			reply:       geminiReply,
+			vendorTool:  `"googleSearch"`,
+			wirePath:    "/v1beta/models/gemini-2.5-pro:generateContent",
+		},
+		{
+			name:        "Aws",
+			channelType: constant.ChannelTypeAws,
+			model:       "claude-sonnet-4-5",
+			reply:       claudeReply,
+			tls:         true,
+			key:         "fixture-key|us-east-1",
+			vendorTool:  `web_search_20250305`,
+			wirePath:    "/anthropic/v1/messages",
+			prepare: func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AwsApiType: dto.AwsApiTypeMantle})
+			},
+		},
+		{
+			name:        "VertexAi",
+			channelType: constant.ChannelTypeVertexAi,
+			model:       "gemini-2.5-pro",
+			reply:       geminiReply,
+			tls:         true,
+			vendorTool:  `"googleSearch"`,
+			wirePath:    ":generateContent",
+			prepare: func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+					VertexKeyType: dto.VertexKeyTypeAPIKey,
+				})
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			attempt := responsesAttempt{
+				channelType:   testCase.channelType,
+				upstreamModel: testCase.model,
+				payload:       strings.Replace(payload, "%s", testCase.model, 1),
+				reply:         testCase.reply,
+				tls:           testCase.tls,
+				key:           testCase.key,
+				prepare:       testCase.prepare,
+			}
+			if testCase.tls {
+				attempt.prepare = withInsecureTLS(testCase.prepare)
+			}
+
+			capture, info := runResponsesAttemptOn(t, attempt)
+
+			t.Logf("wire path: %s", capture.path)
+			t.Logf("wire body: %s", capture.body)
+			assert.Contains(t, capture.path, testCase.wirePath,
+				"the lane must reach the vendor endpoint its converter writes for")
+			assert.Contains(t, capture.body, testCase.vendorTool,
+				"the vendor's own hosted search tool must reach the upstream")
+			assert.NotContains(t, capture.body, responsesSearchToolName,
+				"the middle layer must not replace a search the vendor executes")
+			assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+				"nothing was dropped, so nothing may be reported as dropped")
+			if testCase.channelType == constant.ChannelTypeGemini || testCase.channelType == constant.ChannelTypeVertexAi {
+				assert.NotContains(t, capture.body, `"stream"`,
+					"a Gemini body has no stream member and Gemini rejects an unknown top-level one")
+			}
+		})
+	}
+}
+
+// withInsecureTLS lets the attempt trust the self-signed certificate of a TLS
+// capture, which several adaptors require because they refuse a plain base URL.
+func withInsecureTLS(prepare func(*gin.Context)) func(*gin.Context) {
+	return func(c *gin.Context) {
+		if prepare != nil {
+			prepare(c)
+		}
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{TLSInsecureSkipVerify: true})
+	}
+}
+
+// TestResponsesHostedSearchStreamsAFailedSearchAsFailed pins the per-item
+// lifecycle a client renders. The terminal document already published a
+// refused search as failed, but the done frame of that item said completed, so
+// a client reading the item events saw a successful search beside a failed
+// document.
+func TestResponsesHostedSearchStreamsAFailedSearchAsFailed(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		if round == 0 {
+			return responsesSearchFunctionCall
+		}
+		return responsesSearchFinalAnswer
+	})
+	fixture.toolStatus = http.StatusTooManyRequests
+	fixture.searchReply = `{"error":{"message":"rate limited"}}`
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(true, hostedResponsesSearchTool), nil)
+	require.Nil(t, apiErr, "a rate-limited search is not a failed request")
+	require.Equal(t, "text/event-stream", client.Header().Get("Content-Type"))
+
+	events := responsesSearchEvents(t, client.Body.String())
+	var done string
+	for _, event := range events {
+		if event.name != "response.output_item.done" {
+			continue
+		}
+		if gjson.Get(event.data, "item.type").String() == "web_search_call" {
+			done = event.data
+		}
+	}
+	require.NotEmpty(t, done, "the search item is published")
+	require.Equal(t, "failed", gjson.Get(done, "item.status").String(),
+		"the frame that ends the item reports the search as the failure it was")
+
+	completed := responsesSearchEventData(t, events, "response.completed")
+	require.Equal(t, "failed", gjson.Get(completed, "response.output.0.status").String(),
+		"the terminal document agrees with the item frames")
+}
+
+// TestResponsesSearchRoundSendsNoStreamMemberToGemini pins the round body of a
+// Gemini-native lane. That body has no stream member — the protocol picks a
+// stream from the request URL and an upstream rejects an unknown top-level one —
+// so the one-document override stops short of it, the way the Messages middle
+// layer already does (.agents/rules/websearch.md).
+func TestResponsesSearchRoundSendsNoStreamMemberToGemini(t *testing.T) {
+	const payload = `{"model":"gemini-2.5-pro","stream":true,"input":"Latest Go release?","tools":[{"type":"web_search"}]}`
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeVertexAi)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://vertex.example")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-2.5-pro")
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+		VertexKeyType: dto.VertexKeyTypeAPIKey,
+	})
+
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	info := relaycommon.GenRelayInfoResponses(c, &request)
+	info.InitChannelMeta(c)
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeVertexAi)
+	require.True(t, ok)
+	round := responsesSearchRound{adaptor: GetAdaptor(apiType), bridged: true}
+
+	reader, closer, apiErr := round.body(c, info, &request)
+	require.Nil(t, apiErr, "the round body itself must build")
+	raw, err := io.ReadAll(reader)
+	closer.Close()
+	require.NoError(t, err)
+
+	t.Logf("round body: %s", raw)
+	assert.NotContains(t, string(raw), `"stream"`, "a Gemini body carries no stream member")
+	assert.Contains(t, string(raw), `"googleSearch"`, "the round still asks the vendor for its own search")
+
+	// The same round body on the Responses lane keeps the one-document override,
+	// which is what the guard is for.
+	openAICTX, _ := gin.CreateTestContext(httptest.NewRecorder())
+	openAICTX.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	openAICTX.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelType, constant.ChannelTypeXinference)
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelBaseUrl, "http://127.0.0.1:1")
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelKey, "fixture-key")
+	common.SetContextKey(openAICTX, constant.ContextKeyOriginalModel, "fixture-model")
+	responsesInfo := relaycommon.GenRelayInfoResponses(openAICTX, &request)
+	responsesInfo.InitChannelMeta(openAICTX)
+	responsesRound := responsesSearchRound{adaptor: GetAdaptor(responsesInfo.ApiType)}
+	reader, closer, apiErr = responsesRound.body(openAICTX, responsesInfo, &request)
+	require.Nil(t, apiErr, "the Responses round body must build too")
+	raw, err = io.ReadAll(reader)
+	closer.Close()
+	require.NoError(t, err)
+	assert.Equal(t, "false", gjson.GetBytes(raw, "stream").Raw,
+		"the Responses lane reads every round as one document")
 }
 
 // TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne pins the unknown

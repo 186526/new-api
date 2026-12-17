@@ -197,17 +197,20 @@ func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 	}
-	// Every round is read as one document, so the upstream must not answer with
-	// an event stream. The Responses protocol and the chat body it is bridged to
-	// both read the member; no other native format is reachable from this entry.
-	raw, err = sjson.SetBytes(raw, "stream", false)
-	if err != nil {
-		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
 	format := types.RelayFormat(types.RelayFormatOpenAIResponses)
 	if round.bridged {
 		if native, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses); ok {
 			format = native
+		}
+	}
+	// Every round is read as one document, so the upstream must not answer with
+	// an event stream. The Responses protocol and the chat body it is bridged to
+	// both read the member; Gemini picks streaming from the request URL and its
+	// native body has no stream field, so the override stops short of it.
+	if format != types.RelayFormatGemini {
+		raw, err = sjson.SetBytes(raw, "stream", false)
+		if err != nil {
+			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
 	if apiErr := estimateServerSearchRound(c, info, raw, format); apiErr != nil {
@@ -825,13 +828,25 @@ func writeResponsesSearchStreamItem(stream *responsesSearchStreamWriter, item js
 			return apiErr
 		}
 	}
-	done, err := responsesSearchItemWithStatus(item, "completed")
+	done, err := responsesSearchItemDone(item)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
 	}
 	return stream.write(responsesSearchStreamFrame{
 		Type: dto.ResponsesOutputTypeItemDone, Item: done, OutputIndex: &outputIndex,
 	})
+}
+
+// responsesSearchItemDone is one item as its done frame states it. The done frame
+// reports the status the item itself carries, so a search the upstream refused is
+// published as failed rather than as a completed one; the only status the frame
+// changes is in_progress, which the frame it ends completes.
+func responsesSearchItemDone(item json.RawMessage) (json.RawMessage, error) {
+	status := gjson.GetBytes(item, "status")
+	if !status.Exists() || status.String() != "in_progress" {
+		return item, nil
+	}
+	return sjson.SetBytes(item, "status", "completed")
 }
 
 // writeResponsesSearchStreamContent writes the content parts of one message item.
