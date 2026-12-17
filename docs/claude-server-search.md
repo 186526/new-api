@@ -9,12 +9,15 @@ The code lives in `relay/server_search_claude.go`, the interception point is in 
 `shouldUseClaudeServerSearch` requires all of the following:
 
 - The relay format is Claude (`/v1/messages`).
-- The request carries at least one client message and a hosted `web_search*` tool entry.
+- The request carries at least one client message and a hosted tool entry — a `web_search*` search, or a hosted `web_fetch*`.
 - Neither the global `PassThroughRequestEnabled` nor the channel's `pass_through_body` is on.
 - `toolcatalog.ServesClaudeWebSearch(channelType)` is false.
-- `toolcatalog.ForChannel(channelType).Supports(toolcatalog.ToolsSearch)` is true, so there is a channel that can actually run the search.
 - `common.EndpointSupportFor(channelType).Claude` is true, so the Messages protocol can reach the upstream at all.
 - No other middle layer already owns this request (`server_search_owner`).
+
+The gate does **not** require a channel that offers the tools-search contract. That contract is resolved per search, at execution time, by the same routing `/v1/tools/search` uses; a search no channel can run degrades into a `web_search_tool_result_error` the model reads (see Failures). Requiring the contract at the gate instead meant a hosted tool on a channel without it reached the upstream, which dropped the tool and answered 200 with text the model wrote about being unable to browse.
+
+A hosted fetch is read from the raw `tools` member, because `dto.ProcessTools` collects only the `web_search*` prefix into its hosted list (`relaykit/dto/claude.go`). A request that declares only `web_fetch` or `web_fetch_20250910` is therefore intercepted too, and refused by `installClaudeSearchTool` with `400 invalid_request`.
 
 A channel is treated as able to run the hosted tool itself when its type is Anthropic, AWS Bedrock, Vertex AI, Ali, DeepSeek, or MiniMax. The test is whether the endpoint the channel sends a Messages request to executes `web_search_20250305` and reports it in `usage.server_tool_use.web_search_requests`, not whether this tree prices the answer: stripping the tool from a channel that runs it removes a working search.
 
@@ -56,7 +59,7 @@ History inside the loop uses the ordinary tool shapes: the assistant turn carrie
 
 A round stops the loop when it asks for no `__newapi_web_search` call, or when it asks for any other tool at all: the client owns that call, so the answer goes out as it is. A round that asks for a client tool and a search together still has its search executed; the answer carries the search pair first and then the client's own blocks, and the injected block itself is always dropped, because the client never declared that tool. At most three rounds run, and a single round executes at most four searches (the whole request at most six), the same bounds the chat middle layer applies, so a model that keeps searching is cut off with `bad_response_body` rather than fanning out unbounded billable searches.
 
-A request that also declares a hosted fetch tool (`web_fetch_20250910`) is refused with `400 invalid_request` instead of silently losing that tool: this path offers only a search, and an upstream told to run a fetch would answer a call the client never made.
+A request that declares a hosted fetch tool (`web_fetch_20250910`) is refused with `400 invalid_request` instead of silently losing that tool: this path offers only a search, and an upstream told to run a fetch would answer a call the client never made. The refusal covers a request that declares a fetch beside a search and one that declares only a fetch.
 
 ## The answer the client reads
 
@@ -112,6 +115,8 @@ A failed search does not fail the request unless authorization was refused. The 
 ```
 
 `error_code` is one of `unavailable` (any other failure), `too_many_requests` (upstream 429), `invalid_tool_input` (upstream 400), or `max_uses_exceeded` when the client's `max_uses` is reached. The model receives the degraded tool result and can answer without it. A 401 or 403 from the authorization step aborts the request instead, because the caller is not allowed to run the tool at all.
+
+A search no channel can run answers `unavailable` the same way: the routing that picks a tools-search channel fails, the failure becomes the tool result, and the request settles once with no tool charge. That is the case a model channel on a type with no tools-search binding reaches, and it is why the interception does not depend on such a channel existing.
 
 `max_uses` bounds the number of searches **executed**: a call past the limit is answered as `max_uses_exceeded` without being sent, so it is not billed. The per-round call bound and the request-wide bound answer `unavailable` in the same way. None of these refused calls is counted in `usage.server_tool_use.web_search_requests`.
 

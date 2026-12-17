@@ -286,10 +286,10 @@ func TestClaudeHostedSearchPassesThroughOnANativeChannel(t *testing.T) {
 
 // The set is the whole answer to "which channels keep the hosted tool", and a
 // channel on the wrong side of it either loses a search its upstream would have
-// run or sends the tool to an upstream that ignores it. Some members cannot show
-// their membership through a round trip: MiniMax has no tools-search binding, so
-// the gate would also decline it for that reason. The predicate is therefore
-// pinned here by name.
+// run or sends the tool to an upstream that ignores it. The predicate is pinned
+// here by name rather than through a round trip, because the gate no longer
+// consults any other table: every type below that is not a member is served by
+// the middle layer.
 func TestClaudeHostedSearchChannelSet(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -459,20 +459,86 @@ func TestClaudeHostedSearchIsServedOnMoonshot(t *testing.T) {
 	require.Equal(t, int64(1), gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int())
 }
 
-// A channel that cannot serve tools-search at all keeps the request untouched
-// too: the middle layer has no way to run the search for it.
-func TestClaudeHostedSearchPassesThroughWithoutTheToolsCapability(t *testing.T) {
-	const answer = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"end_turn",` +
-		`"content":[{"type":"text","text":"Sunny."}],"usage":{"input_tokens":8,"output_tokens":3}}`
-	fixture := newClaudeSearchFixture(t, constant.ChannelTypeOllama, func(int) string { return answer })
+// A channel that offers no tools-search capability still has the hosted tool
+// served here: the search entries are resolved per call by the ordinary
+// tools-search routing, so "which channel carries this request" and "which
+// channel can run a search" are two separate questions. Serving it is the whole
+// point — the plain relay would hand an upstream a tool it ignores.
+func TestClaudeHostedSearchIsServedWithoutAToolsCapableChannel(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeOllama, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
 
-	client, _, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	client, info, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
 	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+
+	first := <-fixture.chatRequests
+	require.False(t, gjson.Get(first, "tools.#(type==\"web_search_20250305\")").Exists(),
+		"the hosted tool must not reach a channel that would drop it")
+	require.Equal(t, `["__newapi_web_search"]`, gjson.Get(first, "tools.#.name").Raw)
+
+	// The search runs on the tools-search channel, which is a different channel
+	// from the one carrying the model rounds.
+	require.Len(t, fixture.toolRequests, 1)
+	require.Contains(t, <-fixture.toolRequests, `{"query":"weather tomorrow"}`)
+
+	content := gjson.Get(client.Body.String(), "content").Array()
+	require.Len(t, content, 3)
+	require.Equal(t, "web_search_result", content[1].Get("content.0.type").String())
+	require.Equal(t, "https://weather.example/", content[1].Get("content.0.url").String())
+	require.Equal(t, int64(1), gjson.Get(client.Body.String(), "usage.server_tool_use.web_search_requests").Int())
+
+	// One search is priced once, and the whole loop still writes one log.
+	settlement := info.Billing.(*recordedSettlement)
+	require.Len(t, settlement.settled, 1, "the request settles exactly once")
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 1)
+	require.Len(t, gjson.Get(logs[0].Other, "server_tool_charges").Array(), 1)
+}
+
+// A search no channel can run degrades into the tool result the hosted tool
+// answers with, and the request still settles: the model reads the failure and
+// can answer without it, which is what the chat middle layer
+// (relay/server_search.go:executeSearchCall) does too. Dropping the tool instead
+// produced a 200 whose text was the model explaining that it cannot browse.
+func TestClaudeHostedSearchDegradesWithoutAToolsSearchChannel(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeOllama, func(round int) string {
+		if round == 0 {
+			return claudeSearchToolCall
+		}
+		return claudeSearchFinalAnswer
+	})
+	// The model channel is still there; only the tools-search binding is not.
+	require.NoError(t, fixture.db.Where("model = ?", constant.ToolsSearchModel).Delete(&model.Ability{}).Error)
+
+	client, info, apiErr := fixture.run(t, claudeSearchRequest(false, hostedClaudeSearchTool))
+	require.Nil(t, apiErr, "a search with no channel to run it is not a failed request")
+	require.Equal(t, http.StatusOK, client.Code)
 
 	sent := <-fixture.chatRequests
-	require.Equal(t, `[{"type":"web_search_20250305","name":"web_search","max_uses":2}]`, gjson.Get(sent, "tools").Raw)
-	require.Empty(t, fixture.toolRequests)
-	require.Equal(t, "Sunny.", gjson.Get(client.Body.String(), "content.0.text").String())
+	require.Equal(t, `["__newapi_web_search"]`, gjson.Get(sent, "tools.#.name").Raw,
+		"the hosted tool is still kept away from the upstream")
+	require.Empty(t, fixture.toolRequests, "no tools-search channel exists, so nothing is called")
+
+	content := gjson.Get(client.Body.String(), "content").Array()
+	require.Len(t, content, 3)
+	require.Equal(t, "server_tool_use", content[0].Get("type").String())
+	require.Equal(t, "web_search_tool_result", content[1].Get("type").String())
+	require.Equal(t, "web_search_tool_result_error", content[1].Get("content.type").String())
+	require.Equal(t, "unavailable", content[1].Get("content.error_code").String())
+	require.Equal(t, "It will be sunny.", content[2].Get("text").String(),
+		"the model answers from the degraded result")
+
+	settlement := info.Billing.(*recordedSettlement)
+	require.Len(t, settlement.settled, 1, "the request still settles, exactly once")
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 1)
+	require.Equal(t, "null", gjson.Get(logs[0].Other, "server_tool_charges").Raw,
+		"a degraded search adds no tool charge")
 }
 
 // One search runs once and is billed once: the tool call and the model round
@@ -607,6 +673,24 @@ func TestClaudeHostedSearchRefusesAHostedFetchTool(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	require.Contains(t, apiErr.Error(), "web_fetch_20250910")
 	require.Empty(t, fixture.chatRequests, "the request never reaches the upstream")
+}
+
+// A request that declares only a hosted fetch is refused too. relaykit/dto keeps
+// only the web_search* prefix in its hosted list (relaykit/dto/claude.go
+// ProcessTools), so a fetch arrives as an ordinary tool: reading the hosted tool
+// from that list alone left this request ungated, and the plain relay then
+// dropped the tool behind a 200.
+func TestClaudeHostedSearchRefusesAFetchOnlyRequest(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeMistral, func(int) string { return claudeSearchFinalAnswer })
+	const fetchOnly = `[{"type":"web_fetch_20250910","name":"web_fetch"}]`
+
+	_, _, apiErr := fixture.run(t, claudeSearchRequest(false, fetchOnly))
+	require.NotNil(t, apiErr, "a hosted fetch is refused rather than silently dropped")
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Equal(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode())
+	require.Contains(t, apiErr.Error(), "web_fetch_20250910")
+	require.Empty(t, fixture.chatRequests, "the request never reaches the upstream")
+	require.Empty(t, fixture.toolRequests)
 }
 
 // The injected tool name is a fixed literal, and both Messages upstreams reject a
