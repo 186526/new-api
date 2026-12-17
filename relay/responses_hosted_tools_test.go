@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // responsesUpstreamCapture answers any Responses request with a minimal body
@@ -108,13 +109,13 @@ const stripChannel = constant.ChannelTypeXinference
 func TestNativeResponsesUpstreamNeverReceivesAHostedTool(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"function","name":"other","parameters":{"type":"object","properties":{}}}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.Empty(t, info.ProtocolBridgeApplied, "the native lane is what this test covers; a bridge would prove nothing")
-	assert.NotContains(t, capture.body, `"web_search"`, "the upstream rejected the whole request when it saw this tool")
+	assert.NotContains(t, capture.body, `"file_search"`, "the upstream rejected the whole request when it saw this tool")
 	assert.Contains(t, capture.body, `"lookup"`)
 	assert.Contains(t, capture.body, `"other"`)
 	assert.Contains(t, capture.body, `"strict":true`, "a surviving function tool keeps its strict flag")
@@ -154,7 +155,14 @@ func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 	for _, toolType := range []string{"web_fetch", "web_fetch_20250910"} {
 		assert.NotContains(t, hosted, toolType, "these are Anthropic tool names, not OpenAI Responses types")
 	}
+	// A hosted search is taken over by the search loop on this channel, which
+	// strips it and offers a function tool of its own; the strip this test covers
+	// is the one every other hosted type still reaches, and the loop's own path is
+	// pinned in relay/server_search_responses_test.go.
 	for _, toolType := range hosted {
+		if isHostedSearch(toolType) || isHostedFetch(toolType) {
+			continue
+		}
 		t.Run(toolType, func(t *testing.T) {
 			payload := `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"` + toolType + `"}]}`
 
@@ -181,13 +189,13 @@ func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"frobnicate"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.NotContains(t, capture.body, `"frobnicate"`, "a type with no rule here is omitted rather than forwarded")
-	assert.NotContains(t, capture.body, `"web_search"`)
+	assert.NotContains(t, capture.body, `"file_search"`)
 	assert.Contains(t, capture.body, `"lookup"`)
 
 	var codes []string
@@ -198,7 +206,7 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	}
 	assert.Contains(t, codes, "unsupported_tool_type", "the omission must be reported, not silent")
 	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate is the one this bucket applies to")
-	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the hosted type")
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "file_search is the hosted type")
 }
 
 // TestNativeResponsesDiagnosticsNameTheOriginalToolIndex pins the path of both
@@ -208,7 +216,7 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"frobnicate"}]}`
 
 	_, info := runResponsesAttempt(t, stripChannel, payload)
@@ -217,8 +225,8 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 	for _, diagnostic := range info.ConversionDiagnostics() {
 		paths[diagnostic.Code] = diagnostic.Path
 	}
-	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the second tool the client sent")
-	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate keeps its original index after web_search is removed")
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "file_search is the second tool the client sent")
+	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate keeps its original index after file_search is removed")
 }
 
 // TestNativeResponsesKeepsTheClientsToolBytes pins the byte invariant: a tool
@@ -228,7 +236,7 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 // relaykit/dto/openai_request_tool.go:34-35 states.
 func TestNativeResponsesKeepsTheClientsToolBytes(t *testing.T) {
 	const clientTool = `{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}}`
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{` + `"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{` + `"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
@@ -263,13 +271,13 @@ func TestOpenAIResponsesUpstreamKeepsItsHostedWebSearch(t *testing.T) {
 // treats it exactly as it treats function. Reporting it as an unrecognised type
 // would tell an operator that a tool the relay understands is a departure.
 func TestNativeResponsesTreatsCustomAsAKnownToolType(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"custom","name":"shell","description":"run a command","format":{"type":"text"}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"custom","name":"shell","description":"run a command","format":{"type":"text"}},{"type":"file_search"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.Contains(t, capture.body, `"type":"custom"`, "a client-run tool survives the strip")
 	assert.Contains(t, capture.body, `"shell"`)
-	assert.NotContains(t, capture.body, `"web_search"`, "the hosted tool beside it still goes")
+	assert.NotContains(t, capture.body, `"file_search"`, "the hosted tool beside it still goes")
 	assert.Equal(t, []string{"unsupported_hosted_tool"}, diagnosticCodes(info),
 		"custom is a known type, so only the hosted removal may be reported")
 }
@@ -572,13 +580,13 @@ func TestUnionMembersWithNoHandlerAreUnknownTypes(t *testing.T) {
 // evidence, so an empty set is a missing entry, not a refusal. The message
 // therefore reports only what this relay did: it did not forward the tool.
 func TestStripMessageOnAChannelWithoutHostedToolsNamesThisRelay(t *testing.T) {
-	const payload = `{"model":"x","input":"hi","tools":[{"type":"web_search"}]}`
+	const payload = `{"model":"x","input":"hi","tools":[{"type":"file_search"}]}`
 
 	_, info := runResponsesAttempt(t, stripChannel, payload)
 
 	require.Len(t, info.ConversionDiagnostics(), 1)
 	assert.Equal(t,
-		`this relay does not forward the hosted tool "web_search" on this channel; no hosted tool is declared for it`,
+		`this relay does not forward the hosted tool "file_search" on this channel; no hosted tool is declared for it`,
 		info.ConversionDiagnostics()[0].Message)
 }
 
@@ -730,11 +738,11 @@ func convertResponsesForTest(t *testing.T, channelType int, payload string) any 
 // stripped, tool_choice and parallel_tool_calls have nothing to refer to, and
 // upstreams reject either control in a request without tools.
 func TestNativeResponsesDropsControlsLeftWithoutTools(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.NotContains(t, capture.body, `"web_search"`)
+	assert.NotContains(t, capture.body, `"file_search"`)
 	assert.NotContains(t, capture.body, `"parallel_tool_calls"`, "the upstream rejects this control without tools")
 	assert.NotContains(t, capture.body, `"tool_choice"`, "the upstream rejects this control without tools")
 }
@@ -743,11 +751,11 @@ func TestNativeResponsesDropsControlsLeftWithoutTools(t *testing.T) {
 // tool_choice carries only a type, never a name, so matching on name alone left
 // it pointing at a tool the strip had already removed.
 func TestNativeResponsesDropsToolChoiceNamingAStrippedType(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tool_choice":{"type":"web_search"},"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tool_choice":{"type":"file_search"},"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.NotContains(t, capture.body, `"web_search"`, "the tool and the choice naming its type both go")
+	assert.NotContains(t, capture.body, `"file_search"`, "the tool and the choice naming its type both go")
 	assert.Contains(t, capture.body, `"lookup"`, "the surviving function tool stays")
 
 	var wire struct {
@@ -783,7 +791,7 @@ func TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives(t *testing.T) {
 // tool goes, the member itself must go rather than arriving as an empty array,
 // which an upstream can reject.
 func TestNativeResponsesAllToolsStrippedLeavesNoToolsMember(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"web_search"},{"type":"mcp"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"file_search"},{"type":"mcp"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
@@ -815,21 +823,25 @@ func TestMoonshotKeepsTheHostedToolOnTheNativeResponsesLane(t *testing.T) {
 	assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
 }
 
-// TestMistralBridgeOmitsTheWebSearchOptionsItRejects is the reported failure:
-// a Responses request on a Mistral channel is bridged to a chat body, and the
-// conversion wrote web_search_options:{} into it. Mistral answers 422 "Extra
-// inputs are not permitted" to any member it does not declare, which the relay
-// turned into a 500 after every retry. The channel's own web-search encoder now
-// reports the omission, so no such member is written and the loss is recorded.
-func TestMistralBridgeOmitsTheWebSearchOptionsItRejects(t *testing.T) {
+// TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder is the
+// reported failure read on the channel that reported it. A Responses request on
+// a Mistral channel used to be bridged to a chat body, where the conversion
+// wrote web_search_options:{} and then recorded hosted_web_search_omitted: the
+// proved search tool was dropped and the request settled as if it had run.
+// The middle layer now takes the request over, so the hosted tool never reaches
+// that encoder: the upstream reads the injected function tool and no
+// web_search_options member, and nothing is reported as omitted.
+func TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder(t *testing.T) {
 	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
 
 	capture, info := runResponsesAttempt(t, constant.ChannelTypeMistral, payload)
 
-	require.NotEmpty(t, info.ProtocolBridgeApplied, "a Mistral channel is bridged to chat; that is the path the report failed on")
 	assert.NotContains(t, capture.body, `"web_search_options"`, "Mistral rejects this member with 422, which the relay reports as a 500")
-	assert.Contains(t, capture.body, `"lookup"`, "the function tool is untouched")
-	assert.Contains(t, diagnosticCodes(info), "hosted_web_search_omitted", "the omission must be reported, not silent")
+	assert.NotContains(t, capture.body, `"web_search"`, "the hosted tool belongs to the middle layer on this channel, not to the wire")
+	assert.Equal(t, `["lookup","__newapi_web_search"]`, gjson.Get(capture.body, "tools.#.function.name").Raw,
+		"the client's function tool stays and the injected one is added")
+	assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+		"nothing was dropped: the search is served here instead")
 	t.Logf("wire body: %s", capture.body)
 }
 
@@ -857,7 +869,7 @@ func TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne(t *testing.T) 
 // JSON. The bridged lane's strict handling is relaykit's and is pinned there.
 func TestNativeResponsesKeepsStrictAndDescriptionVerbatim(t *testing.T) {
 	const functionTool = `{"type":"function","name":"lookup","description":"look up a record","strict":true,"parameters":{"type":"object","properties":{}}}`
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[` + functionTool + `,{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[` + functionTool + `,{"type":"file_search"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
@@ -870,15 +882,15 @@ func TestNativeResponsesKeepsStrictAndDescriptionVerbatim(t *testing.T) {
 // TestNativeResponsesCapturedBodyForTheRecord prints the wire bodies these
 // tests assert on, so a reviewer reads the real bytes instead of a struct shape.
 func TestNativeResponsesCapturedBodyForTheRecord(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},{"type":"web_search"},{"type":"frobnicate"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},{"type":"file_search"},{"type":"frobnicate"}]}`
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 	t.Logf("wire body: %s", capture.body)
 
-	const keepsControls = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"},{"type":"namespace"}]}`
+	const keepsControls = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"file_search"},{"type":"namespace"}]}`
 	capture, _ = runResponsesAttempt(t, stripChannel, keepsControls)
 	t.Logf("wire body with an unnamed tool: %s", capture.body)
 
-	const schema = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
+	const schema = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"file_search"}]}`
 	capture, _ = runResponsesAttempt(t, stripChannel, schema)
 	t.Logf("wire body with a schema: %s", capture.body)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/tidwall/gjson"
@@ -319,6 +320,28 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		return responsesToolTypesWithNamespace(responsesToolTypes("web_search", responsesToolTypeToolSearch))
 	}
 	return nil
+}
+
+// responsesHostedSearchExecutableOn reports whether the channel's own endpoint
+// runs a hosted web search itself, which is the question that decides whether
+// this relay serves one on the client's behalf.
+//
+// The evidence is the table the strip reads: a channel earns an entry there only
+// when its endpoint is documented, or proven by its own billing reader, to accept
+// the tool definition. Service capability is a different question and is answered
+// elsewhere (pkg/toolcatalog, .agents/rules/websearch.md:25), which is why the
+// answer here says nothing about whether some channel could proxy a search.
+//
+// Mistral is the case this predicate exists for: its encoder reports the hosted
+// search as omitted (relay/channel/mistral/web_search.go:20-25), so the endpoint
+// runs no search and a client's web_search tool would otherwise be forwarded to
+// an upstream that ignores it and a request that settles as if it had run.
+func responsesHostedSearchExecutableOn(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	_, declared := responsesHostedToolsFor(info.GetChannelType())[websearch.ServerSearchTool]
+	return declared
 }
 
 // responsesToolTypesWithNamespace is a declared set plus the namespace

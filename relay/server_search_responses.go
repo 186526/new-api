@@ -1,0 +1,887 @@
+package relay
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/websearch"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+const (
+	// responsesSearchToolName is the function tool a round presents the hosted
+	// search as. The name is prefixed because the model must not confuse it with
+	// a tool the client declared.
+	responsesSearchToolName = "__newapi_web_search"
+	// maxResponsesSearchRounds bounds the Responses loop the same way
+	// maxClaudeSearchRounds bounds the Messages one.
+	maxResponsesSearchRounds = 3
+	// responsesSearchInputSchema offers only the query, because the middle layer
+	// reads the arguments with DisallowUnknownFields.
+	responsesSearchInputSchema = `{"type":"object","properties":{"query":{"type":"string","description":"The search query."}},"required":["query"],"additionalProperties":false}`
+)
+
+// responsesHostedWebToolDeclared reports the hosted web tools a Responses
+// request declares and the channel cannot run itself: the search tool this loop
+// serves, or a hosted fetch, which it refuses.
+//
+// The loop injects only a search, so a request that declares a fetch would lose
+// it silently if the loop took it over without saying so; that case is reported
+// here and answered 400 by installResponsesSearchTool. A tools member that does
+// not decode declines, because the conversion step answers the client's
+// malformed input on its own.
+func responsesHostedWebToolDeclared(request *dto.OpenAIResponsesRequest) (search bool, fetch bool) {
+	fragments, err := responsesToolFragments(request)
+	if err != nil {
+		return false, false
+	}
+	for _, fragment := range fragments {
+		kind := gjson.GetBytes(fragment, "type").String()
+		if isHostedFetch(kind) {
+			fetch = true
+			continue
+		}
+		if isHostedSearch(kind) {
+			search = true
+		}
+	}
+	return search, fetch
+}
+
+// shouldResponsesUseServerSearch decides whether a Responses request is served
+// by the middle layer instead of reaching the upstream with a hosted search tool
+// the channel cannot run.
+//
+// It declines when a pass-through body is on, because those bytes are the
+// client's own; when a compaction or a compaction trigger already owns the
+// request, which is the other middle layer; and when the channel's own endpoint
+// runs the tool, which responsesHostedSearchExecutableOn answers from the same
+// table the hosted-tool strip reads.
+//
+// It does not ask whether some channel offers the tools-search contract. That
+// contract is resolved per search, at execution time, by the routing the tool
+// routes use, and a search no channel can serve degrades to a result the model
+// reads (relay/server_search.go:executeSearchCall). Requiring it here would leave
+// a hosted tool the channel ignores on the way to the upstream, which is the
+// silent drop this loop exists to prevent.
+func shouldResponsesUseServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (responsesSearchRound, bool) {
+	if info == nil || request == nil {
+		return responsesSearchRound{}, false
+	}
+	if info.RelayFormat != types.RelayFormatOpenAIResponses {
+		return responsesSearchRound{}, false
+	}
+	// The other middle layer answers the request already, and a second loop must
+	// never drive the same tool calls.
+	if c == nil || c.GetBool(ginKeyServerSearchOwner) {
+		return responsesSearchRound{}, false
+	}
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		return responsesSearchRound{}, false
+	}
+	search, fetch := responsesHostedWebToolDeclared(request)
+	if !search && !fetch {
+		return responsesSearchRound{}, false
+	}
+	if responsesHostedSearchExecutableOn(info) {
+		return responsesSearchRound{}, false
+	}
+	// A channel with no Responses endpoint at all would be refused by the
+	// conversion a moment later; the loop keeps that answer, and its error code,
+	// instead of turning it into a search that can never be sent.
+	if !common.EndpointSupportFor(info.GetChannelType()).Responses {
+		return responsesSearchRound{}, false
+	}
+	adaptor := adaptorFor(info.ApiType)
+	if adaptor == nil {
+		return responsesSearchRound{}, false
+	}
+	adaptor.Init(info)
+	round := responsesSearchRound{adaptor: adaptor}
+	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled && !info.ChannelSetting.PassThroughBodyEnabled {
+		round.bridged = bridgeApplies(info, types.RelayFormatOpenAIResponses)
+	}
+	return round, true
+}
+
+// responsesSearchRound is the Responses relay's one-attempt send, which every
+// round of the search loop shares. bridged records that the channel's adaptor
+// does not serve the Responses protocol itself, so the body is converted into
+// the channel's native format and the answer converted back.
+type responsesSearchRound struct {
+	adaptor channel.Adaptor
+	bridged bool
+}
+
+func (round responsesSearchRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (*dto.Usage, *types.NewAPIError) {
+	return round.send(c, info, request)
+}
+
+func (round responsesSearchRound) send(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (usage *dto.Usage, apiErr *types.NewAPIError) {
+	// A direction the channel's adaptor does not serve is converted into the
+	// channel's native format by body, and the writer converts the answer back.
+	if round.bridged {
+		bridge := enterProtocolBridge(c, info, types.RelayFormatOpenAIResponses)
+		if bridge == nil {
+			return nil, bridgeUnavailableError()
+		}
+		// The defer delivers the answer and restores the relay info when send
+		// returns, which is before the loop reads the captured answer: a refused
+		// write becomes send's error here.
+		defer func() {
+			if err := bridge.Restore(); err != nil && apiErr == nil {
+				apiErr = err
+			}
+		}()
+	}
+	httpResp, apiErr := sendWithLedgerRetry(c, info, round.adaptor, func() (io.Reader, io.Closer, *types.NewAPIError) {
+		return round.body(c, info, request)
+	})
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	statusCodeMappingStr := c.GetString("status_code_mapping")
+	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		newAPIError := channelErrorEnvelopeRefusal(httpResp, info, constant.APITypeAnthropic)
+		if newAPIError == nil {
+			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		}
+		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+		return nil, newAPIError
+	}
+	reported, responseErr := round.adaptor.DoResponse(c, httpResp, info)
+	if responseErr != nil {
+		service.ResetStatusCode(responseErr, statusCodeMappingStr)
+		return nil, responseErr
+	}
+	settled, ok := reported.(*dto.Usage)
+	if !ok {
+		return nil, types.NewError(fmt.Errorf("unexpected usage type %T", reported), types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
+	}
+	return settled, nil
+}
+
+// body builds this round's upstream body. A pass-through body never reaches
+// here, because the gate declines pass-through requests; the body is the one the
+// ordinary path would send, read back so the stream flag can be turned off and
+// the round's prompt estimated before it is sent.
+func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (io.Reader, io.Closer, *types.NewAPIError) {
+	// The adaptor PrepareResponsesRequest builds is the same type as the one this
+	// round sends with, and its Init has already run on info; the round keeps its
+	// own instance so a retried ledger switch cannot leave two of them holding
+	// route state.
+	_, body, closer, apiErr := PrepareResponsesRequest(c, info, request)
+	if apiErr != nil {
+		return nil, nil, apiErr
+	}
+	raw, err := io.ReadAll(body)
+	closer.Close()
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+	}
+	// Every round is read as one document, so the upstream must not answer with
+	// an event stream. The Responses protocol and the chat body it is bridged to
+	// both read the member; no other native format is reachable from this entry.
+	raw, err = sjson.SetBytes(raw, "stream", false)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	format := types.RelayFormat(types.RelayFormatOpenAIResponses)
+	if round.bridged {
+		if native, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses); ok {
+			format = native
+		}
+	}
+	if apiErr := estimateServerSearchRound(c, info, raw, format); apiErr != nil {
+		return nil, nil, apiErr
+	}
+	logger.LogDebug(c, "responses server search round body: %s", raw)
+	out, outCloser, err := relaycommon.NewOutboundJSONBody(raw)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	return out, outCloser, nil
+}
+
+// installResponsesSearchTool rewrites the request into a round body: the
+// client's hosted search tools leave, the search becomes a function tool whose
+// arguments the middle layer reads, and every other tool stays. A hosted fetch
+// tool cannot be served here, so it is refused rather than dropped silently.
+func installResponsesSearchTool(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) *types.NewAPIError {
+	tools, err := responsesToolFragments(request)
+	if err != nil {
+		// The tools member is the client's own, so a rejection it causes is
+		// answered by the classification every other handler step uses.
+		return newConvertRequestFailedError(c, info, err)
+	}
+	kept := make([]json.RawMessage, 0, len(tools)+1)
+	for _, fragment := range tools {
+		kind := gjson.GetBytes(fragment, "type").String()
+		// isHostedSearch covers the fetch kinds as well, so the fetch is named
+		// first or it would be dropped as if it were a search.
+		if isHostedFetch(kind) {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("hosted tool %q cannot be served through the middle layer; this request is served for its hosted web search", kind),
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if isHostedSearch(kind) {
+			continue
+		}
+		if gjson.GetBytes(fragment, "name").String() == responsesSearchToolName {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("this request declares a function tool named %q, which the middle layer needs for the hosted web search; rename it or send the request through a channel that runs the tool", responsesSearchToolName),
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		kept = append(kept, fragment)
+	}
+	tool, err := responsesSearchToolFragment()
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	kept = append(kept, tool)
+	request.Tools, err = common.Marshal(kept)
+	if err != nil {
+		return newConvertRequestFailedError(c, info, err)
+	}
+	if err := stripResponsesHostedToolChoice(request); err != nil {
+		return newConvertRequestFailedError(c, info, err)
+	}
+	return nil
+}
+
+// responsesToolFragments reads the tools member the client wrote, one fragment
+// per entry, without decoding and re-encoding the entries themselves: a tool the
+// loop keeps has to reach the upstream byte for byte
+// (relaykit/dto/openai_request_tool.go:34-35).
+func responsesToolFragments(request *dto.OpenAIResponsesRequest) ([]json.RawMessage, error) {
+	if request == nil || len(request.Tools) == 0 {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := common.Unmarshal(request.Tools, &items); err != nil {
+		return nil, kitreasoning.AsClientError(fmt.Errorf("invalid Responses tools: %w", err))
+	}
+	return items, nil
+}
+
+// responsesSearchToolFragment is the function tool a round offers, in the flat
+// shape a Responses tools[] entry uses.
+func responsesSearchToolFragment() (json.RawMessage, error) {
+	return common.Marshal(map[string]any{
+		"type":        "function",
+		"name":        responsesSearchToolName,
+		"description": "Search the web for relevant pages. Pass one query per call.",
+		"parameters":  json.RawMessage(responsesSearchInputSchema),
+	})
+}
+
+// stripResponsesHostedToolChoice drops a tool_choice that selects a hosted
+// search tool: the tool the round offers is a function tool the choice cannot
+// select. Responses states the forced tool as {"type":"web_search"} or as a
+// function entry naming one, so both members are matched.
+func stripResponsesHostedToolChoice(request *dto.OpenAIResponsesRequest) error {
+	if len(request.ToolChoice) == 0 {
+		return nil
+	}
+	raw := request.ToolChoice
+	hosted := isHostedSearch(gjson.GetBytes(raw, "type").String()) ||
+		isHostedSearch(gjson.GetBytes(raw, "name").String())
+	if hosted {
+		request.ToolChoice = nil
+	}
+	return nil
+}
+
+// responsesSearchCall is a hosted search the model asked for in a round.
+type responsesSearchCall struct {
+	id      string
+	query   string
+	request dto.ToolCallRequest
+}
+
+// responsesSearchRun is one executed hosted search as the client reads it: the
+// web_search_call item and, on failure, the code its result carried.
+type responsesSearchRun struct {
+	id        string
+	itemID    string
+	query     string
+	errorCode string
+}
+
+// callItem is the web_search_call item this run publishes. Its status is the
+// protocol's own reading of the run: a search whose result carried an error is
+// `failed`, the way relaykit publishes the same item from a hosted result
+// (relaykit/relayconvert/internal/toolconv/response_artifacts.go:773). A run the
+// model asked for without a query has no action to describe and publishes no
+// item; today only the injected schema can produce one, and it requires the
+// member.
+func (run responsesSearchRun) callItem() (json.RawMessage, bool, error) {
+	if strings.TrimSpace(run.query) == "" {
+		return nil, false, nil
+	}
+	rawAction, err := common.Marshal(map[string]string{
+		"type": "search", "query": run.query,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	action, err := dto.NormalizeResponsesWebSearchAction(json.RawMessage(rawAction))
+	if err != nil {
+		return nil, false, err
+	}
+	status := "completed"
+	if run.errorCode != "" {
+		status = "failed"
+	}
+	item, err := common.Marshal(dto.ResponsesOutput{
+		Type:   dto.BuildInCallWebSearchCall,
+		ID:     run.itemID,
+		Status: status,
+		Action: action,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return item, true, nil
+}
+
+// responsesSearchAnswer is the upstream answer of one round, read as the output
+// items it carries and the hosted searches among them.
+type responsesSearchAnswer struct {
+	id         string
+	model      string
+	createdAt  dto.IntValue
+	output     []json.RawMessage
+	usage      *dto.Usage
+	calls      []responsesSearchCall
+	clientCall bool
+}
+
+func parseResponsesSearchAnswer(raw []byte, toolName string) (*responsesSearchAnswer, error) {
+	var document struct {
+		ID        string            `json:"id"`
+		Model     string            `json:"model"`
+		CreatedAt dto.IntValue      `json:"created_at"`
+		Output    []json.RawMessage `json:"output"`
+		Usage     *dto.Usage        `json:"usage"`
+	}
+	if err := common.Unmarshal(raw, &document); err != nil {
+		return nil, errors.New("upstream did not return a Responses answer")
+	}
+	if document.Output == nil {
+		return nil, errors.New("upstream did not return Responses output items")
+	}
+	answer := &responsesSearchAnswer{
+		id:        document.ID,
+		model:     document.Model,
+		createdAt: document.CreatedAt,
+		output:    document.Output,
+		usage:     document.Usage,
+	}
+	for _, item := range document.Output {
+		kind := gjson.GetBytes(item, "type").String()
+		if kind != "function_call" && kind != "custom_tool_call" {
+			continue
+		}
+		if kind != "function_call" || gjson.GetBytes(item, "name").String() != toolName {
+			// The client owns this call, so the answer goes out as it is.
+			answer.clientCall = true
+			continue
+		}
+		call := responsesSearchCall{
+			id:    gjson.GetBytes(item, "call_id").String(),
+			query: strings.TrimSpace(responsesSearchArgumentsQuery(item)),
+		}
+		arguments, err := common.Marshal(map[string]string{"query": call.query})
+		if err != nil {
+			return nil, err
+		}
+		call.request = dto.ToolCallRequest{
+			ID:       call.id,
+			Type:     "function",
+			Function: dto.FunctionRequest{Name: websearch.ServerSearchTool, Arguments: string(arguments)},
+		}
+		answer.calls = append(answer.calls, call)
+	}
+	return answer, nil
+}
+
+// responsesSearchArgumentsQuery reads the query out of a function_call item's
+// arguments. The protocol states the member as a JSON string, and an upstream
+// that wrote it as an object is read the same way.
+func responsesSearchArgumentsQuery(item json.RawMessage) string {
+	arguments := gjson.GetBytes(item, "arguments")
+	if !arguments.Exists() {
+		return ""
+	}
+	if arguments.Type == gjson.String {
+		return gjson.Get(arguments.String(), "query").String()
+	}
+	return arguments.Get("query").String()
+}
+
+// responsesSearchSession is the state of one Responses request's search loop: the
+// searches already run and the two ledgers every round shares.
+//
+// budget and charges live here, not in the round loop, because both are what one
+// request may spend rather than what one round may spend. charges is the rule of
+// M97 (relay/server_search.go): a request pays a fetch once per document. This
+// loop injects only a search, so the sharing is invisible today, and it is the
+// constraint a hosted fetch must keep when this loop serves one.
+type responsesSearchSession struct {
+	runs    []responsesSearchRun
+	budget  *searchCallBudget
+	charges *fetchCharges
+}
+
+func newResponsesSearchSession() responsesSearchSession {
+	return responsesSearchSession{budget: newSearchCallBudget(), charges: newFetchCharges()}
+}
+
+// execute runs one hosted search through the same authorized entry the five tool
+// routes use, and returns the result the model reads. A call the bounds refuse is
+// answered as the hosted tool answers it, and is not counted as a search.
+func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call responsesSearchCall, callIndex int) (string, *types.NewAPIError) {
+	refused := ""
+	if callIndex >= maxToolCallsPerRound || !session.budget.spend(call.request) {
+		refused = "unavailable"
+	}
+	if refused != "" {
+		session.runs = append(session.runs, responsesSearchRun{
+			id: call.id, itemID: newResponsesSearchCallID(), query: call.query, errorCode: refused,
+		})
+		return `{"error":"` + refused + `"}`, nil
+	}
+	result, apiErr := executeSearchCall(c, info, quota, call.request, session.charges)
+	if apiErr != nil {
+		return "", apiErr
+	}
+	session.runs = append(session.runs, responsesSearchRun{
+		id:        call.id,
+		itemID:    newResponsesSearchCallID(),
+		query:     call.query,
+		errorCode: claudeSearchErrorCode(result),
+	})
+	return result, nil
+}
+
+// newResponsesSearchCallID is the id of one web_search_call item. The prefix is
+// the one relaykit publishes for the same item type
+// (relaykit/relayconvert/internal/toolconv/response_artifacts.go:268).
+func newResponsesSearchCallID() string {
+	return "ws_" + common.GetRandomString(24)
+}
+
+// runResponsesServerSearch serves a Responses request whose hosted search tool
+// the channel cannot run itself. It rewrites the request into function-tool
+// rounds, executes the searches the model asks for, and renders only the final
+// answer as the Responses protocol the client reads.
+func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest, round responsesSearchRound) *types.NewAPIError {
+	if apiErr := installResponsesSearchTool(c, info, request); apiErr != nil {
+		return apiErr
+	}
+	var quota service.ServerSearchQuota
+	session := newResponsesSearchSession()
+	c.Set(ginKeyServerSearchOwner, true)
+	// The round key estimates each round's prompt, which the settlement of the
+	// request reads.
+	c.Set(ginKeyServerSearchRound, true)
+	defer func() {
+		c.Set(ginKeyServerSearchOwner, false)
+		c.Set(ginKeyServerSearchRound, false)
+	}()
+	clientStream := info.IsStream
+	originalEstimate := info.GetEstimatePromptTokens()
+	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
+	defer func() {
+		info.IsStream = clientStream
+		info.SetEstimatePromptTokens(originalEstimate)
+		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
+	}()
+	for index := 0; index < maxResponsesSearchRounds; index++ {
+		final := index == maxResponsesSearchRounds-1
+		usage, reply, apiErr := runResponsesSearchRound(c, info, round, request)
+		if apiErr != nil {
+			return apiErr
+		}
+		// The ledger retry inside one round can send twice; the round's usage is
+		// what the last of them reported, so the round is added once.
+		if err := quota.AddRound(c, info, usage); err != nil {
+			return searchPricingError(err)
+		}
+		answer, err := parseResponsesSearchAnswer(reply.Bytes(), responsesSearchToolName)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		if len(answer.calls) == 0 || answer.clientCall {
+			if len(answer.calls) > 0 {
+				// The round asked for a client tool and a search at once. The client
+				// owns its call and must still receive it, but the injected item names
+				// a tool it never declared, so the search is executed here and only
+				// the client's own items travel; the loop ends because the client has
+				// to run the tool it was handed.
+				for callIndex, call := range answer.calls {
+					if _, apiErr := session.execute(c, info, &quota, call, callIndex); apiErr != nil {
+						return apiErr
+					}
+				}
+			}
+			info.IsStream = clientStream
+			if apiErr := writeResponsesSearchReply(c, info, reply, answer, session); apiErr != nil {
+				return apiErr
+			}
+			// Only Post settles the enclosing request and writes its consume log,
+			// so it runs once here; the handler returns this answer directly and
+			// never reaches its own settlement.
+			quota.Post(c, info)
+			return nil
+		}
+		if final {
+			return types.NewOpenAIError(errors.New("upstream returned a server search call after the last round"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		appendResponsesSearchCalls(request, answer)
+		for callIndex, call := range answer.calls {
+			result, apiErr := session.execute(c, info, &quota, call, callIndex)
+			if apiErr != nil {
+				return apiErr
+			}
+			appendResponsesSearchOutput(request, call.id, result)
+		}
+	}
+	return nil
+}
+
+// runResponsesSearchRound sends one round and captures its answer instead of
+// delivering it. Every round is read as a document, so the answer is not
+// streamed to the client, and every state the adaptor folds across attempts is
+// reset so one round cannot read the previous one's.
+func runResponsesSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round responsesSearchRound, request *dto.OpenAIResponsesRequest) (*dto.Usage, *searchReply, *types.NewAPIError) {
+	info.IsStream = false
+	info.ResponsesUsageInfo = nil
+	info.StreamStatus = nil
+	info.SendResponseCount = 0
+	info.VendorToolUsage = nil
+	round.adaptor.Init(info)
+	reply := newSearchReply(c.Writer)
+	c.Writer = reply
+	defer func() { c.Writer = reply.ResponseWriter }()
+	usage, apiErr := round.run(c, info, request)
+	return usage, reply, apiErr
+}
+
+// appendResponsesSearchCalls records the calls one round made as the input items
+// the next round reads back. The model's intermediate text is not carried: the
+// next upstream body then holds one assistant tool-call turn per round, which is
+// the shape every chat upstream accepts.
+func appendResponsesSearchCalls(request *dto.OpenAIResponsesRequest, answer *responsesSearchAnswer) {
+	items := responsesSearchInputItems(request)
+	for _, call := range answer.calls {
+		arguments, err := common.Marshal(map[string]string{"query": call.query})
+		if err != nil {
+			arguments = []byte(`{"query":""}`)
+		}
+		items = append(items, map[string]any{
+			"type": "function_call", "call_id": call.id,
+			"name": responsesSearchToolName, "arguments": string(arguments),
+		})
+	}
+	request.Input, _ = common.Marshal(items)
+}
+
+// appendResponsesSearchOutput records what one search found, as the input item
+// the next round reads it from.
+func appendResponsesSearchOutput(request *dto.OpenAIResponsesRequest, callID string, result string) {
+	items := responsesSearchInputItems(request)
+	items = append(items, map[string]any{
+		"type": "function_call_output", "call_id": callID, "output": result,
+	})
+	request.Input, _ = common.Marshal(items)
+}
+
+// responsesSearchInputItems reads the input member as the item array the protocol
+// states. A client may send one message as a string or as a single object
+// instead, and both are wrapped into the item array the loop appends to.
+func responsesSearchInputItems(request *dto.OpenAIResponsesRequest) []any {
+	raw := strings.TrimSpace(string(request.Input))
+	switch {
+	case raw == "" || raw == "null":
+		return []any{}
+	case strings.HasPrefix(raw, "["):
+		var items []any
+		if err := common.Unmarshal(request.Input, &items); err != nil {
+			return []any{}
+		}
+		return items
+	case strings.HasPrefix(raw, "{"):
+		var item any
+		if err := common.Unmarshal(request.Input, &item); err != nil {
+			return []any{}
+		}
+		return []any{item}
+	default:
+		var text string
+		if err := common.Unmarshal(request.Input, &text); err != nil {
+			return []any{}
+		}
+		return []any{map[string]any{"type": "message", "role": "user", "content": text}}
+	}
+}
+
+// writeResponsesSearchReply delivers the final round as the Responses protocol
+// the client reads: the searches this request executed as web_search_call items,
+// followed by the items the model answered with.
+func writeResponsesSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, answer *responsesSearchAnswer, session responsesSearchSession) *types.NewAPIError {
+	items, err := responsesSearchOutputItems(answer, session)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
+	}
+	if !info.IsStream {
+		rawItems, err := common.Marshal(items)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
+		}
+		document, err := sjson.SetRawBytes(reply.Bytes(), "output", rawItems)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		header := make(http.Header, len(reply.header)+1)
+		for key, value := range reply.header {
+			header[key] = value
+		}
+		header.Set("Content-Type", "application/json")
+		header.Del("Content-Encoding")
+		service.IOCopyBytesGracefully(c, &http.Response{Header: header, StatusCode: http.StatusOK}, document)
+		return nil
+	}
+	return writeResponsesSearchStream(c, info, answer, items)
+}
+
+// responsesSearchOutputItems is the terminal output of the request: every search
+// that ran, in the order it ran, then the model's own items with the calls of
+// the injected tool removed because the client never declared that tool.
+func responsesSearchOutputItems(answer *responsesSearchAnswer, session responsesSearchSession) ([]json.RawMessage, error) {
+	items := make([]json.RawMessage, 0, len(session.runs)+len(answer.output))
+	for _, run := range session.runs {
+		item, ok, err := run.callItem()
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			items = append(items, item)
+		}
+	}
+	for _, item := range answer.output {
+		if gjson.GetBytes(item, "type").String() == "function_call" &&
+			gjson.GetBytes(item, "name").String() == responsesSearchToolName {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// responsesSearchResponse is the response object the created and completed
+// frames carry, and the shell the non-streaming answer is read from.
+type responsesSearchResponse struct {
+	ID        string     `json:"id"`
+	Object    string     `json:"object"`
+	CreatedAt int64      `json:"created_at"`
+	Status    string     `json:"status"`
+	Model     string     `json:"model"`
+	Output    []any      `json:"output"`
+	Usage     *dto.Usage `json:"usage,omitempty"`
+}
+
+// responsesSearchStreamFrame is one frame of a search answer. The item events
+// carry item and output_index, the text events also carry the item and content
+// index they belong to, and every frame is numbered the way the response streams
+// this relay converts are.
+type responsesSearchStreamFrame struct {
+	Type           string                   `json:"type"`
+	Response       *responsesSearchResponse `json:"response,omitempty"`
+	Item           json.RawMessage          `json:"item,omitempty"`
+	Part           json.RawMessage          `json:"part,omitempty"`
+	OutputIndex    *int                     `json:"output_index,omitempty"`
+	ContentIndex   *int                     `json:"content_index,omitempty"`
+	ItemID         string                   `json:"item_id,omitempty"`
+	Delta          string                   `json:"delta,omitempty"`
+	Text           *string                  `json:"text,omitempty"`
+	SequenceNumber *int                     `json:"sequence_number,omitempty"`
+}
+
+// responsesSearchStreamWriter numbers the frames of one answer and writes them.
+type responsesSearchStreamWriter struct {
+	c          *gin.Context
+	nextNumber int
+}
+
+func (w *responsesSearchStreamWriter) write(frame responsesSearchStreamFrame) *types.NewAPIError {
+	number := w.nextNumber
+	w.nextNumber++
+	frame.SequenceNumber = &number
+	data, err := common.Marshal(frame)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+	}
+	if err := helper.ResponseChunkData(w.c, dto.ResponsesStreamResponse{Type: frame.Type}, string(data)); err != nil {
+		if w.c.Request.Context().Err() != nil {
+			return nil
+		}
+		return helper.WriteError(err)
+	}
+	return nil
+}
+
+// writeResponsesSearchStream publishes the answer as the protocol's event
+// sequence: the response is created, each output item is added and then done,
+// and the response completes with every terminal item.
+func writeResponsesSearchStream(c *gin.Context, info *relaycommon.RelayInfo, answer *responsesSearchAnswer, items []json.RawMessage) *types.NewAPIError {
+	status := relaycommon.NewStreamStatus()
+	status.RequireProtocolTerminal()
+	info.StreamStatus = status
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+
+	helper.SetEventStreamHeaders(c)
+	info.SetFirstResponseTime()
+
+	stream := &responsesSearchStreamWriter{c: c}
+	responseID := answer.id
+	if responseID == "" {
+		responseID = "resp_" + common.GetRandomString(24)
+	}
+	createdAt := int64(answer.createdAt)
+	if createdAt == 0 {
+		createdAt = time.Now().Unix()
+	}
+	created := responsesSearchResponse{
+		ID: responseID, Object: "response", CreatedAt: createdAt,
+		Status: "in_progress", Model: answer.model, Output: []any{},
+	}
+	if apiErr := stream.write(responsesSearchStreamFrame{Type: "response.created", Response: &created}); apiErr != nil {
+		return apiErr
+	}
+	for index, item := range items {
+		outputIndex := index
+		if apiErr := writeResponsesSearchStreamItem(stream, item, outputIndex); apiErr != nil {
+			return apiErr
+		}
+	}
+	completed := responsesSearchResponse{
+		ID: responseID, Object: "response", CreatedAt: createdAt,
+		Status: "completed", Model: answer.model, Output: rawItemsAsAny(items), Usage: answer.usage,
+	}
+	// MarkCompleted is recorded before its frame is written, the way every
+	// adaptor of this relay records a protocol terminal.
+	status.MarkCompleted()
+	if apiErr := stream.write(responsesSearchStreamFrame{Type: "response.completed", Response: &completed}); apiErr != nil {
+		return apiErr
+	}
+	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	return nil
+}
+
+// writeResponsesSearchStreamItem writes one terminal item as its added and done
+// events. A message also carries its text as one delta per content part, so a
+// client that accumulates text events reads the same answer.
+func writeResponsesSearchStreamItem(stream *responsesSearchStreamWriter, item json.RawMessage, outputIndex int) *types.NewAPIError {
+	kind := gjson.GetBytes(item, "type").String()
+	added, err := responsesSearchItemWithStatus(item, "in_progress")
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+	}
+	if kind == "message" {
+		// A message announces itself without content and then fills it through its
+		// content parts, which is the order an OpenAI stream writes.
+		added, err = sjson.SetBytes(added, "content", []any{})
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+		}
+	}
+	if apiErr := stream.write(responsesSearchStreamFrame{
+		Type: dto.ResponsesOutputTypeItemAdded, Item: added, OutputIndex: &outputIndex,
+	}); apiErr != nil {
+		return apiErr
+	}
+	if kind == "message" {
+		if apiErr := writeResponsesSearchStreamContent(stream, item, outputIndex); apiErr != nil {
+			return apiErr
+		}
+	}
+	done, err := responsesSearchItemWithStatus(item, "completed")
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeJsonMarshalFailed)
+	}
+	return stream.write(responsesSearchStreamFrame{
+		Type: dto.ResponsesOutputTypeItemDone, Item: done, OutputIndex: &outputIndex,
+	})
+}
+
+// writeResponsesSearchStreamContent writes the content parts of one message item.
+func writeResponsesSearchStreamContent(stream *responsesSearchStreamWriter, item json.RawMessage, outputIndex int) *types.NewAPIError {
+	itemID := gjson.GetBytes(item, "id").String()
+	parts := gjson.GetBytes(item, "content").Array()
+	for index, part := range parts {
+		contentIndex := index
+		text := part.Get("text").String()
+		if apiErr := stream.write(responsesSearchStreamFrame{
+			Type: "response.content_part.added", ItemID: itemID, OutputIndex: &outputIndex,
+			ContentIndex: &contentIndex, Part: []byte(part.Raw),
+		}); apiErr != nil {
+			return apiErr
+		}
+		if apiErr := stream.write(responsesSearchStreamFrame{
+			Type: "response.output_text.delta", ItemID: itemID, OutputIndex: &outputIndex,
+			ContentIndex: &contentIndex, Delta: text,
+		}); apiErr != nil {
+			return apiErr
+		}
+		if apiErr := stream.write(responsesSearchStreamFrame{
+			Type: "response.output_text.done", ItemID: itemID, OutputIndex: &outputIndex,
+			ContentIndex: &contentIndex, Text: &text,
+		}); apiErr != nil {
+			return apiErr
+		}
+		if apiErr := stream.write(responsesSearchStreamFrame{
+			Type: "response.content_part.done", ItemID: itemID, OutputIndex: &outputIndex,
+			ContentIndex: &contentIndex, Part: []byte(part.Raw),
+		}); apiErr != nil {
+			return apiErr
+		}
+	}
+	return nil
+}
+
+// responsesSearchItemWithStatus is one item with the status the frame states. An
+// item that carries no status member keeps the bytes the upstream wrote.
+func responsesSearchItemWithStatus(item json.RawMessage, status string) (json.RawMessage, error) {
+	if !gjson.GetBytes(item, "status").Exists() {
+		return item, nil
+	}
+	return sjson.SetBytes(item, "status", status)
+}
+
+func rawItemsAsAny(items []json.RawMessage) []any {
+	values := make([]any, 0, len(items))
+	for _, item := range items {
+		values = append(values, item)
+	}
+	return values
+}
