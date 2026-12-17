@@ -1,8 +1,143 @@
-# AGENTS.md — this fork's conventions
+# AGENTS.md — New API fork conventions
 
-## Fork Maintenance
+## What this repository is
 
-This tree is a self-hosted fork of `QuantumNous/new-api` (remote `upstream`). It is maintained independently: upstream is a read-only reference, and only selected features are brought back.
+New API is a self-hosted AI gateway. It exposes OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini `generateContent`, embeddings, rerank, image, audio and asynchronous task endpoints, plus hosted web search/fetch, the TypeSafe System One contract and a Streamable HTTP MCP endpoint, and forwards each request to an upstream provider. Upstreams are modelled as **channels** (integer type in `constant/channel.go`, adapter package under `relay/channel/`); callers authenticate with an **API key** (`sk-...`, called a token) that belongs to a user, a group and a model allowlist; users hold **quota** in a wallet and every relayed request is pre-charged, settled and refunded through one billing session.
+
+This tree is a self-hosted fork of `QuantumNous/new-api` (remote `upstream`) deployed for `llm.real186526.cn`. Upstream is a read-only reference; only selected features are cherry-picked. The fork-maintenance and release rules at the end of this file are part of the project contract.
+
+Languages: Go backend with English comments; React/TypeScript dashboard. The frontend conventions (`web/AGENTS.md`) and several fork design notes (`docs/*.md`) are written in Chinese; the backend rule files are English. Backend user-facing messages are localized through go-i18n (zh-CN, zh-TW, en); the dashboard has seven locales (en, zh, zh-TW, fr, ja, ru, vi). Keep each subsystem's existing language.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `main.go` | process entry: env, DB, Redis, caches, background loops, Gin engine, drain and shutdown |
+| `common/` | env parsing, global values, Redis, quota math, body storage, crypto, SSRF, trusted proxies, localized log text |
+| `constant/` | channel types, API types, endpoint types, relay modes, cache keys, task platforms |
+| `types/`, `dto/` | host-side price data, generic maps and sets, task artifacts, channel constraint filters, and the task/video/plugin DTOs; protocol DTOs and the `*types.NewAPIError` error type live in `relaykit/dto` and `relaykit/types` |
+| `model/` | GORM models and persistence: channels, tokens, users, options, logs, quota ledgers, pricing, tasks |
+| `controller/` | HTTP handlers; `controller/relay.go` is the relay retry loop, `controller/channel-*.go` the channel admin surface |
+| `middleware/` | auth, rate limits, distributor (channel selection), CORS, gzip, redaction, draining |
+| `relay/` | relay core: per-format handlers, `relay/channel/*` adapters, billing, stream status, cross-protocol glue |
+| `relaykit/` | **separate Go module** (`github.com/QuantumNous/new-api/relaykit`): DTOs and conversion between Chat, Responses, Claude and Gemini |
+| `tokenkit/` | **separate Go module** (`github.com/QuantumNous/new-api/tokenkit`): token counting without calling upstreams |
+| `service/` | business logic: billing sessions, channel selection, websearch, authz (casbin), task polling, MCP |
+| `setting/` | DB-backed option groups registered with `setting/config` (`billing_setting`, `ratio_setting`, `operation_setting`, ...) |
+| `router/` | route registration per surface; `router/main.go` composes them |
+| `pkg/` | self-contained packages: `metrics`, `perf_metrics`, `jsplugin`, `billingexpr`, `toolcatalog`, `cachex`, `wsmanager`, `ionet` |
+| `plugins/tasks/` | embedded JavaScript task plugins (`plugin.js` per provider) loaded by `plugins/embed.go` into `pkg/jsplugin` |
+| `web/` | React dashboard; read `web/AGENTS.md` before editing it |
+| `electron/` | Electron desktop wrapper around the Go binary |
+| `docs/` | design notes, `docs/plugin-api/v1.md` (task plugin contract), `docs/openapi/*.json` |
+| `.agents/rules/` | mandatory domain rule files; `.agents/skills/` project skills; `.agents/github/` agent issue/PR bodies |
+| `e2e/` | end-to-end test of the task-plugin batch/artifact chain |
+
+## Build and test
+
+Prerequisites: Go 1.26.10 (`go.mod`), Bun 1.4.4 (`packageManager` in `web/package.json`), and Node (`web/.node-version` pins 24.10.0) for the Node-based scripts under `web/scripts/`.
+
+Backend, from the repository root:
+
+```bash
+go build ./...                        # package main embeds web/dist, so that tree must exist
+go build -tags no_web_assets ./...    # same build without the embedded dashboard
+go vet ./...
+make test                             # GOWORK=off go test ./... in root, relaykit/ and tokenkit/
+go test ./relay/...                   # one package or subtree while iterating
+go test -race -count=1 ./<package>/   # after touching a package's test helpers or shared globals
+```
+
+`make test` runs three modules. The root `./...` includes package main, which embeds `web/dist`; create `web/dist/index.html` first if the directory is absent (CI does exactly that). There is no `main_test.go` in the root package — Go tests live next to the code they cover, roughly 700 `_test.go` files across the three modules.
+
+Frontend, from `web/`:
+
+```bash
+bun install --frozen-lockfile
+bun run dev            # Rsbuild dev server; use `make dev-web` or `-- --port 5173` to hold :5173
+bun run build          # emits web/dist
+bun run typecheck      # bun check -b
+bun run lint           # oxlint with .oxlintrc.json, including the project/intl-locale rule
+bun run format:check   # oxfmt through scripts/format-with-protected-headers.mjs
+bun run test           # vitest run (jsdom), files under src/**/*.test.ts(x)
+bun run i18n:sync      # fills missing locale keys and writes src/i18n/locales/_reports/
+```
+
+Local stack: `make dev-api` starts `docker-compose.dev.yml` (backend built from `Dockerfile.dev`, Postgres 15, Redis 7); `make dev-web` starts the Rsbuild dev server; `make reset-setup` deletes the setup record so the wizard can be replayed. `docker-compose.yml` runs the published image with Postgres and Redis.
+
+CI (`.github/workflows/ci.yml`) gates every pull request on: backend `go vet` and `go build` for all three modules plus `make test`; frontend `bun install --frozen-lockfile`, `bun check -b`, `bun run format:check`, `bun run test`. `bun run lint` is required locally by `web/AGENTS.md` but is not a CI step. The race detector is not a gate.
+
+Task plugin CLI: `go run . plugin lint plugins/tasks/<key>/plugin.js` and `go run . plugin test plugins/tasks/<key>/plugin.js --fixture <fixture.json>`.
+
+## Runtime architecture
+
+Startup (`main.go`) runs, in order: `godotenv` on `.env` → `common.InitEnv` (flags `--port`, `--log-dir`) → logger → ratio settings → shared HTTP client → `model.InitDB` (migrations and `AutoMigrate` run only when `IsMasterNode`, i.e. `NODE_TYPE != slave`) → casbin authz → options loaded from the DB → optional log DB (`LOG_SQL_DSN`; ClickHouse is accepted for logs only) → Redis → perf metrics → i18n → OAuth providers. It then starts the channel cache and its sync loop, warms pricing, starts `model.SyncOptions` (option reload every `SYNC_FREQUENCY` seconds, default 60), `authz.StartPolicySync`, the metrics server (`METRICS_ADDR`, port 9090 in the manifests), the scheduled system tasks (`controller.RegisterScheduledSystemTasks` + `service.StartSystemTaskRunner`), the balance and quota refreshers listed in the `main.go` row of the fork index below, and finally the Gin engine with `middleware.PanicRecover`, `RequestId`, `Version`, `I18n`, `/healthz`, drain middleware and `router.SetRouter`.
+
+Role split (`SERVER_ROLE`): `all` (default), `admin` (management API and loops, no relay routes) or `proxy` (public `/api` plus relay routes, `REGION` required). `common.RunsAdmin()`/`RunsRelay()` gate route registration and every background loop, so new loops must state which role owns them. See `.agents/rules/process-lifecycle.md`.
+
+Request path: router group → middleware (`RouteTag`, `TokenAuth`, global and per-model rate limits, `Distribute`, which selects a channel by model, group and ability and writes it into the context) → `controller.Relay(relayFormat)` retry loop → `getChannel` → `RequestPreprocessing.ApplyForAttempt` (image compression and old-image eviction from `image_compression_setting`, then the channel's image ceiling) → the format handler in `relay/` (`TextHelper`, `ClaudeHelper`, `ResponsesHelper`, `GeminiHelper`, `ImageHelper`, `AudioHelper`, `RerankHelper`, task and tool helpers) → channel parameter overrides (`relaycommon.ApplyParamOverrideWithRelayInfo`, applied per handler) → the channel adapter's `DoRequest`/`DoResponse` → `service.RelayErrorHandler`, `DecideRelayRetry` and `ShouldDisableChannel` decide retry, channel disable and the error returned to the client. Billing is a `service.BillingSession`: `relay.PrepareRequestBilling` pre-charges, the handler settles on the reported usage, and a failed attempt is refunded; exactly one consume log is written.
+
+Adapters: `relay/channel.Adaptor` (`Init`, `GetRequestURL`, `SetupRequestHeader`, `Convert*Request`, `DoRequest`, `DoResponse`, `GetModelList`, `GetChannelName`) with `relay.GetAdaptor(apiType)` mapping the channel type. Asynchronous platforms implement `TaskAdaptor` and may be served by the JavaScript task plugins, whose host boundary is documented in `docs/plugin-api/v1.md`.
+
+Surfaces: `/v1` (OpenAI-family relay including `/v1/responses` and `/v1/responses/compact`), `/v1beta` (native Gemini), `/v1/models`, `/mj`, `/pg` (dashboard playground), `/systemone` with `/v1/systemone` as alias, `/moonshot.service`, `/mcp`, `/responses` as the versionless alias of `POST /v1/responses`, `/dashboard/billing/*` (legacy), and `/api` for the dashboard and admin. Unmatched paths go to `router.NoRoute`, which serves the SPA, redirects to `FRONTEND_BASE_URL`, or answers the relay 404 depending on role and assets.
+
+Storage: GORM over SQLite (`SQLITE_PATH`), MySQL or PostgreSQL (`SQL_DSN`); logs optionally to a second database (`LOG_SQL_DSN`) including ClickHouse. Redis (`REDIS_CONN_STRING`) is optional and backs caches, rate limits and the signed quota ledgers; `SYNC_FREQUENCY` controls cache and option propagation.
+
+Settings: runtime options live in the database and are registered as groups under `setting/config`; most code reads a group's struct (`operation_setting.GetGeneralSetting()`, `operation_setting.GetMonitorSetting()`, ...) rather than raw keys, though `common.OptionMap[...]` lookups still exist in `model/option.go`, `controller/deployment.go` and a few others. Prices are per-model billing expressions defined in `setting/billing_setting/builtin_billing.go` and compiled by `pkg/billingexpr`; legacy ratio tables still exist for old models.
+
+Assets: the default build embeds `web/dist` (`web_assets_embedded.go`, tag `!no_web_assets`). The deployed backend is built with `-tags no_web_assets` and the dashboard is a separate OpenResty image (`docker/web-nginx.conf`), with one host routing API prefixes to the backend and everything else to the web image.
+
+Shutdown: SIGINT/SIGTERM marks the process draining (`/healthz` answers 503 and new relay requests are refused), waits `SHUTDOWN_DRAIN_DELAY_SECONDS` (10), calls `srv.Shutdown` with `SHUTDOWN_TIMEOUT_SECONDS` (120), then waits for detached quota-refund goroutines (`model.WaitDetachedQuotaWork`, 10 s), then flushes batch quota writes (`model.FlushBatchUpdates` when `BATCH_UPDATE_ENABLED`). This wait-before-flush order must not be reversed.
+
+## Code conventions
+
+Go
+
+- Comments are English, explain why, and cite the file and symbol when pointing elsewhere. Match the style of the package you edit; do not add narration comments.
+- User-visible strings are localized: server logs through `common.LogText` (translated by `common/log_text.zh-CN.json`), API errors through `i18n.T(c, key, args)`. Error bodies keep the protocol shape of the route (`middleware.SystemOneErrorShape`, Claude envelopes, OpenAI errors).
+- Errors are `*types.NewAPIError` with a code, an HTTP status and options such as skip-retry; adapters return it from `DoResponse`. Channel faults, client faults and local refusals are distinguished by `service.RelayErrorSource`, which drives retry and disable decisions.
+- Quota arithmetic goes through `common/quota_math.go` (`QuotaFromFloat`, `QuotaRound`, `QuotaFromDecimal` and their `*Checked` variants). Never use a bare cast on a computed quota. Read `.agents/rules/billing.md` in full before touching any billing path.
+- Keep HTTP handling in `controller`, business rules in `service`, persistence in `model`, provider specifics in `relay/channel/<provider>`. Recent history splits oversized files by responsibility; continue that direction rather than growing mixed-purpose files.
+- Tests: `testify`, table-driven with `t.Run`; database behaviour is exercised against SQLite in memory and, where relevant, a dialect matrix (`audit_log_test.go`, `channel_priority_test.go`); upstreams are real `httptest` servers; `miniredis` stands in for Redis. Process globals (gin mode, `constant.StreamingTimeout`) are pinned once in a package `TestMain` and never written by parallel tests.
+
+Frontend
+
+`web/AGENTS.md` is authoritative. In short: all user-facing text through i18next (`useTranslation()` in components); convert the interface language with `toIntlLocale()` before any `Intl.*` or `toLocale*` call; no `any`, no nested ternaries, explicit types; search `src/components`, `src/features` and `src/hooks` before adding a component (the `shadcn-ui` skill describes the component system, `components.json` is `base-nova` with Hugeicons); after every TS/TSX change run `bun check -b` and lint the touched files; tests live in the module's `__tests__/` directory and assert user-visible behaviour; every source file keeps its AGPL header, preserved by `bun run format`; option groups that must be consistent are saved in one `PUT /api/option/batch`.
+
+Commits follow the prefixes already in history (`fix:`, `refactor:`, `docs:`, `style:`, `relay:`, `relaykit:`) and describe the cause and the effect. Feature branches are named `feat/m<N>-<slug>` and merged.
+
+## Testing strategy
+
+- Fix a bug by first adding a case that fails for the reported behaviour, then the fix. Billing, image-limit and stream-status changes are pinned with boundary cases next to the boundary (validator, converter, stream writer), not in a new catch-all file.
+- Verify API behaviour end to end through `controller.Relay` or the router with a stub upstream (`httptest`), asserting the client-visible body or stream, the number of upstream attempts and the billing outcome — not only that a helper returns a value.
+- Frontend behaviour is tested with Vitest and React Testing Library in `__tests__/`; layout tests assert stable contracts (sizes, order, overflow, scroll target), interaction tests query by role or label.
+- The offline fetch corpus under `service/websearch/request/testdata/fetch-eval/` replays recorded pages under `-tags fetch_eval`; see `docs/fetch-eval.md` before changing page extraction.
+- Run the tests of the packages you touched before claiming completion. `go test -race -count=1 ./<package>/` is expected after touching test helpers or shared globals.
+
+## Security considerations
+
+- `CRYPTO_SECRET` is required: `common.InitEnv` exits when it is unset or still `random_string`. It signs task-artifact URLs and auth cache entries. `SESSION_SECRET` is optional but falls back to a random per-process UUID, so sessions and auth flows die on restart and differ between nodes unless every node sets the same value. Every node must share both values; changing either invalidates live sessions or already-issued URLs.
+- Payment signatures and OAuth query parameters never reach the logs (`middleware/request_redaction*.go`, `middleware/logger.go`). Operator metadata goes under `other.admin_info`, which is stripped from non-admin log views.
+- Gin trusts `X-Forwarded-For` only from `TRUSTED_PROXIES`; list exact proxy addresses, never pod or cluster CIDRs. Fetch-based features use the SSRF-protected client (`common/ssrf_protection.go`, `service/websearch/request`), not the general outbound client.
+- Quota paths must never produce a negative charge from overflow or unvalidated input; user-controlled multipliers (image count, video duration, max tokens, batch size) are bounded before they reach quota math. Saturation is logged and attached to the consume log.
+
+## Rule files
+
+`.agents/rules/` holds the detail; this file holds the index. Read the matching file in full before planning, coding, or reviewing a change in its area — a grep or a skim does not count. Rules in those files carry the same weight as the ones here.
+
+| File | Read it when the change touches |
+| --- | --- |
+| `billing.md` | quota, pricing, pre-consume, settlement, refund, or any quantity derived from an upstream response |
+| `channels.md` | a channel adapter, channel balance, Command Code or Antigravity or Mistral quota, a usage dialog, or `relaykit/dto/channel_settings.go` |
+| `image-limit.md` | `relay/common/image_limit.go`, `relay/image_limit.go`, or any code that counts images in a request |
+| `websearch.md` | `service/websearch/`, the five search and fetch routes, or `tools-search` / `tools-fetch` |
+| `playground.md` | a `/pg` route, the playground group header, or a playground workbench |
+| `systemone.md` | the System One contract, `relay/systemone_*`, or `relaykit/systemone/` |
+| `region-lease.md` | `REGION_LEASE_ENABLED`, `model/region_pool.go`, `model/quota_reserve.go`, or the user and token quota ledgers |
+| `process-lifecycle.md` | `SERVER_ROLE`, `REGION`, `main.go`'s startup or shutdown path, `middleware/draining.go`, or error-log persistence (`ERROR_LOG_ENABLED`) |
+| `relay-transport.md` | stream keepalive, upstream header wait, request-log redaction, relay metrics, or the embedded-versus-nginx asset split |
+
+## Fork maintenance
 
 ### Upstream
 
@@ -21,33 +156,16 @@ This tree is a self-hosted fork of `QuantumNous/new-api` (remote `upstream`). It
 ### Release
 
 - Every image is built by CI. Do not build images locally, and do not hand-assemble one on the workstation: `.github/workflows/master-image.yml` runs on every push to `master` and publishes `ghcr.io/186526/new-api:sha-<commit>` from the `backend` target (`-tags no_web_assets`) and `sha-<commit>-web` from the `web` target.
-- Before pushing, run the checks CI runs: `go build ./...` and the tests of the touched packages here, then `bun install --frozen-lockfile`, `bun check -b` and `bun run lint` in `web/`. A red check belongs in the commit that fixes it.
-- The CI test step is `make test`: `GOWORK=off go test ./...` on the root module plus one run per `relaykit` and `tokenkit` (`ci.yml`). `./...` includes package main, so `main_test.go` runs; it reaches neither sub-module because each has its own `go.mod`. The root run needs `web/dist` because package main embeds it, so CI creates `web/dist/index.html` first — a local run without a dashboard build can pass `-tags no_web_assets` instead.
+- Before pushing, run the checks CI runs: `go build ./...` and the tests of the touched packages here, then `bun install --frozen-lockfile`, `bun check -b`, `bun run format:check` and `bun run test` in `web/`. A red check belongs in the commit that fixes it.
 - The race detector is not a gate. Run `go test -race -count=1 ./<package>/` yourself after touching a package's test helpers, and keep what passes `-race` passing. `relay/channel/gemini` is such a package: `TestMain` sets `gin.SetMode(gin.TestMode)` and `constant.StreamingTimeout` once, and no test writes either global.
 - The node pulls from GHCR directly, so an image never has to be copied onto it: `k3s ctr -n k8s.io images pull --platform linux/amd64 ghcr.io/186526/new-api:sha-<commit>`, and the same with `-web`. A backend-only change needs no new web image.
 - Do not hand-assemble an image archive and `k3s ctr -n k8s.io images import` it: such archives fail there, typically with `ctr: unexpected EOF`, and a manifest naming a blob the content store lacks fails earlier with `content digest ... not found`. A `pull` fails neither way.
 - Keep the previous image tag on the node; rolling back means re-applying it. `imagePullPolicy: IfNotPresent` still pulls a tag the node does not have, so pull the previous tag first if `crictl images` no longer lists it, or the Deployment stalls on a failed pull.
 - After a release, `crictl rmi` every tag that is neither current nor kept for rollback, plus every `<none>` entry. Removing by ID also removes other tags sharing it, so remove unwanted tags by name when a tag to keep shares the ID.
 
-## Rule files
-
-`.agents/rules/` holds the detail; this file holds the index. Read the matching file in full before planning, coding, or reviewing a change in its area — a grep or a skim does not count. Rules in those files carry the same weight as the ones here.
-
-| File | Read it when the change touches |
-| --- | --- |
-| `billing.md` | quota, pricing, pre-consume, settlement, refund, or any quantity derived from an upstream response |
-| `channels.md` | a channel adaptor, channel balance, Command Code or Antigravity or Mistral quota, a usage dialog, or `relaykit/dto/channel_settings.go` |
-| `image-limit.md` | `relay/common/image_limit.go`, `relay/image_limit.go`, or any code that counts images in a request |
-| `websearch.md` | `service/websearch/`, the five search and fetch routes, or `tools-search` / `tools-fetch` |
-| `playground.md` | a `/pg` route, the playground group header, or a playground workbench |
-| `systemone.md` | the System One contract, `relay/systemone_*`, or `relaykit/systemone/` |
-| `region-lease.md` | `REGION_LEASE_ENABLED`, `model/region_pool.go`, `model/quota_reserve.go`, or the user and token quota ledgers |
-| `process-lifecycle.md` | `SERVER_ROLE`, `REGION`, `main.go`'s startup or shutdown path, `middleware/draining.go`, or error-log persistence (`ERROR_LOG_ENABLED`) |
-| `relay-transport.md` | stream keepalive, upstream header wait, request-log redaction, relay metrics, or the embedded-versus-nginx asset split |
-
 ## Index of fork-owned code
 
-Rows here are short facts; the rule files above hold the reasoning.
+Rows here are short facts; the rule files and `docs/` above hold the reasoning.
 
 | Path | Purpose |
 | --- | --- |
@@ -55,12 +173,12 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `model/log.go` | settlement and task-billing metrics; resolves the user and channel names |
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |
+| `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
 | `relay/responses_compaction_chat.go`, `relaykit/dto/openai_compaction_items.go` | answers `POST /v1/responses/compact` on a channel without a compact endpoint with one Chat completion; expands the `newapi:v2:` compaction blob (AES-256-GCM, written by this relay) and the legacy cleartext `newapi:v1:` blob (read only) into a user message before any conversion. The encryption protects the return path, not the answer: the same summary also travels in a cleartext message item |
 | `relay/responses_compaction_trigger.go`, `docs/responses-compaction.md` | answers a `POST /v1/responses` whose `input` ends with a `compaction_trigger` item by summarizing the conversation through the compact path — the native compact endpoint when `common.SupportsResponsesCompact` holds, one Chat completion otherwise, whatever the channel setting says — and publishing one `assistant`/`output_text` message item plus one compaction item; keeps the trigger out of the upstream body and the answer |
-| `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
-| `Dockerfile` | exposes port 9090; the `web` stage serves the dashboard from OpenResty |
+| `Dockerfile` | backend image exposes 3000 (API) and 9090 (metrics); the `web` stage serves the dashboard from OpenResty on port 80 |
 | `docker/web-nginx.conf` | OpenResty config for the dashboard: hides `Server`, and answers writes to paths the ingress did not route with JSON 404 instead of nginx's HTML 405 |
-| `router/task-plugin-protocol-router.go` | registers host protocol routes; also answers `POST /responses` as the versionless alias of `POST /v1/responses` |
+| `router/task-plugin-protocol-router.go` | registers host protocol routes from the plugin registry; also answers `POST /responses` as the versionless alias of `POST /v1/responses` |
 | `web/src/routes/__root.tsx`, `web/src/routes/_authenticated/route.tsx`, `web/src/routes/(auth)/sign-in.tsx`, `web/src/features/auth/auth-layout.tsx` | sign-in gate for anonymous visitors |
 | `web/src/features/channels/**` | balance source selector for OpenAI channels; Antigravity channel type, key validation, credential refresh and the usage dialog; usage dialogs for Mistral channels and for Command Code balance sources |
 | `relay/server_trace.go`, `relay/server_search.go` | records each server tool run of a playground request — the query or fetched URL, `ok` / `failed` / `skipped`, the result count and the top results — and publishes it as the top-level `newapi_server_tools` member: once in a non-streaming body, as one extra frame before the answer when streaming. Collected only when `IsPlayground`, so other clients' bytes are unchanged |
@@ -71,14 +189,13 @@ Rows here are short facts; the rule files above hold the reasoning.
 | `web/src/features/playground/components/systemone/**` | the System One workbench: visual question builder beside a JSON editor, multipart asset upload, box-coordinate overlay and the decision result cards |
 | `web/src/features/playground/lib/search-schema.ts`, `curl-builder.ts`, `tools-request.ts`, `systemone-request.ts`, `systemone-schema.ts` | the URL search schema of the three modes, cURL export from a built payload, the `/pg` Tools and System One request builders, and the System One visual document model with its JSON conversion |
 | `web/src/features/tools-api/components/ChannelToolDebugger.tsx`, `web/src/features/tools-api/lib/tool-call.ts`, `tool-debug.ts` | the key-based tool debugger that the old playground debugger became: sends a Tools contract to its public endpoint with a chosen debug key (the `-<channelId>` suffix pins the channel), and is embedded by `RouteSimulator.tsx` |
-| `web/src/features/api-docs/`, `web/src/routes/docs/` | the `/docs` API reference page: eight protocol sections in three groups, behind a filter bar that shows all of them or one group; each section carries its base URL, authentication, example model, compatible clients, an endpoint table, a runnable curl and Python sample per endpoint and a collapsed expected response, and a client routing matrix above the filter bar names per client the protocols its traffic lands on and the header that carries the key. `Cmd`/`Ctrl`+`K` opens a palette indexing protocols, endpoints and clients; choosing one navigates to its hash, drops a filter that hides it, scrolls the section into view and rings it for 1.5 s — the page owns the filter and the scroll, so the palette reports the choice to it instead of touching the anchor itself. Base address, model names and endpoint paths come from `/api/status` and `/api/pricing` (the latter signed-in only), falling back to the documented names and paths |
-| `web/src/i18n/locales/*.json` | source-link keys, balance source labels and Antigravity copy |
+| `web/src/features/api-docs/`, `web/src/routes/docs/` | the `/docs` API reference page: eight protocol sections in three groups, behind a filter bar that shows all of them or one group; each section carries its base URL, authentication, example model, compatible clients, an endpoint table, a runnable curl and Python sample per endpoint and a collapsed expected response, and a client routing matrix above the filter bar names per client the protocols its traffic lands on and the header that carries the key. `Cmd`/`Ctrl`+`K` opens a palette indexing protocols, endpoints and clients; choosing one navigates to its hash, drops a filter that hides it, scrolls the section into view and rings it for 1.5 s — the page owns the filter and the scroll, so the palette reports the choice to it instead of touching the anchor itself. Base address, model names and endpoint paths come from `/api/status` and `/api/pricing` (the latter behind the `pricing` header-nav module gate, which may require sign-in), falling back to the documented names and paths |
+| `web/src/i18n/locales/*.json` | source-link keys, balance source labels and Antigravity copy; every edit follows `.agents/skills/i18n-translate/SKILL.md`, then `bun run i18n:sync` |
 | `relay/server_search_claude.go`, `docs/claude-server-search.md` | answers a `/v1/messages` request whose hosted `web_search_20250305` tool the channel cannot run: the hosted tool is replaced by the `__newapi_web_search` function tool, each search runs through the tools-search entry once and is billed once, and the client reads `server_tool_use` plus `web_search_tool_result` blocks in both modes |
 | `docs/mistral-vibe-quota.md` | how a Mistral channel's monthly allowance is read from the channel key alone, published, and shown in the usage dialog |
 | `docs/fetch-eval.md` | the offline fetch corpus: pages recorded under `service/websearch/request/testdata/fetch-eval/` and replayed under `-tags fetch_eval` through the real `readLocalBody` → `decodeLocalHTML` → `extractLocalHTML` path, each scored on recall, noise, structure and title; `known_gap` records a defect at its desired value and expires when the fetch meets it or stops matching the record |
 | `docs/fetch-paging.md` | how a fetched page is read in ranges: the `offset`, `max_chars` and `include_links` arguments, the 47 KiB serialized-byte budget one answer spends on its text and footer (the other 17 KiB of the 64 KiB tool result limit is left for the JSON envelope and the page title), the truncation footer's range and heading outline, and the room the footer leaves for the next call |
-| `README.md` | describes the site customization |
-| `.github/workflows/site-image.yml`, `scripts/check-site-frontend.mjs` | frontend checks for the sign-in gate; the workflow still targets the removed `site/login-required` branch |
-| `.github/workflows/master-image.yml` | builds the `linux/amd64` image from every push to `master` and publishes it as `ghcr.io/186526/new-api:sha-<commit>` |
+| `.github/workflows/site-image.yml`, `scripts/check-site-frontend.mjs` | frontend checks for the sign-in gate; the workflow triggers on `site/login-required`, a branch the fork remote no longer publishes |
+| `.github/workflows/master-image.yml` | builds the `linux/amd64` backend and web images from every push to `master` and publishes `ghcr.io/186526/new-api:sha-<commit>` and `:sha-<commit>-web` |
 
 The parent repository keeps the deployment and dashboards: `kubernetes/new-api/deploys/` holds the manifests, and `kubernetes/new-api/monitoring/` holds the Grafana dashboard, which is organised as 总览, 渠道与额度, 收入与用量, 质量与性能 and a collapsed 基础设施 row, plus the Prometheus alert rules.
