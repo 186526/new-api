@@ -15,6 +15,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -806,4 +807,92 @@ func claudeSearchStreamIndices(t *testing.T, events []claudeSearchEvent) []int {
 		}
 	}
 	return indices
+}
+
+// claudeSearchServerToolReport is a round that asks for the injected search and
+// whose usage also reports a server search. The Zhipu entry in
+// pkg/toolcatalog records third-party reports of exactly this usage naming
+// web_search_prime, so the middle layer has to assume a channel it does not
+// consider native can still report a count on an intercepted round.
+const claudeSearchServerToolReport = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","stop_reason":"tool_use",` +
+	`"content":[{"type":"tool_use","id":"toolu_search_1","name":"__newapi_web_search","input":{"query":"weather tomorrow"}}],` +
+	`"usage":{"input_tokens":11,"output_tokens":7,"server_tool_use":{"web_search_requests":1}}}`
+
+// The loop leaves info.ResponsesUsageInfo as it found it. Every round prices its
+// own counts as it is added, so the field still holds the last round's counts
+// when the loop returns; the controller reuses one RelayInfo across attempts and
+// InitChannelMeta keeps billing accumulators request-scoped, so whatever is left
+// there would be priced again by whoever settles next. This mirrors the chat
+// lane (relay/server_search.go:175/181) and the Responses lane.
+//
+// A folded count cannot reach a settled second attempt today. Every round starts
+// by nil-ing the field (relay/server_search_claude.go:556), so a count folded on
+// one round is wiped before the next one runs. A count still survives the loop
+// when the round that folded it returns an error from its own call processing —
+// an authorization or reservation refusal, a pricing failure, or an unreadable
+// answer — and every such error is non-retryable, so the residue still cannot
+// reach a settled second attempt. The restore is what closes the field on those
+// paths, because no later round runs to nil it. The server_search_executed gate
+// (service/relay_error.go:69-71) is a second, narrower guard: it stops a request
+// once any search has actually run, and the assertion below pins that this
+// attempt reaches it through that marker rather than through the error code.
+func TestClaudeHostedSearchDoesNotCarryToolCountsIntoTheNextAttempt(t *testing.T) {
+	fixture := newClaudeSearchFixture(t, constant.ChannelTypeZhipu_v4, func(round int) string {
+		if round < maxClaudeSearchRounds {
+			return claudeSearchServerToolReport
+		}
+		return claudeSearchFinalAnswer
+	})
+	client := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(client)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeSearchRequest(false, hostedClaudeSearchTool)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-test")
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.chatURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "claude-test-key")
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+	require.NoError(t, err)
+	newInfo := func() *relaycommon.RelayInfo {
+		info := relaycommon.GenRelayInfoClaude(c, request)
+		info.PriceData.ModelRatio = 1
+		info.PriceData.CompletionRatio = 1
+		info.PriceData.GroupRatioInfo.GroupRatio = 1
+		info.Billing = &recordedSettlement{}
+		return info
+	}
+	attempt := func(info *relaycommon.RelayInfo, channelType int) *types.NewAPIError {
+		common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+		return ClaudeHelper(c, info)
+	}
+
+	// The intercepted attempt reports a search on its last round, which the loop
+	// refuses, so nothing of it is settled.
+	info := newInfo()
+	refused := attempt(info, constant.ChannelTypeZhipu_v4)
+	require.NotNil(t, refused)
+	require.Nil(t, info.ResponsesUsageInfo, "the loop leaves the field as it found it")
+	decision := service.DecideRelayRetry(c, refused, 3)
+	require.Equal(t, "stop", decision.Action)
+	require.Equal(t, "server_search_executed", decision.Reason,
+		"the marker executeSearchCall set is what stops this attempt, not the error code")
+
+	// The second attempt, driven here by hand, lands on a channel that serves the
+	// hosted tool itself and so runs no search: it must be charged its tokens only.
+	require.Nil(t, attempt(info, constant.ChannelTypeAnthropic))
+
+	// The same pass-through request on a fresh RelayInfo is the baseline.
+	require.Nil(t, attempt(newInfo(), constant.ChannelTypeAnthropic))
+
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 2, "the refused attempt settles nothing")
+	for _, log := range logs {
+		require.Empty(t, gjson.Get(log.Other, "tool_surcharges").Raw,
+			"neither the second attempt nor the baseline runs a search, so neither carries a tool surcharge")
+	}
+	require.Equal(t, logs[0].Quota, logs[1].Quota,
+		"the second attempt is charged exactly what the same request costs on a fresh RelayInfo")
 }
