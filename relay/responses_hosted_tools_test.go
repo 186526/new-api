@@ -18,26 +18,47 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
-// responsesUpstreamCapture answers any Responses request with a minimal body
-// and keeps the bytes the relay actually wrote, so a test asserts on the wire
-// document rather than on an intermediate struct.
+// responsesUpstreamReply is the Responses document a capture answers with unless
+// its attempt names another one: the lane under test may speak a vendor format
+// instead (a Messages or generateContent document), and the capture has to
+// answer in the protocol the adaptor's reader expects.
+const responsesUpstreamReply = `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"deepseek-v4-pro","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
+
+// responsesUpstreamCapture answers any request with one document and keeps the
+// bytes the relay actually wrote, so a test asserts on the wire document rather
+// than on an intermediate struct.
 type responsesUpstreamCapture struct {
-	path string
-	body string
+	path  string
+	body  string
+	reply string
 }
 
 func (c *responsesUpstreamCapture) server(t *testing.T) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(c.handler(t))
+}
+
+func (c *responsesUpstreamCapture) tlsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(c.handler(t))
+}
+
+func (c *responsesUpstreamCapture) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		c.path, c.body = r.URL.Path, string(body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"deepseek-v4-pro","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
-	}))
+		reply := c.reply
+		if reply == "" {
+			reply = responsesUpstreamReply
+		}
+		_, _ = io.WriteString(w, reply)
+	}
 }
 
 // channelKeyFor is the key an attempt needs on a channel whose header setup
@@ -54,9 +75,37 @@ func channelKeyFor(channelType int) string {
 	return "fixture-key"
 }
 
+// responsesAttempt is one driven /v1/responses request. A lane whose converter
+// writes a vendor protocol answers in that protocol, so the answer and the
+// transport are properties of the attempt rather than of the capture: a set
+// reply is what the adaptor's reader parses, and an HTTPS transport is what an
+// adaptor that refuses a plain base URL needs.
+type responsesAttempt struct {
+	channelType int
+	// upstreamModel is the model the channel is asked for, which the bridge's
+	// per-model dispatch reads (Vertex, Aws).
+	upstreamModel string
+	payload       string
+	reply         string
+	tls           bool
+	key           string
+	// prepare fills the channel settings an adaptor reads, such as a Vertex API
+	// key or an Aws Mantle endpoint.
+	prepare func(*gin.Context)
+}
+
 // runResponsesAttempt drives one /v1/responses request through ResponsesHelper
-// on the given channel type and returns the captured upstream bytes.
+// and returns the captured upstream bytes.
 func runResponsesAttempt(t *testing.T, channelType int, payload string) (*responsesUpstreamCapture, *relaycommon.RelayInfo) {
+	t.Helper()
+	return runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   channelType,
+		upstreamModel: "deepseek-v4-pro",
+		payload:       payload,
+	})
+}
+
+func runResponsesAttemptOn(t *testing.T, attempt responsesAttempt) (*responsesUpstreamCapture, *relaycommon.RelayInfo) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
@@ -66,21 +115,38 @@ func runResponsesAttempt(t *testing.T, channelType int, payload string) (*respon
 	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
 	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLog })
 
-	capture := &responsesUpstreamCapture{}
-	upstream := capture.server(t)
+	capture := &responsesUpstreamCapture{reply: attempt.reply}
+	var upstream *httptest.Server
+	if attempt.tls {
+		upstream = capture.tlsServer(t)
+	} else {
+		upstream = capture.server(t)
+	}
 	t.Cleanup(upstream.Close)
+
+	key := attempt.key
+	if key == "" {
+		key = channelKeyFor(attempt.channelType)
+	}
+	upstreamModel := attempt.upstreamModel
+	if upstreamModel == "" {
+		upstreamModel = "deepseek-v4-pro"
+	}
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(attempt.payload))
 	c.Request.Header.Set("Content-Type", "application/json")
-	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelType, attempt.channelType)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
-	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(channelType))
-	common.SetContextKey(c, constant.ContextKeyOriginalModel, "deepseek-v4-pro")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, upstreamModel)
+	if attempt.prepare != nil {
+		attempt.prepare(c)
+	}
 
 	var request dto.OpenAIResponsesRequest
-	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	require.NoError(t, common.UnmarshalJsonStr(attempt.payload, &request))
 	info := relaycommon.GenRelayInfoResponses(c, &request)
 
 	require.Nil(t, ResponsesHelper(c, info), "the attempt must finish")
@@ -108,13 +174,13 @@ const stripChannel = constant.ChannelTypeXinference
 func TestNativeResponsesUpstreamNeverReceivesAHostedTool(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"function","name":"other","parameters":{"type":"object","properties":{}}}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.Empty(t, info.ProtocolBridgeApplied, "the native lane is what this test covers; a bridge would prove nothing")
-	assert.NotContains(t, capture.body, `"web_search"`, "the upstream rejected the whole request when it saw this tool")
+	assert.NotContains(t, capture.body, `"file_search"`, "the upstream rejected the whole request when it saw this tool")
 	assert.Contains(t, capture.body, `"lookup"`)
 	assert.Contains(t, capture.body, `"other"`)
 	assert.Contains(t, capture.body, `"strict":true`, "a surviving function tool keeps its strict flag")
@@ -154,7 +220,14 @@ func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 	for _, toolType := range []string{"web_fetch", "web_fetch_20250910"} {
 		assert.NotContains(t, hosted, toolType, "these are Anthropic tool names, not OpenAI Responses types")
 	}
+	// A hosted search is taken over by the search loop on this channel, which
+	// strips it and offers a function tool of its own; the strip this test covers
+	// is the one every other hosted type still reaches, and the loop's own path is
+	// pinned in relay/server_search_responses_test.go.
 	for _, toolType := range hosted {
+		if isHostedSearch(toolType) || isHostedFetch(toolType) {
+			continue
+		}
 		t.Run(toolType, func(t *testing.T) {
 			payload := `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"` + toolType + `"}]}`
 
@@ -181,13 +254,13 @@ func TestNativeResponsesStripsEveryHostedTypeTheChatLaneStrips(t *testing.T) {
 func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"frobnicate"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.NotContains(t, capture.body, `"frobnicate"`, "a type with no rule here is omitted rather than forwarded")
-	assert.NotContains(t, capture.body, `"web_search"`)
+	assert.NotContains(t, capture.body, `"file_search"`)
 	assert.Contains(t, capture.body, `"lookup"`)
 
 	var codes []string
@@ -198,7 +271,7 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 	}
 	assert.Contains(t, codes, "unsupported_tool_type", "the omission must be reported, not silent")
 	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate is the one this bucket applies to")
-	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the hosted type")
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "file_search is the hosted type")
 }
 
 // TestNativeResponsesDiagnosticsNameTheOriginalToolIndex pins the path of both
@@ -208,7 +281,7 @@ func TestNativeResponsesOnlyStripsKnownHostedTypes(t *testing.T) {
 func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[
 		{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},
-		{"type":"web_search"},
+		{"type":"file_search"},
 		{"type":"frobnicate"}]}`
 
 	_, info := runResponsesAttempt(t, stripChannel, payload)
@@ -217,8 +290,8 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 	for _, diagnostic := range info.ConversionDiagnostics() {
 		paths[diagnostic.Code] = diagnostic.Path
 	}
-	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "web_search is the second tool the client sent")
-	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate keeps its original index after web_search is removed")
+	assert.Equal(t, "tools[1]", paths["unsupported_hosted_tool"], "file_search is the second tool the client sent")
+	assert.Equal(t, "tools[2]", paths["unsupported_tool_type"], "frobnicate keeps its original index after file_search is removed")
 }
 
 // TestNativeResponsesKeepsTheClientsToolBytes pins the byte invariant: a tool
@@ -228,7 +301,7 @@ func TestNativeResponsesDiagnosticsNameTheOriginalToolIndex(t *testing.T) {
 // relaykit/dto/openai_request_tool.go:34-35 states.
 func TestNativeResponsesKeepsTheClientsToolBytes(t *testing.T) {
 	const clientTool = `{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}}`
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{` + `"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{` + `"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
@@ -263,13 +336,13 @@ func TestOpenAIResponsesUpstreamKeepsItsHostedWebSearch(t *testing.T) {
 // treats it exactly as it treats function. Reporting it as an unrecognised type
 // would tell an operator that a tool the relay understands is a departure.
 func TestNativeResponsesTreatsCustomAsAKnownToolType(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"custom","name":"shell","description":"run a command","format":{"type":"text"}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"custom","name":"shell","description":"run a command","format":{"type":"text"}},{"type":"file_search"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
 	assert.Contains(t, capture.body, `"type":"custom"`, "a client-run tool survives the strip")
 	assert.Contains(t, capture.body, `"shell"`)
-	assert.NotContains(t, capture.body, `"web_search"`, "the hosted tool beside it still goes")
+	assert.NotContains(t, capture.body, `"file_search"`, "the hosted tool beside it still goes")
 	assert.Equal(t, []string{"unsupported_hosted_tool"}, diagnosticCodes(info),
 		"custom is a known type, so only the hosted removal may be reported")
 }
@@ -306,11 +379,13 @@ const (
 // table reddens this test until the row is edited too. A containment check would
 // pass on any superset, which is how an over-declared set goes unnoticed.
 //
-// Three rows are unreachable rather than stripped and say so: Anthropic, Gemini
-// and Antigravity convert a Responses request into their own request type, so
-// responsesRequestValue finds nothing and the strip returns before reading a
-// tool. TestStripCannotReachAChannelThatConvertsAwayFromResponses covers the
-// mechanism.
+// Three rows are outside the strip rather than stripped and say so: Anthropic,
+// Gemini and Antigravity convert a Responses request into their own request type,
+// so responsesRequestValue finds nothing and the strip returns before reading a
+// tool. Each of those lanes writes the vendor's own hosted tool instead, which is
+// what TestConvertingLanesKeepTheVendorHostedSearch pins; the strip's blindness
+// here is the mechanism TestStripCannotReachAChannelThatConvertsAwayFromResponses
+// covers.
 func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 	webSearch := []string{"web_search"}
 	// openAIDialect is the subset of the published OpenAI Tool union this relay
@@ -361,9 +436,9 @@ func TestHostedToolTableCoversTheChannelsThatProveIt(t *testing.T) {
 		{constant.ChannelCloudflare, testCaseWithoutEvidence + ": no reader and no search endpoint", nil},
 		{constant.ChannelTypeMistral, testCaseWithoutEvidence + ": the hosted member is rejected and the lane is bridged to Chat", nil},
 		{constant.ChannelTypeXinference, testCaseWithoutEvidence + ": an inference server with no hosted tool", nil},
-		{constant.ChannelTypeAnthropic, "not applicable: converts to a Claude request, so the strip never reads a tool", nil},
-		{constant.ChannelTypeGemini, "not applicable: converts to a Gemini request, so the strip never reads a tool", nil},
-		{constant.ChannelTypeAntigravity, "not applicable: encodes the upstream body, so the strip never reads a tool", nil},
+		{constant.ChannelTypeAnthropic, "converts to a Claude request, so the strip never reads a tool; the endpoint runs the search itself (vendorDoc: the Messages hosted search tool, written by the encoder at relaykit/relayconvert/internal/toolconv/encode_claude.go:55)", nil},
+		{constant.ChannelTypeGemini, "converts to a Gemini request, so the strip never reads a tool; the endpoint runs the search itself (vendorDoc: googleSearch grounding, written by encode_gemini.go:107)", nil},
+		{constant.ChannelTypeAntigravity, "encodes the upstream body, so the strip never reads a tool; the encoded Gemini request carries googleSearch likewise", nil},
 	} {
 		t.Run(constant.ChannelTypeNames[testCase.channelType], func(t *testing.T) {
 			actual := make([]string, 0, len(testCase.executes))
@@ -572,23 +647,24 @@ func TestUnionMembersWithNoHandlerAreUnknownTypes(t *testing.T) {
 // evidence, so an empty set is a missing entry, not a refusal. The message
 // therefore reports only what this relay did: it did not forward the tool.
 func TestStripMessageOnAChannelWithoutHostedToolsNamesThisRelay(t *testing.T) {
-	const payload = `{"model":"x","input":"hi","tools":[{"type":"web_search"}]}`
+	const payload = `{"model":"x","input":"hi","tools":[{"type":"file_search"}]}`
 
 	_, info := runResponsesAttempt(t, stripChannel, payload)
 
 	require.Len(t, info.ConversionDiagnostics(), 1)
 	assert.Equal(t,
-		`this relay does not forward the hosted tool "web_search" on this channel; no hosted tool is declared for it`,
+		`this relay does not forward the hosted tool "file_search" on this channel; no hosted tool is declared for it`,
 		info.ConversionDiagnostics()[0].Message)
 }
 
 // TestStripCannotReachAChannelThatConvertsAwayFromResponses pins the reason the
-// Anthropic, Gemini and Antigravity rows read "not applicable" rather than
-// "stripped". Each adaptor converts a Responses request into its own request
+// Anthropic, Gemini and Antigravity rows declare no type rather than being
+// stripped. Each adaptor converts a Responses request into its own request
 // type, so responsesRequestValue finds no OpenAIResponsesRequest and the strip
 // returns before reading a tool: the converted value is a Claude or Gemini
-// request. The table answers empty and the answer changes nothing on the wire,
-// which is why the three are recorded as unreachable rather than as a strip.
+// request. The table answers empty and the answer changes nothing on the wire;
+// what those lanes write instead of a stripped tool is the vendor's own, pinned
+// by TestConvertingLanesKeepTheVendorHostedSearch.
 func TestStripCannotReachAChannelThatConvertsAwayFromResponses(t *testing.T) {
 	const payload = `{"model":"fixture-model","input":"hi","tools":[{"type":"web_search"}]}`
 	for _, testCase := range []struct {
@@ -730,11 +806,11 @@ func convertResponsesForTest(t *testing.T, channelType int, payload string) any 
 // stripped, tool_choice and parallel_tool_calls have nothing to refer to, and
 // upstreams reject either control in a request without tools.
 func TestNativeResponsesDropsControlsLeftWithoutTools(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.NotContains(t, capture.body, `"web_search"`)
+	assert.NotContains(t, capture.body, `"file_search"`)
 	assert.NotContains(t, capture.body, `"parallel_tool_calls"`, "the upstream rejects this control without tools")
 	assert.NotContains(t, capture.body, `"tool_choice"`, "the upstream rejects this control without tools")
 }
@@ -743,11 +819,11 @@ func TestNativeResponsesDropsControlsLeftWithoutTools(t *testing.T) {
 // tool_choice carries only a type, never a name, so matching on name alone left
 // it pointing at a tool the strip had already removed.
 func TestNativeResponsesDropsToolChoiceNamingAStrippedType(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tool_choice":{"type":"web_search"},"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tool_choice":{"type":"file_search"},"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"file_search"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
-	assert.NotContains(t, capture.body, `"web_search"`, "the tool and the choice naming its type both go")
+	assert.NotContains(t, capture.body, `"file_search"`, "the tool and the choice naming its type both go")
 	assert.Contains(t, capture.body, `"lookup"`, "the surviving function tool stays")
 
 	var wire struct {
@@ -783,7 +859,7 @@ func TestNativeResponsesKeepsControlsWhenAnUnnamedToolSurvives(t *testing.T) {
 // tool goes, the member itself must go rather than arriving as an empty array,
 // which an upstream can reject.
 func TestNativeResponsesAllToolsStrippedLeavesNoToolsMember(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"web_search"},{"type":"mcp"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"file_search"},{"type":"mcp"}]}`
 
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 
@@ -815,22 +891,417 @@ func TestMoonshotKeepsTheHostedToolOnTheNativeResponsesLane(t *testing.T) {
 	assert.NotContains(t, diagnosticCodes(info), "unsupported_hosted_tool", "nothing was dropped, so nothing may be reported as dropped")
 }
 
-// TestMistralBridgeOmitsTheWebSearchOptionsItRejects is the reported failure:
-// a Responses request on a Mistral channel is bridged to a chat body, and the
-// conversion wrote web_search_options:{} into it. Mistral answers 422 "Extra
-// inputs are not permitted" to any member it does not declare, which the relay
-// turned into a 500 after every retry. The channel's own web-search encoder now
-// reports the omission, so no such member is written and the loss is recorded.
-func TestMistralBridgeOmitsTheWebSearchOptionsItRejects(t *testing.T) {
+// TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder is the
+// reported failure read on the channel that reported it. A Responses request on
+// a Mistral channel used to be bridged to a chat body, where the conversion
+// wrote web_search_options:{} and then recorded hosted_web_search_omitted: the
+// proved search tool was dropped and the request settled as if it had run.
+// The middle layer now takes the request over, so the hosted tool never reaches
+// that encoder: the upstream reads the injected function tool and no
+// web_search_options member, and nothing is reported as omitted.
+//
+// The chat lane's own encoder still runs for a request this loop leaves behind,
+// which TestMistralChatLaneOmitsTheHostedSearchItRejects pins.
+func TestMistralHostedSearchReachesTheMiddleLayerInsteadOfItsEncoder(t *testing.T) {
 	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
 
 	capture, info := runResponsesAttempt(t, constant.ChannelTypeMistral, payload)
 
-	require.NotEmpty(t, info.ProtocolBridgeApplied, "a Mistral channel is bridged to chat; that is the path the report failed on")
 	assert.NotContains(t, capture.body, `"web_search_options"`, "Mistral rejects this member with 422, which the relay reports as a 500")
-	assert.Contains(t, capture.body, `"lookup"`, "the function tool is untouched")
-	assert.Contains(t, diagnosticCodes(info), "hosted_web_search_omitted", "the omission must be reported, not silent")
+	assert.NotContains(t, capture.body, `"web_search"`, "the hosted tool belongs to the middle layer on this channel, not to the wire")
+	assert.Equal(t, `["lookup","__newapi_web_search"]`, gjson.Get(capture.body, "tools.#.function.name").Raw,
+		"the client's function tool stays and the injected one is added")
+	assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+		"nothing was dropped: the search is served here instead")
 	t.Logf("wire body: %s", capture.body)
+}
+
+// TestMistralChatLaneOmitsTheHostedSearchItRejects pins the encoder the search
+// loop bypasses. When the middle layer takes a Responses request over, the
+// chat body Mistral receives is built by this relay and the channel's encoder
+// never runs; the encoder still runs whenever a conversion to the chat target
+// does happen, and it must keep answering Omitted so no web_search_options
+// member reaches an upstream that answers 422 to it, with the loss recorded as
+// hosted_web_search_omitted.
+func TestMistralChatLaneOmitsTheHostedSearchItRejects(t *testing.T) {
+	const payload = `{"model":"mistral-large-latest","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMistral)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "http://127.0.0.1:1")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(constant.ChannelTypeMistral))
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mistral-large-latest")
+
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	info := relaycommon.GenRelayInfoResponses(c, &request)
+	info.InitChannelMeta(c)
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeMistral)
+	require.True(t, ok)
+	adaptor := GetAdaptor(apiType)
+	adaptor.Init(info)
+
+	converted, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatOpenAIResponses, &request)
+	require.Nil(t, apiErr, "the chat conversion itself must succeed")
+	wire, ok := converted.([]byte)
+	require.True(t, ok, "the chat body is the bytes the adaptor built, got %T", converted)
+
+	assert.NotContains(t, string(wire), `"web_search_options"`, "Mistral rejects this member with 422, which the relay reports as a 500")
+	assert.NotContains(t, string(wire), `"web_search"`, "the hosted tool has no chat encoding on this channel")
+	assert.Contains(t, string(wire), `"lookup"`, "the client's function tool is untouched")
+	assert.Contains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+		"the omission must be reported, not silent")
+	t.Logf("wire body: %s", wire)
+}
+
+// TestConvertingLanesKeepTheVendorHostedSearch is the regression the first
+// version of the gate caused. A channel whose converter writes a vendor
+// protocol runs the hosted search itself: the Claude encoder writes
+// web_search_20250305, the Gemini encoder writes {"googleSearch":{}}, and the
+// vendor executes and bills the search. Reading the native-bytes table for that
+// question answers empty on every one of these lanes, so the gate used to strip
+// the vendor tool and move the search, its grounding and its billing onto this
+// relay's tools-search channel. Each row here drives the real ResponsesHelper
+// and asserts on the bytes the adaptor wrote.
+func TestConvertingLanesKeepTheVendorHostedSearch(t *testing.T) {
+	const payload = `{"model":"%s","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const claudeReply = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	const geminiReply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+
+	for _, testCase := range []struct {
+		name        string
+		channelType int
+		model       string
+		reply       string
+		tls         bool
+		key         string
+		vendorTool  string
+		wirePath    string
+		prepare     func(*gin.Context)
+	}{
+		{
+			name:        "Anthropic",
+			channelType: constant.ChannelTypeAnthropic,
+			model:       "claude-sonnet-4-5",
+			reply:       claudeReply,
+			vendorTool:  `web_search_20250305`,
+			wirePath:    "/v1/messages",
+		},
+		{
+			name:        "Gemini",
+			channelType: constant.ChannelTypeGemini,
+			model:       "gemini-2.5-pro",
+			reply:       geminiReply,
+			vendorTool:  `"googleSearch"`,
+			wirePath:    "/v1beta/models/gemini-2.5-pro:generateContent",
+		},
+		{
+			name:        "Aws",
+			channelType: constant.ChannelTypeAws,
+			model:       "claude-sonnet-4-5",
+			reply:       claudeReply,
+			tls:         true,
+			key:         "fixture-key|us-east-1",
+			vendorTool:  `web_search_20250305`,
+			wirePath:    "/anthropic/v1/messages",
+			prepare: func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AwsApiType: dto.AwsApiTypeMantle})
+			},
+		},
+		{
+			name:        "VertexAi",
+			channelType: constant.ChannelTypeVertexAi,
+			model:       "gemini-2.5-pro",
+			reply:       geminiReply,
+			tls:         true,
+			vendorTool:  `"googleSearch"`,
+			wirePath:    ":generateContent",
+			prepare: func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+					VertexKeyType: dto.VertexKeyTypeAPIKey,
+				})
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			attempt := responsesAttempt{
+				channelType:   testCase.channelType,
+				upstreamModel: testCase.model,
+				payload:       strings.Replace(payload, "%s", testCase.model, 1),
+				reply:         testCase.reply,
+				tls:           testCase.tls,
+				key:           testCase.key,
+				prepare:       testCase.prepare,
+			}
+			if testCase.tls {
+				attempt.prepare = withInsecureTLS(testCase.prepare)
+			}
+
+			capture, info := runResponsesAttemptOn(t, attempt)
+
+			t.Logf("wire path: %s", capture.path)
+			t.Logf("wire body: %s", capture.body)
+			assert.Contains(t, capture.path, testCase.wirePath,
+				"the lane must reach the vendor endpoint its converter writes for")
+			assert.Contains(t, capture.body, testCase.vendorTool,
+				"the vendor's own hosted search tool must reach the upstream")
+			assert.NotContains(t, capture.body, responsesSearchToolName,
+				"the middle layer must not replace a search the vendor executes")
+			assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+				"nothing was dropped, so nothing may be reported as dropped")
+			if testCase.channelType == constant.ChannelTypeGemini || testCase.channelType == constant.ChannelTypeVertexAi {
+				assert.NotContains(t, capture.body, `"stream"`,
+					"a Gemini body has no stream member and Gemini rejects an unknown top-level one")
+			}
+		})
+	}
+}
+
+// TestAdvancedCustomConverterRoutesKeepTheVendorHostedSearch covers the fifth
+// converting lane: an advanced-custom channel whose /v1/responses route declares
+// a converter. The route decides the protocol the adaptor writes
+// (relay/channel/advancedcustom/adaptor.go:107-137), so the same channel can
+// write a Gemini or a Messages body, and both carry the vendor's own hosted
+// search. The gate and the round read the same route, so the vendor tool reaches
+// the wire and the client reads the vendor's answer as the Responses document it
+// asked for.
+//
+// The chat converter is the one converter of that family this table does not
+// claim: it writes web_search_options, which is an OpenAI member and says nothing
+// about the endpoint behind the operator-configured chat route, the same
+// reasoning the Mistral row rests on (relay/request_shape.go:355-360). That lane
+// is covered by TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer.
+func TestAdvancedCustomConverterRoutesKeepTheVendorHostedSearch(t *testing.T) {
+	const payload = `{"model":"%s","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const claudeReply = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	const geminiReply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+
+	for _, testCase := range []struct {
+		name       string
+		converter  string
+		upstream   string
+		model      string
+		reply      string
+		vendorTool string
+		wirePath   string
+	}{
+		{
+			name:       "Gemini",
+			converter:  relayconvert.ConverterOpenAIResponsesToGemini,
+			upstream:   "/v1beta/models/{model}:generateContent",
+			model:      "gemini-2.5-pro",
+			reply:      geminiReply,
+			vendorTool: `"googleSearch"`,
+			wirePath:   "/v1beta/models/gemini-2.5-pro:generateContent",
+		},
+		{
+			name:       "Claude",
+			converter:  relayconvert.ConverterOpenAIResponsesToClaudeMessages,
+			upstream:   "/v1/messages",
+			model:      "claude-sonnet-4-5",
+			reply:      claudeReply,
+			vendorTool: `web_search_20250305`,
+			wirePath:   "/v1/messages",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			capture, info := runResponsesAttemptOn(t, responsesAttempt{
+				channelType:   constant.ChannelTypeAdvancedCustom,
+				upstreamModel: testCase.model,
+				payload:       strings.Replace(payload, "%s", testCase.model, 1),
+				reply:         testCase.reply,
+				prepare:       advancedCustomRoute(testCase.converter, testCase.upstream),
+			})
+
+			t.Logf("wire path: %s", capture.path)
+			t.Logf("wire body: %s", capture.body)
+			assert.Contains(t, capture.path, testCase.wirePath,
+				"the route's converter decides the endpoint the attempt reaches")
+			assert.Contains(t, capture.body, testCase.vendorTool,
+				"the vendor's own hosted search tool must reach the upstream")
+			assert.NotContains(t, capture.body, responsesSearchToolName,
+				"the middle layer must not replace the search this route forwards")
+			assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+				"nothing was dropped, so nothing may be reported as dropped")
+			if testCase.converter == relayconvert.ConverterOpenAIResponsesToGemini {
+				assert.NotContains(t, capture.body, `"stream"`,
+					"a Gemini body has no stream member and Gemini rejects an unknown top-level one")
+			}
+		})
+	}
+}
+
+// TestAdvancedCustomNativeRouteKeepsTheMiddleLayer covers the same channel with a
+// route that forwards the Responses body: nothing in that body is a tool the
+// endpoint is shown to run, so the middle layer keeps serving the search.
+func TestAdvancedCustomNativeRouteKeepsTheMiddleLayer(t *testing.T) {
+	capture, _ := runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   constant.ChannelTypeAdvancedCustom,
+		upstreamModel: "fixture-model",
+		payload:       `{"model":"fixture-model","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`,
+		reply:         responsesUpstreamReply,
+		prepare:       advancedCustomRoute(relayconvert.ConverterNone, "/v1/responses"),
+	})
+
+	t.Logf("wire body: %s", capture.body)
+	assert.Contains(t, capture.body, responsesSearchToolName,
+		"the Responses gateway runs no search of its own, so the middle layer injects one")
+	assert.NotContains(t, capture.body, `"web_search"`,
+		"the hosted tool the gateway cannot run must not reach it")
+}
+
+// TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer pins the chat converter
+// of the same family. Its wire member is web_search_options, which is not
+// evidence that the configured chat endpoint executes a search, so the middle
+// layer serves the search rather than leaving an unproven member on the way to
+// an endpoint that may reject it. The request still answers 200 and the search
+// still runs; what changes is who runs it.
+func TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer(t *testing.T) {
+	capture, _ := runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   constant.ChannelTypeAdvancedCustom,
+		upstreamModel: "fixture-model",
+		payload:       `{"model":"fixture-model","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`,
+		reply:         responsesSearchFinalAnswerViaChat,
+		prepare:       advancedCustomRoute(relayconvert.ConverterOpenAIResponsesToOpenAIChat, "/v1/chat/completions"),
+	})
+
+	t.Logf("wire path: %s", capture.path)
+	t.Logf("wire body: %s", capture.body)
+	assert.Contains(t, capture.path, "/v1/chat/completions")
+	assert.NotContains(t, capture.body, `"web_search_options"`,
+		"the member is not evidence the endpoint runs the tool, so it is not sent")
+	assert.Contains(t, capture.body, responsesSearchToolName,
+		"the middle layer injects the function tool it executes")
+}
+
+// responsesSearchFinalAnswerViaChat is a chat answer with no tool call, which the
+// chat converter of an advanced-custom route converts back into a Responses
+// document.
+const responsesSearchFinalAnswerViaChat = `{"id":"chatcmpl_2","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
+	`"message":{"role":"assistant","content":"It will be sunny."},"finish_reason":"stop"}],` +
+	`"usage":{"prompt_tokens":21,"completion_tokens":5,"total_tokens":26}}`
+
+// advancedCustomRoute is the channel settings an advanced-custom channel carries
+// for one /v1/responses route with the given converter and upstream path.
+func advancedCustomRoute(converter string, upstreamPath string) func(*gin.Context) {
+	return func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/responses",
+				UpstreamPath: upstreamPath,
+				Converter:    converter,
+			}}},
+		})
+	}
+}
+
+// withInsecureTLS lets the attempt trust the self-signed certificate of a TLS
+// capture, which several adaptors require because they refuse a plain base URL.
+func withInsecureTLS(prepare func(*gin.Context)) func(*gin.Context) {
+	return func(c *gin.Context) {
+		if prepare != nil {
+			prepare(c)
+		}
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{TLSInsecureSkipVerify: true})
+	}
+}
+
+// TestResponsesHostedSearchStreamsAFailedSearchAsFailed pins the per-item
+// lifecycle a client renders. The terminal document already published a
+// refused search as failed, but the done frame of that item said completed, so
+// a client reading the item events saw a successful search beside a failed
+// document.
+func TestResponsesHostedSearchStreamsAFailedSearchAsFailed(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		if round == 0 {
+			return responsesSearchFunctionCall
+		}
+		return responsesSearchFinalAnswer
+	})
+	fixture.toolStatus = http.StatusTooManyRequests
+	fixture.searchReply = `{"error":{"message":"rate limited"}}`
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(true, hostedResponsesSearchTool), nil)
+	require.Nil(t, apiErr, "a rate-limited search is not a failed request")
+	require.Equal(t, "text/event-stream", client.Header().Get("Content-Type"))
+
+	events := responsesSearchEvents(t, client.Body.String())
+	var done string
+	for _, event := range events {
+		if event.name != "response.output_item.done" {
+			continue
+		}
+		if gjson.Get(event.data, "item.type").String() == "web_search_call" {
+			done = event.data
+		}
+	}
+	require.NotEmpty(t, done, "the search item is published")
+	require.Equal(t, "failed", gjson.Get(done, "item.status").String(),
+		"the frame that ends the item reports the search as the failure it was")
+
+	completed := responsesSearchEventData(t, events, "response.completed")
+	require.Equal(t, "failed", gjson.Get(completed, "response.output.0.status").String(),
+		"the terminal document agrees with the item frames")
+}
+
+// TestResponsesSearchRoundSendsNoStreamMemberToGemini pins the round body of a
+// Gemini-native lane. That body has no stream member — the protocol picks a
+// stream from the request URL and an upstream rejects an unknown top-level one —
+// so the one-document override stops short of it, the way the Messages middle
+// layer already does (.agents/rules/websearch.md).
+func TestResponsesSearchRoundSendsNoStreamMemberToGemini(t *testing.T) {
+	const payload = `{"model":"gemini-2.5-pro","stream":true,"input":"Latest Go release?","tools":[{"type":"web_search"}]}`
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeVertexAi)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://vertex.example")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-2.5-pro")
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+		VertexKeyType: dto.VertexKeyTypeAPIKey,
+	})
+
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
+	info := relaycommon.GenRelayInfoResponses(c, &request)
+	info.InitChannelMeta(c)
+	round := responsesSearchRound{bridged: true}
+
+	_, body, closer, apiErr := round.body(c, info, &request)
+	require.Nil(t, apiErr, "the round body itself must build")
+	raw, err := io.ReadAll(body)
+	closer.Close()
+	require.NoError(t, err)
+
+	t.Logf("round body: %s", raw)
+	assert.NotContains(t, string(raw), `"stream"`, "a Gemini body carries no stream member")
+	assert.Contains(t, string(raw), `"googleSearch"`, "the round still asks the vendor for its own search")
+
+	// The same round body on the Responses lane keeps the one-document override,
+	// which is what the guard is for.
+	openAICTX, _ := gin.CreateTestContext(httptest.NewRecorder())
+	openAICTX.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	openAICTX.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelType, constant.ChannelTypeXinference)
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelBaseUrl, "http://127.0.0.1:1")
+	common.SetContextKey(openAICTX, constant.ContextKeyChannelKey, "fixture-key")
+	common.SetContextKey(openAICTX, constant.ContextKeyOriginalModel, "fixture-model")
+	responsesInfo := relaycommon.GenRelayInfoResponses(openAICTX, &request)
+	responsesInfo.InitChannelMeta(openAICTX)
+	responsesRound := responsesSearchRound{}
+	_, body, closer, apiErr = responsesRound.body(openAICTX, responsesInfo, &request)
+	require.Nil(t, apiErr, "the Responses round body must build too")
+	raw, err = io.ReadAll(body)
+	closer.Close()
+	require.NoError(t, err)
+	assert.Equal(t, "false", gjson.GetBytes(raw, "stream").Raw,
+		"the Responses lane reads every round as one document")
 }
 
 // TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne pins the unknown
@@ -857,7 +1328,7 @@ func TestNativeResponsesReportsAnUnknownTypeEvenWithoutAHostedOne(t *testing.T) 
 // JSON. The bridged lane's strict handling is relaykit's and is pinned there.
 func TestNativeResponsesKeepsStrictAndDescriptionVerbatim(t *testing.T) {
 	const functionTool = `{"type":"function","name":"lookup","description":"look up a record","strict":true,"parameters":{"type":"object","properties":{}}}`
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[` + functionTool + `,{"type":"web_search"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[` + functionTool + `,{"type":"file_search"}]}`
 
 	capture, info := runResponsesAttempt(t, stripChannel, payload)
 
@@ -870,15 +1341,15 @@ func TestNativeResponsesKeepsStrictAndDescriptionVerbatim(t *testing.T) {
 // TestNativeResponsesCapturedBodyForTheRecord prints the wire bodies these
 // tests assert on, so a reviewer reads the real bytes instead of a struct shape.
 func TestNativeResponsesCapturedBodyForTheRecord(t *testing.T) {
-	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},{"type":"web_search"},{"type":"frobnicate"}]}`
+	const payload = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","description":"d","strict":true,"parameters":{"type":"object","properties":{}}},{"type":"file_search"},{"type":"frobnicate"}]}`
 	capture, _ := runResponsesAttempt(t, stripChannel, payload)
 	t.Logf("wire body: %s", capture.body)
 
-	const keepsControls = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"web_search"},{"type":"namespace"}]}`
+	const keepsControls = `{"model":"deepseek-v4-pro","input":"hi","parallel_tool_calls":true,"tool_choice":"required","tools":[{"type":"file_search"},{"type":"namespace"}]}`
 	capture, _ = runResponsesAttempt(t, stripChannel, keepsControls)
 	t.Logf("wire body with an unnamed tool: %s", capture.body)
 
-	const schema = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"web_search"}]}`
+	const schema = `{"model":"deepseek-v4-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"zeta":{"type":"integer","maximum":9007199254740993},"alpha":{"type":"string"}}}},{"type":"file_search"}]}`
 	capture, _ = runResponsesAttempt(t, stripChannel, schema)
 	t.Logf("wire body with a schema: %s", capture.body)
 }

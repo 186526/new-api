@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/tidwall/gjson"
@@ -319,6 +321,138 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 		return responsesToolTypesWithNamespace(responsesToolTypes("web_search", responsesToolTypeToolSearch))
 	}
 	return nil
+}
+
+// responsesHostedSearchExecutableOn reports whether the channel's own endpoint
+// runs a hosted web search itself, which is the question that decides whether
+// this relay serves one on the client's behalf.
+//
+// The evidence is what the converter actually writes into the upstream body, not
+// the channel type. responsesHostedToolsFor answers a narrower question — which
+// tool types an endpoint that reads a Responses body accepts in its tools[] —
+// and it is empty for every channel whose converter rewrites the body into
+// another protocol. Reading that empty answer as "cannot run the search" took a
+// search the vendor executes away from Anthropic, Gemini, Vertex, Aws and
+// Antigravity, and replaced its grounding and its billing with this relay's.
+//
+// The four protocols each answer differently:
+//
+//   - Claude. The encoder writes web_search_20250305
+//     (relaykit/relayconvert/internal/toolconv/encode_claude.go:55-70), and no
+//     channel registers an encoder for the Claude target that omits it: the
+//     encoders in relay/channel/{ali,mistral,zhipu_4v}/web_search.go all answer
+//     nil unless call.Chat is set. toolcatalog's claudeWebSearchChannels
+//     (pkg/toolcatalog/catalog.go:211-218) names the channel types that run the
+//     tool on their own Messages endpoint, and it agrees with this predicate
+//     for every type whose protocol is fixed. The advanced-custom family is the
+//     exception: its protocol lives in the matched route rather than in the
+//     channel type, so a route that names the Messages converter writes the
+//     tool while claudeWebSearchChannels answers false for the family. This
+//     predicate follows the bytes the converter writes, which is the question
+//     it asks.
+//   - Gemini. The encoder writes {"googleSearch":{}} when the source is not
+//     Gemini (encode_gemini.go:90-108), and Gemini and Vertex ground on it.
+//   - Chat. The default encoding writes web_search_options, which is an OpenAI
+//     member and not evidence about the endpoint behind it. mistral is the case
+//     this predicate exists for: its encoder answers Omitted
+//     (relay/channel/mistral/web_search.go:20-25) because Mistral rejects an
+//     unknown member with 422, and no other chat-bridged channel documents a
+//     hosted search either, so the chat target stays with the middle layer.
+//   - Responses. The body is the client's own, so responsesHostedToolsFor is
+//     exactly the right evidence and the strip and this predicate share it.
+func responsesHostedSearchExecutableOn(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	switch responsesHostedSearchEmittedFormat(info) {
+	case types.RelayFormatClaude, types.RelayFormatGemini:
+		return true
+	case types.RelayFormatOpenAI:
+		return false
+	}
+	_, declared := responsesHostedToolsFor(info.GetChannelType())[websearch.ServerSearchTool]
+	return declared
+}
+
+// responsesHostedSearchEmittedFormat is the protocol the attempt's converter
+// writes into the upstream body of a Responses request.
+//
+// On the bridged lane bridgeTarget names it, refined per model for the two
+// adaptors that dispatch on the model name (Vertex, Aws) by
+// nativeRelayFormatForRequest. On the native lane the adaptor's own
+// ConvertOpenAIResponsesRequest decides, and four adaptors answer with a
+// vendor request type rather than the Responses bytes:
+//
+//   - claude (relay/channel/claude/adaptor.go:145) converts to a Messages
+//     request.
+//   - gemini (relay/channel/gemini/adaptor.go:244) converts to a
+//     generateContent request.
+//   - antigravity (relay/channel/antigravity/adaptor.go:105) converts to a
+//     Gemini request and encodes it. common.NativeRelayFormatFor names OpenAI
+//     for it because that table describes what DoResponse writes, not what this
+//     converter emits, so the row is stated here.
+//   - advancedcustom (relay/channel/advancedcustom/adaptor.go:107) dispatches on
+//     the route the request matched, which an operator configures per incoming
+//     path; one of its converters writes a Gemini request, another a Messages
+//     request, a third a chat request. The family is named by channel type here
+//     and the protocol is read from the matched route by
+//     advancedCustomResponsesConverter, so the answer follows the configuration
+//     rather than a per-channel constant.
+//
+// Every other adaptor that serves /v1/responses either forwards the Responses
+// body or writes a body of a protocol whose endpoint is not shown to run the
+// tool, so the answer is RelayFormatOpenAIResponses.
+func responsesHostedSearchEmittedFormat(info *relaycommon.RelayInfo) types.RelayFormat {
+	if bridgeApplies(info, types.RelayFormatOpenAIResponses) {
+		if native, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses); ok {
+			return native
+		}
+	}
+	if converter, ok := advancedCustomResponsesConverter(info); ok {
+		switch converter {
+		case relayconvert.ConverterOpenAIResponsesToGemini:
+			return types.RelayFormatGemini
+		case relayconvert.ConverterOpenAIResponsesToClaudeMessages:
+			return types.RelayFormatClaude
+		case relayconvert.ConverterOpenAIResponsesToOpenAIChat:
+			return types.RelayFormatOpenAI
+		}
+	}
+	switch info.GetChannelType() {
+	case constant.ChannelTypeAnthropic:
+		return types.RelayFormatClaude
+	case constant.ChannelTypeGemini, constant.ChannelTypeAntigravity:
+		return types.RelayFormatGemini
+	}
+	return types.RelayFormatOpenAIResponses
+}
+
+// advancedCustomResponsesConverter is the converter the advanced-custom adaptor
+// resolves for this attempt's /v1/responses request, which is what decides the
+// protocol that family writes.
+//
+// The route is matched the way the adaptor matches it
+// (relay/channel/advancedcustom/adaptor.go:372-400): the normalized request path
+// and the origin model name, against the routes the channel's settings carry.
+// The pre-set channels (VLLM, SGLang) receive their route table from
+// common.GetAdvancedCustomPreset in model.Channel.GetOtherSettings, so the same
+// lookup reads them.
+func advancedCustomResponsesConverter(info *relaycommon.RelayInfo) (string, bool) {
+	if info == nil || !constant.IsAdvancedCustomChannel(info.GetChannelType()) {
+		return "", false
+	}
+	// RelayInfo carries the request URL as the client wrote it, while the
+	// adaptor matches a path; parsing keeps the query and the authority out of
+	// the comparison the same way incomingRequestPath does.
+	parsed, err := url.Parse(info.RequestURLPath)
+	if err != nil {
+		return "", false
+	}
+	route, ok := info.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(common.NormalizeRelayPath(parsed.Path), info.OriginModelName)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(route.Converter), true
 }
 
 // responsesToolTypesWithNamespace is a declared set plus the namespace

@@ -74,12 +74,24 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
+	// A channel that cannot run the hosted web search tool itself is served by
+	// the middle layer instead: the request becomes function-tool rounds whose
+	// searches this relay executes, and the client reads only the final answer.
+	// The channel settings that decide it live on the attempt's channel meta,
+	// which the handler attaches before reading them, the way the compaction
+	// branch above does.
+	if compactionReq == nil {
+		info.InitChannelMeta(c)
+		if round, serveSearch := shouldResponsesUseServerSearch(c, info, responsesReq); serveSearch {
+			return runResponsesServerSearch(c, info, responsesReq, round)
+		}
+	}
+
 	adaptor, requestBody, closer, apiErr := PrepareResponsesRequest(c, info, responsesReq)
 	if apiErr != nil {
 		return apiErr
 	}
 	defer closer.Close()
-
 	// The bridge has to be installed before DoRequest: it is what rewrites
 	// RelayMode and RequestURLPath into the channel's native shape, and the
 	// adaptor builds the upstream URL from them. PrepareResponsesRequest set
