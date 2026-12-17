@@ -42,8 +42,9 @@ const (
 	claudeSearchInputSchema = `{"type":"object","properties":{"query":{"type":"string","description":"The search query."}},"required":["query"],"additionalProperties":false}`
 )
 
-// claudeHostedWebSearch reports the hosted search tool a Messages request
-// carries, which is the tool the channel cannot run itself.
+// claudeHostedWebSearch reports the hosted tool a Messages request declares and
+// the channel cannot run itself: the search tool this loop serves, or a hosted
+// fetch, which it refuses.
 func claudeHostedWebSearch(request *dto.ClaudeRequest) (*dto.ClaudeWebSearchTool, bool) {
 	if request == nil {
 		return nil, false
@@ -55,7 +56,28 @@ func claudeHostedWebSearch(request *dto.ClaudeRequest) (*dto.ClaudeWebSearchTool
 		}
 		return tool, true
 	}
-	return nil, false
+	// relaykit/dto collects only the web_search* prefix into the hosted list, so
+	// a fetch arrives as an ordinary tool and is read from the raw member. A
+	// request that declares one is taken over and refused by
+	// installClaudeSearchTool: leaving it to the plain relay drops the tool
+	// silently, which is the answer this loop exists to stop giving.
+	return nil, claudeHostedFetchDeclared(request)
+}
+
+// claudeHostedFetchDeclared reports whether the tools member names a hosted
+// fetch tool. A member that does not decode declines here, because the
+// conversion step answers the client's malformed input on its own.
+func claudeHostedFetchDeclared(request *dto.ClaudeRequest) bool {
+	fragments, err := claudeToolFragments(request)
+	if err != nil {
+		return false
+	}
+	for _, fragment := range fragments {
+		if isHostedFetch(gjson.GetBytes(fragment, "type").String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // shouldUseClaudeServerSearch decides whether a Messages request is served by
@@ -63,10 +85,17 @@ func claudeHostedWebSearch(request *dto.ClaudeRequest) (*dto.ClaudeWebSearchTool
 // channel cannot run.
 //
 // It declines when a pass-through body is on, because those bytes are the
-// client's own, and when the channel runs the hosted tool itself or cannot
-// run the tools-search contract. The channel setting server_search admits only
-// the empty value, fallback and always: it has no "off" value, so a hosted
-// tool on a channel that cannot run it is always intercepted.
+// client's own, and when the channel runs the hosted tool itself. It does not
+// ask whether some channel offers the tools-search contract: that contract is
+// resolved per search, at execution time, by the same routing the tool routes
+// use, and a search no channel can serve degrades to a tool result the model
+// reads (relay/server_search.go:executeSearchCall). Requiring it here instead
+// would leave a hosted tool the channel ignores to reach the upstream, which is
+// the silent drop this loop exists to prevent.
+//
+// The channel setting server_search admits only the empty value, fallback and
+// always: it has no "off" value, so a hosted tool on a channel that cannot run
+// it is always intercepted.
 func shouldUseClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (*dto.ClaudeWebSearchTool, bool) {
 	if info == nil || info.RelayFormat != types.RelayFormatClaude || request == nil || len(request.Messages) == 0 {
 		return nil, false
@@ -78,9 +107,6 @@ func shouldUseClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, re
 		return nil, false
 	}
 	if toolcatalog.ServesClaudeWebSearch(info.ChannelType) {
-		return nil, false
-	}
-	if !toolcatalog.ForChannel(info.ChannelType).Supports(toolcatalog.ToolsSearch) {
 		return nil, false
 	}
 	if !common.EndpointSupportFor(info.GetChannelType()).Claude {
