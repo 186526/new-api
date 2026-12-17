@@ -47,7 +47,7 @@ this loop exists to prevent.
 ### Whether the channel runs the tool itself
 
 `responsesHostedSearchExecutableOn` asks what the attempt's converter writes into
-the upstream body, not which channel type it is. Three protocols answer
+the upstream body, not which channel type it is. Four protocols answer
 differently:
 
 - **Claude.** The encoder writes `web_search_20250305`

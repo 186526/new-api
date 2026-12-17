@@ -36,6 +36,10 @@ type responsesSearchFixture struct {
 	toolChannel  int
 	searchReply  string
 	toolStatus   int
+	// modelStatus is the status the model upstream answers with; zero means 200.
+	// A test that needs the loop's attempt to fail sets it, so the caller can
+	// drive the next attempt over the same request the way the controller does.
+	modelStatus int
 }
 
 func newResponsesSearchFixture(t *testing.T, channelType int, reply func(round int) string) *responsesSearchFixture {
@@ -81,6 +85,11 @@ func newResponsesSearchFixture(t *testing.T, channelType int, reply func(round i
 		fixture.modelBodies <- string(body)
 		fixture.modelPaths <- r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
+		if fixture.modelStatus != 0 {
+			w.WriteHeader(fixture.modelStatus)
+			_, _ = io.WriteString(w, `{"error":{"message":"fixture refusal","type":"upstream_error"}}`)
+			return
+		}
 		_, _ = io.WriteString(w, reply(round))
 	}))
 	t.Cleanup(modelUpstream.Close)
@@ -557,4 +566,79 @@ func responsesSearchEventData(t *testing.T, events []responsesSearchEvent, name 
 	}
 	t.Fatalf("no %s event in the answer", name)
 	return ""
+}
+
+// TestResponsesSearchRetryKeepsTheClientRequestUnchanged is the retry the loop
+// would otherwise break. The controller parses one request and reuses it for
+// every attempt of the request (controller/relay.go:100), so the middle layer
+// must not write its rewritten tools and input onto that object: after a failed
+// attempt the next channel would read a request whose hosted search had already
+// been replaced by the injected function tool, its gate would find nothing to
+// take over and nothing to forward, and the search would be dropped silently.
+//
+// Attempt 1 is a Mistral channel the loop takes over whose upstream refuses;
+// attempt 2 is an Anthropic channel, which runs the hosted search itself. Both
+// attempts share the request object the controller parsed once.
+func TestResponsesSearchRetryKeepsTheClientRequestUnchanged(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		return responsesSearchFinalAnswer
+	})
+	// The first attempt fails before an answer is read, which is what leaves the
+	// controller to try the next channel.
+	fixture.modelStatus = http.StatusInternalServerError
+
+	anthropic := &responsesUpstreamCapture{reply: `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`}
+	anthropicUpstream := anthropic.server(t)
+	t.Cleanup(anthropicUpstream.Close)
+
+	payload := responsesSearchRequest(false, hostedResponsesSearchTool)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "fixture-model")
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelType, fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 900+fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.modelURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "responses-test-key")
+
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAIResponses)
+	require.NoError(t, err)
+	responsesRequest, ok := request.(*dto.OpenAIResponsesRequest)
+	require.True(t, ok, "the Responses lane must parse the body into an OpenAIResponsesRequest")
+	info := relaycommon.GenRelayInfoResponses(c, responsesRequest)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &recordedSettlement{}
+
+	firstErr := ResponsesHelper(c, info)
+	require.NotNil(t, firstErr, "the first attempt is refused by its upstream")
+	firstBody := <-fixture.modelBodies
+	require.Contains(t, firstBody, responsesSearchToolName,
+		"the first attempt is the middle layer's, so its body carries the injected tool")
+
+	// The controller's retry: another channel, the same request object.
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, anthropicUpstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(constant.ChannelTypeAnthropic))
+
+	secondErr := ResponsesHelper(c, info)
+	require.Nil(t, secondErr, "the retry must be served, not refused for a request the loop rewrote")
+
+	require.Contains(t, anthropic.body, "web_search_20250305",
+		"the retried channel writes the vendor's own hosted search")
+	require.NotContains(t, anthropic.body, responsesSearchToolName,
+		"the second attempt must not send the tool the first attempt injected")
+
+	require.Contains(t, string(responsesRequest.Tools), `"web_search"`,
+		"the caller's request still declares the hosted search the client wrote")
+	require.NotContains(t, string(responsesRequest.Tools), responsesSearchToolName,
+		"the injected tool belongs to the loop's copy, not to the caller's request")
+	require.NotContains(t, string(responsesRequest.Input), `"function_call"`,
+		"the loop's replayed rounds belong to the copy too")
 }

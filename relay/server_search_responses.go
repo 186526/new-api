@@ -532,6 +532,18 @@ func newResponsesSearchCallID() string {
 // rounds, executes the searches the model asks for, and renders only the final
 // answer as the Responses protocol the client reads.
 func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest, round responsesSearchRound) *types.NewAPIError {
+	// The whole loop runs on a copy. info.Request is parsed once by the
+	// controller (controller/relay.go:100) and reused by every attempt of the
+	// same request, so writing the rewritten tools and input onto it would hand
+	// a retry a request whose hosted tool has already been replaced by the
+	// injected function tool: the second attempt's gate would then find no
+	// hosted search to take over and no vendor tool left to forward, which is
+	// the silent drop this loop exists to prevent. The ordinary path copies for
+	// the same reason (relay/responses_request.go:39).
+	request, err := common.DeepCopy(request)
+	if err != nil {
+		return types.NewError(fmt.Errorf("failed to copy responses request: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
 	if apiErr := installResponsesSearchTool(c, info, request); apiErr != nil {
 		return apiErr
 	}

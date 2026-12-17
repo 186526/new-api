@@ -335,7 +335,7 @@ func responsesHostedToolsFor(channelType int) map[string]struct{} {
 // search the vendor executes away from Anthropic, Gemini, Vertex, Aws and
 // Antigravity, and replaced its grounding and its billing with this relay's.
 //
-// The three protocols each answer differently:
+// The four protocols each answer differently:
 //
 //   - Claude. The encoder writes web_search_20250305
 //     (relaykit/relayconvert/internal/toolconv/encode_claude.go:55-70), and no
