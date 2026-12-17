@@ -558,11 +558,21 @@ func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, reque
 		c.Set(ginKeyServerSearchRound, false)
 	}()
 	clientStream := info.IsStream
+	// ResponsesUsageInfo carries the client's own tools, seeded once when the
+	// relay info was built (relay/common/relay_info_constructors.go:70-81), and
+	// the controller reuses one RelayInfo across attempts. A round clears it so
+	// one round cannot read the previous round's counts, so it has to be put
+	// back: otherwise a failed attempt would leave the retry without the
+	// client's key and the vendor's search would settle under the fallback
+	// price key (relay/common/tool_usage.go:115-123). The chat lane restores it
+	// the same way (relay/server_search.go:175-181).
+	originalUsage := info.ResponsesUsageInfo
 	originalEstimate := info.GetEstimatePromptTokens()
 	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
 	defer func() {
 		info.IsStream = clientStream
 		info.SetEstimatePromptTokens(originalEstimate)
+		info.ResponsesUsageInfo = originalUsage
 		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
 	}()
 	for index := 0; index < maxResponsesSearchRounds; index++ {

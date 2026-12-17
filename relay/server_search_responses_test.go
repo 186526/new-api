@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
@@ -641,4 +642,97 @@ func TestResponsesSearchRetryKeepsTheClientRequestUnchanged(t *testing.T) {
 		"the injected tool belongs to the loop's copy, not to the caller's request")
 	require.NotContains(t, string(responsesRequest.Input), `"function_call"`,
 		"the loop's replayed rounds belong to the copy too")
+}
+
+// TestResponsesSearchRetryKeepsTheWebSearchBillingKey is the second thing the
+// reused relay info carries across attempts. ResponsesUsageInfo is seeded once,
+// when the relay info is built, from the hosted tools the client declared
+// (relay/common/relay_info_constructors.go:70-81), and the controller reuses one
+// RelayInfo for every attempt of a request (controller/relay.go:100). A round of
+// the search loop clears the field so one round cannot read the previous round's
+// counts (relay/server_search_responses.go:runResponsesSearchRound), so the loop
+// has to put it back when the attempt ends.
+//
+// Without that, a refused attempt leaves the retry with no seeded key, the
+// vendor's web_search_call items resolve to web_search_preview
+// (relay/common/tool_usage.go:115-123), and the retry settles at the preview
+// list price instead of the key the client asked for.
+//
+// Attempt 1 is a Mistral channel the loop takes over whose upstream refuses;
+// attempt 2 is an OpenAI channel, which runs the hosted search itself and bills
+// the web_search_call item its answer reports.
+func TestResponsesSearchRetryKeepsTheWebSearchBillingKey(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(int) string {
+		return responsesSearchFinalAnswer
+	})
+	fixture.modelStatus = http.StatusInternalServerError
+
+	openai := &responsesUpstreamCapture{reply: `{"id":"resp_1","object":"response","status":"completed","model":"gpt-4o","output":[` +
+		`{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather tomorrow"}},` +
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"It will be sunny."}]}],` +
+		`"usage":{"input_tokens":21,"output_tokens":5,"total_tokens":26}}`}
+	openaiUpstream := openai.server(t)
+	t.Cleanup(openaiUpstream.Close)
+
+	// gpt-4o is the model whose preview key is separately priced
+	// (setting/operation_setting/tools.go:49), so a fallback to it is visible in
+	// the price the answer settles at.
+	const payload = `{"model":"gpt-4o","input":"What is the weather tomorrow?","tools":` + hostedResponsesSearchTool + `}`
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelType, fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 900+fixture.channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, fixture.modelURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "responses-test-key")
+
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAIResponses)
+	require.NoError(t, err)
+	responsesRequest, ok := request.(*dto.OpenAIResponsesRequest)
+	require.True(t, ok, "the Responses lane must parse the body into an OpenAIResponsesRequest")
+	info := relaycommon.GenRelayInfoResponses(c, responsesRequest)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &recordedSettlement{}
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearch,
+		"the loop starts from the key the client declared")
+
+	firstErr := ResponsesHelper(c, info)
+	require.NotNil(t, firstErr, "the first attempt is refused by its upstream")
+	require.Contains(t, <-fixture.modelBodies, responsesSearchToolName,
+		"the first attempt is the middle layer's, so its body carries the injected tool")
+	// assert rather than require: what a retry that lost the key costs is reported
+	// by the billing assertion at the end, so the case names both failures.
+	assert.NotNil(t, info.ResponsesUsageInfo, "a refused attempt puts the client's usage info back")
+	if info.ResponsesUsageInfo != nil {
+		assert.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearch,
+			"a refused attempt puts the client's key back for the retry")
+	}
+
+	// The controller's retry: another channel, the same relay info.
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, openaiUpstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, channelKeyFor(constant.ChannelTypeOpenAI))
+
+	secondErr := ResponsesHelper(c, info)
+	require.Nil(t, secondErr, "the retry is served by a channel that runs the search itself")
+	require.NotContains(t, openai.body, responsesSearchToolName,
+		"the second attempt is the channel's own lane, not the loop's")
+
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 1, "only the attempt that delivered an answer settles")
+	charges := gjson.Get(logs[0].Other, "tool_surcharges").Array()
+	require.Len(t, charges, 1, "the search the vendor ran is billed once")
+	require.Equal(t, dto.BuildInToolWebSearch, charges[0].Get("name").String(),
+		"the client's web_search key prices the call, not the fallback preview key")
+	require.Equal(t, int64(1), charges[0].Get("count").Int())
+	require.Equal(t, 10.0, charges[0].Get("price").Float(),
+		"web_search lists at $10 per 1k; web_search_preview:gpt-4o* lists at $25")
 }
