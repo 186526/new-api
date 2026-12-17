@@ -483,10 +483,17 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 		c.Set(ginKeyServerSearchRound, false)
 	}()
 	clientStream := info.IsStream
+	originalUsage := info.ResponsesUsageInfo
 	originalEstimate := info.GetEstimatePromptTokens()
 	originalPromptTokens, _ := common.GetContextKey(c, constant.ContextKeyPromptTokens)
 	defer func() {
 		info.IsStream = clientStream
+		// Each round is priced as it is added, so a count the last round folded
+		// is already spent. The loop therefore leaves the field as it found it,
+		// as runServerSearch does: the controller reuses one RelayInfo across
+		// attempts and InitChannelMeta keeps billing accumulators request-scoped,
+		// so a count left here would be priced again by whoever settles next.
+		info.ResponsesUsageInfo = originalUsage
 		info.SetEstimatePromptTokens(originalEstimate)
 		common.SetContextKey(c, constant.ContextKeyPromptTokens, originalPromptTokens)
 	}()
