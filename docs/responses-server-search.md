@@ -55,9 +55,14 @@ differently:
   Messages endpoint executes and bills. No channel registers an encoder for the
   Claude target that omits it: the encoders in
   `relay/channel/{ali,mistral,zhipu_4v}/web_search.go` all answer nil unless a
-  chat call is set. Every channel that reaches a Claude target here is also in
-  `toolcatalog.ServesClaudeWebSearch` (`pkg/toolcatalog/catalog.go:224`), which
-  is the independent statement of the same set.
+  chat call is set. `toolcatalog.ServesClaudeWebSearch`
+  (`pkg/toolcatalog/catalog.go:224`) names the channel types that run the tool on
+  their own Messages endpoint, which is the independent statement of the same set
+  for every channel whose protocol is fixed by its type. An advanced-custom
+  channel is the exception: its protocol is decided by the route the request
+  matched, so a route naming the Messages converter writes the tool while
+  `ServesClaudeWebSearch` answers false for the family. This predicate follows the
+  converter's output, which is the narrower and the correct question.
 - **Gemini.** The encoder writes `{"googleSearch":{}}` when the source is not
   Gemini (`encode_gemini.go:107`), and Gemini and Vertex ground and bill on it.
 - **Chat.** The default encoding writes `web_search_options`, which is an OpenAI
@@ -76,9 +81,14 @@ the client's bytes travel unchanged and nothing is executed here.
 
 Anthropic, Gemini, Vertex and Aws are not in that table and do run the search:
 their converters rewrite the body into a Messages or `generateContent` request
-carrying the vendor's own hosted tool, so the gate leaves them alone. The lanes
-are pinned by `TestConvertingLanesKeepTheVendorHostedSearch`
-(`relay/responses_hosted_tools_test.go`), which asserts on the bytes each adaptor
+carrying the vendor's own hosted tool, so the gate leaves them alone. An
+advanced-custom channel belongs to whichever of these two groups its matched
+route's converter names: a route that converts to Gemini or to Messages runs the
+search like the four above, and a route that converts to chat stays with the
+middle layer for the reason the Chat bullet gives. The lanes are pinned by
+`TestConvertingLanesKeepTheVendorHostedSearch` and
+`TestAdvancedCustomConverterRoutesKeepTheVendorHostedSearch`
+(`relay/responses_hosted_tools_test.go`), which assert on the bytes each adaptor
 wrote.
 
 Reading the Responses table for the other lanes is the defect this section
@@ -98,8 +108,12 @@ says nothing about whether some channel could proxy a search.
 
 There is no "off" value for this interception. To obtain the upstream's own
 behaviour, put the request on a channel whose converter writes the vendor's own
-hosted tool (Anthropic, Gemini, Vertex, Aws) or a channel in the table above, or
-turn on pass-through body for that channel.
+hosted tool (Anthropic, Gemini, Vertex, Aws, or an advanced-custom route
+converting to Gemini or Messages) or a channel in the table above, or turn on
+pass-through body for that channel. An advanced-custom route converting to chat
+is not one of those channels: the chat body carries `web_search_options`, an
+OpenAI member with no statement about the endpoint behind it, so the middle layer
+keeps that request.
 
 ## The request a round sends
 

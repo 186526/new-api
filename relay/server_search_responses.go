@@ -12,7 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relay/channel"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -110,12 +110,14 @@ func shouldResponsesUseServerSearch(c *gin.Context, info *relaycommon.RelayInfo,
 	if !common.EndpointSupportFor(info.GetChannelType()).Responses {
 		return responsesSearchRound{}, false
 	}
-	adaptor := adaptorFor(info.ApiType)
-	if adaptor == nil {
+	// An api type with no adaptor at all would be refused by the conversion a
+	// moment later; the loop keeps that answer instead of taking the request
+	// over. The instance is not kept either: the one that converts the body is
+	// the one that sends it (roundSender).
+	if adaptorFor(info.ApiType) == nil {
 		return responsesSearchRound{}, false
 	}
-	adaptor.Init(info)
-	round := responsesSearchRound{adaptor: adaptor}
+	round := responsesSearchRound{}
 	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled && !info.ChannelSetting.PassThroughBodyEnabled {
 		round.bridged = bridgeApplies(info, types.RelayFormatOpenAIResponses)
 	}
@@ -126,9 +128,39 @@ func shouldResponsesUseServerSearch(c *gin.Context, info *relaycommon.RelayInfo,
 // round of the search loop shares. bridged records that the channel's adaptor
 // does not serve the Responses protocol itself, so the body is converted into
 // the channel's native format and the answer converted back.
+//
+// The round carries no adaptor of its own. PrepareResponsesRequest builds the
+// instance that converted the body and each rebuild replaces it; roundSender
+// sends each body through the instance of the build that produced it, because a
+// converting adaptor keeps its route and its conversion decision on itself. The
+// advanced-custom adaptor refuses a converter route the same instance did not
+// convert (relay/channel/advancedcustom/adaptor.go:288), so sending a body
+// through another instance answers 500 do_request_failed.
 type responsesSearchRound struct {
-	adaptor channel.Adaptor
 	bridged bool
+}
+
+// roundSender is what sendUpstream and sendWithLedgerRetry call for this round.
+// builder is the body build the sender is currently working on, so a ledger
+// retry, which rebuilds the body, sends and reads through the instance of the
+// rebuild rather than the one the previous attempt used.
+type roundSender struct {
+	builder func() (relaychannel.Adaptor, io.Reader, io.Closer, *types.NewAPIError)
+	doer    relaychannel.Adaptor
+}
+
+func (sender *roundSender) build() (io.Reader, io.Closer, *types.NewAPIError) {
+	adaptor, body, closer, apiErr := sender.builder()
+	sender.doer = adaptor
+	return body, closer, apiErr
+}
+
+func (sender *roundSender) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
+	return sender.doer.DoRequest(c, info, requestBody)
+}
+
+func (sender *roundSender) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (any, *types.NewAPIError) {
+	return sender.doer.DoResponse(c, resp, info)
 }
 
 func (round responsesSearchRound) run(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (*dto.Usage, *types.NewAPIError) {
@@ -152,9 +184,13 @@ func (round responsesSearchRound) send(c *gin.Context, info *relaycommon.RelayIn
 			}
 		}()
 	}
-	httpResp, apiErr := sendWithLedgerRetry(c, info, round.adaptor, func() (io.Reader, io.Closer, *types.NewAPIError) {
+	// The sender holds the build, so each body is sent and read through the
+	// adaptor instance that produced it; a ledger retry rebuilds the body and
+	// with it the instance.
+	sender := &roundSender{builder: func() (relaychannel.Adaptor, io.Reader, io.Closer, *types.NewAPIError) {
 		return round.body(c, info, request)
-	})
+	}}
+	httpResp, apiErr := sendWithLedgerRetry(c, info, sender, sender.build)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -167,7 +203,7 @@ func (round responsesSearchRound) send(c *gin.Context, info *relaycommon.RelayIn
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return nil, newAPIError
 	}
-	reported, responseErr := round.adaptor.DoResponse(c, httpResp, info)
+	reported, responseErr := sender.DoResponse(c, httpResp, info)
 	if responseErr != nil {
 		service.ResetStatusCode(responseErr, statusCodeMappingStr)
 		return nil, responseErr
@@ -183,26 +219,24 @@ func (round responsesSearchRound) send(c *gin.Context, info *relaycommon.RelayIn
 // here, because the gate declines pass-through requests; the body is the one the
 // ordinary path would send, read back so the stream flag can be turned off and
 // the round's prompt estimated before it is sent.
-func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (io.Reader, io.Closer, *types.NewAPIError) {
-	// The adaptor PrepareResponsesRequest builds is the same type as the one this
-	// round sends with, and its Init has already run on info; the round keeps its
-	// own instance so a retried ledger switch cannot leave two of them holding
-	// route state.
-	_, body, closer, apiErr := PrepareResponsesRequest(c, info, request)
+func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (relaychannel.Adaptor, io.Reader, io.Closer, *types.NewAPIError) {
+	// The adaptor PrepareResponsesRequest builds is the one that converted this
+	// body, and a converting adaptor carries its route and its conversion
+	// decision on itself; it is therefore returned with the bytes so the sender
+	// uses it.
+	adaptor, body, closer, apiErr := PrepareResponsesRequest(c, info, request)
 	if apiErr != nil {
-		return nil, nil, apiErr
+		return nil, nil, nil, apiErr
 	}
 	raw, err := io.ReadAll(body)
 	closer.Close()
 	if err != nil {
-		return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 	}
-	format := types.RelayFormat(types.RelayFormatOpenAIResponses)
-	if round.bridged {
-		if native, ok := bridgeTarget(info, types.RelayFormatOpenAIResponses); ok {
-			format = native
-		}
-	}
+	// The format is the one the same predicate the gate used answers, so the
+	// stream override and the prompt estimate read the bytes the converter
+	// wrote rather than the lane the round believed it was on.
+	format := responsesHostedSearchEmittedFormat(info)
 	// Every round is read as one document, so the upstream must not answer with
 	// an event stream. The Responses protocol and the chat body it is bridged to
 	// both read the member; Gemini picks streaming from the request URL and its
@@ -210,18 +244,18 @@ func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayIn
 	if format != types.RelayFormatGemini {
 		raw, err = sjson.SetBytes(raw, "stream", false)
 		if err != nil {
-			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
 	if apiErr := estimateServerSearchRound(c, info, raw, format); apiErr != nil {
-		return nil, nil, apiErr
+		return nil, nil, nil, apiErr
 	}
 	logger.LogDebug(c, "responses server search round body: %s", raw)
 	out, outCloser, err := relaycommon.NewOutboundJSONBody(raw)
 	if err != nil {
-		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	return out, outCloser, nil
+	return adaptor, out, outCloser, nil
 }
 
 // installResponsesSearchTool rewrites the request into a round body: the
@@ -582,7 +616,6 @@ func runResponsesSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round 
 	info.StreamStatus = nil
 	info.SendResponseCount = 0
 	info.VendorToolUsage = nil
-	round.adaptor.Init(info)
 	reply := newSearchReply(c.Writer)
 	c.Writer = reply
 	defer func() { c.Writer = reply.ResponseWriter }()

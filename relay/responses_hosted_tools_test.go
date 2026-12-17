@@ -1060,6 +1060,144 @@ func TestConvertingLanesKeepTheVendorHostedSearch(t *testing.T) {
 	}
 }
 
+// TestAdvancedCustomConverterRoutesKeepTheVendorHostedSearch covers the fifth
+// converting lane: an advanced-custom channel whose /v1/responses route declares
+// a converter. The route decides the protocol the adaptor writes
+// (relay/channel/advancedcustom/adaptor.go:107-137), so the same channel can
+// write a Gemini or a Messages body, and both carry the vendor's own hosted
+// search. The gate and the round read the same route, so the vendor tool reaches
+// the wire and the client reads the vendor's answer as the Responses document it
+// asked for.
+//
+// The chat converter is the one converter of that family this table does not
+// claim: it writes web_search_options, which is an OpenAI member and says nothing
+// about the endpoint behind the operator-configured chat route, the same
+// reasoning the Mistral row rests on (relay/request_shape.go:355-360). That lane
+// is covered by TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer.
+func TestAdvancedCustomConverterRoutesKeepTheVendorHostedSearch(t *testing.T) {
+	const payload = `{"model":"%s","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`
+	const claudeReply = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	const geminiReply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+
+	for _, testCase := range []struct {
+		name       string
+		converter  string
+		upstream   string
+		model      string
+		reply      string
+		vendorTool string
+		wirePath   string
+	}{
+		{
+			name:       "Gemini",
+			converter:  relayconvert.ConverterOpenAIResponsesToGemini,
+			upstream:   "/v1beta/models/{model}:generateContent",
+			model:      "gemini-2.5-pro",
+			reply:      geminiReply,
+			vendorTool: `"googleSearch"`,
+			wirePath:   "/v1beta/models/gemini-2.5-pro:generateContent",
+		},
+		{
+			name:       "Claude",
+			converter:  relayconvert.ConverterOpenAIResponsesToClaudeMessages,
+			upstream:   "/v1/messages",
+			model:      "claude-sonnet-4-5",
+			reply:      claudeReply,
+			vendorTool: `web_search_20250305`,
+			wirePath:   "/v1/messages",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			capture, info := runResponsesAttemptOn(t, responsesAttempt{
+				channelType:   constant.ChannelTypeAdvancedCustom,
+				upstreamModel: testCase.model,
+				payload:       strings.Replace(payload, "%s", testCase.model, 1),
+				reply:         testCase.reply,
+				prepare:       advancedCustomRoute(testCase.converter, testCase.upstream),
+			})
+
+			t.Logf("wire path: %s", capture.path)
+			t.Logf("wire body: %s", capture.body)
+			assert.Contains(t, capture.path, testCase.wirePath,
+				"the route's converter decides the endpoint the attempt reaches")
+			assert.Contains(t, capture.body, testCase.vendorTool,
+				"the vendor's own hosted search tool must reach the upstream")
+			assert.NotContains(t, capture.body, responsesSearchToolName,
+				"the middle layer must not replace the search this route forwards")
+			assert.NotContains(t, diagnosticCodes(info), "hosted_web_search_omitted",
+				"nothing was dropped, so nothing may be reported as dropped")
+			if testCase.converter == relayconvert.ConverterOpenAIResponsesToGemini {
+				assert.NotContains(t, capture.body, `"stream"`,
+					"a Gemini body has no stream member and Gemini rejects an unknown top-level one")
+			}
+		})
+	}
+}
+
+// TestAdvancedCustomNativeRouteKeepsTheMiddleLayer covers the same channel with a
+// route that forwards the Responses body: nothing in that body is a tool the
+// endpoint is shown to run, so the middle layer keeps serving the search.
+func TestAdvancedCustomNativeRouteKeepsTheMiddleLayer(t *testing.T) {
+	capture, _ := runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   constant.ChannelTypeAdvancedCustom,
+		upstreamModel: "fixture-model",
+		payload:       `{"model":"fixture-model","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`,
+		reply:         responsesUpstreamReply,
+		prepare:       advancedCustomRoute(relayconvert.ConverterNone, "/v1/responses"),
+	})
+
+	t.Logf("wire body: %s", capture.body)
+	assert.Contains(t, capture.body, responsesSearchToolName,
+		"the Responses gateway runs no search of its own, so the middle layer injects one")
+	assert.NotContains(t, capture.body, `"web_search"`,
+		"the hosted tool the gateway cannot run must not reach it")
+}
+
+// TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer pins the chat converter
+// of the same family. Its wire member is web_search_options, which is not
+// evidence that the configured chat endpoint executes a search, so the middle
+// layer serves the search rather than leaving an unproven member on the way to
+// an endpoint that may reject it. The request still answers 200 and the search
+// still runs; what changes is who runs it.
+func TestAdvancedCustomChatConverterRouteKeepsTheMiddleLayer(t *testing.T) {
+	capture, _ := runResponsesAttemptOn(t, responsesAttempt{
+		channelType:   constant.ChannelTypeAdvancedCustom,
+		upstreamModel: "fixture-model",
+		payload:       `{"model":"fixture-model","input":"Latest Go release?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]}`,
+		reply:         responsesSearchFinalAnswerViaChat,
+		prepare:       advancedCustomRoute(relayconvert.ConverterOpenAIResponsesToOpenAIChat, "/v1/chat/completions"),
+	})
+
+	t.Logf("wire path: %s", capture.path)
+	t.Logf("wire body: %s", capture.body)
+	assert.Contains(t, capture.path, "/v1/chat/completions")
+	assert.NotContains(t, capture.body, `"web_search_options"`,
+		"the member is not evidence the endpoint runs the tool, so it is not sent")
+	assert.Contains(t, capture.body, responsesSearchToolName,
+		"the middle layer injects the function tool it executes")
+}
+
+// responsesSearchFinalAnswerViaChat is a chat answer with no tool call, which the
+// chat converter of an advanced-custom route converts back into a Responses
+// document.
+const responsesSearchFinalAnswerViaChat = `{"id":"chatcmpl_2","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
+	`"message":{"role":"assistant","content":"It will be sunny."},"finish_reason":"stop"}],` +
+	`"usage":{"prompt_tokens":21,"completion_tokens":5,"total_tokens":26}}`
+
+// advancedCustomRoute is the channel settings an advanced-custom channel carries
+// for one /v1/responses route with the given converter and upstream path.
+func advancedCustomRoute(converter string, upstreamPath string) func(*gin.Context) {
+	return func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/responses",
+				UpstreamPath: upstreamPath,
+				Converter:    converter,
+			}}},
+		})
+	}
+}
+
 // withInsecureTLS lets the attempt trust the self-signed certificate of a TLS
 // capture, which several adaptors require because they refuse a plain base URL.
 func withInsecureTLS(prepare func(*gin.Context)) func(*gin.Context) {
@@ -1133,13 +1271,11 @@ func TestResponsesSearchRoundSendsNoStreamMemberToGemini(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(payload, &request))
 	info := relaycommon.GenRelayInfoResponses(c, &request)
 	info.InitChannelMeta(c)
-	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeVertexAi)
-	require.True(t, ok)
-	round := responsesSearchRound{adaptor: GetAdaptor(apiType), bridged: true}
+	round := responsesSearchRound{bridged: true}
 
-	reader, closer, apiErr := round.body(c, info, &request)
+	_, body, closer, apiErr := round.body(c, info, &request)
 	require.Nil(t, apiErr, "the round body itself must build")
-	raw, err := io.ReadAll(reader)
+	raw, err := io.ReadAll(body)
 	closer.Close()
 	require.NoError(t, err)
 
@@ -1158,10 +1294,10 @@ func TestResponsesSearchRoundSendsNoStreamMemberToGemini(t *testing.T) {
 	common.SetContextKey(openAICTX, constant.ContextKeyOriginalModel, "fixture-model")
 	responsesInfo := relaycommon.GenRelayInfoResponses(openAICTX, &request)
 	responsesInfo.InitChannelMeta(openAICTX)
-	responsesRound := responsesSearchRound{adaptor: GetAdaptor(responsesInfo.ApiType)}
-	reader, closer, apiErr = responsesRound.body(openAICTX, responsesInfo, &request)
+	responsesRound := responsesSearchRound{}
+	_, body, closer, apiErr = responsesRound.body(openAICTX, responsesInfo, &request)
 	require.Nil(t, apiErr, "the Responses round body must build too")
-	raw, err = io.ReadAll(reader)
+	raw, err = io.ReadAll(body)
 	closer.Close()
 	require.NoError(t, err)
 	assert.Equal(t, "false", gjson.GetBytes(raw, "stream").Raw,
