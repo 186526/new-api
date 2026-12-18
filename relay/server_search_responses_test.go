@@ -809,6 +809,110 @@ func TestResponsesHostedFetchDoesNotRepeatAVendorItemOfTheFinalRound(t *testing.
 	require.Equal(t, "message", output[2].Get("type").String())
 }
 
+// The same vendor item on a converted lane. The round's answer is converted back
+// from the channel's protocol, so the item the loop reads is a Responses
+// web_search_call either way, and the round that read it is billed for it. It must
+// reach the client here too — but it must not be replayed into the next round,
+// because that round's history is handed to a converter that cannot represent the
+// item. Under the channel opt-in `tool_loss_policy: safe` that refusal becomes the
+// request's answer, which would fail a request the fetch already ran for.
+func TestResponsesHostedFetchCarriesAVendorItemOnAConvertedLaneUnderASafeToolLossPolicy(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeAnthropic, func(round int) string {
+		if round == 0 {
+			return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"tool_use",` +
+				`"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q-intermediate"}},` +
+				`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[` +
+				`{"type":"web_search_result","url":"https://weather.example/","title":"Forecast"}]},` +
+				`{"type":"tool_use","id":"toolu_fetch","name":"` + responsesFetchToolName + `",` +
+				`"input":{"url":"https://example.test/page"}}],"usage":{"input_tokens":11,"output_tokens":7}}`
+		}
+		return `{"id":"msg_2","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn",` +
+			`"content":[{"type":"text","text":"The page says so."}],"usage":{"input_tokens":21,"output_tokens":5}}`
+	})
+	safePolicy := func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			ToolLossPolicy: string(types.ConversionLossPolicySafe),
+		})
+	}
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(false,
+		`[{"type":"web_search"},{"type":"web_fetch"}]`), safePolicy)
+	require.Nil(t, apiErr, "a round the converter cannot replay the item into must not refuse the whole request")
+	require.Equal(t, http.StatusOK, client.Code)
+	require.Equal(t, "/v1/messages", <-fixture.modelPaths, "an Anthropic channel is reached as a Messages request")
+
+	require.Len(t, fixture.toolRequests, 1, "only the taken-over fetch runs")
+	require.Contains(t, <-fixture.toolRequests, `/v1/tools/fetch:`)
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 3, "the vendor item, the fetch item and the message")
+	require.Equal(t, "web_search_call", output[0].Get("type").String())
+	require.Equal(t, "q-intermediate", output[0].Get("action.query").String(),
+		"the search the round billed is published to the client on every lane")
+	require.Equal(t, "open_page", output[1].Get("action.type").String())
+	require.Equal(t, "message", output[2].Get("type").String())
+	require.Equal(t, 1, strings.Count(client.Body.String(), "q-intermediate"),
+		"the vendor item is published once")
+}
+
+// The rest of that boundary, on the same converter and the same policy: a request
+// whose round publishes no vendor item at all, one that only reads a page, and one
+// whose vendor item is in the round that ends the loop. None of them may be
+// refused, which pins the scope of the rule above to the one shape that needed it.
+func TestResponsesHostedFetchOnAConvertedLaneUnderASafeToolLossPolicy(t *testing.T) {
+	const fetchCall = `{"type":"tool_use","id":"toolu_fetch","name":"` + responsesFetchToolName + `",` +
+		`"input":{"url":"https://example.test/page"}}`
+	const vendorSearch = `{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q-final"}},` +
+		`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[` +
+		`{"type":"web_search_result","url":"https://weather.example/","title":"Forecast"}]}`
+	claudeRound := func(stopReason, content string) string {
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"` + stopReason +
+			`","content":[` + content + `],"usage":{"input_tokens":11,"output_tokens":7}}`
+	}
+	finalText := claudeRound("end_turn", `{"type":"text","text":"The page says so."}`)
+	cases := []struct {
+		name  string
+		tools string
+		reply func(round int) string
+	}{
+		{"fetch only", `[{"type":"web_fetch"}]`, func(round int) string {
+			if round == 0 {
+				return claudeRound("tool_use", fetchCall)
+			}
+			return finalText
+		}},
+		{"both tools without a vendor item", `[{"type":"web_search"},{"type":"web_fetch"}]`, func(round int) string {
+			if round == 0 {
+				return claudeRound("tool_use", fetchCall)
+			}
+			return finalText
+		}},
+		{"vendor item in the final round", `[{"type":"web_search"},{"type":"web_fetch"}]`, func(round int) string {
+			if round == 0 {
+				return claudeRound("tool_use", fetchCall)
+			}
+			return claudeRound("end_turn", vendorSearch+`,{"type":"text","text":"It will be sunny."}`)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newResponsesSearchFixture(t, constant.ChannelTypeAnthropic, tc.reply)
+			client, _, apiErr := fixture.run(t, responsesSearchRequest(false, tc.tools), func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+					ToolLossPolicy: string(types.ConversionLossPolicySafe),
+				})
+			})
+			require.Nil(t, apiErr, "a shape the converter can carry must not be refused under safe")
+			require.Equal(t, http.StatusOK, client.Code)
+			require.Len(t, fixture.toolRequests, 1, "the taken-over fetch runs once")
+			output := gjson.Get(client.Body.String(), "output").Array()
+			require.NotEmpty(t, output, "the client reads an answer")
+			require.Equal(t, "message", output[len(output)-1].Get("type").String(),
+				"the model's own message ends the answer")
+		})
+	}
+}
+
 // A client may state a forced tool as a hosted tool's own entry or as a function
 // entry of its name, and both are the same request. The choice leaves the round
 // body whenever this loop took the named tool over, and stays when the channel

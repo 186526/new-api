@@ -827,22 +827,35 @@ func runResponsesSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round 
 // made, every item the vendor published for a tool it ran itself, and the result
 // of each call. It also keeps what the client will read in the session.
 //
-// A vendor item is carried because the round is billed for it the moment it is
-// read (quota.AddRound counts the answer's completed web_search_call items,
-// relay/channel/deepseek/web_search.go:16), whether or not a later round ends the
-// loop. Leaving it out of the history and the answer would take money for an item
-// the client never reads.
+// A vendor item always reaches session.items, because the round is billed for it
+// the moment it is read (quota.AddRound counts the answer's completed
+// web_search_call items, relay/channel/deepseek/web_search.go:16), whether or not
+// a later round ends the loop. Leaving it out of the answer would take money for
+// an item the client never reads.
+//
+// It is replayed into the next round's input only on a lane that sends that round
+// as a native Responses document. A converted lane (Claude, Gemini, chat) reads
+// the history through a converter that cannot represent a Responses
+// web_search_call, and reports that loss at error severity
+// (relaykit/relayconvert/internal/toolconv/encode_shared.go:139-155), which a
+// channel's tool_loss_policy of safe or strict turns into the request's answer:
+// the fetch it already paid for would be answered with a 400. The replay buys
+// nothing there either, because those converters drop the item under the default
+// policy too.
 //
 // The model's intermediate text is not carried: the next upstream body then holds
 // one tool-call turn per round, which is the shape every chat upstream accepts.
 func (session *responsesSearchSession) carry(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, answer *responsesSearchAnswer) ([]any, *types.NewAPIError) {
 	items := make([]any, 0, len(answer.entries)+len(answer.calls))
 	results := make([]any, 0, len(answer.calls))
+	replayVendorItems := responsesHostedSearchEmittedFormat(info) == types.RelayFormatOpenAIResponses
 	callIndex := 0
 	for _, entry := range answer.entries {
 		if !entry.isCall() {
 			session.items = append(session.items, entry.published)
-			items = append(items, entry.published)
+			if replayVendorItems {
+				items = append(items, entry.published)
+			}
 			continue
 		}
 		call := entry.call

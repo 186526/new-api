@@ -210,9 +210,15 @@ carrying the calls the model made, then one `function_call_output` per call
 addressed by `call_id`. An item the vendor published for a tool it ran itself —
 its own `web_search_call` for a search this loop left with the channel — is
 carried in that history too, exactly as the upstream wrote it, so the next round
-reads the search it caused. The model's intermediate text is not carried, so each
-upstream body holds one assistant tool-call turn per round, which is the shape
-every chat upstream accepts.
+reads the search it caused. That last part holds only on a lane that sends the
+round as a native Responses document: a converted lane reads its history through
+a converter that cannot represent a Responses `web_search_call` and reports the
+loss, which a channel whose `tool_loss_policy` is `safe` or `strict` turns into
+the request's answer — answering `400` after the fetch it already ran was paid
+for. The item therefore reaches the client on every lane and is replayed into the
+history only where the protocol can carry it. The model's intermediate text is not
+carried either, so each upstream body holds one assistant tool-call turn per
+round, which is the shape every chat upstream accepts.
 
 At most three rounds run, and a single round executes at most four web calls (the
 whole request at most six), the same bounds the chat and Messages middle layers
@@ -237,7 +243,9 @@ Every round's vendor item is carried, not only the final round's. A round's own
 answer prices its completed `web_search_call` items the moment it is read
 (`quota.AddRound`), so a vendor search that happens in a round which also asks for
 the injected fetch is already billed; dropping its item would take money for
-something the client never reads.
+something the client never reads. The answer is the same shape on every lane; only
+the history replay above is limited to the lane that sends native Responses
+documents.
 
 ```json
 {
