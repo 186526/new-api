@@ -142,7 +142,10 @@ The round body is the request the ordinary path would send, with two changes:
   `web_search*` the channel runs itself. A `tool_choice` that selects a hosted
   web tool this round took over is dropped, because the tool the round offers is
   a function tool the choice cannot select; a choice naming a search the channel
-  runs stays, because the upstream was given that tool.
+  runs stays, because the upstream was given that tool. The protocol states the
+  forced tool either as its own entry (`{"type":"web_search"}`) or as a function
+  entry naming it (`{"type":"function","name":"web_search"}`), so both members are
+  read and either one can name the selected tool.
 - One function tool per hosted tool this round took over is appended, from the
   definitions the chat middle layer publishes (`service/websearch/server_tools.go`),
   so both lanes offer the model one description and one schema per tool:
@@ -204,10 +207,12 @@ converts the answer back, the same way the ordinary relay does.
 
 History inside the loop uses the ordinary item shapes: `function_call` items
 carrying the calls the model made, then one `function_call_output` per call
-addressed by `call_id`. An input the client sent as a string, or as a single
-object, is wrapped into the item array the loop appends to. The model's
-intermediate text is not carried, so each upstream body holds one assistant
-tool-call turn per round, which is the shape every chat upstream accepts.
+addressed by `call_id`. An item the vendor published for a tool it ran itself —
+its own `web_search_call` for a search this loop left with the channel — is
+carried in that history too, exactly as the upstream wrote it, so the next round
+reads the search it caused. The model's intermediate text is not carried, so each
+upstream body holds one assistant tool-call turn per round, which is the shape
+every chat upstream accepts.
 
 At most three rounds run, and a single round executes at most four web calls (the
 whole request at most six), the same bounds the chat and Messages middle layers
@@ -222,12 +227,17 @@ names a tool the client never declared.
 
 ## The answer the client reads
 
-Non-streaming: the final round's document with `output` replaced by the web calls
-this request ran, in the order they ran, followed by the model's own items with
-the calls of the injected tools removed. An item the vendor published for a tool
-it ran itself — its own `web_search_call` for a search this loop left with the
-channel — is not one of the injected calls, so it is appended exactly as the
-upstream wrote it.
+Non-streaming: the final round's document with `output` replaced by everything the
+earlier rounds produced — the web calls this request ran and the items the vendor
+published for the tools it ran itself, in the order those rounds wrote them —
+followed by the final round's own items with the calls of the injected tools
+removed.
+
+Every round's vendor item is carried, not only the final round's. A round's own
+answer prices its completed `web_search_call` items the moment it is read
+(`quota.AddRound`), so a vendor search that happens in a round which also asks for
+the injected fetch is already billed; dropping its item would take money for
+something the client never reads.
 
 ```json
 {

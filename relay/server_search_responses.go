@@ -387,13 +387,6 @@ func responsesSearchToolFragments(search bool, fetch bool) ([]json.RawMessage, e
 	return fragments, nil
 }
 
-// isInjectedResponsesTool names the function tools this loop injects. A call
-// under either name belongs to the loop; any other name in the answer is the
-// client's own.
-func isInjectedResponsesTool(name string) bool {
-	return name == responsesSearchToolName || name == responsesFetchToolName
-}
-
 // injects reports whether this round offered the function tool of that name, so
 // a call under the other name is the client's own. A channel that runs the
 // hosted search keeps the client's tools unchanged, which lets a client declare
@@ -405,24 +398,27 @@ func (round responsesSearchRound) injects(name string) bool {
 
 // stripResponsesHostedToolChoice drops a tool_choice that selects a hosted web
 // tool this round took over: the tools the round offers are function tools the
-// choice cannot select. A hosted search the channel runs itself is not taken
-// over, so a choice naming it still selects a tool the upstream was given and
-// stays.
+// choice cannot select, so a forced choice under one of those names would tell
+// the upstream to force a tool it was not given. A hosted search the channel
+// runs itself is not taken over, so a choice naming it still selects a tool the
+// upstream was given and stays.
 //
 // Responses states the forced tool as {"type":"web_search"} or as a function
-// entry naming one, so both members are matched; isHostedSearch already covers
-// the fetch kinds.
+// entry naming one, so both members are read and either one can name a hosted
+// tool: {"type":"function","name":"web_search"} is the same request as
+// {"type":"web_search"}, and isHostedSearch already covers the fetch kinds.
+// Matching only one member would leave the function shape forcing a tool the
+// round withheld.
 func stripResponsesHostedToolChoice(request *dto.OpenAIResponsesRequest, round responsesSearchRound) error {
 	if len(request.ToolChoice) == 0 {
 		return nil
 	}
 	raw := request.ToolChoice
-	kind := gjson.GetBytes(raw, "type").String()
-	if kind == "" {
-		kind = gjson.GetBytes(raw, "name").String()
+	named := func(member string) bool {
+		kind := gjson.GetBytes(raw, member).String()
+		return (round.fetch && isHostedFetch(kind)) || (round.search && isHostedSearch(kind))
 	}
-	hosted := (round.fetch && isHostedFetch(kind)) || (round.search && isHostedSearch(kind))
-	if hosted {
+	if named("type") || named("name") {
 		request.ToolChoice = nil
 	}
 	return nil
@@ -508,8 +504,30 @@ type responsesSearchAnswer struct {
 	output     []json.RawMessage
 	usage      *dto.Usage
 	calls      []responsesSearchCall
+	entries    []responsesSearchAnswerItem
 	clientCall bool
 }
+
+// responsesSearchAnswerItem is one item of a round's answer as the loop reads it:
+// either a call this loop runs, or a run the vendor did itself and the client
+// still has to read. entries keeps the answer's own order, because both the next
+// round's input and the terminal answer state the items in the order the upstream
+// wrote them.
+//
+// Only web_search_call items are carried as published entries: those are the
+// items the vendor pricing readers count (relay/channel/deepseek/web_search.go:16),
+// so a round that ran one is billed for it and its item has to reach the client.
+// The model's intermediate text is deliberately not carried — the next upstream
+// body then holds one tool-call turn per round, which is the shape every chat
+// upstream accepts.
+type responsesSearchAnswerItem struct {
+	call      responsesSearchCall
+	published json.RawMessage
+}
+
+// isCall reports whether this entry is a call this loop runs rather than an item
+// the vendor published for a tool it ran itself.
+func (item responsesSearchAnswerItem) isCall() bool { return item.published == nil }
 
 func parseResponsesSearchAnswer(raw []byte, round responsesSearchRound) (*responsesSearchAnswer, error) {
 	var document struct {
@@ -534,16 +552,23 @@ func parseResponsesSearchAnswer(raw []byte, round responsesSearchRound) (*respon
 	}
 	for _, item := range document.Output {
 		kind := gjson.GetBytes(item, "type").String()
-		if kind != "function_call" && kind != "custom_tool_call" {
-			continue
-		}
 		name := gjson.GetBytes(item, "name").String()
-		if kind != "function_call" || !round.injects(name) {
-			// The client owns this call, so the answer goes out as it is.
+		switch {
+		case kind == "function_call" && round.injects(name):
+			call := responsesSearchCallFrom(item, name)
+			answer.calls = append(answer.calls, call)
+			answer.entries = append(answer.entries, responsesSearchAnswerItem{call: call})
+		case kind == "function_call" || kind == "custom_tool_call":
+			// The client owns this call, so the answer goes out as it is, and the
+			// loop ends because the client has to run the tool it was handed.
 			answer.clientCall = true
-			continue
+		case kind == "web_search_call":
+			// A tool the vendor ran itself. The round's own billing already charged
+			// it (quota.AddRound reads the same items), so its item has to reach the
+			// client and the next round's input even when a later round ends the
+			// loop.
+			answer.entries = append(answer.entries, responsesSearchAnswerItem{published: item})
 		}
-		answer.calls = append(answer.calls, responsesSearchCallFrom(item, name))
 	}
 	return answer, nil
 }
@@ -606,7 +631,15 @@ func responsesSearchArguments(item json.RawMessage) gjson.Result {
 }
 
 // responsesSearchSession is the state of one Responses request's web tool loop:
-// the calls already run and the two ledgers every round shares.
+// the items its rounds have already contributed to the answer, and the two
+// ledgers every round shares.
+//
+// items is what the terminal answer states before the final round's own output:
+// every call this loop ran and every item the vendor published for a hosted tool
+// it ran itself, in the order the rounds wrote them. It lives here rather than in
+// the round loop because a vendor item of an intermediate round is billed by that
+// round (quota.AddRound) and has to reach the client even though a later round
+// ends the loop.
 //
 // budget and charges live here, not in the round loop, because both are what one
 // request may spend rather than what one round may spend. charges is the rule of
@@ -614,7 +647,7 @@ func responsesSearchArguments(item json.RawMessage) gjson.Result {
 // model paging a long page with a second fetch of the same address spends no
 // second slot and is charged once.
 type responsesSearchSession struct {
-	runs    []responsesSearchRun
+	items   []json.RawMessage
 	budget  *searchCallBudget
 	charges *fetchCharges
 }
@@ -624,39 +657,37 @@ func newResponsesSearchSession() responsesSearchSession {
 }
 
 // execute runs one hosted web call through the same authorized entry the five
-// tool routes use, and returns the result the model reads. A call the bounds
-// refuse is answered as the hosted tool answers it, and is not counted as a
-// call.
+// tool routes use, and returns the run as the client reads it and the result the
+// model reads. A call the bounds refuse is answered as the hosted tool answers
+// it, and is not counted as a call.
 //
 // budget and charges are the request's, so a fetch of a document this request
 // already read spends no second slot and is not charged a second time
 // (relay/server_search.go:newFetchCharges), which is the rule a model paging a
 // long page depends on.
-func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call responsesSearchCall, callIndex int) (string, *types.NewAPIError) {
+func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call responsesSearchCall, callIndex int) (responsesSearchRun, string, *types.NewAPIError) {
 	refused := ""
 	if callIndex >= maxToolCallsPerRound || !session.budget.spend(call.request) {
 		refused = "unavailable"
 	}
 	if refused != "" {
-		session.runs = append(session.runs, responsesSearchRun{
+		return responsesSearchRun{
 			id: call.id, itemID: newResponsesSearchCallID(), tool: call.tool,
 			query: call.query, url: call.url, errorCode: refused,
-		})
-		return `{"error":"` + refused + `"}`, nil
+		}, `{"error":"` + refused + `"}`, nil
 	}
 	result, apiErr := executeSearchCall(c, info, quota, call.request, session.charges)
 	if apiErr != nil {
-		return "", apiErr
+		return responsesSearchRun{}, "", apiErr
 	}
-	session.runs = append(session.runs, responsesSearchRun{
+	return responsesSearchRun{
 		id:        call.id,
 		itemID:    newResponsesSearchCallID(),
 		tool:      call.tool,
 		query:     call.query,
 		url:       call.url,
 		errorCode: claudeSearchErrorCode(result),
-	})
-	return result, nil
+	}, result, nil
 }
 
 // newResponsesSearchCallID is the id of one web_search_call item. The prefix is
@@ -736,10 +767,15 @@ func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, reque
 				// owns its call and must still receive it, but the injected item names
 				// a tool it never declared, so the search is executed here and only
 				// the client's own items travel; the loop ends because the client has
-				// to run the tool it was handed.
+				// to run the tool it was handed. The executed searches still publish
+				// their items, and what earlier rounds published stays in them.
 				for callIndex, call := range answer.calls {
-					if _, apiErr := session.execute(c, info, &quota, call, callIndex); apiErr != nil {
+					run, _, apiErr := session.execute(c, info, &quota, call, callIndex)
+					if apiErr != nil {
 						return apiErr
+					}
+					if err := session.record(run); err != nil {
+						return types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
 					}
 				}
 			}
@@ -756,14 +792,15 @@ func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, reque
 		if final {
 			return types.NewOpenAIError(errors.New("upstream returned a server search call after the last round"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		appendResponsesSearchCalls(request, answer)
-		for callIndex, call := range answer.calls {
-			result, apiErr := session.execute(c, info, &quota, call, callIndex)
-			if apiErr != nil {
-				return apiErr
-			}
-			appendResponsesSearchOutput(request, call.id, result)
+		// The round ran calls, so it is not the answer. Every item it published
+		// beside them and every call it made become history the next round reads
+		// back, and stay for the terminal answer.
+		carried, apiErr := session.carry(c, info, &quota, answer)
+		if apiErr != nil {
+			return apiErr
 		}
+		items := responsesSearchInputItems(request)
+		request.Input, _ = common.Marshal(append(items, carried...))
 	}
 	return nil
 }
@@ -785,19 +822,59 @@ func runResponsesSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round 
 	return usage, reply, apiErr
 }
 
-// appendResponsesSearchCalls records the calls one round made as the input items
-// the next round reads back. The model's intermediate text is not carried: the
-// next upstream body then holds one assistant tool-call turn per round, which is
-// the shape every chat upstream accepts.
-func appendResponsesSearchCalls(request *dto.OpenAIResponsesRequest, answer *responsesSearchAnswer) {
-	items := responsesSearchInputItems(request)
-	for _, call := range answer.calls {
+// carry runs the calls one non-final round asked for, and returns the input items
+// that round adds for the next one, in the round's own order: the call the model
+// made, every item the vendor published for a tool it ran itself, and the result
+// of each call. It also keeps what the client will read in the session.
+//
+// A vendor item is carried because the round is billed for it the moment it is
+// read (quota.AddRound counts the answer's completed web_search_call items,
+// relay/channel/deepseek/web_search.go:16), whether or not a later round ends the
+// loop. Leaving it out of the history and the answer would take money for an item
+// the client never reads.
+//
+// The model's intermediate text is not carried: the next upstream body then holds
+// one tool-call turn per round, which is the shape every chat upstream accepts.
+func (session *responsesSearchSession) carry(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, answer *responsesSearchAnswer) ([]any, *types.NewAPIError) {
+	items := make([]any, 0, len(answer.entries)+len(answer.calls))
+	results := make([]any, 0, len(answer.calls))
+	callIndex := 0
+	for _, entry := range answer.entries {
+		if !entry.isCall() {
+			session.items = append(session.items, entry.published)
+			items = append(items, entry.published)
+			continue
+		}
+		call := entry.call
 		items = append(items, map[string]any{
 			"type": "function_call", "call_id": call.id,
 			"name": call.injectedName(), "arguments": call.arguments,
 		})
+		run, result, apiErr := session.execute(c, info, quota, call, callIndex)
+		callIndex++
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if err := session.record(run); err != nil {
+			return nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
+		}
+		results = append(results, map[string]any{
+			"type": "function_call_output", "call_id": call.id, "output": result,
+		})
 	}
-	request.Input, _ = common.Marshal(items)
+	return append(items, results...), nil
+}
+
+// record keeps the item of one run for the terminal answer.
+func (session *responsesSearchSession) record(run responsesSearchRun) error {
+	item, ok, err := run.callItem()
+	if err != nil {
+		return err
+	}
+	if ok {
+		session.items = append(session.items, item)
+	}
+	return nil
 }
 
 // injectedName is the name the injected tool is offered under, which is the name
@@ -877,20 +954,14 @@ func writeResponsesSearchReply(c *gin.Context, info *relaycommon.RelayInfo, repl
 	return writeResponsesSearchStream(c, info, answer, items)
 }
 
-// responsesSearchOutputItems is the terminal output of the request: every search
-// that ran, in the order it ran, then the model's own items with the calls of the
-// tools this round injected removed, because the client never declared them.
+// responsesSearchOutputItems is the terminal output of the request: every item the
+// earlier rounds produced — the web calls this loop ran and the items the vendor
+// published for the tools it ran — in the order those rounds wrote them, then the
+// final round's own items with the calls of the tools it injected removed, because
+// the client never declared them.
 func responsesSearchOutputItems(answer *responsesSearchAnswer, session responsesSearchSession, round responsesSearchRound) ([]json.RawMessage, error) {
-	items := make([]json.RawMessage, 0, len(session.runs)+len(answer.output))
-	for _, run := range session.runs {
-		item, ok, err := run.callItem()
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			items = append(items, item)
-		}
-	}
+	items := make([]json.RawMessage, 0, len(session.items)+len(answer.output))
+	items = append(items, session.items...)
 	for _, item := range answer.output {
 		if gjson.GetBytes(item, "type").String() == "function_call" &&
 			round.injects(gjson.GetBytes(item, "name").String()) {
