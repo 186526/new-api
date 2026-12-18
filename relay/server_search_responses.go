@@ -31,23 +31,20 @@ const (
 	// search as. The name is prefixed because the model must not confuse it with
 	// a tool the client declared.
 	responsesSearchToolName = "__newapi_web_search"
+	// responsesFetchToolName is the function tool a round presents the hosted
+	// fetch as, for the same reason.
+	responsesFetchToolName = "__newapi_web_fetch"
 	// maxResponsesSearchRounds bounds the Responses loop the same way
 	// maxClaudeSearchRounds bounds the Messages one.
 	maxResponsesSearchRounds = 3
-	// responsesSearchInputSchema offers only the query, because the middle layer
-	// reads the arguments with DisallowUnknownFields.
-	responsesSearchInputSchema = `{"type":"object","properties":{"query":{"type":"string","description":"The search query."}},"required":["query"],"additionalProperties":false}`
 )
 
 // responsesHostedWebToolDeclared reports the hosted web tools a Responses
-// request declares and the channel cannot run itself: the search tool this loop
-// serves, or a hosted fetch, which it refuses.
+// request declares and the channel cannot run itself: the search tool and the
+// hosted fetch this loop both serves.
 //
-// The loop injects only a search, so a request that declares a fetch would lose
-// it silently if the loop took it over without saying so; that case is reported
-// here and answered 400 by installResponsesSearchTool. A tools member that does
-// not decode declines, because the conversion step answers the client's
-// malformed input on its own.
+// A tools member that does not decode declines, because the conversion step
+// answers the client's malformed input on its own.
 func responsesHostedWebToolDeclared(request *dto.OpenAIResponsesRequest) (search bool, fetch bool) {
 	fragments, err := responsesToolFragments(request)
 	if err != nil {
@@ -259,9 +256,8 @@ func (round responsesSearchRound) body(c *gin.Context, info *relaycommon.RelayIn
 }
 
 // installResponsesSearchTool rewrites the request into a round body: the
-// client's hosted search tools leave, the search becomes a function tool whose
-// arguments the middle layer reads, and every other tool stays. A hosted fetch
-// tool cannot be served here, so it is refused rather than dropped silently.
+// client's hosted web tools leave, the search and the fetch become function
+// tools whose arguments the middle layer reads, and every other tool stays.
 func installResponsesSearchTool(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) *types.NewAPIError {
 	tools, err := responsesToolFragments(request)
 	if err != nil {
@@ -269,31 +265,31 @@ func installResponsesSearchTool(c *gin.Context, info *relaycommon.RelayInfo, req
 		// answered by the classification every other handler step uses.
 		return newConvertRequestFailedError(c, info, err)
 	}
-	kept := make([]json.RawMessage, 0, len(tools)+1)
+	kept := make([]json.RawMessage, 0, len(tools)+len(websearch.ServerToolDefinitions()))
 	for _, fragment := range tools {
 		kind := gjson.GetBytes(fragment, "type").String()
-		// isHostedSearch covers the fetch kinds as well, so the fetch is named
-		// first or it would be dropped as if it were a search.
-		if isHostedFetch(kind) {
-			return types.NewErrorWithStatusCode(
-				fmt.Errorf("hosted tool %q cannot be served through the middle layer; this request is served for its hosted web search", kind),
-				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-		if isHostedSearch(kind) {
+		// isHostedSearch covers the fetch kinds as well, and both are served by a
+		// function tool of this round.
+		if isHostedFetch(kind) || isHostedSearch(kind) {
 			continue
 		}
-		if gjson.GetBytes(fragment, "name").String() == responsesSearchToolName {
+		name := gjson.GetBytes(fragment, "name").String()
+		if isInjectedResponsesTool(name) {
 			return types.NewErrorWithStatusCode(
-				fmt.Errorf("this request declares a function tool named %q, which the middle layer needs for the hosted web search; rename it or send the request through a channel that runs the tool", responsesSearchToolName),
+				fmt.Errorf("this request declares a function tool named %q, which the middle layer needs for the hosted web tools; rename it or send the request through a channel that runs the tool", name),
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		kept = append(kept, fragment)
 	}
-	tool, err := responsesSearchToolFragment()
+	// Only a tool the client declared is offered: the loop executes what the model
+	// asks for, and a fetch nobody declared would let the model read pages the
+	// client never asked about.
+	search, fetch := responsesHostedWebToolDeclared(request)
+	injected, err := responsesSearchToolFragments(search, fetch)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	kept = append(kept, tool)
+	kept = append(kept, injected...)
 	request.Tools, err = common.Marshal(kept)
 	if err != nil {
 		return newConvertRequestFailedError(c, info, err)
@@ -319,21 +315,58 @@ func responsesToolFragments(request *dto.OpenAIResponsesRequest) ([]json.RawMess
 	return items, nil
 }
 
-// responsesSearchToolFragment is the function tool a round offers, in the flat
-// shape a Responses tools[] entry uses.
-func responsesSearchToolFragment() (json.RawMessage, error) {
-	return common.Marshal(map[string]any{
-		"type":        "function",
-		"name":        responsesSearchToolName,
-		"description": "Search the web for relevant pages. Pass one query per call.",
-		"parameters":  json.RawMessage(responsesSearchInputSchema),
-	})
+// responsesToolFragment is one injected tool in the flat shape a Responses
+// tools[] entry uses.
+type responsesToolFragment struct {
+	Type        string          `json:"type"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
 }
 
-// stripResponsesHostedToolChoice drops a tool_choice that selects a hosted
-// search tool: the tool the round offers is a function tool the choice cannot
-// select. Responses states the forced tool as {"type":"web_search"} or as a
-// function entry naming one, so both members are matched.
+// responsesSearchToolFragments is the function tools a round offers. Both are
+// written from the definitions the chat middle layer publishes
+// (service/websearch/server_tools.go), so the two lanes offer the model one
+// description and one schema per tool; only the name is prefixed here.
+func responsesSearchToolFragments(search bool, fetch bool) ([]json.RawMessage, error) {
+	var fragments []json.RawMessage
+	for _, definition := range websearch.ServerToolDefinitions() {
+		switch {
+		case search && definition.Function.Name == websearch.ServerSearchTool:
+		case fetch && definition.Function.Name == websearch.ServerFetchTool:
+		default:
+			continue
+		}
+		name := responsesSearchToolName
+		if definition.Function.Name == websearch.ServerFetchTool {
+			name = responsesFetchToolName
+		}
+		raw, err := common.Marshal(responsesToolFragment{
+			Type:        "function",
+			Name:        name,
+			Description: definition.Function.Description,
+			Parameters:  definition.Function.Parameters,
+		})
+		if err != nil {
+			return nil, err
+		}
+		fragments = append(fragments, raw)
+	}
+	return fragments, nil
+}
+
+// isInjectedResponsesTool names the function tools this loop injects. A call
+// under either name belongs to the loop; any other name in the answer is the
+// client's own.
+func isInjectedResponsesTool(name string) bool {
+	return name == responsesSearchToolName || name == responsesFetchToolName
+}
+
+// stripResponsesHostedToolChoice drops a tool_choice that selects a hosted web
+// tool: the tools the round offers are function tools the choice cannot select.
+// Responses states the forced tool as {"type":"web_search"} or as a function
+// entry naming one, so both members are matched; isHostedSearch already covers
+// the fetch kinds.
 func stripResponsesHostedToolChoice(request *dto.OpenAIResponsesRequest) error {
 	if len(request.ToolChoice) == 0 {
 		return nil
@@ -347,40 +380,58 @@ func stripResponsesHostedToolChoice(request *dto.OpenAIResponsesRequest) error {
 	return nil
 }
 
-// responsesSearchCall is a hosted search the model asked for in a round.
+// responsesSearchCall is a hosted web tool call the model asked for in a round:
+// a search, or a fetch of one document.
 type responsesSearchCall struct {
-	id      string
-	query   string
-	request dto.ToolCallRequest
+	id        string
+	tool      string
+	query     string
+	url       string
+	arguments string
+	request   dto.ToolCallRequest
 }
 
-// responsesSearchRun is one executed hosted search as the client reads it: the
+// responsesSearchRun is one executed hosted web call as the client reads it: the
 // web_search_call item and, on failure, the code its result carried.
 type responsesSearchRun struct {
 	id        string
 	itemID    string
+	tool      string
 	query     string
+	url       string
 	errorCode string
 }
 
-// callItem is the web_search_call item this run publishes. Its status is the
-// protocol's own reading of the run: a search whose result carried an error is
-// `failed`, the way relaykit publishes the same item from a hosted result
-// (relaykit/relayconvert/internal/toolconv/response_artifacts.go:773). A run the
-// model asked for without a query has no action to describe and publishes no
-// item; today only the injected schema can produce one, and it requires the
-// member.
+// callItem is the web_search_call item this run publishes. A search carries its
+// query as the action; a fetch carries the address it read, which is the
+// open_page action the protocol states for reading one page and the action the
+// vendor billing readers price as a fetch
+// (relay/channel/deepseek/web_search.go:20-35).
+//
+// Its status is the protocol's own reading of the run: a call whose result
+// carried an error is `failed`, the way relaykit publishes the same item from a
+// hosted result (relaykit/relayconvert/internal/toolconv/response_artifacts.go:773).
+// A run the model asked for without an argument has no action to describe and
+// publishes no item; today only the injected schemas can produce one, and they
+// require it.
 func (run responsesSearchRun) callItem() (json.RawMessage, bool, error) {
-	if strings.TrimSpace(run.query) == "" {
-		return nil, false, nil
+	action := map[string]string{}
+	if run.tool == websearch.ServerFetchTool {
+		if strings.TrimSpace(run.url) == "" {
+			return nil, false, nil
+		}
+		action["type"], action["url"] = "open_page", run.url
+	} else {
+		if strings.TrimSpace(run.query) == "" {
+			return nil, false, nil
+		}
+		action["type"], action["query"] = "search", run.query
 	}
-	rawAction, err := common.Marshal(map[string]string{
-		"type": "search", "query": run.query,
-	})
+	rawAction, err := common.Marshal(action)
 	if err != nil {
 		return nil, false, err
 	}
-	action, err := dto.NormalizeResponsesWebSearchAction(json.RawMessage(rawAction))
+	actionJSON, err := dto.NormalizeResponsesWebSearchAction(json.RawMessage(rawAction))
 	if err != nil {
 		return nil, false, err
 	}
@@ -392,7 +443,7 @@ func (run responsesSearchRun) callItem() (json.RawMessage, bool, error) {
 		Type:   dto.BuildInCallWebSearchCall,
 		ID:     run.itemID,
 		Status: status,
-		Action: action,
+		Action: actionJSON,
 	})
 	if err != nil {
 		return nil, false, err
@@ -401,7 +452,7 @@ func (run responsesSearchRun) callItem() (json.RawMessage, bool, error) {
 }
 
 // responsesSearchAnswer is the upstream answer of one round, read as the output
-// items it carries and the hosted searches among them.
+// items it carries and the hosted web calls among them.
 type responsesSearchAnswer struct {
 	id         string
 	model      string
@@ -412,7 +463,7 @@ type responsesSearchAnswer struct {
 	clientCall bool
 }
 
-func parseResponsesSearchAnswer(raw []byte, toolName string) (*responsesSearchAnswer, error) {
+func parseResponsesSearchAnswer(raw []byte) (*responsesSearchAnswer, error) {
 	var document struct {
 		ID        string            `json:"id"`
 		Model     string            `json:"model"`
@@ -438,51 +489,82 @@ func parseResponsesSearchAnswer(raw []byte, toolName string) (*responsesSearchAn
 		if kind != "function_call" && kind != "custom_tool_call" {
 			continue
 		}
-		if kind != "function_call" || gjson.GetBytes(item, "name").String() != toolName {
+		name := gjson.GetBytes(item, "name").String()
+		if kind != "function_call" || !isInjectedResponsesTool(name) {
 			// The client owns this call, so the answer goes out as it is.
 			answer.clientCall = true
 			continue
 		}
-		call := responsesSearchCall{
-			id:    gjson.GetBytes(item, "call_id").String(),
-			query: strings.TrimSpace(responsesSearchArgumentsQuery(item)),
-		}
-		arguments, err := common.Marshal(map[string]string{"query": call.query})
-		if err != nil {
-			return nil, err
-		}
-		call.request = dto.ToolCallRequest{
-			ID:       call.id,
-			Type:     "function",
-			Function: dto.FunctionRequest{Name: websearch.ServerSearchTool, Arguments: string(arguments)},
-		}
-		answer.calls = append(answer.calls, call)
+		answer.calls = append(answer.calls, responsesSearchCallFrom(item, name))
 	}
 	return answer, nil
 }
 
-// responsesSearchArgumentsQuery reads the query out of a function_call item's
-// arguments. The protocol states the member as a JSON string, and an upstream
-// that wrote it as an object is read the same way.
-func responsesSearchArgumentsQuery(item json.RawMessage) string {
-	arguments := gjson.GetBytes(item, "arguments")
-	if !arguments.Exists() {
-		return ""
+// responsesSearchCallFrom reads one injected function call as the tool request
+// the authorized entry runs. The arguments are reduced to the members the
+// injected schema publishes for that tool, so a model that invents another
+// member reaches the tool contract as the members it names rather than as an
+// argument document the contract refuses.
+func responsesSearchCallFrom(item json.RawMessage, name string) responsesSearchCall {
+	call := responsesSearchCall{
+		id:   gjson.GetBytes(item, "call_id").String(),
+		tool: websearch.ServerSearchTool,
 	}
-	if arguments.Type == gjson.String {
-		return gjson.Get(arguments.String(), "query").String()
+	arguments := responsesSearchArguments(item)
+	if name == responsesFetchToolName {
+		call.tool = websearch.ServerFetchTool
+		call.arguments = responsesToolArguments(arguments, "url", "offset", "max_chars", "include_links")
+		call.url = strings.TrimSpace(arguments.Get("url").String())
+	} else {
+		call.query = strings.TrimSpace(arguments.Get("query").String())
+		call.arguments = responsesToolArguments(arguments, "query", "count")
 	}
-	return arguments.Get("query").String()
+	call.request = dto.ToolCallRequest{
+		ID:       call.id,
+		Type:     "function",
+		Function: dto.FunctionRequest{Name: call.tool, Arguments: call.arguments},
+	}
+	return call
 }
 
-// responsesSearchSession is the state of one Responses request's search loop: the
-// searches already run and the two ledgers every round shares.
+// responsesToolArguments writes the members of one arguments document that the
+// injected schema publishes for its tool.
+func responsesToolArguments(arguments gjson.Result, members ...string) string {
+	kept := make(map[string]json.RawMessage, len(members))
+	for _, member := range members {
+		if value := arguments.Get(member); value.Exists() {
+			kept[member] = json.RawMessage(value.Raw)
+		}
+	}
+	encoded, err := common.Marshal(kept)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
+}
+
+// responsesSearchArguments reads a function_call item's arguments as an object.
+// The protocol states the member as a JSON string, and an upstream that wrote it
+// as an object is read the same way.
+func responsesSearchArguments(item json.RawMessage) gjson.Result {
+	arguments := gjson.GetBytes(item, "arguments")
+	if !arguments.Exists() {
+		return gjson.Result{}
+	}
+	if arguments.Type == gjson.String {
+		return gjson.Parse(arguments.String())
+	}
+	return arguments
+}
+
+// responsesSearchSession is the state of one Responses request's web tool loop:
+// the calls already run and the two ledgers every round shares.
 //
 // budget and charges live here, not in the round loop, because both are what one
 // request may spend rather than what one round may spend. charges is the rule of
-// M97 (relay/server_search.go): a request pays a fetch once per document. This
-// loop injects only a search, so the sharing is invisible today, and it is the
-// constraint a hosted fetch must keep when this loop serves one.
+// M97 (relay/server_search.go): a request pays a fetch once per document, so a
+// model paging a long page with a second fetch of the same address spends no
+// second slot and is charged once.
 type responsesSearchSession struct {
 	runs    []responsesSearchRun
 	budget  *searchCallBudget
@@ -493,9 +575,15 @@ func newResponsesSearchSession() responsesSearchSession {
 	return responsesSearchSession{budget: newSearchCallBudget(), charges: newFetchCharges()}
 }
 
-// execute runs one hosted search through the same authorized entry the five tool
-// routes use, and returns the result the model reads. A call the bounds refuse is
-// answered as the hosted tool answers it, and is not counted as a search.
+// execute runs one hosted web call through the same authorized entry the five
+// tool routes use, and returns the result the model reads. A call the bounds
+// refuse is answered as the hosted tool answers it, and is not counted as a
+// call.
+//
+// budget and charges are the request's, so a fetch of a document this request
+// already read spends no second slot and is not charged a second time
+// (relay/server_search.go:newFetchCharges), which is the rule a model paging a
+// long page depends on.
 func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call responsesSearchCall, callIndex int) (string, *types.NewAPIError) {
 	refused := ""
 	if callIndex >= maxToolCallsPerRound || !session.budget.spend(call.request) {
@@ -503,7 +591,8 @@ func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon
 	}
 	if refused != "" {
 		session.runs = append(session.runs, responsesSearchRun{
-			id: call.id, itemID: newResponsesSearchCallID(), query: call.query, errorCode: refused,
+			id: call.id, itemID: newResponsesSearchCallID(), tool: call.tool,
+			query: call.query, url: call.url, errorCode: refused,
 		})
 		return `{"error":"` + refused + `"}`, nil
 	}
@@ -514,7 +603,9 @@ func (session *responsesSearchSession) execute(c *gin.Context, info *relaycommon
 	session.runs = append(session.runs, responsesSearchRun{
 		id:        call.id,
 		itemID:    newResponsesSearchCallID(),
+		tool:      call.tool,
 		query:     call.query,
+		url:       call.url,
 		errorCode: claudeSearchErrorCode(result),
 	})
 	return result, nil
@@ -586,7 +677,7 @@ func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, reque
 		if err := quota.AddRound(c, info, usage); err != nil {
 			return searchPricingError(err)
 		}
-		answer, err := parseResponsesSearchAnswer(reply.Bytes(), responsesSearchToolName)
+		answer, err := parseResponsesSearchAnswer(reply.Bytes())
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
@@ -652,16 +743,21 @@ func runResponsesSearchRound(c *gin.Context, info *relaycommon.RelayInfo, round 
 func appendResponsesSearchCalls(request *dto.OpenAIResponsesRequest, answer *responsesSearchAnswer) {
 	items := responsesSearchInputItems(request)
 	for _, call := range answer.calls {
-		arguments, err := common.Marshal(map[string]string{"query": call.query})
-		if err != nil {
-			arguments = []byte(`{"query":""}`)
-		}
 		items = append(items, map[string]any{
 			"type": "function_call", "call_id": call.id,
-			"name": responsesSearchToolName, "arguments": string(arguments),
+			"name": call.injectedName(), "arguments": call.arguments,
 		})
 	}
 	request.Input, _ = common.Marshal(items)
+}
+
+// injectedName is the name the injected tool is offered under, which is the name
+// the next round has to read the call back under.
+func (call responsesSearchCall) injectedName() string {
+	if call.tool == websearch.ServerFetchTool {
+		return responsesFetchToolName
+	}
+	return responsesSearchToolName
 }
 
 // appendResponsesSearchOutput records what one search found, as the input item
@@ -748,7 +844,7 @@ func responsesSearchOutputItems(answer *responsesSearchAnswer, session responses
 	}
 	for _, item := range answer.output {
 		if gjson.GetBytes(item, "type").String() == "function_call" &&
-			gjson.GetBytes(item, "name").String() == responsesSearchToolName {
+			isInjectedResponsesTool(gjson.GetBytes(item, "name").String()) {
 			continue
 		}
 		items = append(items, item)

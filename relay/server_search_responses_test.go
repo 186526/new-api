@@ -36,7 +36,10 @@ type responsesSearchFixture struct {
 	toolRequests chan string
 	toolChannel  int
 	searchReply  string
-	toolStatus   int
+	// fetchReply is what the tools-fetch endpoint answers with; the tool upstream
+	// serves both halves on one address, as a DeepSeek channel does.
+	fetchReply string
+	toolStatus int
 	// modelStatus is the status the model upstream answers with; zero means 200.
 	// A test that needs the loop's attempt to fail sets it, so the caller can
 	// drive the next attempt over the same request the way the controller does.
@@ -61,6 +64,7 @@ func newResponsesSearchFixture(t *testing.T, channelType int, reply func(round i
 		modelPaths:   make(chan string, 8),
 		toolRequests: make(chan string, 8),
 		searchReply:  `{"results":[{"url":"https://weather.example/","title":"Forecast"}]}`,
+		fetchReply:   `{"title":"Page","content":"Fetched page body."}`,
 		toolStatus:   http.StatusOK,
 	}
 	toolUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +72,10 @@ func newResponsesSearchFixture(t *testing.T, channelType int, reply func(round i
 		fixture.toolRequests <- r.URL.Path + ":" + r.Header.Get("Authorization") + ":" + string(body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(fixture.toolStatus)
+		if r.URL.Path == "/v1/tools/fetch" {
+			_, _ = io.WriteString(w, fixture.fetchReply)
+			return
+		}
 		_, _ = io.WriteString(w, fixture.searchReply)
 	}))
 	t.Cleanup(toolUpstream.Close)
@@ -149,6 +157,25 @@ const (
 		`"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",` +
 		`"function":{"name":"__newapi_web_search","arguments":"{\"query\":\"weather tomorrow\"}"}}]},"finish_reason":"tool_calls"}],` +
 		`"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}`
+	// responsesFetchFunctionCall is a bridged round in which the model read one
+	// page through the injected fetch tool.
+	responsesFetchFunctionCall = `{"id":"chatcmpl_3","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
+		`"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_2","type":"function",` +
+		`"function":{"name":"__newapi_web_fetch","arguments":"{\"url\":\"https://example.test/page\"}"}}]},"finish_reason":"tool_calls"}],` +
+		`"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}`
+	// responsesFetchFunctionCallAgain is the same page read again from a later
+	// offset, which the loop must answer without charging the document twice.
+	responsesFetchFunctionCallAgain = `{"id":"chatcmpl_4","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
+		`"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_3","type":"function",` +
+		`"function":{"name":"__newapi_web_fetch","arguments":"{\"url\":\"https://example.test/page\",\"offset\":1000}"}}]},"finish_reason":"tool_calls"}],` +
+		`"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}`
+	// responsesSearchAndFetchFunctionCalls is one round that asks for a search and
+	// a fetch at once.
+	responsesSearchAndFetchFunctionCalls = `{"id":"chatcmpl_5","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
+		`"message":{"role":"assistant","content":null,"tool_calls":[` +
+		`{"id":"call_1","type":"function","function":{"name":"__newapi_web_search","arguments":"{\"query\":\"weather tomorrow\"}"}},` +
+		`{"id":"call_2","type":"function","function":{"name":"__newapi_web_fetch","arguments":"{\"url\":\"https://example.test/page\"}"}}]},` +
+		`"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}`
 	// responsesSearchFinalAnswer is a bridged round that ran no search.
 	responsesSearchFinalAnswer = `{"id":"chatcmpl_2","object":"chat.completion","model":"fixture-model","choices":[{"index":0,` +
 		`"message":{"role":"assistant","content":"It will be sunny."},"finish_reason":"stop"}],` +
@@ -303,6 +330,39 @@ func TestResponsesHostedSearchStreamsTheItemEvents(t *testing.T) {
 		gjson.Get(responsesSearchEventData(t, events, "response.output_text.delta"), "delta").String())
 }
 
+// A streaming client reads a served fetch the same way: the fetch item and the
+// model's message are each added and done, and the terminal frame carries the
+// open_page action.
+func TestResponsesHostedFetchStreamsTheItemEvents(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		if round == 0 {
+			return responsesFetchFunctionCall
+		}
+		return responsesSearchFinalAnswer
+	})
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(true, `[{"type":"web_fetch"}]`), nil)
+	require.Nil(t, apiErr)
+	require.Equal(t, "text/event-stream", client.Header().Get("Content-Type"))
+
+	events := responsesSearchEvents(t, client.Body.String())
+	require.Equal(t, []string{
+		"response.created",
+		"response.output_item.added", "response.output_item.done",
+		"response.output_item.added",
+		"response.content_part.added", "response.output_text.delta",
+		"response.output_text.done", "response.content_part.done",
+		"response.output_item.done",
+		"response.completed",
+	}, responsesSearchEventNames(events))
+
+	completed := responsesSearchEventData(t, events, "response.completed")
+	require.Len(t, gjson.Get(completed, "response.output").Array(), 2)
+	require.Equal(t, "open_page", gjson.Get(completed, "response.output.0.action.type").String())
+	require.Equal(t, "https://example.test/page", gjson.Get(completed, "response.output.0.action.url").String())
+	require.Equal(t, "message", gjson.Get(completed, "response.output.1.type").String())
+}
+
 // One request settles once: the two rounds and the one search each add their own
 // charge, the whole loop writes a single consume log, and nothing is refunded.
 func TestResponsesHostedSearchBillsOneRequestOnce(t *testing.T) {
@@ -364,22 +424,124 @@ func TestResponsesHostedSearchDeclinesWhenAnotherLoopOwnsTheRequest(t *testing.T
 		"the ordinary path answered the request and reported the tool it could not send")
 }
 
-// A hosted fetch cannot be served by this loop, so a request that declares one is
-// refused rather than answered with the fetch silently dropped.
-func TestResponsesHostedSearchRefusesAHostedFetchTool(t *testing.T) {
-	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(int) string {
+// A hosted fetch is served by this loop the way the hosted search is: the round
+// offers a fetch function tool, the call runs through the tools-fetch contract,
+// and the client reads the document it read as an open_page web_search_call.
+func TestResponsesHostedFetchIsServedByTheMiddleLayer(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		if round == 0 {
+			return responsesFetchFunctionCall
+		}
 		return responsesSearchFinalAnswer
 	})
 	const withFetch = `[{"type":"web_search"},{"type":"web_fetch"}]`
 
-	_, _, apiErr := fixture.run(t, responsesSearchRequest(false, withFetch), nil)
+	client, info, apiErr := fixture.run(t, responsesSearchRequest(false, withFetch), nil)
+	require.Nil(t, apiErr, "a hosted fetch is served here rather than refused")
+	require.Equal(t, http.StatusOK, client.Code)
 
-	require.NotNil(t, apiErr, "a hosted fetch is refused rather than silently dropped")
-	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-	require.Equal(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode())
-	require.Contains(t, apiErr.Error(), "web_fetch")
-	require.Empty(t, fixture.modelBodies, "the request never reaches the upstream")
-	require.Empty(t, fixture.toolRequests)
+	first := <-fixture.modelBodies
+	require.NotContains(t, first, `"web_fetch"`, "the hosted fetch must not reach an upstream that cannot run it")
+	require.Equal(t, `["__newapi_web_search","__newapi_web_fetch"]`, gjson.Get(first, "tools.#.function.name").Raw,
+		"both declared hosted tools are offered as function tools")
+	require.Equal(t, `{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},`+
+		`"max_chars":{"type":"integer","minimum":1,"maximum":400000},"include_links":{"type":"boolean"}},`+
+		`"required":["url"],"additionalProperties":false}`,
+		gjson.Get(first, `tools.#(function.name=="__newapi_web_fetch").function.parameters`).Raw,
+		"the fetch schema is the one the chat middle layer publishes, paging members included")
+
+	require.Len(t, fixture.toolRequests, 1, "one fetch runs once")
+	require.Contains(t, <-fixture.toolRequests,
+		`/v1/tools/fetch:Bearer search-test-key:{"url":"https://example.test/page"}`,
+		"the call runs through the tools-fetch contract")
+
+	second := <-fixture.modelBodies
+	require.Equal(t, "__newapi_web_fetch", gjson.Get(second, "messages.1.tool_calls.0.function.name").String(),
+		"the call is replayed under the name the round offered")
+	require.Equal(t, "tool", gjson.Get(second, "messages.2.role").String())
+	require.Contains(t, gjson.Get(second, "messages.2.content").String(), "Fetched page body")
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 2, "the fetch item and the model's own message")
+	require.Equal(t, "web_search_call", output[0].Get("type").String())
+	require.Equal(t, "completed", output[0].Get("status").String())
+	require.Equal(t, "open_page", output[0].Get("action.type").String(),
+		"a fetch is the open_page action of the web_search tool")
+	require.Equal(t, "https://example.test/page", output[0].Get("action.url").String())
+	require.Equal(t, "message", output[1].Get("type").String())
+	require.NotContains(t, client.Body.String(), "__newapi_web_fetch",
+		"the client never declared the injected tool, so its name must not reach the answer")
+	require.Empty(t, diagnosticCodes(info), "nothing was dropped, so nothing may be reported as dropped")
+}
+
+// A conversation that declares both hosted web tools runs both: the round asks
+// for a search and a fetch, each executes through its own contract, and the
+// client reads one item per call in the order they ran.
+func TestResponsesHostedSearchAndFetchRunInOneConversation(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		if round == 0 {
+			return responsesSearchAndFetchFunctionCalls
+		}
+		return responsesSearchFinalAnswer
+	})
+	const both = `[{"type":"web_search"},{"type":"web_fetch"}]`
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(false, both), nil)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+
+	require.Len(t, fixture.toolRequests, 2, "both calls run")
+	var paths []string
+	for range 2 {
+		requested := <-fixture.toolRequests
+		paths = append(paths, strings.SplitN(requested, ":", 2)[0])
+	}
+	require.Equal(t, []string{"/v1/tools/search", "/v1/tools/fetch"}, paths)
+
+	first := <-fixture.modelBodies
+	require.Contains(t, first, "__newapi_web_search")
+	require.Contains(t, first, "__newapi_web_fetch")
+
+	second := <-fixture.modelBodies
+	require.Len(t, gjson.Get(second, "messages.#(role==\"tool\")#").Array(), 2,
+		"the model reads one result per call")
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 3, "one item per call and the model's message")
+	require.Equal(t, "search", output[0].Get("action.type").String())
+	require.Equal(t, "weather tomorrow", output[0].Get("action.query").String())
+	require.Equal(t, "open_page", output[1].Get("action.type").String())
+	require.Equal(t, "https://example.test/page", output[1].Get("action.url").String())
+	require.Equal(t, "message", output[2].Get("type").String())
+}
+
+// M97's rule reaches the Responses lane too: a request pays a fetch once per
+// document, so a model reading a second range of a page it already read is not
+// charged a second time. Both ranges still run, and the second reads the copy
+// the first stored.
+func TestResponsesHostedFetchPagesOneDocumentOnce(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
+		switch round {
+		case 0:
+			return responsesFetchFunctionCall
+		case 1:
+			return responsesFetchFunctionCallAgain
+		}
+		return responsesSearchFinalAnswer
+	})
+	fixture.fetchReply = `{"title":"Page","content":"` + strings.Repeat("The body of this page, long enough to page. ", 60) + `"}`
+	const withFetch = `[{"type":"web_fetch"}]`
+
+	_, _, apiErr := fixture.run(t, responsesSearchRequest(false, withFetch), nil)
+	require.Nil(t, apiErr)
+
+	require.Len(t, fixture.modelBodies, maxResponsesSearchRounds, "both ranges run before the answer")
+	logs := fixture.consumeLogs(t)
+	require.Len(t, logs, 1, "the request settles once")
+	charges := gjson.Get(logs[0].Other, "server_tool_charges").Array()
+	require.Len(t, charges, 1, "one document was priced once per range read")
+	require.Equal(t, constant.ToolsFetchModel, charges[0].Get("model").String(),
+		"the fetch is priced on its own contract")
 }
 
 // The injected tool name is a fixed literal, and an upstream rejects a duplicate
