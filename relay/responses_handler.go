@@ -74,12 +74,13 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
-	// A channel that cannot run the hosted web search tool itself is served by
-	// the middle layer instead: the request becomes function-tool rounds whose
-	// searches this relay executes, and the client reads only the final answer.
-	// The channel settings that decide it live on the attempt's channel meta,
-	// which the handler attaches before reading them, the way the compaction
-	// branch above does.
+	// A hosted web tool the channel cannot run is served by the middle layer
+	// instead: the request becomes function-tool rounds whose searches and fetches
+	// this relay executes, and the client reads only the final answer. The tool
+	// that is taken over is decided per tool, so a search the channel runs itself
+	// stays in the body it sends. The channel settings that decide it live on the
+	// attempt's channel meta, which the handler attaches before reading them, the
+	// way the compaction branch above does.
 	if compactionReq == nil {
 		info.InitChannelMeta(c)
 		if round, serveSearch := shouldResponsesUseServerSearch(c, info, responsesReq); serveSearch {
