@@ -108,6 +108,39 @@ func TestCountBillableToolCallFunctionCallSkipsReservedNames(t *testing.T) {
 	}
 }
 
+// The search loops bill each executed search themselves
+// (service.ServerSearchQuota.AddTool) and publish their own terminal answer
+// through writeResponsesSearchReply / writeClaudeSearchReply, which the handler
+// returns instead of letting an adaptor accumulate it, so the items they
+// publish there never reach a billing reader. A refused call does publish a
+// `failed` web_search_call item (relay/server_search_responses.go:387-389), and
+// countBillableToolItem ignores its status, so it is that missing accumulation
+// rather than the absence of an item that keeps refused calls off the
+// surcharge.
+//
+// What remains billable is therefore the substituted function name, which is
+// never priceable, while a web_search_call item a channel's own answer reports
+// still bills.
+func TestCountBillableToolCallInjectedSearchNameNeverBills(t *testing.T) {
+	operation_setting.SetToolPriceForTest("__newapi_web_search", 5)
+	t.Cleanup(func() {
+		operation_setting.DeleteToolPriceForTest("__newapi_web_search")
+	})
+
+	info := &RelayInfo{OriginModelName: "gpt-5.1"}
+	for i := 0; i < 7; i++ {
+		info.CountBillableToolCall(dto.BuildInCallFunctionCall, "__newapi_web_search")
+		info.CountBillableToolCall(dto.BuildInCallToolUse, "__newapi_web_search")
+	}
+	assert.Empty(t, info.ResponsesUsageInfo.BuiltInTools, "the substituted function name must not bill")
+
+	for i := 0; i < 4; i++ {
+		info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+	}
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearchPreview)
+	assert.Equal(t, 4, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+}
+
 // Upstream-reported counts replace per-item counts for the same key (an
 // explicit zero silences them) and ignore negatives; a count the request
 // itself proved belongs to one channel attempt, and a retry on another

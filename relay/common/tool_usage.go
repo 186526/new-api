@@ -21,10 +21,19 @@ const GoogleSearchGroundedPromptTool = "google_search_grounded_prompt"
 // tool name the built-in price seed prices
 // (operation_setting.IsBuiltInToolPriceKey) bill hosted tools; a client
 // function or tool_use with the same name is never counted under them.
+//
+// "__newapi_web_search" is the function tool both search loops substitute for
+// a hosted tool the channel cannot run (relay/server_search_responses.go:33,
+// relay/server_search_claude.go:39) and each loop rejects a request that
+// declares the name itself, so a call of it is always that substitution. Its
+// search is billed per execution (service.ServerSearchQuota.AddTool), so the
+// name must not bill per call as well: an operator price on it charged every
+// refused call too, and the executed ones twice.
 var reservedBillableToolNames = map[string]struct{}{
-	"web_fetch":      {},
-	"code_execution": {},
-	"tool_search":    {},
+	"web_fetch":           {},
+	"code_execution":      {},
+	"tool_search":         {},
+	"__newapi_web_search": {},
 }
 
 // MaxBillableToolCallCount bounds every tool count at settlement, whatever its
