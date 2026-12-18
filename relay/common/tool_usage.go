@@ -34,6 +34,14 @@ var reservedBillableToolNames = map[string]struct{}{
 	"code_execution":      {},
 	"tool_search":         {},
 	"__newapi_web_search": {},
+	// The name the Responses middle layer injects for a hosted fetch
+	// (relay/server_search_responses.go:36). Every call under it is a hosted
+	// fetch: the loop takes the tool over only when the client declared one, and
+	// each executed call is priced per execution by
+	// service.ServerSearchQuota.AddTool. A per-call count under the same name
+	// would therefore charge every refused call and charge every executed one
+	// twice.
+	"__newapi_web_fetch": {},
 }
 
 // MaxBillableToolCallCount bounds every tool count at settlement, whatever its

@@ -461,3 +461,30 @@ func TestImageGenerationCallCounterCommitDoesNotBillDeclarationsAlone(t *testing
 	(&ImageGenerationCallCounter{}).Commit(info)
 	assert.Equal(t, 0, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
+
+// The Responses middle layer injects __newapi_web_fetch and every call under it
+// is a hosted fetch that service.ServerSearchQuota.AddTool prices per execution
+// (relay/server_search_responses.go:36). The name is therefore reserved: an
+// operator price on it must not also bill per call, which would charge the calls
+// no channel ran and charge every executed one twice.
+func TestCountBillableToolCallInjectedFetchNameNeverBills(t *testing.T) {
+	const injected = "__newapi_web_fetch"
+	operation_setting.SetToolPriceForTest(injected, 7)
+	operation_setting.SetToolPriceForTest("lookup_order", 7)
+	t.Cleanup(func() {
+		operation_setting.DeleteToolPriceForTest(injected)
+		operation_setting.DeleteToolPriceForTest("lookup_order")
+	})
+
+	info := &RelayInfo{OriginModelName: "gpt-5.1"}
+	info.CountBillableToolCall(dto.BuildInCallFunctionCall, injected)
+	info.CountBillableToolCall(dto.BuildInCallToolUse, injected)
+	assert.NotContains(t, info.ResponsesUsageInfo.BuiltInTools, injected,
+		"a hosted fetch is priced per execution, so its injected name must not bill per call")
+
+	// The same price on a client function still bills, so the assertion above
+	// reads the name and not a price the operator never set.
+	info.CountBillableToolCall(dto.BuildInCallFunctionCall, "lookup_order")
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "lookup_order")
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["lookup_order"].CallCount)
+}
