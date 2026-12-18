@@ -474,6 +474,110 @@ func TestResponsesHostedFetchIsServedByTheMiddleLayer(t *testing.T) {
 	require.Empty(t, diagnosticCodes(info), "nothing was dropped, so nothing may be reported as dropped")
 }
 
+// A request that declares both hosted web tools on a channel that runs the
+// search itself is decided per tool: the search stays with the vendor, which
+// executes it and publishes its own web_search_call item, while the fetch — which
+// no OpenAI-family endpoint runs — is taken over here. A gate that answered the
+// whole request one way would either strip the fetch or drop it as
+// unsupported_hosted_tool.
+func TestResponsesHostedFetchIsTakenOverOnASearchCapableChannel(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		if round == 0 {
+			return `{"id":"resp_1","object":"response","created_at":1700000000,"status":"completed","model":"fixture-model",` +
+				`"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"__newapi_web_fetch",` +
+				`"arguments":"{\"url\":\"https://example.test/page\"}","status":"completed"}],` +
+				`"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}}`
+		}
+		return `{"id":"resp_2","object":"response","created_at":1700000000,"status":"completed","model":"fixture-model",` +
+			`"output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed",` +
+			`"content":[{"type":"output_text","text":"The page says so."}]}],` +
+			`"usage":{"input_tokens":21,"output_tokens":5,"total_tokens":26}}`
+	})
+	const bothHosted = `[{"type":"web_search"},{"type":"web_fetch"}]`
+
+	client, info, apiErr := fixture.run(t, responsesSearchRequest(false, bothHosted), nil)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+	require.Equal(t, "/responses", <-fixture.modelPaths, "a DeepSeek channel is reached through its native Responses endpoint")
+
+	first := <-fixture.modelBodies
+	require.Contains(t, first, `{"type":"web_search"}`,
+		"the channel runs the hosted search itself, so the client's tool must survive")
+	require.Contains(t, first, `"__newapi_web_fetch"`,
+		"the fetch the channel cannot run is offered as the function tool this loop executes")
+	require.NotContains(t, first, `"__newapi_web_search"`,
+		"a search the vendor executes must not also be offered as a function tool")
+	require.NotContains(t, first, `"web_fetch"`, "the hosted fetch must not reach an endpoint that cannot run it")
+	require.Empty(t, diagnosticCodes(info), "every declared tool was served, so nothing may be reported as dropped")
+
+	require.Len(t, fixture.toolRequests, 1, "only the taken-over fetch runs")
+	require.Contains(t, <-fixture.toolRequests, `/v1/tools/fetch:Bearer search-test-key:{"url":"https://example.test/page"}`)
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 2, "the fetch item and the model's own message")
+	require.Equal(t, "web_search_call", output[0].Get("type").String())
+	require.Equal(t, "open_page", output[0].Get("action.type").String())
+	require.Equal(t, "https://example.test/page", output[0].Get("action.url").String())
+	require.Equal(t, "message", output[1].Get("type").String())
+	require.Equal(t, "The page says so.", output[1].Get("content.0.text").String())
+}
+
+// The other half of the same rule: a request that declares the hosted search
+// alone on a channel that runs it is not intercepted at all. The client's body
+// reaches the upstream as written, and this loop executes nothing.
+func TestResponsesHostedSearchAloneStaysWithASearchCapableChannel(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		return `{"id":"resp_1","object":"response","created_at":1700000000,"status":"completed","model":"fixture-model",` +
+			`"output":[{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather tomorrow"}},` +
+			`{"type":"message","id":"msg_1","role":"assistant","status":"completed",` +
+			`"content":[{"type":"output_text","text":"It will be sunny."}]}],` +
+			`"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}}`
+	})
+
+	client, info, apiErr := fixture.run(t, responsesSearchRequest(false, hostedResponsesSearchTool), nil)
+	require.Nil(t, apiErr)
+	require.Equal(t, http.StatusOK, client.Code)
+
+	require.Len(t, fixture.modelBodies, 1, "one round, sent by the ordinary path")
+	sent := <-fixture.modelBodies
+	require.Contains(t, sent, `{"type":"web_search"}`, "the channel runs the search, so the tool survives")
+	require.NotContains(t, sent, `"__newapi_web_search"`, "nothing was injected")
+	require.Empty(t, fixture.toolRequests, "this loop executed nothing")
+	require.Empty(t, diagnosticCodes(info), "the vendor ran the tool, so nothing was dropped")
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 2, "the vendor's own items reach the client as the upstream wrote them")
+	require.Equal(t, "ws_1", output[0].Get("id").String())
+	require.Equal(t, "It will be sunny.", output[1].Get("content.0.text").String())
+}
+
+// A client may declare a function tool of the search's injected name on a
+// channel that runs the hosted search, because this loop injects only the fetch
+// there. The model's call under that name is the client's own: the loop does not
+// execute it and its item reaches the client.
+func TestResponsesHostedFetchLeavesAClientFunctionOfTheSearchNameAlone(t *testing.T) {
+	fixture := newResponsesSearchFixture(t, constant.ChannelTypeDeepSeek, func(round int) string {
+		return `{"id":"resp_1","object":"response","created_at":1700000000,"status":"completed","model":"fixture-model",` +
+			`"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"__newapi_web_search",` +
+			`"arguments":"{\"query\":\"weather\"}","status":"completed"}],` +
+			`"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}}`
+	})
+	const declared = `[{"type":"web_search"},{"type":"web_fetch"},` +
+		`{"type":"function","name":"__newapi_web_search","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}]`
+
+	client, _, apiErr := fixture.run(t, responsesSearchRequest(false, declared), nil)
+	require.Nil(t, apiErr, "the name is the client's here, so it is not refused")
+	require.Len(t, fixture.modelBodies, 1, "a client call ends the loop, because the client runs it")
+	require.Empty(t, fixture.toolRequests, "a call under the client's own name is not a web tool this loop runs")
+
+	output := gjson.Get(client.Body.String(), "output").Array()
+	require.Len(t, output, 1, "the client's call is handed back, not the middle layer's answer")
+	require.Equal(t, "function_call", output[0].Get("type").String())
+	require.Equal(t, "call_1", output[0].Get("call_id").String())
+	require.Equal(t, "__newapi_web_search", output[0].Get("name").String(),
+		"the name was injected by nobody this round, so the item must survive the strip")
+}
+
 // A conversation that declares both hosted web tools runs both: the round asks
 // for a search and a fetch, each executes through its own contract, and the
 // client reads one item per call in the order they ran.

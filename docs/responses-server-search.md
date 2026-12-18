@@ -2,12 +2,15 @@
 
 A `POST /v1/responses` request may declare OpenAI's hosted web search tool,
 `{"type":"web_search"}`, and the hosted fetch tool, `{"type":"web_fetch"}`. Only
-an upstream that runs those tools can answer them. When the selected channel
-cannot, this relay answers them itself: it rewrites the request into ordinary
-function-tool rounds, runs every search and every fetch the model asks for through
-the same authorized entry the `/v1/tools/search` and `/v1/tools/fetch` routes use,
-and renders the final answer in the Responses protocol — including the
-`web_search_call` items a Responses client expects to read.
+an upstream that runs a given tool can answer it, and the two tools are not
+served by the same set of channels: an OpenAI-family endpoint runs the search and
+never the fetch. When the selected channel cannot run a tool, this relay answers
+that tool itself: it rewrites the request into ordinary function-tool rounds,
+runs every search and every fetch the model asks for through the same authorized
+entry the `/v1/tools/search` and `/v1/tools/fetch` routes use, and renders the
+final answer in the Responses protocol — including the `web_search_call` items a
+Responses client expects to read. A tool the channel does run stays in the body
+it sends, so the vendor executes and bills it as usual.
 
 Before this feature the tool was dropped on the way to the upstream and the
 request settled as if the search had run. The production record is a Mistral
@@ -16,8 +19,9 @@ channel (type 42) reporting
 on a request that answered HTTP 200 with text the model wrote without searching.
 
 The code lives in `relay/server_search_responses.go`, the interception point is in
-`relay/responses_handler.go` (`ResponsesHelper`), and the channel capability is
-`responsesHostedSearchExecutableOn` in `relay/request_shape.go`.
+`relay/responses_handler.go` (`ResponsesHelper`), and the channel capability that
+decides the search's half of the split is `responsesHostedSearchExecutableOn` in
+`relay/request_shape.go`.
 
 ## When the request is intercepted
 
@@ -29,10 +33,11 @@ The code lives in `relay/server_search_responses.go`, the interception point is 
   `pass_through_body` is on: those bytes are the client's own.
 - No other middle layer already owns the request (`ginKeyServerSearchOwner`),
   which is what keeps a second loop from driving the same tool calls.
-- The request declares a hosted web tool — a hosted `web_search*` or a hosted
-  `web_fetch*`, both of which this loop serves.
-- `responsesHostedSearchExecutableOn(info)` is false, so the channel's own
-  endpoint does not run the tool.
+- The request declares at least one hosted web tool — a hosted `web_search*` or a
+  hosted `web_fetch*` — that this loop takes over. The decision is taken per
+  tool, not per request: the hosted search is left to a channel whose own
+  endpoint runs it, and the hosted fetch is always taken over, because no
+  endpoint of that family runs one.
 - `common.EndpointSupportFor(channelType).Responses` is true, so the protocol can
   reach the upstream at all. A channel with no Responses endpoint keeps the
   conversion's own refusal and its error code instead of a search that can never
@@ -78,7 +83,18 @@ differently:
 Responses lane: a channel earns an entry there when its endpoint is documented, or
 proven by its own billing reader, to accept the tool definition. Today that is
 Azure, DeepSeek, Ali, xAI, OpenAI, Moonshot, Zhipu v4 and Codex. On those types
-the client's bytes travel unchanged and nothing is executed here.
+the hosted search travels unchanged and the vendor executes and bills it.
+
+The fetch is a separate question, and the answer is never the channel: no entry
+of that table names `web_fetch` — OpenAI's Tool union lists no such type — and no
+converter writes a vendor fetch tool, so a declared hosted fetch is always taken
+over here, on every lane. A request that declares both tools on a channel that
+runs the search is therefore split: the vendor's `web_search` stays in the body
+the upstream reads, and only the fetch becomes a function tool this loop
+executes. `TestResponsesHostedFetchIsTakenOverOnASearchCapableChannel` pins that
+split, `TestResponsesHostedSearchAloneStaysWithASearchCapableChannel` pins the
+other side — a search-only request on the same channel is not intercepted at
+all.
 
 Anthropic, Gemini, Vertex and Aws are not in that table and do run the search:
 their converters rewrite the body into a Messages or `generateContent` request
@@ -108,23 +124,26 @@ Service capability is a different question and is answered elsewhere
 says nothing about whether some channel could proxy a search.
 
 There is no "off" value for this interception. To obtain the upstream's own
-behaviour, put the request on a channel whose converter writes the vendor's own
-hosted tool (Anthropic, Gemini, Vertex, Aws, or an advanced-custom route
-converting to Gemini or Messages) or a channel in the table above, or turn on
-pass-through body for that channel. An advanced-custom route converting to chat
+search behaviour, put the request on a channel whose converter writes the
+vendor's own hosted tool (Anthropic, Gemini, Vertex, Aws, or an advanced-custom
+route converting to Gemini or Messages) or a channel in the table above, or turn
+on pass-through body for that channel. An advanced-custom route converting to chat
 is not one of those channels: the chat body carries `web_search_options`, an
 OpenAI member with no statement about the endpoint behind it, so the middle layer
-keeps that request.
+keeps that search. None of these choices affects the fetch, which no channel of
+this family runs.
 
 ## The request a round sends
 
 The round body is the request the ordinary path would send, with two changes:
 
-- Every hosted `web_search*` and `web_fetch*` entry leaves `tools`; every client
-  tool stays exactly as written; a `tool_choice` that selects a hosted web tool is
-  dropped, because the tool the round offers is a function tool the choice cannot
-  select.
-- One function tool per hosted tool the client declared is appended, from the
+- Every hosted `web_search*` and `web_fetch*` entry this round took over leaves
+  `tools`; every client tool stays exactly as written, and so does a hosted
+  `web_search*` the channel runs itself. A `tool_choice` that selects a hosted
+  web tool this round took over is dropped, because the tool the round offers is
+  a function tool the choice cannot select; a choice naming a search the channel
+  runs stays, because the upstream was given that tool.
+- One function tool per hosted tool this round took over is appended, from the
   definitions the chat middle layer publishes (`service/websearch/server_tools.go`),
   so both lanes offer the model one description and one schema per tool:
 
@@ -164,12 +183,12 @@ The round body is the request the ordinary path would send, with two changes:
 }
 ```
 
-Only a tool the client declared is offered: the loop executes what the model asks
-for, and a fetch nobody declared would let the model read pages the client never
-asked about. A call's arguments are reduced to the members the injected schema of
-that tool publishes before they reach the tool contract, because the contract
-decodes them with `DisallowUnknownFields`; a model that invents another member
-reaches the tool as the members it names.
+Only a tool this round took over is offered: the loop executes what the model
+asks for, and a fetch nobody declared would let the model read pages the client
+never asked about. A call's arguments are reduced to the members the injected
+schema of that tool publishes before they reach the tool contract, because the
+contract decodes them with `DisallowUnknownFields`; a model that invents another
+member reaches the tool as the members it names.
 
 A `__newapi_web_fetch` call runs through `/v1/tools/fetch` with `url` and, when
 given, `offset`, `max_chars` and `include_links`.
@@ -205,7 +224,10 @@ names a tool the client never declared.
 
 Non-streaming: the final round's document with `output` replaced by the web calls
 this request ran, in the order they ran, followed by the model's own items with
-the calls of the injected tools removed.
+the calls of the injected tools removed. An item the vendor published for a tool
+it ran itself — its own `web_search_call` for a search this loop left with the
+channel — is not one of the injected calls, so it is appended exactly as the
+upstream wrote it.
 
 ```json
 {
@@ -277,16 +299,16 @@ result, and the request settles once with no tool charge. That is why the
 interception does not depend on such a channel existing.
 
 A client that declares a function tool named `__newapi_web_search` or
-`__newapi_web_fetch` is refused with `400 invalid_request` and told to rename it,
-because an upstream rejects a duplicate tool name.
+`__newapi_web_fetch` is refused with `400 invalid_request` and told to rename it
+when this round injects that name, because an upstream rejects a duplicate tool
+name. On a channel that runs the hosted search the search name is not injected,
+so a client function of that name is its own: the model's call under it ends the
+loop and reaches the client as the client's call.
 
-A request served by a channel that runs hosted search itself is not intercepted:
-the gate declines, and the request travels as the client wrote it. A hosted fetch
-declared beside it is then removed by the ordinary hosted-tool strip and reported
-as `unsupported_hosted_tool`, because no channel in that table declares
-`web_fetch` — OpenAI's own Tool union does not list the type. That is the same
-treatment every hosted type an endpoint does not accept receives, and it is not a
-refusal of the request.
+A request whose only hosted web tool is a search the channel runs itself is not
+intercepted: the gate declines, and the request travels as the client wrote it.
+A hosted fetch declared beside that search is taken over on its own, so the
+request is intercepted for the fetch while the search stays with the vendor.
 
 The retry loop is stopped for the whole request: `service.MarkServerSearchExecuted`
 is set by the tool execution, and `DecideRelayRetry` reads that marker before any
