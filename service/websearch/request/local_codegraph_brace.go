@@ -17,11 +17,27 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 	var blocks []localBlock
 	pending := -1
 	pendingContainer := false
+	pendingStale := false
+	parens := 0
 	state := localMaskState{}
 	lineNumber := 0
 	for _, raw := range strings.Split(content, "\n") {
 		lineNumber++
 		code := maskLocalSource(raw, &state, style)
+		trimmed := strings.TrimLeft(code, " \t")
+		if pendingStale {
+			// C and C# write a declaration's opening brace under its signature
+			// rather than at the end of it, so a signature that ended without an
+			// operator still owns a line that is only that brace. Any other next
+			// line with code on it means the declaration is complete on its own
+			// line; a blank line keeps the question open.
+			if trimmed != "" {
+				pendingStale = false
+				if !strings.HasPrefix(trimmed, "{") {
+					pending = -1
+				}
+			}
+		}
 		if pending < 0 && localScanAtTop(blocks) {
 			if kind, name, ok := localDeclarationAt(code, rules); ok {
 				symbols = append(symbols, localSymbol{
@@ -34,9 +50,19 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 		}
 		for _, character := range code {
 			switch character {
+			case '(', '[':
+				parens++
+			case ')', ']':
+				if parens > 0 {
+					parens--
+				}
 			case '{':
 				block := localBlock{symbol: -1}
-				if pending >= 0 {
+				// A brace inside a signature is part of the signature, not the
+				// body: `interface{}`, `struct{ A int }` and a destructured
+				// parameter list all sit between parentheses. Only a brace outside
+				// them opens the block a later closing brace ends.
+				if pending >= 0 && parens == 0 {
 					block = localBlock{container: pendingContainer, body: !pendingContainer, symbol: pending}
 					pending = -1
 				}
@@ -51,7 +77,15 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 			}
 		}
 		if pending >= 0 && !localStatementContinues(code) {
-			pending = -1
+			pendingStale = true
+		}
+	}
+	// A file cut at the read limit ends inside its last declaration's body. What
+	// was read is that declaration's body, so its range reaches the last line
+	// instead of stopping at its signature.
+	for _, block := range blocks {
+		if block.symbol >= 0 {
+			symbols[block.symbol].EndLine = lineNumber
 		}
 	}
 	return symbols

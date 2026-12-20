@@ -1,7 +1,6 @@
 package request
 
 import (
-	"net/url"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -69,7 +68,7 @@ func localCodeLineElement(node *html.Node) bool {
 // writeLocalCodeLines writes a viewer's line elements as one fenced block. Each
 // line keeps its indentation, because that is the sample; the line numbers are
 // not part of it and are not read.
-func writeLocalCodeLines(out *strings.Builder, node *html.Node, base *url.URL) {
+func writeLocalCodeLines(out *strings.Builder, node *html.Node) {
 	var lines []string
 	var collect func(*html.Node)
 	collect = func(current *html.Node) {

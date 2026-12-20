@@ -35,7 +35,7 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		// between every line of the sample; the lines are joined into the one fenced
 		// block the sample is.
 		if localCodeLineContainer(node) {
-			writeLocalCodeLines(out, node, base)
+			writeLocalCodeLines(out, node)
 			return
 		}
 	}

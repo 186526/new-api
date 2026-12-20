@@ -43,11 +43,17 @@ func localDeclarationAt(code string, rules localScanRules) (kind, name string, o
 			}
 		}
 	}
-	if index := strings.IndexByte(rest, '{'); index >= 0 {
+	if index := localTopBraceIndex(rest); index >= 0 {
 		rest = strings.TrimSpace(rest[:index])
 	}
 	if kind == "impl" {
-		// An impl names its target whole: impl Foo for Bar.
+		// An impl names its target whole: impl Foo for Bar. Its own generic
+		// parameters stand before the target and are not part of its name.
+		if strings.HasPrefix(rest, "<") {
+			if end := localMatchingAngle(rest); end > 0 {
+				rest = strings.TrimLeft(rest[end+1:], " \t")
+			}
+		}
 		if rest != "" {
 			return kind, rest, true
 		}
@@ -78,33 +84,27 @@ func localReceiverType(text string) string {
 
 // localLeadingWord reads the identifier a line starts with.
 func localLeadingWord(text string) string {
-	end := 0
-	for end < len(text) {
-		character := rune(text[end])
-		if character == '_' || unicode.IsLetter(character) || unicode.IsDigit(character) {
-			end++
-			continue
+	for index, character := range text {
+		if character != '_' && !unicode.IsLetter(character) && !unicode.IsDigit(character) {
+			return text[:index]
 		}
-		break
 	}
-	return text[:end]
+	return text
 }
 
 // localLeadingName reads a declaration's name, which is an identifier, possibly
 // dotted or namespaced. A trailing colon is the block's separator rather than
 // part of the name: Python writes `class Store:`.
 func localLeadingName(text string) string {
-	end := 0
-	for end < len(text) {
-		character := rune(text[end])
-		if character == '_' || character == '.' || character == '#' || character == ':' ||
-			unicode.IsLetter(character) || unicode.IsDigit(character) {
-			end++
-			continue
+	for index, character := range text {
+		switch {
+		case character == '_' || character == '.' || character == '#' || character == ':':
+		case unicode.IsLetter(character), unicode.IsDigit(character):
+		default:
+			return strings.TrimRight(text[:index], ":")
 		}
-		break
 	}
-	return strings.TrimRight(text[:end], ":")
+	return strings.TrimRight(text, ":")
 }
 
 // localMatchingParen reports the index of the parenthesis closing the one at the
@@ -116,6 +116,52 @@ func localMatchingParen(text string) int {
 		case '(':
 			depth++
 		case ')':
+			depth--
+			if depth == 0 {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+// localTopBraceIndex reports the index of the first brace outside parentheses
+// and angle brackets, which is the one that opens the body rather than one
+// belonging to a parameter's type.
+func localTopBraceIndex(text string) int {
+	parens, angles := 0, 0
+	for index, character := range text {
+		switch character {
+		case '(', '[':
+			parens++
+		case ')', ']':
+			if parens > 0 {
+				parens--
+			}
+		case '<':
+			angles++
+		case '>':
+			if angles > 0 {
+				angles--
+			}
+		case '{':
+			if parens == 0 && angles == 0 {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+// localMatchingAngle reports the index of the angle bracket closing the one at
+// the start of text, or -1 when it is not closed on this line.
+func localMatchingAngle(text string) int {
+	depth := 0
+	for index, character := range text {
+		switch character {
+		case '<':
+			depth++
+		case '>':
 			depth--
 			if depth == 0 {
 				return index

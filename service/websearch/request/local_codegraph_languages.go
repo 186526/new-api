@@ -1,29 +1,42 @@
 package request
 
 // localSourceStyle is how one language writes comments and strings.
+//
+// The two apostrophe fields exist because the same character that quotes a string
+// in most of these languages is part of something else in two of them: Rust marks
+// a lifetime with it, and Python writes its own words with it.
 type localSourceStyle struct {
 	lineComment string
 	blockOpen   string
 	blockClose  string
 	spanning    []string
 	quotes      string
+	// lifetimeQuotes drops the apostrophe as a string delimiter, which is how
+	// Rust writes `<'a>`.
+	lifetimeQuotes bool
+	// wordApostrophes keeps an apostrophe inside a word as text, which is how
+	// Python writes `user's`.
+	wordApostrophes bool
+	// spanningEscapes is a backslash escaping the delimiter of a multi-line
+	// string, which every language here except Go's raw literal does.
+	spanningEscapes bool
 }
 
 var localSourceStyles = map[string]localSourceStyle{
 	"go":         {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'"},
-	"typescript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'"},
-	"javascript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'"},
-	"rust":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
-	"java":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'"},
-	"kotlin":     {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'"},
+	"typescript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'", spanningEscapes: true},
+	"javascript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'", spanningEscapes: true},
+	"rust":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"", lifetimeQuotes: true},
+	"java":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},
+	"kotlin":     {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},
 	"c":          {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
 	"cpp":        {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
 	"csharp":     {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
 	"php":        {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
-	"swift":      {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'"},
-	"scala":      {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'"},
+	"swift":      {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},
+	"scala":      {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},
 	"dart":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"'"},
-	"python":     {lineComment: "#", spanning: []string{`"""`, `'''`}, quotes: "\"'"},
+	"python":     {lineComment: "#", spanning: []string{`"""`, `'''`}, quotes: "\"'", wordApostrophes: true, spanningEscapes: true},
 	"shell":      {lineComment: "#", quotes: "\"'"},
 }
 

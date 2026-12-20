@@ -2,6 +2,7 @@ package request
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -183,4 +184,57 @@ func localOutlineNumber(t *testing.T, text string) int {
 		t.Fatalf("value %q is not a number: %v", rest[:end], err)
 	}
 	return value
+}
+
+// A server that names no media type at all is read as markup, which is right for
+// a page and wrong for a source file: the HTML parser eats a generic's angle
+// brackets and the outline is never written. The address's extension says which
+// it is.
+func TestLocalFetchReadsAnUntypedSourceFileAsText(t *testing.T) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Del("Content-Type")
+		_, _ = w.Write([]byte("func Map[T any](items []T) []T {\n\treturn items\n}\n"))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL + "/generic.go", Contract: abstract.ContractToolsFetch})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	body := string(upstream.Body)
+	if !strings.Contains(body, "func Map[T any](items []T) []T {") {
+		t.Errorf("the source file was read as markup:\n%s", body)
+	}
+	if !strings.Contains(body, "Code outline (go, ") {
+		t.Errorf("the answer carries no code outline:\n%s", body)
+	}
+}
+
+// A redirect carries the document to a link that names no file, which is what an
+// object store's signed URL is. The address asked for still names the file, so
+// the outline and the title are read from it.
+func TestLocalFetchKeepsTheSourceLanguageAcrossARedirect(t *testing.T) {
+	server := newStubServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/download/7f3a" {
+			http.Redirect(w, r, "/download/7f3a", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(codegraphGoSource))
+	}))
+	t.Cleanup(server.Close)
+
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL + "/release/sample.go", Contract: abstract.ContractToolsFetch})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	body := string(upstream.Body)
+	if upstream.Title != "sample.go" {
+		t.Errorf("title = %q, want the file the address asked for names", upstream.Title)
+	}
+	if !strings.Contains(body, "Code outline (go, ") {
+		t.Errorf("the redirect dropped the code outline:\n%s", body)
+	}
 }

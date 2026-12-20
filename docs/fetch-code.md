@@ -16,16 +16,23 @@ decoding and the character cap:
 - a source file's own media type: `text/typescript`, `application/javascript`,
   `text/css`, `text/x-go`, `text/x-python`, `text/x-sql`, `text/x-patch`,
   `application/toml` and the rest of `localTextMediaTypes`
-  (`service/websearch/request/local.go`).
+  (`service/websearch/request/local_media.go`).
 
 A body whose header names `application/octet-stream` is decided by its bytes:
 the first 512 bytes are checked for a NUL or a C0 control character, and a body
-without one is served as text (`localLooksLikeText`, `local_source.go`). A PDF, an
-image or an archive keeps its own answer.
+without one is served as text (`localLooksLikeText`, `local_source.go`). A body
+with no `Content-Type` at all is read as markup, which is right for a page; when
+its address names a source file and its bytes are text, it is served as text
+instead, because the HTML parser eats a generic's angle brackets. A PDF, an image
+or an archive keeps its own answer (`localResponseKind`, `local_response.go`).
 
 A text answer carries a title taken from the address — the last path segment, or
 the host when the address names no file — because the body holds no `<title>` for
-the parser to read (`localSourceTitle`, `local_source.go`).
+the parser to read (`localSourceTitle`, `local_source.go`). A redirect that lands
+on a link naming no file, which is what an object store's signed URL is, does not
+rename the document: the language, the outline and the title are read from the
+address asked for when the address the redirect finished at carries no extension
+(`localTextAddress`, `local_source.go`).
 
 ## The outline a footer carries
 
@@ -70,12 +77,25 @@ package clause, and a grammar-based parser rejects the whole document on the fir
 syntax error.
 
 `local_codegraph_mask.go` blanks every comment and string literal in place, so a
-brace or a keyword inside one is not read as code. `local_codegraph_brace.go`
-counts the braces outside them and records a declaration only at the file's top
-level or one container deep — a method in a class, a function in an `impl` block —
-and never inside a function body. `local_codegraph_indent.go` reads Python, whose
-declarations end where the indent returns. `local_codegraph_languages.go` states
-each language's comment syntax, string delimiters and declaration keywords.
+brace or a keyword inside one is not read as code. A quote is a literal only where
+the language puts nothing else there: Rust writes a lifetime `'a` with the same
+character as a string, so its apostrophe quotes only a one-character literal such
+as `'{'`, and Python writes an apostrophe inside a word. A backslash escapes a
+multi-line string's delimiter everywhere except in Go's backtick literal.
+
+`local_codegraph_brace.go` counts the braces outside them and records a declaration
+only at the file's top level or one container deep — a method in a class, a
+function in an `impl` block — and never inside a function body. A brace between
+parentheses is part of the signature rather than the body: `func Foo(v
+interface{})`, `func Bar(x struct{ A int })` and a destructured parameter list all
+open and close before the body's brace. A signature that ends without an operator
+may still own a line that is only `{`, which is how C and C# write a class and a
+method; a cut file's last open block ends at the last line read.
+
+`local_codegraph_indent.go` reads Python, whose declarations end where the indent
+returns; a docstring and an indented comment are part of the declaration's range
+even though the masker blanks them. `local_codegraph_languages.go` states each
+language's comment syntax, string delimiters and declaration keywords.
 
 A file that is a handful of very long lines is bundled or generated, so it answers
 no outline (`localLooksMinified`, `local_codegraph_scan.go`). A language the

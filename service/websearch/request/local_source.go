@@ -77,11 +77,40 @@ func localSourceLanguage(target string) string {
 	return localSourceLanguageOf(finalURL)
 }
 
+// localTextAddress is the address that names the document: the one the redirect
+// finished at, unless that address carries no extension and the one asked for
+// does. A redirect to an object store's signed link has no file name in it, and
+// the extension of the address asked for is then the only statement of what the
+// file is.
+func localTextAddress(requested, finalURL *url.URL) *url.URL {
+	if finalURL != nil && localSourceExtension(finalURL.Path) != "" {
+		return finalURL
+	}
+	if requested != nil && localSourceExtension(requested.Path) != "" {
+		return requested
+	}
+	if finalURL != nil {
+		return finalURL
+	}
+	return requested
+}
+
+// localTextLanguage names the language of a text fetch.
+func localTextLanguage(requested, finalURL *url.URL) string {
+	return localSourceLanguageOf(localTextAddress(requested, finalURL))
+}
+
+// localTextTitle names a text fetch after the file the address names.
+func localTextTitle(requested, finalURL *url.URL) string {
+	return localSourceTitle(localTextAddress(requested, finalURL))
+}
+
 // localTextOutlineMode is what a text document's footer maps. The extension names
 // a source file, which is read as declarations; markdown names its own headings;
 // every other text type has neither. A page read as markup keeps its headings
 // whatever its address, because the extractor wrote them.
-func localTextOutlineMode(target *url.URL, mediaType string) localOutlineMode {
+func localTextOutlineMode(requested, finalURL *url.URL, mediaType string) localOutlineMode {
+	target := localTextAddress(requested, finalURL)
 	if target == nil {
 		return localOutlineNone
 	}

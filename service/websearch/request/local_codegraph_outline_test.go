@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const codegraphGoSource = `package sample
@@ -154,3 +155,118 @@ func TestLocalSourceLanguageFollowsTheAddress(t *testing.T) {
 }
 
 var _ = context.Background
+
+// localScannedRange reads one symbol out of a scan, so a test states the defect
+// as a line range rather than as a structure.
+func localScannedRange(t *testing.T, content, language, name string) localSymbol {
+	t.Helper()
+	for _, symbol := range localScannedSymbols(content, language) {
+		if symbol.Name == name {
+			return symbol
+		}
+	}
+	t.Fatalf("%s is not in the outline of:\n%s", name, content)
+	return localSymbol{}
+}
+
+// A file cut at the read limit ends inside its last declaration's body. What was
+// read is that body, so the declaration's range reaches the last line rather than
+// stopping at its signature.
+func TestLocalCodeOutlineReachesTheEndOfACutFile(t *testing.T) {
+	cut := "package sample\n\nfunc Foo() {\n\tvar a = 1\n"
+	symbol := localScannedRange(t, cut, "go", "Foo")
+	offset, length := newLocalLineOffsets(cut).span(symbol.StartLine, symbol.EndLine)
+	if end := offset + length; end != utf8.RuneCountInString(cut) {
+		t.Errorf("the cut declaration covers characters %d..%d, want the document's own end at %d",
+			offset, end, utf8.RuneCountInString(cut))
+	}
+	if symbol.StartLine != 3 {
+		t.Errorf("the cut declaration starts at line %d, want 3", symbol.StartLine)
+	}
+}
+
+// A brace inside a signature is part of the signature. Reading it as the body
+// closed the declaration on its own line and left the rest of its body looking
+// like top-level code.
+func TestLocalCodeOutlineIgnoresABraceInsideASignature(t *testing.T) {
+	interfaces := "package sample\n\nfunc Foo(v interface{}) {\n\tvar a = 1\n\tconst b = 2\n}\n"
+	if got := localScannedRange(t, interfaces, "go", "Foo"); got.EndLine != 6 {
+		t.Errorf("a func taking an interface{} ends at line %d, want its closing brace at 6", got.EndLine)
+	}
+	if symbols := localScannedSymbols(interfaces, "go"); len(symbols) != 1 {
+		t.Errorf("the function's own statements were listed as declarations: %+v", symbols)
+	}
+
+	destructured := "export function render({ title, body }: { title: string }) {\n  const x = 1;\n}\n"
+	if got := localScannedRange(t, destructured, "typescript", "render"); got.EndLine != 3 {
+		t.Errorf("a destructured parameter ends the declaration at line %d, want 3", got.EndLine)
+	}
+}
+
+// C and C# write a declaration's opening brace under its signature. The brace is
+// still the declaration's own, so its body ends at the matching close.
+func TestLocalCodeOutlineReadsAnAllmanBrace(t *testing.T) {
+	source := "class Foo\n{\npublic:\n  int a;\n};\n\nclass Bar {\n  int b;\n};\n"
+	foo := localScannedRange(t, source, "cpp", "Foo")
+	if foo.StartLine != 1 || foo.EndLine != 5 {
+		t.Errorf("the Allman class spans %d..%d, want 1..5", foo.StartLine, foo.EndLine)
+	}
+	bar := localScannedRange(t, source, "cpp", "Bar")
+	if bar.EndLine != 9 {
+		t.Errorf("the braced class ends at line %d, want 9", bar.EndLine)
+	}
+}
+
+// A Rust lifetime is written with the character that quotes a string. Reading
+// one as a string blanked the rest of the signature, and the closing brace of a
+// `'}'` literal did not close the block it was in.
+func TestLocalCodeOutlineReadsRustLifetimesAndCharLiterals(t *testing.T) {
+	lifetime := "pub fn parse<'a>(input: &'a str) -> Result<&'a str> {\n    input\n}\n\nfn next() {}\n"
+	parse := localScannedRange(t, lifetime, "rust", "parse")
+	if parse.StartLine != 1 || parse.EndLine != 3 {
+		t.Errorf("the lifetimed function spans %d..%d, want 1..3", parse.StartLine, parse.EndLine)
+	}
+	implementation := "impl<'a> Parser<'a> {\n    pub fn get(&self) -> &'a str {\n        self.x\n    }\n}\n"
+	if got := localScannedRange(t, implementation, "rust", "Parser<'a>"); got.EndLine != 5 {
+		t.Errorf("the impl spans lines 1..%d, want 1..5", got.EndLine)
+	}
+
+	literals := "fn check(ch: char) {\n    if ch == '{' {\n        return;\n    }\n    if ch == '}' {\n        return;\n    }\n}\n\nfn next() {}\n"
+	if got := localScannedRange(t, literals, "rust", "check"); got.EndLine != 8 {
+		t.Errorf("the function holding brace literals ends at line %d, want 8", got.EndLine)
+	}
+}
+
+// A backslash escapes the delimiter of a template literal. Reading the escaped
+// backtick as the end of the string turned the rest of the file into code and
+// then swallowed the declaration after it.
+func TestLocalCodeOutlineReadsAnEscapedTemplateDelimiter(t *testing.T) {
+	source := "const s = `a \\` } b`;\nfunction next() {}\n"
+	if got := localScannedRange(t, source, "javascript", "next"); got.StartLine != 2 {
+		t.Errorf("the declaration after the literal starts at line %d, want 2", got.StartLine)
+	}
+}
+
+// A Python docstring and a trailing comment are blanked by the mask, so the
+// scanner skipped them and the declaration ended above its own body.
+func TestLocalCodeOutlineKeepsAPythonDocstringInTheDeclaration(t *testing.T) {
+	docstring := "def foo():\n    \"\"\"doc\"\"\"\n\ndef bar():\n    return 1\n"
+	if got := localScannedRange(t, docstring, "python", "foo"); got.EndLine != 2 {
+		t.Errorf("the function spans lines 1..%d, want its docstring line 2", got.EndLine)
+	}
+	trailing := "def foo():\n    return 1\n    # trailing\n\ndef bar():\n    return 2\n"
+	if got := localScannedRange(t, trailing, "python", "foo"); got.EndLine != 3 {
+		t.Errorf("the function spans lines 1..%d, want its last comment line 3", got.EndLine)
+	}
+}
+
+// A declaration's name is read by character, so a name outside ASCII is the name
+// rather than the first byte of one.
+func TestLocalCodeOutlineKeepsANonASCIIIdentifier(t *testing.T) {
+	if got := localLeadingName("计算() {"); got != "计算" {
+		t.Errorf("the name read as %q, want 计算", got)
+	}
+	if got := localLeadingWord("计算()"); got != "计算" {
+		t.Errorf("the word read as %q, want 计算", got)
+	}
+}

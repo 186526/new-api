@@ -19,11 +19,17 @@ func localIndentedSymbols(content string, rules localScanRules) []localSymbol {
 	for index, raw := range strings.Split(content, "\n") {
 		lineNumber := index + 1
 		code := maskLocalSource(raw, &state, style)
+		indent := localIndentWidth(raw)
 		trimmed := strings.TrimLeft(code, " \t")
 		if strings.TrimSpace(trimmed) == "" {
+			// A line the masker blanked is still part of the body: a docstring and
+			// an indented comment are text a reader wants with the declaration
+			// they belong to. Only a line that was blank before masking is skipped.
+			if strings.TrimSpace(raw) != "" && len(scopes) > 0 && indent > scopes[len(scopes)-1].indent {
+				lastContentLine = lineNumber
+			}
 			continue
 		}
-		indent := localIndentWidth(code)
 		for len(scopes) > 0 && scopes[len(scopes)-1].indent >= indent {
 			if open := scopes[len(scopes)-1]; open.symbol >= 0 {
 				symbols[open.symbol].EndLine = lastContentLine
