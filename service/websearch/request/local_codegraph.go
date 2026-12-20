@@ -11,7 +11,8 @@ import (
 // each with the character range it occupies in the answer's own text. A caller
 // reads one declaration by asking for that range, which is the same `offset` and
 // `max_chars` any page is read with: the outline and the range are counted in the
-// one coordinate system a fetch answers in, so no line number reaches the caller.
+// one coordinate system a fetch answers in. The entry also states the line the
+// declaration starts on, as a reader's landmark; the line never decides a read.
 //
 // It exists because a source file is read by declaration rather than by page. A
 // 150,000-character file is six ranges read in order, and the function a reader
@@ -20,7 +21,8 @@ import (
 
 // localSymbol is one declaration of a source file: what kind of thing it is, its
 // name, the line range it occupies, and how deeply it nests (a method inside a
-// class or an impl block).
+// class or an impl block). The line range is what the character range is computed
+// from; StartLine is also printed as a landmark.
 type localSymbol struct {
 	Kind      string
 	Name      string
@@ -142,7 +144,8 @@ func (offsets localLineOffsets) span(startLine, endLine int) (offset, length int
 // renderLocalCodeOutline writes the outline as the footer block a paged source
 // answer carries. Every symbol names its own character range, so the caller reads
 // one declaration by passing that offset and length instead of paging through the
-// file.
+// file. The starting line is printed beside it as a landmark for a human reader;
+// a read is always made by offset, never by line.
 func renderLocalCodeOutline(outline localOutline, offsets localLineOffsets) string {
 	if len(outline.Symbols) == 0 {
 		return ""
@@ -154,7 +157,7 @@ func renderLocalCodeOutline(outline localOutline, offsets localLineOffsets) stri
 	out.WriteString(strconv.Itoa(outline.Lines))
 	out.WriteString(" lines, ")
 	out.WriteString(strconv.Itoa(outline.Chars))
-	out.WriteString(" chars). Each entry names its own range: read one with offset and max_chars.\n")
+	out.WriteString(" chars). line is a landmark only: read one with offset and max_chars.\n")
 	for index, symbol := range outline.Symbols {
 		if index == maxCodeOutlineSymbols {
 			out.WriteString("- … ")
@@ -163,9 +166,12 @@ func renderLocalCodeOutline(outline localOutline, offsets localLineOffsets) stri
 			break
 		}
 		offset, length := offsets.span(symbol.StartLine, symbol.EndLine)
-		line := strings.Repeat("  ", symbol.Depth) + "- " + symbol.Kind + " " +
-			clipText(symbol.Name, maxCodeOutlineNameChars) +
-			" | offset=" + strconv.Itoa(offset) + " len=" + strconv.Itoa(length) + "\n"
+		line := strings.Repeat("  ", symbol.Depth) + "- " + symbol.Kind
+		if name := clipText(symbol.Name, maxCodeOutlineNameChars); name != "" {
+			line += " " + name
+		}
+		line += " | line=" + strconv.Itoa(symbol.StartLine) +
+			" offset=" + strconv.Itoa(offset) + " len=" + strconv.Itoa(length) + "\n"
 		if out.Len()+len(line) > maxCodeOutlineBytes {
 			out.WriteString("- … ")
 			out.WriteString(strconv.Itoa(len(outline.Symbols) - index))

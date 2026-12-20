@@ -3,6 +3,7 @@ package request
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -99,7 +100,8 @@ func TestLocalCodeOutlineRefusesABundledFile(t *testing.T) {
 }
 
 // The outline and the range a caller reads by are one coordinate system, so the
-// line a declaration starts on holds the character offset the outline names.
+// line a declaration starts on holds the character offset the outline names. The
+// entry prints that line beside the range, and its first entry is on line 3.
 func TestLocalCodeOutlineNamesCharacterOffsets(t *testing.T) {
 	outline, ok := buildLocalOutline(codegraphGoSource, "go")
 	if !ok {
@@ -110,13 +112,28 @@ func TestLocalCodeOutlineNamesCharacterOffsets(t *testing.T) {
 	if !strings.Contains(rendered, "Code outline (go, ") {
 		t.Fatalf("the outline names no language:\n%s", rendered)
 	}
+	if !strings.Contains(rendered, "line is a landmark only") {
+		t.Errorf("the outline does not say what line is for:\n%s", rendered)
+	}
+	first, _, _ := strings.Cut(rendered, "\n")
+	if !strings.Contains(first, "read one with offset and max_chars") {
+		t.Errorf("the outline does not say how to read an entry:\n%s", rendered)
+	}
 	content := []rune(codegraphGoSource)
 	for _, symbol := range outline.Symbols {
 		offset, length := offsets.span(symbol.StartLine, symbol.EndLine)
+		entry := "line=" + strconv.Itoa(symbol.StartLine) + " offset=" + strconv.Itoa(offset) + " len=" + strconv.Itoa(length)
+		if !strings.Contains(rendered, entry) {
+			t.Errorf("%s is not printed with %s:\n%s", symbol.Name, entry, rendered)
+		}
 		got := string(content[offset : offset+length])
 		if !strings.Contains(got, "func ") && !strings.Contains(got, "type ") {
 			t.Errorf("%s at offset=%d len=%d answers %q, which is not the declaration", symbol.Name, offset, length, got)
 		}
+	}
+	config := localScannedRange(t, codegraphGoSource, "go", "Config")
+	if entry := "type Config | line=" + strconv.Itoa(config.StartLine) + " offset="; !strings.Contains(rendered, entry) {
+		t.Errorf("the entry prints no line before its range:\n%s", rendered)
 	}
 }
 
@@ -257,6 +274,153 @@ func TestLocalCodeOutlineKeepsAPythonDocstringInTheDeclaration(t *testing.T) {
 	trailing := "def foo():\n    return 1\n    # trailing\n\ndef bar():\n    return 2\n"
 	if got := localScannedRange(t, trailing, "python", "foo"); got.EndLine != 3 {
 		t.Errorf("the function spans lines 1..%d, want its last comment line 3", got.EndLine)
+	}
+}
+
+// A block declaration is listed once, under the first name its parentheses hold,
+// so the outline does not read `const (` itself as a constant called const.
+func TestLocalCodeOutlineReadsABlockDeclarationOnce(t *testing.T) {
+	source := "package sample\n\nconst (\n\t// a comment ahead of the first entry\n\tDefaultTimeout = 30\n\tMaxRetries     = 3\n)\n\nvar (\n\tErrNotReady = errors.New(\"not ready\")\n)\n\ntype (\n\tConfig struct{ Name string }\n)\n"
+	symbols := localScannedSymbols(source, "go")
+	want := []localSymbol{
+		{Kind: "const", Name: "DefaultTimeout", StartLine: 3, EndLine: 7},
+		{Kind: "var", Name: "ErrNotReady", StartLine: 9, EndLine: 11},
+		{Kind: "type", Name: "Config", StartLine: 13, EndLine: 15},
+	}
+	if len(symbols) != len(want) {
+		t.Fatalf("the outline lists %d declarations, want %d: %+v", len(symbols), len(want), symbols)
+	}
+	for index, expected := range want {
+		if symbols[index] != expected {
+			t.Errorf("entry %d = %+v, want %+v", index, symbols[index], expected)
+		}
+	}
+}
+
+// A method a JavaScript class declares without a keyword is a declaration, and
+// the statements in its body are not. A local variable inside a method used to be
+// listed at the class's depth because the method's brace was not recognised.
+func TestLocalCodeOutlineReadsClassMethodsWithoutAKeyword(t *testing.T) {
+	source := "export class Server {\n" +
+		"  private port: number;\n\n" +
+		"  listen(port: number) {\n    const local = 1;\n    return local;\n  }\n\n" +
+		"  async handleRequest(req: Request) {\n    for (const item of req) {\n      call(item);\n    }\n  }\n\n" +
+		"  get body() {\n    return this._body;\n  }\n\n" +
+		"  set body(v: string) {\n    this._body = v;\n  }\n\n" +
+		"  static create(): Foo {\n    return new Foo();\n  }\n\n" +
+		"  #privateMethod() {\n    let hidden = 1;\n  }\n}\n"
+	symbols := localScannedSymbols(source, "typescript")
+	want := []localSymbol{
+		{Kind: "class", Name: "Server", Depth: 0, StartLine: 1, EndLine: 30},
+		{Kind: "method", Name: "Server.listen", Depth: 1, StartLine: 4, EndLine: 7},
+		{Kind: "method", Name: "Server.handleRequest", Depth: 1, StartLine: 9, EndLine: 13},
+		{Kind: "method", Name: "Server.body", Depth: 1, StartLine: 15, EndLine: 17},
+		{Kind: "method", Name: "Server.body", Depth: 1, StartLine: 19, EndLine: 21},
+		{Kind: "method", Name: "Server.create", Depth: 1, StartLine: 23, EndLine: 25},
+		{Kind: "method", Name: "Server.#privateMethod", Depth: 1, StartLine: 27, EndLine: 29},
+	}
+	if len(symbols) != len(want) {
+		t.Fatalf("the outline lists %d declarations, want %d: %+v", len(symbols), len(want), symbols)
+	}
+	for index, expected := range want {
+		if symbols[index] != expected {
+			t.Errorf("entry %d = %+v, want %+v", index, symbols[index], expected)
+		}
+	}
+}
+
+// A control-flow statement opens a body, not a declaration: the local variables
+// and constants inside an if, a for or a switch belong to the function, and a
+// C-family condition is not a function signature.
+func TestLocalCodeOutlineDoesNotReadControlFlowAsDeclarations(t *testing.T) {
+	goSource := "package sample\n\nfunc Run() {\n\tif err != nil {\n\t\tconst local = 1\n\t\t_ = local\n\t}\n\tswitch kind {\n\tcase 1:\n\t\tvar another = 2\n\t\t_ = another\n\t}\n}\n"
+	if symbols := localScannedSymbols(goSource, "go"); len(symbols) != 1 || symbols[0].Name != "Run" {
+		t.Errorf("Go control flow was read as declarations: %+v", symbols)
+	}
+	cSource := "int run(int a) {\n    if (a > 0) {\n        int local = 1;\n    }\n    while (a > 0) {\n        a--;\n    }\n    return a;\n}\n"
+	symbols := localScannedSymbols(cSource, "c")
+	if len(symbols) != 1 || symbols[0].Name != "run" || symbols[0].StartLine != 1 || symbols[0].EndLine != 9 {
+		t.Errorf("C control flow was read as declarations: %+v", symbols)
+	}
+}
+
+// A brace in a signature is part of the signature even after a colon: TypeScript
+// writes a returned object type there, and C++ writes its constructor's
+// initializers there. The body's brace is the one after them.
+func TestLocalCodeOutlineFindsTheBodyAfterASignatureBrace(t *testing.T) {
+	typescript := "export function box(): { a: number } {\n  const inner = 1;\n  return { a: inner };\n}\n"
+	box := localScannedRange(t, typescript, "typescript", "box")
+	if box.StartLine != 1 || box.EndLine != 4 {
+		t.Errorf("the returned object type ended the declaration at %d..%d, want 1..4", box.StartLine, box.EndLine)
+	}
+	cpp := "class Foo {\npublic:\n    Foo(int x) : a{x}, b(x) {\n        int local = 1;\n    }\n};\n"
+	foo := localScannedRange(t, cpp, "cpp", "Foo")
+	if foo.EndLine != 6 {
+		t.Errorf("the initializer list ended the class at line %d, want 6", foo.EndLine)
+	}
+	for _, symbol := range localScannedSymbols(cpp, "cpp") {
+		if symbol.Name == "local" {
+			t.Errorf("a local variable in an initialised constructor was listed: %+v", symbol)
+		}
+	}
+}
+
+// A class inside a namespace is still a class, and its methods are still
+// declarations. The scan used to stop one container deep, so ClickHouse's
+// namespace-wrapped classes answered no outline at all.
+func TestLocalCodeOutlineReadsContainersNestedTwoDeep(t *testing.T) {
+	source := "namespace DB\n{\nclass Server : public IServer\n{\npublic:\n    void start()\n    {\n        int local = 1;\n    }\n};\n}\n"
+	symbols := localScannedSymbols(source, "cpp")
+	got := map[string]localSymbol{}
+	for _, symbol := range symbols {
+		got[symbol.Name] = symbol
+	}
+	class, listed := got["Server"]
+	if !listed || class.StartLine != 3 || class.EndLine != 10 || class.Depth != 1 {
+		t.Errorf("the class inside the namespace = %+v (listed %v), want lines 3..10 at depth 1", class, listed)
+	}
+	start, listed := got["start"]
+	if !listed || start.StartLine != 6 || start.EndLine != 9 || start.Depth != 2 {
+		t.Errorf("the method inside the class = %+v (listed %v), want lines 6..9 at depth 2", start, listed)
+	}
+}
+
+// A C-family function's declaration starts with its return type, not a keyword.
+// A prototype is not a declaration of its own, and does not spend an outline
+// entry: a header lists hundreds of them above the definitions.
+func TestLocalCodeOutlineReadsTypedCFunctions(t *testing.T) {
+	source := "#include <stdio.h>\n\n" +
+		"int square(int a);\n\n" +
+		"static void *persist_malloc(size_t n)\n{\n    return malloc(n);\n}\n\n" +
+		"unsigned long long compute(int a, int b) {\n    return a + b;\n}\n\n" +
+		"int main(int argc, char **argv) {\n    return 0;\n}\n\n" +
+		"typedef struct {\n    int x;\n} Point;\n"
+	symbols := localScannedSymbols(source, "c")
+	want := []localSymbol{
+		{Kind: "function", Name: "persist_malloc", StartLine: 5, EndLine: 8},
+		{Kind: "function", Name: "compute", StartLine: 10, EndLine: 12},
+		{Kind: "function", Name: "main", StartLine: 14, EndLine: 16},
+		{Kind: "typedef", Name: "struct", StartLine: 18, EndLine: 20},
+	}
+	if len(symbols) != len(want) {
+		t.Fatalf("the outline lists %d declarations, want %d: %+v", len(symbols), len(want), symbols)
+	}
+	for index, expected := range want {
+		if symbols[index] != expected {
+			t.Errorf("entry %d = %+v, want %+v", index, symbols[index], expected)
+		}
+	}
+
+	header := strings.Repeat("int header_decl(int a);\n", maxCodeOutlineSymbols)
+	header += "int defined(int a) {\n    return a;\n}\n"
+	defined := localScannedSymbols(header, "c")
+	if len(defined) != 1 || defined[0].Name != "defined" {
+		t.Errorf("prototypes spent outline entries above the definition: %d listed, %+v", len(defined), defined)
+	}
+
+	csharp := "public class Widget {\n    public HRESULT STDMETHODCALLTYPE foo() {\n        return 0;\n    }\n}\n"
+	if got := localScannedRange(t, csharp, "csharp", "foo"); got.StartLine != 2 || got.EndLine != 4 {
+		t.Errorf("a C# method with a calling-convention macro spans %d..%d, want 2..4", got.StartLine, got.EndLine)
 	}
 }
 

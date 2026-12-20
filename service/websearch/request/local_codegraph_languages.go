@@ -47,11 +47,21 @@ type localScanRules struct {
 	keywords       map[string]string
 	container      map[string]bool
 	parenFunctions bool
+	// methods reads a method written inside a container block without a keyword,
+	// which is how a JavaScript or TypeScript class declares one: `listen(port) {`.
+	methods bool
+	// typedFunctions reads a C-family function whose declaration starts with its
+	// return type rather than a keyword, such as `int main(int argc, char **argv)`.
+	typedFunctions bool
+	// blockDeclarations lists the keywords that may introduce a run of entries in
+	// parentheses instead of naming one: Go writes `const (`, `var (` and `type (`.
+	blockDeclarations map[string]bool
 }
 
 var localScanRuleTable = map[string]localScanRules{
 	"go": {
-		keywords: map[string]string{"func": "func", "type": "type", "var": "var", "const": "const"},
+		keywords:          map[string]string{"func": "func", "type": "type", "var": "var", "const": "const"},
+		blockDeclarations: map[string]bool{"type": true, "var": true, "const": true},
 	},
 	"typescript": localJavaScriptScanRules(),
 	"javascript": localJavaScriptScanRules(),
@@ -78,13 +88,15 @@ var localScanRuleTable = map[string]localScanRules{
 		keywords: map[string]string{
 			"struct": "struct", "union": "union", "enum": "enum", "typedef": "typedef",
 		},
+		typedFunctions: true,
 	},
 	"cpp": {
 		keywords: map[string]string{
 			"class": "class", "struct": "struct", "namespace": "namespace",
 			"enum": "enum", "union": "union",
 		},
-		container: map[string]bool{"class": true, "struct": true, "namespace": true},
+		container:      map[string]bool{"class": true, "struct": true, "namespace": true},
+		typedFunctions: true,
 	},
 	"csharp": {
 		keywords: map[string]string{
@@ -94,6 +106,7 @@ var localScanRuleTable = map[string]localScanRules{
 		container: map[string]bool{
 			"class": true, "interface": true, "struct": true, "record": true, "namespace": true,
 		},
+		typedFunctions: true,
 	},
 	"php": {
 		keywords: map[string]string{
@@ -144,6 +157,7 @@ func localJavaScriptScanRules() localScanRules {
 		container: map[string]bool{
 			"class": true, "interface": true, "namespace": true, "module": true, "enum": true,
 		},
+		methods: true,
 	}
 }
 

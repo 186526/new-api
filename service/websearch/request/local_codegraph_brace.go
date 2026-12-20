@@ -10,45 +10,83 @@ type localBlock struct {
 	symbol    int
 }
 
+// localPending is a declaration whose opening brace has not been read yet. A
+// declaration written as a keyword is recorded when its line is read; a C-family
+// function is held here until its body's brace proves it is not a prototype.
+type localPending struct {
+	symbol    int
+	container bool
+	typed     *localSymbol
+	stale     bool
+}
+
+func (pending localPending) active() bool {
+	return pending.symbol >= 0 || pending.typed != nil
+}
+
 // localBracedSymbols scans a language whose declarations end at a closing brace.
 func localBracedSymbols(content, language string, rules localScanRules) []localSymbol {
 	style := localSourceStyles[language]
+	lines := strings.Split(content, "\n")
+	masked := make([]string, len(lines))
+	state := localMaskState{}
+	for index, raw := range lines {
+		masked[index] = maskLocalSource(raw, &state, style)
+	}
 	var symbols []localSymbol
 	var blocks []localBlock
-	pending := -1
-	pendingContainer := false
-	pendingStale := false
+	pending := localPending{symbol: -1}
 	parens := 0
-	state := localMaskState{}
-	lineNumber := 0
-	for _, raw := range strings.Split(content, "\n") {
-		lineNumber++
-		code := maskLocalSource(raw, &state, style)
+	blockDecl, blockDeclParens := -1, 0
+	for index, code := range masked {
+		lineNumber := index + 1
+		chars := []rune(code)
 		trimmed := strings.TrimLeft(code, " \t")
-		if pendingStale {
+		lineParens := parens
+		bodyBrace := localBodyBraceIndex(chars, lineParens)
+		if pending.stale {
 			// C and C# write a declaration's opening brace under its signature
 			// rather than at the end of it, so a signature that ended without an
-			// operator still owns a line that is only that brace. Any other next
+			// operator still owns a line that carries that brace. Any other next
 			// line with code on it means the declaration is complete on its own
 			// line; a blank line keeps the question open.
 			if trimmed != "" {
-				pendingStale = false
+				pending.stale = false
 				if !strings.HasPrefix(trimmed, "{") {
-					pending = -1
+					pending = localPending{symbol: -1}
 				}
 			}
 		}
-		if pending < 0 && localScanAtTop(blocks) {
-			if kind, name, ok := localDeclarationAt(code, rules); ok {
+		// A block declaration owns everything between its parentheses: the entries
+		// inside `const (` are the block's contents, not declarations beside it.
+		if (blockDecl < 0 || lineParens <= blockDeclParens) && !pending.active() && localScanAtTop(blocks) {
+			if kind, ok := localBlockDeclarationAt(code, rules); ok {
+				symbols = append(symbols, localSymbol{
+					Kind: kind, Name: localBlockDeclarationName(masked, index),
+					Depth: localContainerDepth(blocks), StartLine: lineNumber, EndLine: lineNumber,
+				})
+				blockDecl, blockDeclParens = len(symbols)-1, lineParens
+			} else if kind, name, ok := localDeclarationAt(code, rules); ok {
 				symbols = append(symbols, localSymbol{
 					Kind: kind, Name: name, Depth: localContainerDepth(blocks),
 					StartLine: lineNumber, EndLine: lineNumber,
 				})
-				pending = len(symbols) - 1
-				pendingContainer = rules.container[kind]
+				pending = localPending{symbol: len(symbols) - 1, container: rules.container[kind]}
+			} else if name, ok := localMethodAt(code, rules, blocks, symbols); ok {
+				symbols = append(symbols, localSymbol{
+					Kind: "method", Name: name, Depth: localContainerDepth(blocks),
+					StartLine: lineNumber, EndLine: lineNumber,
+				})
+				pending = localPending{symbol: len(symbols) - 1}
+			} else if name, ok := localTypedFunctionAt(code, rules, blocks, symbols); ok {
+				held := localSymbol{
+					Kind: "function", Name: name, Depth: localContainerDepth(blocks),
+					StartLine: lineNumber, EndLine: lineNumber,
+				}
+				pending = localPending{symbol: -1, typed: &held}
 			}
 		}
-		for _, character := range code {
+		for position, character := range chars {
 			switch character {
 			case '(', '[':
 				parens++
@@ -56,15 +94,38 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 				if parens > 0 {
 					parens--
 				}
+			case ';':
+				// A prototype ends where it says it does. Waiting for the next line
+				// to disprove the brace that never came listed every C header
+				// function declared above its definition.
+				if parens <= lineParens && pending.typed != nil {
+					pending = localPending{symbol: -1}
+				}
 			case '{':
 				block := localBlock{symbol: -1}
-				// A brace inside a signature is part of the signature, not the
-				// body: `interface{}`, `struct{ A int }` and a destructured
-				// parameter list all sit between parentheses. Only a brace outside
-				// them opens the block a later closing brace ends.
-				if pending >= 0 && parens == 0 {
-					block = localBlock{container: pendingContainer, body: !pendingContainer, symbol: pending}
-					pending = -1
+				if position == bodyBrace {
+					switch {
+					case pending.symbol >= 0:
+						block = localBlock{container: pending.container, body: !pending.container, symbol: pending.symbol}
+						pending = localPending{symbol: -1}
+					case pending.typed != nil:
+						symbols = append(symbols, *pending.typed)
+						block = localBlock{body: true, symbol: len(symbols) - 1}
+						pending = localPending{symbol: -1}
+					default:
+						// A block no declaration owns is a control-flow body: the
+						// statements inside an if, a for or a `case 1: {` are not
+						// declarations, and an unattributed block let them be listed
+						// as top-level ones. A brace inside a signature stays
+						// unattributed; an `extern "C"` wrapper holds declarations,
+						// which are read as if the wrapper were not there.
+						switch {
+						case localLeadingWord(trimmed) == "extern":
+							block = localBlock{symbol: -1}
+						case parens == lineParens:
+							block = localBlock{body: true, symbol: -1}
+						}
+					}
 				}
 				blocks = append(blocks, block)
 			case '}':
@@ -76,34 +137,39 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 				}
 			}
 		}
-		if pending >= 0 && !localStatementContinues(code) {
-			pendingStale = true
+		if pending.active() && !localStatementContinues(code) {
+			pending.stale = true
+		}
+		if blockDecl >= 0 && parens <= blockDeclParens {
+			symbols[blockDecl].EndLine = lineNumber
+			blockDecl = -1
 		}
 	}
 	// A file cut at the read limit ends inside its last declaration's body. What
 	// was read is that declaration's body, so its range reaches the last line
 	// instead of stopping at its signature.
+	if blockDecl >= 0 {
+		symbols[blockDecl].EndLine = len(masked)
+	}
 	for _, block := range blocks {
 		if block.symbol >= 0 {
-			symbols[block.symbol].EndLine = lineNumber
+			symbols[block.symbol].EndLine = len(masked)
 		}
 	}
 	return symbols
 }
 
 // localScanAtTop reports whether a declaration may start here: at the file's top
-// level or inside one container, and never inside a function or method body.
+// level or inside any number of container blocks, and never inside a function or
+// method body. Nesting is not itself a reason to stop: a class inside a namespace
+// is still a class, and its methods are still its methods.
 func localScanAtTop(blocks []localBlock) bool {
-	containers := 0
 	for _, block := range blocks {
 		if block.body {
 			return false
 		}
-		if block.container {
-			containers++
-		}
 	}
-	return containers <= 1
+	return true
 }
 
 // localContainerDepth is how many containers the current position sits in.
@@ -149,4 +215,153 @@ func localStatementContinues(code string) bool {
 		}
 	}
 	return false
+}
+
+// localBodyBraceIndex reports the brace on this line that opens a declaration's
+// body, or -1 when the line holds none. Without a colon the first brace outside
+// parentheses and brackets is the body. A colon before that brace writes the
+// return type or C++'s initializer list, so the body is the last brace on the
+// line, and a line whose only brace after the colon is the type expression has no
+// body: TypeScript's `foo(): { a: number };` declares a member.
+//
+// The colon-led expression is read as a balanced group. A semicolon inside it or
+// after it ends the signature, which is how a member declaration is told from a
+// method with a body.
+func localBodyBraceIndex(chars []rune, startParens int) int {
+	parens := startParens
+	var topBraces, topColons []int
+	var open []int
+	closed := map[int]int{}
+	for index, character := range chars {
+		switch character {
+		case '(', '[':
+			parens++
+		case ')', ']':
+			if parens > startParens {
+				parens--
+			}
+		case ':':
+			if parens == startParens {
+				topColons = append(topColons, index)
+			}
+		case '{':
+			if parens == startParens {
+				topBraces = append(topBraces, index)
+			}
+			open = append(open, index)
+		case '}':
+			if last := len(open) - 1; last >= 0 {
+				closed[open[last]] = index
+				open = open[:last]
+			}
+		}
+	}
+	if len(topBraces) == 0 {
+		return -1
+	}
+	first := topBraces[0]
+	colon := -1
+	for _, candidate := range topColons {
+		if candidate < first {
+			colon = candidate
+		}
+	}
+	if colon < 0 {
+		// A container written on one line with a member keeps the container's
+		// brace as its body: `class A { void f() {} }` opens at the first one.
+		return first
+	}
+	last := topBraces[len(topBraces)-1]
+	semicolon := localTopLevelSemicolon(chars, colon, startParens)
+	if semicolon >= 0 && semicolon > colon {
+		// The signature ends at its own semicolon, so whatever brace came before
+		// it belongs to the type or to an initializer, not to a body.
+		return -1
+	}
+	switch localFirstCodeRune(chars, colon+1) {
+	case '{':
+		if close, ok := closed[first]; ok && close < last {
+			return last
+		}
+		return -1
+	case '<':
+		if close := localMatchingAngleAt(chars, first); close >= 0 {
+			if next := localNextTopBrace(chars, close, startParens); next >= 0 {
+				return next
+			}
+		}
+		return -1
+	}
+	return last
+}
+
+// localMatchingAngleAt reports the index of the angle bracket closing the one at
+// the index, or -1 when it is not closed on the line.
+func localMatchingAngleAt(chars []rune, from int) int {
+	depth := 0
+	for index := from; index < len(chars); index++ {
+		switch chars[index] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+// localTopLevelSemicolon reports the last semicolon outside parentheses, or -1.
+func localTopLevelSemicolon(chars []rune, from, startParens int) int {
+	parens := startParens
+	found := -1
+	for index := from; index < len(chars); index++ {
+		switch chars[index] {
+		case '(', '[':
+			parens++
+		case ')', ']':
+			if parens > startParens {
+				parens--
+			}
+		case ';':
+			if parens == startParens {
+				found = index
+			}
+		}
+	}
+	return found
+}
+
+// localNextTopBrace reports the first brace after the index that is outside
+// parentheses, or -1.
+func localNextTopBrace(chars []rune, from, startParens int) int {
+	parens := startParens
+	for index := from + 1; index < len(chars); index++ {
+		switch chars[index] {
+		case '(', '[':
+			parens++
+		case ')', ']':
+			if parens > startParens {
+				parens--
+			}
+		case '{':
+			if parens == startParens {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+// localFirstCodeRune reports the first character that is not a space after the
+// index, or 0 when the line ends first.
+func localFirstCodeRune(chars []rune, from int) rune {
+	for index := from; index < len(chars); index++ {
+		if chars[index] != ' ' && chars[index] != '\t' {
+			return chars[index]
+		}
+	}
+	return 0
 }

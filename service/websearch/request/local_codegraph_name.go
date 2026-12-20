@@ -59,8 +59,15 @@ func localDeclarationAt(code string, rules localScanRules) (kind, name string, o
 		}
 	}
 	name = localLeadingName(rest)
-	if name == "" {
-		name = kind
+	if name == keyword || name == "" {
+		// A declaration that names nothing keeps its kind alone: `namespace {` is
+		// anonymous, and the outline writes one word rather than `namespace
+		// namespace`. A C block's `typedef struct {` is the exception, because the
+		// name it defines comes after the closing brace.
+		name = ""
+		if kind == "typedef" {
+			name = keyword
+		}
 	}
 	if receiver != "" {
 		name = receiver + "." + name
