@@ -24,6 +24,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -31,9 +32,10 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Switch } from '@/components/ui/switch'
 
 import { TOOL_CONTRACTS, TOOL_ENDPOINTS } from '../lib/group-policies'
-import { isHttpUrl } from '../lib/tool-call'
+import { FETCH_RANGE, isHttpUrl } from '../lib/tool-call'
 import {
   listDebugKeys,
   sendDebugToolRequest,
@@ -64,9 +66,17 @@ export function ChannelToolDebugger(props: {
   const [endpoint, setEndpoint] = useState(props.endpoint)
   const [model, setModel] = useState(props.model ?? '')
   const [input, setInput] = useState('')
+  const [offset, setOffset] = useState('')
+  const [maxChars, setMaxChars] = useState('')
+  const [includeLinks, setIncludeLinks] = useState(false)
   const [keyId, setKeyId] = useState('')
   const [isSending, setIsSending] = useState(false)
-  const [errors, setErrors] = useState<{ model?: boolean; input?: boolean }>({})
+  const [errors, setErrors] = useState<{
+    model?: boolean
+    input?: boolean
+    offset?: boolean
+    maxChars?: boolean
+  }>({})
   const keys = useQuery({
     queryKey: ['tools-api', 'debug-keys', props.userId],
     queryFn: ({ signal }) => listDebugKeys(signal),
@@ -74,6 +84,7 @@ export function ChannelToolDebugger(props: {
     meta: { errorToast: false },
   })
   const fetchEndpoint = endpoint.endsWith('/fetch')
+  const toolsFetch = endpoint === 'tools/fetch'
   const allKeys = keys.data ?? []
   const groups = [...new Set(allKeys.map((key) => key.group).filter(Boolean))]
   const options = group ? allKeys.filter((key) => key.group === group) : allKeys
@@ -83,13 +94,45 @@ export function ChannelToolDebugger(props: {
 
   useEffect(() => () => pending.current?.abort(), [])
 
+  /**
+   * A range field as the number it names, or `undefined` when the reader left it
+   * blank. A field the reader did fill is only accepted inside its bounds; that
+   * check is `validRange`.
+   */
+  function readWholeNumber(text: string): number | undefined {
+    return text.trim() ? Number(text) : undefined
+  }
+
+  function validRange(
+    value: number | undefined,
+    min: number,
+    max: number
+  ): boolean {
+    if (value === undefined) return true
+    return Number.isInteger(value) && value >= min && value <= max
+  }
+
   function validate(): boolean {
     const next = {
       model: endpoint === 'alpha/search' && !model.trim(),
       input: !input.trim() || (fetchEndpoint && !isHttpUrl(input)),
+      offset: false,
+      maxChars: false,
+    }
+    if (toolsFetch) {
+      next.offset = !validRange(
+        readWholeNumber(offset),
+        FETCH_RANGE.offsetMin,
+        Number.MAX_SAFE_INTEGER
+      )
+      next.maxChars = !validRange(
+        readWholeNumber(maxChars),
+        FETCH_RANGE.maxCharsMin,
+        FETCH_RANGE.maxCharsMax
+      )
     }
     setErrors(next)
-    return !next.model && !next.input
+    return !next.model && !next.input && !next.offset && !next.maxChars
   }
 
   async function submit(): Promise<void> {
@@ -102,7 +145,20 @@ export function ChannelToolDebugger(props: {
     pending.current = controller
     try {
       const response = await sendDebugToolRequest(
-        { endpoint, input: input.trim(), model: model.trim() },
+        {
+          endpoint,
+          input: input.trim(),
+          model: model.trim(),
+          // The range members belong to `tools/fetch`; every other contract
+          // ignores them, so they are left out rather than sent and discarded.
+          ...(toolsFetch
+            ? {
+                offset: readWholeNumber(offset),
+                maxChars: readWholeNumber(maxChars),
+                includeLinks,
+              }
+            : {}),
+        },
         Number(keyId),
         controller.signal,
         props.fixedChannelId
@@ -278,6 +334,67 @@ export function ChannelToolDebugger(props: {
               <FieldError id={`${id}-input-error`}>{inputError}</FieldError>
             )}
           </Field>
+          {toolsFetch && (
+            <>
+              <Field data-invalid={!!errors.offset}>
+                <FieldLabel htmlFor={`${id}-offset`}>{t('Offset')}</FieldLabel>
+                <Input
+                  id={`${id}-offset`}
+                  inputMode='numeric'
+                  placeholder='0'
+                  value={offset}
+                  disabled={isSending}
+                  aria-invalid={!!errors.offset}
+                  aria-describedby={
+                    errors.offset ? `${id}-offset-error` : undefined
+                  }
+                  onChange={(event) => setOffset(event.currentTarget.value)}
+                />
+                {errors.offset && (
+                  <FieldError id={`${id}-offset-error`}>
+                    {t('Enter a whole number of at least 0.')}
+                  </FieldError>
+                )}
+              </Field>
+              <Field data-invalid={!!errors.maxChars}>
+                <FieldLabel htmlFor={`${id}-max-chars`}>
+                  {t('Max chars')}
+                </FieldLabel>
+                <Input
+                  id={`${id}-max-chars`}
+                  inputMode='numeric'
+                  placeholder='24000'
+                  value={maxChars}
+                  disabled={isSending}
+                  aria-invalid={!!errors.maxChars}
+                  aria-describedby={
+                    errors.maxChars ? `${id}-max-chars-error` : undefined
+                  }
+                  onChange={(event) => setMaxChars(event.currentTarget.value)}
+                />
+                {errors.maxChars && (
+                  <FieldError id={`${id}-max-chars-error`}>
+                    {t('Enter a whole number between 1 and 400000.')}
+                  </FieldError>
+                )}
+              </Field>
+              <Field orientation='horizontal'>
+                <Switch
+                  id={`${id}-include-links`}
+                  nativeButton
+                  render={<button type='button' />}
+                  checked={includeLinks}
+                  disabled={isSending}
+                  onCheckedChange={setIncludeLinks}
+                />
+                <FieldContent>
+                  <FieldLabel htmlFor={`${id}-include-links`}>
+                    {t('Include links')}
+                  </FieldLabel>
+                </FieldContent>
+              </Field>
+            </>
+          )}
           <div>
             <Button
               type='submit'

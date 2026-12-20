@@ -25,6 +25,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -32,6 +33,7 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Switch } from '@/components/ui/switch'
 import {
   TOOL_CONTRACTS,
   TOOL_ENDPOINTS,
@@ -42,7 +44,9 @@ import {
   buildToolPayload,
   runToolRequest,
   toolsFormSchema,
+  withFetchRange,
   type ToolResponse,
+  type ToolsFormInput,
   type ToolsFormValues,
 } from '../../lib/tools-request'
 import { PlaygroundGroupSelect } from '../shared/playground-group-select'
@@ -69,6 +73,27 @@ function statusOf(result: ToolResponse): ResponseStatus {
 }
 
 /**
+ * The body the cURL tab previews. The form holds numbers as text, so they are
+ * read back here rather than after a submit: the tab shows the request a reader
+ * would send with the fields as they stand.
+ */
+function previewPayload(values: ToolsFormInput): unknown {
+  const numberOrUndefined = (text: string | undefined) => {
+    if (!text?.trim()) return undefined
+    const value = Number(text)
+    return Number.isFinite(value) ? value : undefined
+  }
+  return buildToolPayload({
+    endpoint: values.endpoint,
+    input: values.input,
+    model: values.model,
+    offset: numberOrUndefined(values.offset),
+    maxChars: numberOrUndefined(values.maxChars),
+    includeLinks: values.includeLinks,
+  })
+}
+
+/**
  * The Tools workbench of the console playground: build one request on the left,
  * read the answer on the right.
  *
@@ -87,21 +112,31 @@ export function ToolsWorkbench(props: {
   const [group, setGroup] = useState(props.group)
   const [answered, setAnswered] = useState<{
     endpoint: ToolsFormValues['endpoint']
+    /** The URL the answer was read from, so a range read reuses it. */
+    url: string
+    /** The range that answer held, when it was a range. */
+    offset?: number
+    maxChars?: number
     response: ToolResponse
   }>()
   const [failure, setFailure] = useState('')
   const [pendingRequest, setPendingRequest] = useState(false)
-  const form = useForm<ToolsFormValues>({
+  const form = useForm<ToolsFormInput, unknown, ToolsFormValues>({
     resolver: zodResolver(toolsFormSchema),
     defaultValues: {
       endpoint: props.endpoint,
       input: '',
       model: props.model ?? '',
+      offset: '',
+      maxChars: '',
+      includeLinks: undefined,
     },
   })
   const endpoint = form.watch('endpoint')
+  const includeLinks = form.watch('includeLinks')
   const values = form.watch()
   const fetchEndpoint = endpoint.endsWith('/fetch')
+  const toolsFetch = endpoint === 'tools/fetch'
   const { errors } = form.formState
   const inputError = fetchEndpoint
     ? t('Enter an HTTP or HTTPS URL without credentials.')
@@ -109,6 +144,7 @@ export function ToolsWorkbench(props: {
 
   useEffect(() => () => pending.current?.abort(), [])
 
+  /** Sends one Tools request and shows its answer; every range read reuses it. */
   async function submit(submitted: ToolsFormValues): Promise<void> {
     if (pending.current) return
     setAnswered(undefined)
@@ -119,7 +155,13 @@ export function ToolsWorkbench(props: {
     try {
       const response = await runToolRequest(submitted, group, controller.signal)
       if (!controller.signal.aborted) {
-        setAnswered({ endpoint: submitted.endpoint, response })
+        setAnswered({
+          endpoint: submitted.endpoint,
+          url: submitted.input,
+          offset: submitted.offset,
+          maxChars: submitted.maxChars,
+          response,
+        })
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -129,6 +171,34 @@ export function ToolsWorkbench(props: {
       pending.current = null
       if (!controller.signal.aborted) setPendingRequest(false)
     }
+  }
+
+  /**
+   * Reads another range of the page already answered.
+   *
+   * `tools/fetch` names the range in its body; `moonshot/fetch` reads only the
+   * URL, so the range travels in the fragment. Both go through `submit`, which
+   * is the one path that authenticates and bills a Tools request. The address
+   * is the one the shown answer came from, not whatever the field holds now, so
+   * a range read always continues the page on screen.
+   */
+  async function readRange(offset: number, maxChars: number): Promise<void> {
+    if (!answered) return
+    form.setValue('offset', String(offset))
+    form.setValue('maxChars', String(maxChars))
+    const url =
+      answered.endpoint === 'moonshot/fetch'
+        ? withFetchRange(answered.url, offset, maxChars)
+        : answered.url
+    if (answered.endpoint === 'moonshot/fetch') form.setValue('input', url)
+    await submit({
+      endpoint: answered.endpoint,
+      input: url,
+      model: values.model,
+      offset,
+      maxChars,
+      includeLinks: includeLinks ?? undefined,
+    })
   }
 
   function applyExample(name: ToolsFormValues['endpoint']): void {
@@ -233,6 +303,87 @@ export function ToolsWorkbench(props: {
                 <FieldError id={`${id}-input-error`}>{inputError}</FieldError>
               )}
             </Field>
+            {toolsFetch && (
+              <>
+                <Field data-invalid={!!errors.offset}>
+                  <FieldLabel htmlFor={`${id}-offset`}>
+                    {t('Offset')}
+                  </FieldLabel>
+                  <Input
+                    id={`${id}-offset`}
+                    inputMode='numeric'
+                    placeholder='0'
+                    aria-invalid={!!errors.offset}
+                    disabled={pendingRequest}
+                    aria-describedby={
+                      errors.offset ? `${id}-offset-error` : `${id}-offset-hint`
+                    }
+                    {...form.register('offset')}
+                  />
+                  {errors.offset ? (
+                    <FieldError id={`${id}-offset-error`}>
+                      {t('Enter a whole number of at least 0.')}
+                    </FieldError>
+                  ) : (
+                    <FieldDescription id={`${id}-offset-hint`}>
+                      {t('The character the answer starts at.')}
+                    </FieldDescription>
+                  )}
+                </Field>
+                <Field data-invalid={!!errors.maxChars}>
+                  <FieldLabel htmlFor={`${id}-max-chars`}>
+                    {t('Max chars')}
+                  </FieldLabel>
+                  <Input
+                    id={`${id}-max-chars`}
+                    inputMode='numeric'
+                    placeholder='24000'
+                    aria-invalid={!!errors.maxChars}
+                    disabled={pendingRequest}
+                    aria-describedby={
+                      errors.maxChars
+                        ? `${id}-max-chars-error`
+                        : `${id}-max-chars-hint`
+                    }
+                    {...form.register('maxChars')}
+                  />
+                  {errors.maxChars ? (
+                    <FieldError id={`${id}-max-chars-error`}>
+                      {t('Enter a whole number between 1 and 400000.')}
+                    </FieldError>
+                  ) : (
+                    <FieldDescription id={`${id}-max-chars-hint`}>
+                      {t('How many characters one answer holds.')}
+                    </FieldDescription>
+                  )}
+                </Field>
+                <Field orientation='horizontal'>
+                  <Switch
+                    id={`${id}-include-links`}
+                    nativeButton
+                    render={<button type='button' />}
+                    checked={includeLinks === true}
+                    disabled={pendingRequest}
+                    onCheckedChange={(checked) =>
+                      form.setValue('includeLinks', checked)
+                    }
+                  />
+                  <FieldContent>
+                    <FieldLabel htmlFor={`${id}-include-links`}>
+                      {t('Include links')}
+                    </FieldLabel>
+                    <FieldDescription>
+                      {t("Keep the page's link list in the answer.")}
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              </>
+            )}
+            {endpoint === 'moonshot/fetch' && (
+              <FieldDescription>
+                {t('Read a range by adding #offset=N&max_chars=M to the URL.')}
+              </FieldDescription>
+            )}
             <Button type='submit' disabled={pendingRequest}>
               {pendingRequest ? t('Sending...') : t('Send request')}
             </Button>
@@ -250,13 +401,20 @@ export function ToolsWorkbench(props: {
           body={result?.body}
           curl={buildCurlCommand({
             path: TOOL_ENDPOINTS[endpoint],
-            payload: buildToolPayload(values),
+            payload: previewPayload(values),
             baseUrl: window.location.origin,
           })}
           pending={pendingRequest}
           formatted={
             result && answer ? (
-              <ToolAnswerView answer={answer} result={result} />
+              <ToolAnswerView
+                answer={answer}
+                result={result}
+                onReadRange={(offset, maxChars) =>
+                  void readRange(offset, maxChars)
+                }
+                busy={pendingRequest}
+              />
             ) : undefined
           }
           empty={
@@ -287,7 +445,12 @@ export function ToolsWorkbench(props: {
   )
 }
 
-function ToolAnswerView(props: { answer: ToolAnswer; result: ToolResponse }) {
+function ToolAnswerView(props: {
+  answer: ToolAnswer
+  result: ToolResponse
+  onReadRange: (offset: number, maxChars: number) => void
+  busy: boolean
+}) {
   const { t } = useTranslation()
   if (!props.result.ok) {
     return <p className='text-destructive text-sm'>{t('Request failed')}</p>
@@ -303,7 +466,13 @@ function ToolAnswerView(props: { answer: ToolAnswer; result: ToolResponse }) {
     return <ToolSourceCards results={props.answer.results} />
   }
   if (props.answer.kind === 'fetch') {
-    return <ToolFetchedPage page={props.answer.page} />
+    return (
+      <ToolFetchedPage
+        page={props.answer.page}
+        onReadRange={props.onReadRange}
+        busy={props.busy}
+      />
+    )
   }
   if (props.result.empty) {
     return <p className='text-muted-foreground text-sm'>{t('Empty result')}</p>

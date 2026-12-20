@@ -3,23 +3,42 @@ import { z } from 'zod'
 import { TOOL_ENDPOINTS } from '@/features/tools-api/lib/group-policies'
 import {
   buildToolPayload,
+  FETCH_RANGE,
   formatToolResponse,
   isHttpUrl,
+  withFetchRange,
   type ToolResponseBody,
 } from '@/features/tools-api/lib/tool-call'
 import { getFreshAuthHeaders } from '@/lib/api'
 
-export { buildToolPayload }
+export { buildToolPayload, withFetchRange }
 
 const toolContract = z.custom<keyof typeof TOOL_ENDPOINTS>(
   (value) => typeof value === 'string' && Object.hasOwn(TOOL_ENDPOINTS, value)
 )
+
+/**
+ * A whole number a form input left blank. The form collects text, so an empty
+ * string means the request names no value and the server keeps its default.
+ */
+const optionalWholeNumber = (min: number, max = Number.MAX_SAFE_INTEGER) =>
+  z
+    .string()
+    .optional()
+    .transform((text) => (text?.trim() ? Number(text) : undefined))
+    .pipe(z.number().int().min(min).max(max).optional())
 
 export const toolsFormSchema = z
   .object({
     endpoint: toolContract,
     input: z.string().trim().min(1),
     model: z.string().trim(),
+    offset: optionalWholeNumber(FETCH_RANGE.offsetMin),
+    maxChars: optionalWholeNumber(
+      FETCH_RANGE.maxCharsMin,
+      FETCH_RANGE.maxCharsMax
+    ),
+    includeLinks: z.boolean().optional(),
   })
   .superRefine((values, context) => {
     if (values.endpoint === 'alpha/search' && !values.model) {
@@ -30,7 +49,14 @@ export const toolsFormSchema = z
     }
   })
 
-export type ToolsFormValues = z.infer<typeof toolsFormSchema>
+/**
+ * What the form holds: numbers are still the text a reader typed, so a blank
+ * field stays blank rather than becoming zero. `ToolsFormValues` is what a
+ * submit hands to `runToolRequest`, after the schema turned those texts into
+ * numbers.
+ */
+export type ToolsFormInput = z.input<typeof toolsFormSchema>
+export type ToolsFormValues = z.output<typeof toolsFormSchema>
 
 /**
  * The console playground path of a contract.

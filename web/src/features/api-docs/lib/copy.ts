@@ -179,7 +179,7 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
     case 'moonshot-service':
       return t('apiDocs.protocol.moonshotService.note', {
         defaultValue:
-          'The client treats any non-200 answer as a failed call. /search answers JSON; /fetch answers text/markdown, not JSON.',
+          'The client treats any non-200 answer as a failed call. /search answers JSON; /fetch answers text/markdown, not JSON. A range read goes in the url fragment: #offset=N&max_chars=M.',
       })
     case 'deepseek-tools':
       return t('apiDocs.protocol.deepseekTools.modelNote', {
@@ -189,7 +189,7 @@ export function protocolNote(t: TFunction, id: ApiProtocolId): string {
     case 'mcp':
       return t('apiDocs.protocol.mcp.note', {
         defaultValue:
-          'Send all MCP messages to POST /mcp. GET /mcp returns 405.',
+          'Send all MCP messages to POST /mcp. GET /mcp returns 405. Since protocol version 2025-06-18 tools/list carries outputSchema and tools/call carries structuredContent.',
       })
     case 'gemini':
       return t('apiDocs.protocol.gemini.note', {
@@ -260,7 +260,7 @@ export function endpointDescription(t: TFunction, id: string): string {
     case 'moonshot-fetch':
       return t('apiDocs.endpoint.moonshotFetch', {
         defaultValue:
-          'Fetch a page and return its extracted body as text/markdown.',
+          'Fetch a page and return its extracted body as text/markdown. Append #offset=N&max_chars=M to the url to read one range.',
       })
     case 'tools-search':
       return t('apiDocs.endpoint.toolsSearch', {

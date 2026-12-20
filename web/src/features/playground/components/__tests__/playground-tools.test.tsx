@@ -298,6 +298,79 @@ describe('Tools workbench', () => {
     expect(within(page).getByText('The extracted body')).toBeTruthy()
   })
 
+  it('reads on from a truncated page without changing the URL', async () => {
+    show('?mode=tools&endpoint=tools/fetch&group=trial')
+    answer(
+      JSON.stringify({
+        title: 'Long page',
+        content: [
+          'The first range.',
+          '',
+          '[TRUNCATED: showing chars 0..24000 of 128450 (18%). Remaining: 104450 chars.]',
+          '',
+          'Next: call web_fetch again with the same url and offset=24000 to read the rest of the page.',
+        ].join('\n'),
+      })
+    )
+    await send('https://example.test/long', 'URL')
+    request.mockReset()
+    answer(JSON.stringify({ title: 'Long page', content: 'The second range.' }))
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Continue reading' })
+    )
+    await screen.findByLabelText('HTTP 200')
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      playgroundToolPath('tools/fetch'),
+      expect.objectContaining({
+        body: JSON.stringify({
+          url: 'https://example.test/long',
+          offset: 24000,
+          max_chars: 24000,
+        }),
+      })
+    )
+    // The URL field keeps the address the caller typed; the range is a body
+    // member, not part of the address.
+    expect((screen.getByLabelText('URL') as HTMLInputElement).value).toBe(
+      'https://example.test/long'
+    )
+  })
+
+  it('reads one declaration of a source file by its outline range', async () => {
+    show('?mode=tools&endpoint=tools/fetch&group=trial')
+    answer(
+      JSON.stringify({
+        title: 'main.go',
+        content: [
+          'package main',
+          '',
+          'Code outline (go, 42 lines, 1200 chars). line marks where a declaration starts; read one with offset and max_chars.',
+          '- type Config | line=3 offset=0 len=180',
+          '- func main | line=40 offset=1180 len=20',
+        ].join('\n'),
+      })
+    )
+    await send('https://example.test/main.go', 'URL')
+    request.mockReset()
+    answer(JSON.stringify({ title: 'main.go', content: 'func main() {}' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: /Config/ }))
+    await screen.findByLabelText('HTTP 200')
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      playgroundToolPath('tools/fetch'),
+      expect.objectContaining({
+        body: JSON.stringify({
+          url: 'https://example.test/main.go',
+          offset: 0,
+          max_chars: 180,
+        }),
+      })
+    )
+  })
+
   it('renders a Moonshot fetched page as markdown', async () => {
     show('?mode=tools&endpoint=moonshot/fetch&group=trial')
     answer('# Example page\n\nBody text', 'text/markdown; charset=utf-8')

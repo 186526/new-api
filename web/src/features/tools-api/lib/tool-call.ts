@@ -20,11 +20,30 @@ import type { TOOL_ENDPOINTS } from './group-policies'
 
 export type ToolEndpoint = keyof typeof TOOL_ENDPOINTS
 
-/** The three members every workbench form collects, one per contract. */
+/**
+ * The range members a `tools/fetch` request accepts, and the range the
+ * playground reads on with. A `moonshot/fetch` caller asks for the same range
+ * in the URL fragment instead, so these bounds describe the contract, not the
+ * transport.
+ */
+export const FETCH_RANGE = {
+  offsetMin: 0,
+  maxCharsMin: 1,
+  maxCharsMax: 400000,
+  defaultMaxChars: 24000,
+} as const
+
+/** The members every workbench form collects, one per contract. */
 export type ToolCallValues = {
   endpoint: ToolEndpoint
   input: string
   model: string
+  /** The character the answer starts at; `tools/fetch` only. */
+  offset?: number
+  /** How many characters the answer holds; `tools/fetch` only. */
+  maxChars?: number
+  /** Whether the answer keeps the page's link appendix; `tools/fetch` only. */
+  includeLinks?: boolean
 }
 
 /** An answered tool call, read the same way by both callers. */
@@ -41,6 +60,24 @@ export type ToolResponseBody = {
   invalidFormat: boolean
 }
 
+/**
+ * Reads a `moonshot/fetch` URL with the range the fetch should read.
+ *
+ * That contract's body carries only the URL, so a range travels inside the
+ * address as `#offset=…&max_chars=…`; the server strips the fragment before it
+ * asks the page for anything. Any other fragment is replaced, because it names
+ * a place in the page rather than a range.
+ */
+export function withFetchRange(
+  rawUrl: string,
+  offset: number,
+  maxChars: number
+): string {
+  const url = new URL(rawUrl)
+  url.hash = `offset=${offset}&max_chars=${maxChars}`
+  return url.toString()
+}
+
 /** The request body a contract expects, built from the workbench fields. */
 export function buildToolPayload(values: ToolCallValues): unknown {
   switch (values.endpoint) {
@@ -49,6 +86,7 @@ export function buildToolPayload(values: ToolCallValues): unknown {
     case 'moonshot/search':
       return { text_query: values.input }
     case 'tools/fetch':
+      return fetchPayload(values)
     case 'moonshot/fetch':
       return { url: values.input }
     case 'alpha/search':
@@ -57,6 +95,21 @@ export function buildToolPayload(values: ToolCallValues): unknown {
         commands: { search_query: [{ q: values.input }] },
       }
   }
+}
+
+/**
+ * A `tools/fetch` body: the URL, then only the range members that were
+ * defined. `moonshot/fetch` reads no range from its body — a range there
+ * travels in the URL fragment — so this is not shared with it.
+ */
+function fetchPayload(values: ToolCallValues): Record<string, unknown> {
+  const range: Record<string, unknown> = {}
+  if (values.offset !== undefined) range.offset = values.offset
+  if (values.maxChars !== undefined) range.max_chars = values.maxChars
+  if (values.includeLinks !== undefined) {
+    range.include_links = values.includeLinks
+  }
+  return { url: values.input, ...range }
 }
 
 /**

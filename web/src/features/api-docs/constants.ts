@@ -240,7 +240,7 @@ export const API_PROTOCOLS: ApiProtocolDoc[] = [
         path: '/v1/tools/fetch',
         endpointType: 'deepseek-tools-fetch',
         stream: 'none',
-        requestShape: ['url'],
+        requestShape: ['url', 'offset', 'max_chars', 'include_links'],
       },
       {
         id: 'alpha-search',
