@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,30 +14,46 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	websearchrequest "github.com/QuantumNous/new-api/service/websearch/request"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 )
 
-func Tools() []Tool {
+func Tools(version string) []Tool {
 	definitions := websearch.ServerToolDefinitions()
+	schemas := websearch.ServerToolOutputSchemas()
+	structured := SupportsStructuredResults(version)
 	tools := make([]Tool, 0, len(definitions))
 	for _, definition := range definitions {
 		function := definition.Function
-		tools = append(tools, Tool{Name: function.Name, Description: function.Description, InputSchema: function.Parameters})
+		tool := Tool{Name: function.Name, Description: function.Description, InputSchema: function.Parameters}
+		if structured {
+			tool.OutputSchema = schemas[function.Name]
+		}
+		tools = append(tools, tool)
 	}
 	return tools
 }
 
 func ExecuteTool(c *gin.Context, call ToolCall) (ToolResult, *types.NewAPIError) {
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-	tool, apiErr := websearch.AuthorizeServerTool(c, call.Name, call.Arguments)
+	tool, apiErr := websearch.AuthorizeServerToolOn(c, websearchrequest.SurfaceMCP, call.Name, call.Arguments)
 	if apiErr != nil {
 		return ToolResult{}, apiErr
 	}
-	return executeAuthorizedTool(tool)
+	return executeAuthorizedTool(tool, structuredFor(c))
 }
 
-func executeAuthorizedTool(tool *websearch.ServerToolExecution) (ToolResult, *types.NewAPIError) {
+// structuredFor reports whether the request this context carries is answered
+// under a protocol version that has structured results. The controller sets the
+// version on the context before it calls the executor.
+func structuredFor(c *gin.Context) bool {
+	version, _ := c.Get(ProtocolVersionContextKey)
+	negotiated, _ := version.(string)
+	return SupportsStructuredResults(negotiated)
+}
+
+func executeAuthorizedTool(tool *websearch.ServerToolExecution, structured bool) (ToolResult, *types.NewAPIError) {
 	ctx, info := tool.Context, tool.Info
 	contract := abstract.ContractToolsFetch
 	if info.OriginModelName == constant.ToolsSearchModel {
@@ -61,12 +78,20 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) (ToolResult, *ty
 	if apiErr != nil {
 		info.ToolExecution.Outcome = "upstream_error"
 		relay.RefundFailedRequestBilling(ctx, info, apiErr)
-		return FailedToolResult(), nil
+		return failedToolResult(tool, apiErr, structured), nil
 	}
 	if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
 		info.ChannelId = 0
 		common.SetContextKey(ctx, constant.ContextKeyChannelId, 0)
 		common.SetContextKey(ctx, constant.ContextKeyChannelName, "")
+	}
+	// A page the target refused is a result about that page, not a failure of the
+	// call: the body carries the reason the fetch was blocked, and the caller that
+	// reads it learns not to repeat the same URL.
+	if tool.Blocked() {
+		info.ToolExecution.Outcome = "empty"
+		service.RefundRequestBilling(ctx, info)
+		return FailedToolResultWithReason(string(answer.Body)), nil
 	}
 	if !tool.Billable(answer) {
 		info.ToolExecution.Outcome = "empty"
@@ -75,5 +100,107 @@ func executeAuthorizedTool(tool *websearch.ServerToolExecution) (ToolResult, *ty
 	}
 	info.ToolExecution.Outcome = "success"
 	service.PostTextConsumeQuota(ctx, info, &dto.Usage{}, nil)
-	return ToolResult{Content: []TextContent{{Type: "text", Text: string(answer.Body)}}}, nil
+	result := ToolResult{Content: []TextContent{{Type: "text", Text: string(answer.Body)}}}
+	if structured {
+		result.StructuredContent = structuredAnswer(tool, answer)
+	}
+	return result, nil
+}
+
+// failedToolResult is the result of a call that could not read its target. From
+// 2025-06-18 on it carries the code and the message, so a client that reads
+// results as data can tell a missing page from an unreachable host; a client on an
+// older version reads the empty error result it always did.
+func failedToolResult(tool *websearch.ServerToolExecution, apiErr *types.NewAPIError, structured bool) ToolResult {
+	if !structured {
+		return FailedToolResult()
+	}
+	message := apiErr.MaskSensitiveError(common.UpstreamAddresses(tool.Context)...)
+	payload := websearch.FailedFetchPayload(apiErr, message)
+	if payload == nil {
+		return FailedToolResult()
+	}
+	return FailedToolResultWithReason(string(payload))
+}
+
+// structuredAnswer writes the machine-readable half of a successful fetch. A
+// search answers its hits; a fetch answers the page's address, its title, and the
+// range this answer holds.
+//
+// A native answer is the provider's own document, but it is still a document of
+// the tool's contract, so it is read the way this server reads any other: a
+// search's hits are the members the contract names, and a page the provider wrote
+// carries no paging members. A body that is not the contract's document answers
+// nothing, and the client reads the text content alone.
+func structuredAnswer(tool *websearch.ServerToolExecution, answer websearch.Answer) json.RawMessage {
+	if tool.Searches() {
+		return structuredSearch(answer.Body)
+	}
+	meta := answer.Meta
+	if meta.Title == "" && meta.TotalChars == 0 {
+		// A provider's own page is the document the client asked for, but this
+		// server did not read it, so it reports the address it holds and no range.
+		return nil
+	}
+	payload := struct {
+		URL        string                          `json:"url,omitempty"`
+		FinalURL   *string                         `json:"final_url"`
+		Title      *string                         `json:"title"`
+		Truncated  bool                            `json:"truncated"`
+		TotalChars int                             `json:"total_chars"`
+		NextOffset *int                            `json:"next_offset"`
+		Outline    []websearchrequest.OutlineEntry `json:"outline,omitempty"`
+	}{
+		URL:        tool.RequestedURL(),
+		FinalURL:   optionalString(meta.FinalURL),
+		Title:      optionalString(meta.Title),
+		Truncated:  meta.Truncated,
+		TotalChars: meta.TotalChars,
+		Outline:    meta.Outline,
+	}
+	if meta.Truncated {
+		next := meta.NextOffset
+		payload.NextOffset = &next
+	}
+	return marshalStructured(payload)
+}
+
+// structuredSearch writes a search answer's hits as data. A body the parser cannot
+// read answers nothing rather than an empty list, which would read as "no hit".
+func structuredSearch(body []byte) json.RawMessage {
+	var document struct {
+		Results []searchHit `json:"results"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil || document.Results == nil {
+		return nil
+	}
+	return marshalStructured(struct {
+		Results []searchHit `json:"results"`
+	}{Results: document.Results})
+}
+
+// searchHit is one hit as the tool documentation names it.
+type searchHit struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Snippet string `json:"snippet"`
+}
+
+// marshalStructured encodes one structured result. A value that cannot be encoded
+// answers nothing, so the caller falls back to the text content alone.
+func marshalStructured(value any) json.RawMessage {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+// optionalString keeps an absent value out of the document as null rather than as
+// an empty string, which a client would read as a name the page wrote.
+func optionalString(text string) *string {
+	if text == "" {
+		return nil
+	}
+	return &text
 }

@@ -61,7 +61,36 @@ func TestMCPToolsList(t *testing.T) {
 	assert.Equal(t, "web_search", payload.Result.Tools[0].Name)
 	assert.JSONEq(t, `{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}`, string(payload.Result.Tools[0].InputSchema))
 	assert.Equal(t, "web_fetch", payload.Result.Tools[1].Name)
-	assert.JSONEq(t, `{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":400000},"include_links":{"type":"boolean"}},"required":["url"],"additionalProperties":false}`, string(payload.Result.Tools[1].InputSchema))
+	// The schema is the server tool definitions' own document, and the defaults
+	// live in the descriptions: the same schema is published to chat upstreams, and
+	// a JSON Schema keyword one of them does not know can make it refuse the tool.
+	fetchSchema := string(payload.Result.Tools[1].InputSchema)
+	assert.Contains(t, fetchSchema, `"include_links":{"type":"boolean","description":"Keep the page's appendix of links. Defaults to false."}`)
+	assert.Contains(t, fetchSchema, `"max_chars":{"type":"integer","minimum":1,"maximum":400000,"description":"How many characters the answer holds.`)
+	assert.NotContains(t, fetchSchema, `"default"`)
+	// 2025-06-18 added output schemas, and a tool that declares one must answer
+	// with a value of that shape, so each tool publishes the schema it keeps.
+	require.NotEmpty(t, payload.Result.Tools[0].OutputSchema)
+	require.NotEmpty(t, payload.Result.Tools[1].OutputSchema)
+	assert.Contains(t, string(payload.Result.Tools[1].OutputSchema), `"final_url"`)
+}
+
+// A client that named no version, or an older one, reads the tool list it always
+// did: an output schema is a 2025-06-18 addition.
+func TestMCPToolsListOmitsOutputSchemasBeforeStructuredResults(t *testing.T) {
+	response := mcpPost(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, mcp.DefaultProtocolVersion, response.Header().Get(mcp.ProtocolVersionHeader))
+	var payload struct {
+		Result struct {
+			Tools []mcp.Tool `json:"tools"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	require.Len(t, payload.Result.Tools, 2)
+	for _, tool := range payload.Result.Tools {
+		assert.Empty(t, tool.OutputSchema, "%s publishes an output schema to a client on an older version", tool.Name)
+	}
 }
 
 func TestMCPPingAndNotifications(t *testing.T) {

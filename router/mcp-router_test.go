@@ -23,6 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestMCPRouter(t *testing.T) {
@@ -118,11 +119,15 @@ func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
 	for _, test := range []struct {
 		name, tool, arguments, path, response string
 		charge                                int
+		// reason is set for a failure that answers with the machine-readable
+		// error document rather than an empty result, which is what 2025-06-18
+		// added. An empty search still answers empty content.
+		reason bool
 	}{
-		{"search", "web_search", `{"query":"mcp-search","count":2}`, "/v1/tools/search", `{"results":[{"title":"Result","url":"https://example.com/"}]}`, 5000},
-		{"fetch", "web_fetch", `{"url":"https://example.com/"}`, "/v1/tools/fetch", `{"title":"Example","content":"# Example"}`, 1000},
-		{"empty search", "web_search", `{"query":"mcp-empty"}`, "/v1/tools/search", "", 0},
-		{"upstream failure", "web_search", `{"query":"mcp-error"}`, "/v1/tools/search", "", 0},
+		{"search", "web_search", `{"query":"mcp-search","count":2}`, "/v1/tools/search", `{"results":[{"title":"Result","url":"https://example.com/"}]}`, 5000, false},
+		{"fetch", "web_fetch", `{"url":"https://example.com/"}`, "/v1/tools/fetch", `{"title":"Example","content":"# Example"}`, 1000, false},
+		{"empty search", "web_search", `{"query":"mcp-empty"}`, "/v1/tools/search", "", 0, false},
+		{"upstream failure", "web_search", `{"query":"mcp-error"}`, "/v1/tools/search", "", 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before, err := model.GetUserQuota(user.Id, true)
@@ -141,12 +146,22 @@ func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
 				Result mcp.ToolResult `json:"result"`
 			}
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
-			if test.response != "" {
+			switch {
+			case test.response != "":
 				assert.False(t, payload.Result.IsError)
 				require.Len(t, payload.Result.Content, 1)
 				assert.Equal(t, "text", payload.Result.Content[0].Type)
 				assert.JSONEq(t, test.response, payload.Result.Content[0].Text)
-			} else {
+			case test.reason:
+				// A call that could not read its target answers with the code, the
+				// message and the target's status, so a client reading results as data
+				// tells a missing page from an unreachable host.
+				assert.True(t, payload.Result.IsError)
+				require.Len(t, payload.Result.Content, 1)
+				assert.False(t, gjson.Get(payload.Result.Content[0].Text, "ok").Bool())
+				assert.NotEmpty(t, gjson.Get(payload.Result.Content[0].Text, "error.code").String())
+				assert.NotZero(t, gjson.Get(payload.Result.Content[0].Text, "error.status_code").Int())
+			default:
 				assert.True(t, payload.Result.IsError)
 				assert.NotNil(t, payload.Result.Content)
 				assert.Empty(t, payload.Result.Content)
@@ -387,4 +402,50 @@ func postMCPTool(engine *gin.Engine, key, name, args string) *httptest.ResponseR
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	return response
+}
+
+// A successful MCP call answers with structured content from 2025-06-18 on: the
+// hits of a search and the range of a fetched page, so a client that reads results
+// as data does not parse the text. A client on an earlier version reads the text
+// alone.
+func TestMCPStructuredResultsFollowTheProtocolVersion(t *testing.T) {
+	engine, _, token := setupMCPToolGateway(t)
+	upstream, upstreamCalls := newMCPToolUpstream(t)
+	insertMCPToolChannel(t, upstream)
+
+	call := func(name, arguments, version string) mcp.ToolResult {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + arguments + `}}`
+		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token.Key)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			request.Header.Set(mcp.ProtocolVersionHeader, version)
+		}
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		<-upstreamCalls
+		var payload struct {
+			Result mcp.ToolResult `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+		return payload.Result
+	}
+
+	structured := call("web_search", `{"query":"mcp-structured"}`, "2025-06-18")
+	require.False(t, structured.IsError)
+	require.NotEmpty(t, structured.StructuredContent)
+	assert.Equal(t, "Result", gjson.GetBytes(structured.StructuredContent, "results.0.title").String())
+	assert.Equal(t, "https://example.com/", gjson.GetBytes(structured.StructuredContent, "results.0.url").String())
+
+	fetched := call("web_fetch", `{"url":"https://example.com/"}`, "2025-06-18")
+	require.False(t, fetched.IsError)
+	require.NotEmpty(t, fetched.StructuredContent)
+	assert.Equal(t, "https://example.com/", gjson.GetBytes(fetched.StructuredContent, "url").String())
+	assert.Equal(t, "Example", gjson.GetBytes(fetched.StructuredContent, "title").String())
+
+	older := call("web_search", `{"query":"mcp-structured-older"}`, "2025-03-26")
+	require.False(t, older.IsError)
+	assert.Empty(t, older.StructuredContent, "an older client receives structured content it did not ask for")
 }

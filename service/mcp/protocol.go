@@ -66,6 +66,11 @@ func (request Request) Failure(rpcError *Error) Response {
 	return Response{Version: jsonRPCVersion, ID: request.ID, Error: rpcError}
 }
 
+// ProtocolVersionContextKey is where the controller puts the version a call is
+// answered under, so the executor can decide whether the result carries
+// structured content.
+const ProtocolVersionContextKey = "mcp_protocol_version"
+
 const (
 	ProtocolVersionHeader  = "MCP-Protocol-Version"
 	LatestProtocolVersion  = "2025-11-25"
@@ -86,4 +91,24 @@ func ProtocolVersion(requested string) string {
 		return requested
 	}
 	return LatestProtocolVersion
+}
+
+// NegotiatedVersion is the version one request is answered under. A request that
+// names a version it asked for is answered under that version; one that names
+// none, or one this server does not speak, falls back to DefaultProtocolVersion.
+//
+// The fallback is the older version on purpose: a client that did not state a
+// version has not said it reads what a later one adds, and answering with the
+// older shape is what every client that predates the addition can read.
+func NegotiatedVersion(header string) string {
+	if SupportsProtocolVersion(header) {
+		return header
+	}
+	return DefaultProtocolVersion
+}
+
+// SupportsStructuredResults reports whether the version has outputSchema on a
+// tool and structuredContent in a result, which 2025-06-18 added.
+func SupportsStructuredResults(version string) bool {
+	return version == "2025-06-18" || version == LatestProtocolVersion
 }

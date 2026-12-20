@@ -33,7 +33,11 @@ func (handler MCPHandler) Handle(c *gin.Context) {
 		c.Status(http.StatusAccepted)
 		return
 	}
-	status, response := handler.dispatch(c, request)
+	// The version the request is answered under decides whether a tool publishes
+	// an output schema and a result carries structured content: both were added in
+	// 2025-06-18, and a client that named an older version reads neither.
+	version = mcp.NegotiatedVersion(version)
+	status, response := handler.dispatch(c, request, version)
 	c.JSON(status, response)
 }
 
@@ -53,7 +57,7 @@ func readMCPRequest(c *gin.Context) (mcp.Request, *mcp.Error, int) {
 	return mcp.Request{}, &mcp.Error{Code: mcp.ParseError, Message: "Cannot read request body"}, http.StatusBadRequest
 }
 
-func (handler MCPHandler) dispatch(c *gin.Context, request mcp.Request) (int, mcp.Response) {
+func (handler MCPHandler) dispatch(c *gin.Context, request mcp.Request, version string) (int, mcp.Response) {
 	if len(request.Params) > 0 && request.Params[0] != '{' {
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Params must be a JSON object"})
 	}
@@ -65,9 +69,9 @@ func (handler MCPHandler) dispatch(c *gin.Context, request mcp.Request) (int, mc
 	case "ping":
 		return http.StatusOK, request.Success(struct{}{})
 	case "tools/list":
-		return http.StatusOK, request.Success(gin.H{"tools": mcp.Tools()})
+		return http.StatusOK, request.Success(gin.H{"tools": mcp.Tools(version)})
 	case "tools/call":
-		return handler.callTool(c, request)
+		return handler.callTool(c, request, version)
 	default:
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.MethodNotFound, Message: "Method not found"})
 	}
@@ -89,11 +93,12 @@ func initializeMCP(c *gin.Context, request mcp.Request) mcp.Response {
 	})
 }
 
-func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request) (int, mcp.Response) {
+func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request, version string) (int, mcp.Response) {
 	var call mcp.ToolCall
 	if json.Unmarshal(request.Params, &call) != nil || call.Name == "" {
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool call parameters"})
 	}
+	c.Set(mcp.ProtocolVersionContextKey, version)
 	result, apiErr := handler.Execute(c, call)
 	if apiErr != nil {
 		return mcpToolError(request, apiErr)
