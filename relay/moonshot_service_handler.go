@@ -139,9 +139,20 @@ func moonshotServiceSearch(c *gin.Context, info *relaycommon.RelayInfo, channel 
 }
 
 func moonshotServiceFetch(c *gin.Context, info *relaycommon.RelayInfo, channel abstract.ChannelContext, request_ *dto.MoonshotServiceRequest) *types.NewAPIError {
+	// The request body carries one member, the URL, so a range travels in the URL's
+	// fragment: `#offset=24000&max_chars=24000`. The control fragment is removed
+	// before anything else reads the address, so it never reaches an upstream and
+	// never splits the fetch cache into one entry per range.
+	target, range_, err := request.ReadFragment(request_.URL)
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	query := request.Query{
 		Contract: abstract.ContractMoonshotFetch,
-		URL:      request_.URL,
+		URL:      target,
+		Surface:  request.SurfaceMoonshot,
+		Offset:   range_.Offset,
+		MaxChars: range_.MaxChars,
 	}
 	if apiErr := prepareWebsearchAttempt(c, info, &query); apiErr != nil {
 		return apiErr
@@ -196,9 +207,50 @@ func moonshotServiceFetch(c *gin.Context, info *relaycommon.RelayInfo, channel a
 		moonshotServiceOutcomeSuccess,
 		moonshotServiceCacheLabel(answer.Cached),
 	)
+	answer.Body = []byte(moonshotServicePagedBody(range_, answer))
 	writeMoonshotServiceBody(c, answer, "text/markdown; charset=utf-8")
 	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
+}
+
+// moonshotServicePagedBody reads the range the URL's fragment asked for out of
+// the page the renderer wrote.
+//
+// The slice is taken here rather than in the fetcher because this route's answer
+// is the rendered markdown: the title is written over the page by the renderer, so
+// a range cut before it would start below the title and the outline's offsets
+// would name places the caller cannot reach with the address it holds. The page is
+// the renderer's whole output, and one range of it is answered with the same
+// footer every other fetch route writes.
+func moonshotServicePagedBody(range_ request.FragmentQuery, answer websearch.Answer) string {
+	body := string(answer.Body)
+	if !range_.Named || range_.MaxChars <= 0 {
+		// A bare URL is answered whole. A source file is not: it is read by
+		// declaration, so the answer carries the outline that names every one.
+		if outline := moonshotServiceSourceOutline(body, answer); outline != "" {
+			return body + "\n\n" + outline +
+				"\n\nRead one declaration with #offset=N&max_chars=M in the same URL."
+		}
+		return body
+	}
+	sliced := request.SlicePageOn(request.SurfaceMoonshot, "", body, range_.Offset, range_.MaxChars)
+	return sliced.Content
+}
+
+// moonshotServiceSourceOutline is the outline a source file's first answer carries,
+// or "" for a page whose lines are not declarations. The footer this route writes
+// names a continuation in the address its client holds, which is the fragment.
+//
+// The outline is read from the page the route answers with, so its offsets and
+// line numbers are counted over the text the caller holds: a title the renderer
+// wrote over the file is part of that text, and an offset that ignored it would
+// land short of the declaration it named.
+func moonshotServiceSourceOutline(body string, answer websearch.Answer) string {
+	language := request.LanguageOf(answer.Meta.FinalURL)
+	if language == "" {
+		return ""
+	}
+	return request.RenderSourceOutline(body, language)
 }
 
 // moonshotServiceRefund releases the reservation of a call that produced

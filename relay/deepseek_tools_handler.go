@@ -66,8 +66,19 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 
 	contract := abstract.ContractToolsSearch
 	fetch := info.RelayMode == relayconstant.RelayModeToolsFetch
+	var page request.FetchRange
 	if fetch {
 		contract = abstract.ContractToolsFetch
+		// A range describes how much of the answer to show, not what the upstream
+		// should fetch, so the members are read here and removed before the body is
+		// forwarded: an upstream that does not page refuses them, and the fetch cache
+		// keys on the forwarded body, which would otherwise split into one entry per
+		// range of one page.
+		page, err = request.ReadFetchRange(jsonData)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		jsonData = request.WithoutFetchRange(jsonData)
 	} else if websearch_setting.Get().FallbackEnabled && !gjson.GetBytes(jsonData, "count").Exists() {
 		jsonData, err = sjson.SetBytes(jsonData, "count", websearch_setting.DefaultSearchResultCount)
 		if err != nil {
@@ -76,12 +87,16 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 	}
 
 	query := request.Query{
-		Contract:    contract,
-		Text:        gjson.GetBytes(jsonData, "query").String(),
-		URL:         gjson.GetBytes(jsonData, "url").String(),
-		Count:       int(gjson.GetBytes(jsonData, "count").Int()),
-		NeedContent: gjson.GetBytes(jsonData, "need_content").Bool(),
-		Raw:         jsonData,
+		Contract:     contract,
+		Surface:      request.SurfaceHTTP,
+		Text:         gjson.GetBytes(jsonData, "query").String(),
+		URL:          gjson.GetBytes(jsonData, "url").String(),
+		Count:        int(gjson.GetBytes(jsonData, "count").Int()),
+		NeedContent:  gjson.GetBytes(jsonData, "need_content").Bool(),
+		Offset:       page.Offset,
+		MaxChars:     page.MaxChars,
+		IncludeLinks: page.IncludeLinks,
+		Raw:          jsonData,
 	}
 	if apiErr := prepareWebsearchAttempt(c, info, &query); apiErr != nil {
 		return apiErr
@@ -110,6 +125,12 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 			return writeEmptyWebsearchAnswer(c, info, query)
 		}
 		return websearchExecutionError(err)
+	}
+	if fetch && websearchOK(answer.StatusCode) {
+		// The range is cut out of the rendered answer, so every provider that
+		// answered with a page is read the same way. The local fetcher has already
+		// cut its own page and reports the range it chose instead.
+		answer.Body, _ = websearch.SliceFetchAnswer(answer.Body, answer.Provider, query)
 	}
 
 	return writeWebsearchAnswer(c, info, answer, func(body []byte) bool {

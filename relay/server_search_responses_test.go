@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -458,6 +459,21 @@ func TestResponsesHostedSearchDeclinesWhenAnotherLoopOwnsTheRequest(t *testing.T
 // A hosted fetch is served by this loop the way the hosted search is: the round
 // offers a fetch function tool, the call runs through the tools-fetch contract,
 // and the client reads the document it read as an open_page web_search_call.
+// publishedFetchSchema is the web_fetch parameter document the server tool
+// definitions carry. The middle layer publishes that document as it stands, so a
+// change to it is a change to what an upstream receives, and the two are pinned
+// to one value here.
+func publishedFetchSchema(t *testing.T) string {
+	t.Helper()
+	for _, tool := range websearch.ServerToolDefinitions() {
+		if tool.Function.Name == websearch.ServerFetchTool {
+			return string(tool.Function.Parameters)
+		}
+	}
+	t.Fatal("web_fetch is not published")
+	return ""
+}
+
 func TestResponsesHostedFetchIsServedByTheMiddleLayer(t *testing.T) {
 	fixture := newResponsesSearchFixture(t, constant.ChannelTypeMistral, func(round int) string {
 		if round == 0 {
@@ -475,9 +491,7 @@ func TestResponsesHostedFetchIsServedByTheMiddleLayer(t *testing.T) {
 	require.NotContains(t, first, `"web_fetch"`, "the hosted fetch must not reach an upstream that cannot run it")
 	require.Equal(t, `["__newapi_web_search","__newapi_web_fetch"]`, gjson.Get(first, "tools.#.function.name").Raw,
 		"both declared hosted tools are offered as function tools")
-	require.Equal(t, `{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},`+
-		`"max_chars":{"type":"integer","minimum":1,"maximum":400000},"include_links":{"type":"boolean"}},`+
-		`"required":["url"],"additionalProperties":false}`,
+	require.Equal(t, publishedFetchSchema(t),
 		gjson.Get(first, `tools.#(function.name=="__newapi_web_fetch").function.parameters`).Raw,
 		"the fetch schema is the one the chat middle layer publishes, paging members included")
 

@@ -150,7 +150,9 @@ func TestServerSearchPagingSharesOneCallBudget(t *testing.T) {
 // read, and the page it stops reading is the long one paging exists for.
 func TestPagedFooterSaysAContinuationCostsNoCall(t *testing.T) {
 	page := strings.Repeat("The body of this section, written long enough to page. ", 40)
-	paged := websearchrequest.SlicePage("A long page", page, 0, 60)
+	// The footer names what a continuation costs on the surface the fetch was
+	// reached through, so this one is cut for the injected loop.
+	paged := websearchrequest.SlicePageOn(websearchrequest.SurfaceInjected, "A long page", page, 0, 60)
 
 	require.Contains(t, paged.Content, "[TRUNCATED: showing chars 0..60 of ")
 	next := paged.Content[strings.Index(paged.Content, "Next: call web_fetch again"):]
