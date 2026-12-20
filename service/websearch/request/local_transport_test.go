@@ -84,6 +84,7 @@ func TestLocalFetchNamesTheTotalLengthOfACappedPage(t *testing.T) {
 // pushed past the limit, which is a page longer than the extractor promises.
 func TestLocalFetchKeepsTheAppendixInsideTheCap(t *testing.T) {
 	body := strings.Repeat("This is the body of the page. ", localExtractMaxChars/30+500)
+	// The appendix is asked for: a bare query now leaves the page's links out.
 	var links strings.Builder
 	for i := 0; i < 30; i++ {
 		links.WriteString(`<a href="/entry/` + strconv.Itoa(i) + `/">Entry ` + strconv.Itoa(i) + `</a>`)

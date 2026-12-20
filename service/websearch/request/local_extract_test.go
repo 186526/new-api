@@ -36,7 +36,10 @@ func fetchLocalPageFrom(t *testing.T, handler http.HandlerFunc) string {
 	server := newStubServer(t, handler)
 	t.Cleanup(server.Close)
 
-	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{}, Query{URL: server.URL})
+	// The tests reading this answer are about the page body and its link
+	// appendix, so the appendix is asked for: a bare query now leaves it out.
+	upstream, err := localRequesterFor(server).Fetch(context.Background(), abstract.ChannelContext{},
+		Query{URL: server.URL, IncludeLinks: boolPointer(true)})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/service/websearch/request"
 	"github.com/QuantumNous/new-api/service/websearch/response"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/tidwall/gjson"
 )
 
 // dropRepeatedSiteResults removes a result that repeats another one's site and
@@ -64,12 +66,28 @@ type Answer struct {
 	// Cached reports that this answer came from the cache rather than from an
 	// upstream call, so a caller can count the hit in its metrics.
 	Cached bool
+	// Meta describes the fetched page and the range this answer holds. A caller
+	// that answers with data rather than prose reads it instead of parsing the
+	// footer a model reads. It is empty for a search and for an answer a provider
+	// wrote itself.
+	Meta request.FetchMeta
 }
 
 var (
 	ErrUnsupportedChannel = abstract.ErrUnsupportedChannel
 	ErrEmptyResults       = abstract.ErrEmptyResults
 	ErrEmptyContent       = abstract.ErrEmptyContent
+)
+
+const (
+	// maxSearchSnippetRunes bounds one hit's snippet, which is the sentence a caller
+	// compares hits by. Measured on the live upstream, a single GitHub result
+	// carried 20,549 characters of page text as its snippet.
+	maxSearchSnippetRunes = 400
+	// maxSearchContentRunes bounds the body and the summary of one hit. They are
+	// the page's own text, which web_fetch reads; carrying them whole in a search
+	// answer turns the answer into the page.
+	maxSearchContentRunes = 2000
 )
 
 // Search answers a search contract using the ordered requesters available for it.
@@ -254,6 +272,7 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 		Provider:    candidate.Provider,
 		Origin:      candidate.Origin,
 		Cached:      upstream.Cached,
+		Meta:        upstream.Meta,
 	}
 
 	// A refusal is the upstream's own document, not the client's contract: it
@@ -270,6 +289,14 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 	// error, none of which the client saw before.
 	if candidate.Native {
 		answer.Body = upstream.Body
+		// A native search is a document of the client's own contract, so its title
+		// and length are read here; a native fetch is the provider's page, which
+		// carries no range this server chose.
+		if search {
+			answer.Meta = request.FetchMeta{}
+		} else if title := gjson.GetBytes(upstream.Body, "title").String(); title != "" {
+			answer.Meta.Title = title
+		}
 		return answer, nil
 	}
 
@@ -305,6 +332,13 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 		if query.Count > 0 && len(parsed.Results) > query.Count {
 			parsed.Results = parsed.Results[:query.Count]
 		}
+		// A provider's snippet is often the page's whole lead paragraph, measured at
+		// 20,549 characters on one GitHub result: a caller comparing ten links had to
+		// read ten pages of text first. The cap is applied here, after the count, so
+		// the answer a model reads is a list of summaries and the page itself is what
+		// web_fetch is for. A native answer is never reread, so its own lengths stay
+		// exactly as its provider wrote them.
+		parsed.Results = clipSearchResults(parsed.Results)
 		body, err := renderer.RenderSearch(parsed)
 		if err != nil {
 			return answer, err
@@ -333,7 +367,37 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 		return answer, err
 	}
 	answer.Body = body
+	// A page this package did not slice itself is described here: the range a
+	// request route cuts out of the rendered answer is added by that route, and a
+	// page read whole names only its title and its length.
+	if answer.Meta.TotalChars == 0 {
+		answer.Meta.Title = page.Title
+		answer.Meta.TotalChars = utf8.RuneCountInString(page.Content)
+	}
 	return answer, nil
+}
+
+// clipSearchResults shortens a snippet and a body to the length a search answer is
+// read at. A snippet is the sentence a caller compares hits by, and the body and
+// summary of one hit are the page's text: a search answer that carries them whole
+// is a page read in the shape of a list.
+func clipSearchResults(results []abstract.Result) []abstract.Result {
+	for index := range results {
+		results[index].Snippet = clipRunes(results[index].Snippet, maxSearchSnippetRunes)
+		results[index].Summary = clipRunes(results[index].Summary, maxSearchContentRunes)
+		results[index].Content = clipRunes(results[index].Content, maxSearchContentRunes)
+	}
+	return results
+}
+
+// clipRunes shortens text to maxRunes characters, on a character boundary and
+// marked with an ellipsis so the answer does not read as the text's whole value.
+func clipRunes(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return strings.TrimRight(string(runes[:maxRunes]), " \t\n\r") + "…"
 }
 
 func resolvesCitations(provider string) bool {

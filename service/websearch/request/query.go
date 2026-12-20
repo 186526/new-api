@@ -7,10 +7,36 @@ import (
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 )
 
+// Surface names the interface a caller reached the tool through. The three
+// fetches share one contract and one pager, but what a continuation costs
+// differs between them: a range read by the injected loop of a chat request
+// takes no tool call slot and is not charged again, while an MCP call and an
+// HTTP call are each their own request. The footer says what is true for the
+// caller reading it, so the pager has to know which one it is writing for.
+type Surface string
+
+const (
+	// SurfaceInjected is the web_fetch tool the relay loop injects into a chat
+	// request.
+	SurfaceInjected Surface = "injected"
+	// SurfaceMCP is the web_fetch tool of the stateless /mcp endpoint.
+	SurfaceMCP Surface = "mcp"
+	// SurfaceHTTP is a fetch contract served as its own HTTP route, which is
+	// /v1/tools/fetch.
+	SurfaceHTTP Surface = "http"
+	// SurfaceMoonshot is /moonshot.service/v1/fetch, whose client sends one body
+	// member and asks for a range in the URL's fragment, so its footer names the
+	// continuation in that form.
+	SurfaceMoonshot Surface = "moonshot"
+)
+
 // Query is one request on its way to a provider.
 type Query struct {
 	Contract  abstract.Contract
 	RequestID string
+	// Surface is the interface the caller reached the tool through. The zero
+	// value reads as SurfaceHTTP, which is the wording every caller can satisfy.
+	Surface Surface
 	// Text and URL are what a provider that does not speak Contract reads. A
 	// native provider ignores them and forwards Raw instead.
 	Text        string
@@ -24,8 +50,8 @@ type Query struct {
 	Offset   int
 	MaxChars int
 	// IncludeLinks carries the page's link appendix. It is a pointer so an absent
-	// argument is told from an explicit false, and an absent one keeps the
-	// appendix, which is what every caller received before the argument existed.
+	// argument is told from an explicit false; both drop the appendix, and only an
+	// explicit true keeps it.
 	IncludeLinks *bool
 	// Model is the mapped upstream model used only to rebuild a request.
 	Model string
@@ -42,10 +68,39 @@ type Query struct {
 }
 
 // WantsLinks reports whether a fetch keeps the page's link appendix. An absent
-// argument keeps it, so a caller that predates the argument reads what it always
-// read.
+// argument drops it: an appendix of navigation links is noise for a model that
+// already has the page's text, and a caller that wants the links asks for them.
 func (query Query) WantsLinks() bool {
-	return query.IncludeLinks == nil || *query.IncludeLinks
+	return query.IncludeLinks != nil && *query.IncludeLinks
+}
+
+// OutlineEntry is one declaration or heading a paged answer maps: what kind of
+// thing it is, its name, the line it starts on when the document has lines worth
+// naming, and the character range it occupies in the answer's own coordinates.
+//
+// It is the structured form of the outline the footer renders, so a caller that
+// reads results as data does not parse the footer text.
+type OutlineEntry struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Line   int    `json:"line,omitempty"`
+	Offset int    `json:"offset"`
+	Length int    `json:"len"`
+}
+
+// FetchMeta describes a fetched page and the range one answer holds. A caller
+// that shows a result as data reads these members instead of the footer a model
+// reads as text.
+type FetchMeta struct {
+	// URL is the address the caller asked for, FinalURL the one the fetch
+	// finished at after any redirect.
+	URL        string
+	FinalURL   string
+	Title      string
+	Truncated  bool
+	TotalChars int
+	NextOffset int
+	Outline    []OutlineEntry
 }
 
 // Upstream is one raw answer. Family names the parser that reads Body; it is the
@@ -56,6 +111,9 @@ func (query Query) WantsLinks() bool {
 // page fetched in process is rendered to markdown, which no longer holds the
 // <title> element the title came from, so the title travels beside the body
 // rather than inside it.
+//
+// Meta carries what the footer states as text: the address the fetch finished
+// at, and the range this answer holds when a requester sliced the page itself.
 type Upstream struct {
 	Family     string
 	StatusCode int
@@ -63,6 +121,7 @@ type Upstream struct {
 	Body       []byte
 	Title      string
 	Cached     bool
+	Meta       FetchMeta
 }
 
 // Requester sends one contract to one provider. A requester that has no upstream

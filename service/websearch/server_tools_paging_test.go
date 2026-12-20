@@ -2,13 +2,19 @@ package websearch
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/service/websearch/request"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // The web_fetch schema publishes the paging members, so a model can ask for a
@@ -130,8 +136,8 @@ func TestParseServerFetchWithoutPagingKeepsTheOldCall(t *testing.T) {
 	if query.Offset != 0 || query.MaxChars != 0 || query.IncludeLinks != nil {
 		t.Errorf("an absent argument was filled in: offset=%d max_chars=%d include_links=%v", query.Offset, query.MaxChars, query.IncludeLinks)
 	}
-	if !query.WantsLinks() {
-		t.Errorf("an absent include_links does not keep the link appendix")
+	if query.WantsLinks() {
+		t.Errorf("an absent include_links keeps the link appendix")
 	}
 	if model != "tools-fetch" || path != "/v1/tools/fetch" {
 		t.Errorf("the call maps to %q on %q", model, path)
@@ -361,4 +367,57 @@ func TestPagedAnswerTrimsAnOverlongRangeOfMultibyteText(t *testing.T) {
 	if len(paged) > 64<<10 {
 		t.Errorf("the trimmed answer takes %d bytes, past the 64 KiB a tool result holds", len(paged))
 	}
+}
+
+// A failed fetch answers with the code, the message and the target's status, so a
+// client that reads results as data can tell a missing page from an unreachable
+// host without parsing prose.
+func TestFailedFetchPayloadNamesTheFailure(t *testing.T) {
+	apiErr := types.NewErrorWithStatusCode(errors.New("websearch: fetch https://a.example/missing answered 404"),
+		types.ErrorCodeBadResponseStatusCode, http.StatusNotFound, types.ErrOptionWithSkipRetry())
+
+	payload := FailedFetchPayload(apiErr, "websearch: fetch https://a.example/missing answered 404")
+	require.NotEmpty(t, payload)
+	assert.Equal(t, false, gjson.GetBytes(payload, "ok").Bool())
+	assert.Equal(t, "bad_response_status_code", gjson.GetBytes(payload, "error.code").String())
+	assert.Equal(t, int64(http.StatusNotFound), gjson.GetBytes(payload, "error.status_code").Int())
+	assert.Contains(t, gjson.GetBytes(payload, "error.message").String(), "404")
+	// The retry switch says nothing about whether the target is worth asking again,
+	// so the payload never states one.
+	assert.False(t, gjson.GetBytes(payload, "error.retryable").Exists())
+}
+
+// The output schemas are permissive: a page answered whole, one answered by a
+// provider's own body and one answered before paging all read as the same
+// document, and a schema that required a member would make them invalid.
+func TestServerToolOutputSchemasPublishEveryMember(t *testing.T) {
+	schemas := ServerToolOutputSchemas()
+	fetch := schemas[ServerFetchTool]
+	require.NotEmpty(t, fetch)
+	for _, member := range []string{"final_url", "title", "truncated", "total_chars", "next_offset", "outline"} {
+		assert.Contains(t, string(fetch), `"`+member+`"`)
+	}
+	assert.NotContains(t, string(fetch), `"required"`, "an output schema that requires a member rejects a page answered whole")
+	search := schemas[ServerSearchTool]
+	require.NotEmpty(t, search)
+	assert.Contains(t, string(search), `"results"`)
+}
+
+// The footer tells each interface what a continuation costs there. Only the
+// injected loop of a chat request reads a range of a document it already read
+// without a tool call slot or a second charge; an MCP call is its own request.
+func TestPagedFooterSpeaksForItsSurface(t *testing.T) {
+	page := strings.Repeat("The body of this section, written long enough to page. ", 40)
+
+	injected := request.SlicePageOn(request.SurfaceInjected, "A long page", page, 0, 60)
+	assert.Contains(t, injected.Content, "takes no server tool call slot")
+
+	mcp := request.SlicePageOn(request.SurfaceMCP, "A long page", page, 0, 60)
+	assert.Contains(t, mcp.Content, "call web_fetch again with the same url and offset=60")
+	assert.NotContains(t, mcp.Content, "not charged again",
+		"an MCP call states a continuation is free, which it is not")
+
+	http := request.SlicePageOn(request.SurfaceHTTP, "A long page", page, 0, 60)
+	assert.Contains(t, http.Content, "call the fetch again with the same url and offset=60")
+	assert.NotContains(t, http.Content, "not charged again")
 }

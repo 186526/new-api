@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
@@ -127,7 +128,7 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 	target := localFetchTarget(query.URL)
 	key := CacheKeyFor(websearch_setting.ProviderLocal, mode.cacheKey(target))
 	entry, cached, err := forwardCached(ctx, forwardSubject("", target), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func(ctx context.Context) (forwardEntry, error) {
-		page, err := r.extractMode(ctx, target, mode)
+		page, err := r.extractMode(ctx, target, strings.TrimSpace(query.URL), mode)
 		if err != nil {
 			return forwardEntry{}, err
 		}
@@ -141,21 +142,34 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 			Title:       page.Title,
 			Outline:     string(page.Outline),
 			Language:    page.Language,
+			FinalURL:    page.FinalURL,
 		}, nil
 	})
 	if err != nil {
 		return Upstream{}, err
 	}
-	if query.Offset <= 0 && query.MaxChars <= 0 && !localAnswersWithOutline(entry, query) {
+	// The address the fetch finished at is stored with the body, so a range read
+	// back from the cache reports the same address the first read did.
+	meta := FetchMeta{FinalURL: entry.FinalURL}
+	// The Moonshot route reads one range out of the rendered markdown itself, so
+	// this requester hands it the whole page: slicing here would cut a range of a
+	// range, and the renderer still has to write the title over it.
+	slicesHere := query.Offset > 0 || query.MaxChars > 0 || localAnswersWithOutline(entry, query)
+	if query.Contract == abstract.ContractMoonshotFetch {
+		slicesHere = false
+	}
+	if !slicesHere {
 		// The whole page is the answer, so it is handed over as the cache holds it:
 		// converting it to a string and back would copy a page this call does not
 		// slice, which is every caller that predates paging.
+		meta.Title, meta.TotalChars = entry.Title, utf8.RuneCount(entry.Body)
 		return Upstream{
 			Family:     websearch_setting.ProviderLocal,
 			StatusCode: entry.StatusCode,
 			Body:       entry.Body,
 			Title:      entry.Title,
 			Cached:     cached,
+			Meta:       meta,
 		}, nil
 	}
 	offset, maxChars := query.Offset, query.MaxChars
@@ -170,13 +184,16 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		Content:  string(entry.Body),
 		Outline:  localOutlineMode(entry.Outline),
 		Language: entry.Language,
-	}, offset, maxChars)
+	}, pagingRange{offset: offset, maxChars: maxChars, surface: query.Surface})
+	meta = sliced.Meta
+	meta.FinalURL = entry.FinalURL
 	return Upstream{
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
 		Body:       []byte(sliced.Content),
 		Title:      sliced.Title,
 		Cached:     cached,
+		Meta:       meta,
 	}, nil
 }
 
@@ -185,10 +202,10 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 // tool or by MCP is read by declaration: handing it over whole either passes the
 // tool result limit, whose cut keeps the head and drops the outline, or spends
 // the caller's context on code it did not ask for. The Moonshot contract keeps
-// the whole page, because it publishes no range to continue with.
+// the whole page, because its route slices a range out of the rendered markdown
+// itself.
 func localAnswersWithOutline(entry forwardEntry, query Query) bool {
-	return localOutlineMode(entry.Outline) == localOutlineCode &&
-		query.Contract == abstract.ContractToolsFetch
+	return query.Contract == abstract.ContractToolsFetch && localOutlineMode(entry.Outline) == localOutlineCode
 }
 
 // localFetchMode is everything one local fetch's answer depends on beyond the
@@ -214,6 +231,10 @@ func (mode localFetchMode) cacheKey(target string) string {
 // page are one page, and reading them separately asked the source for the same
 // bytes twice and stored them under two keys.
 //
+// A GitHub blob address is rewritten to the raw one. A blob page is a viewer whose
+// HTML holds the file inside markup, so a fetch of it answers the viewer's chrome
+// rather than the file; the raw host serves the file itself.
+//
 // The address is also what the request itself sends, since the extractor writes
 // the URL it parsed, so the key names the bytes that were asked for.
 func localFetchTarget(raw string) string {
@@ -223,13 +244,44 @@ func localFetchTarget(raw string) string {
 	}
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
+	localRewriteGitHubBlob(parsed)
 	return parsed.String()
+}
+
+// localRewriteGitHubBlob turns https://github.com/{owner}/{repo}/blob/{ref}/{path}
+// into the raw address of the same file.
+//
+// GitHub writes a branch name and a path into one URL without a separator, so a
+// ref holding a slash cannot be told from the path after it by the URL's syntax.
+// The rewrite keeps every segment from the fourth on, which names the same file
+// for a ref without a slash; for a ref with one, raw.githubusercontent.com reads
+// the longest matching branch, and the request still reaches the file when that is
+// what the caller pasted. A wrong guess answers the raw host's 404, which is the
+// same answer the blob page's viewer would give for a file that is not there.
+func localRewriteGitHubBlob(parsed *url.URL) {
+	if !strings.EqualFold(parsed.Hostname(), "github.com") {
+		return
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return
+	}
+	segments := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
+	// owner, repo and the literal "blob", then a ref and a path. A path ending in
+	// a slash names a directory, and a shorter one names no file.
+	if len(segments) < 5 || segments[2] != "blob" || segments[len(segments)-1] == "" {
+		return
+	}
+	parsed.Host = "raw.githubusercontent.com"
+	parsed.Path = "/" + strings.Join(append(segments[:2], segments[3:]...), "/")
+	parsed.RawPath = ""
 }
 
 // FetchPageText reads one page for a caller that is not a fetch contract, which
 // today is the search path filling result snippets. It goes through Fetch rather
 // than extract so the page shares the fetch cache: a snippet request and a later
-// client fetch of the same page read one entry.
+// client fetch of the same page read one entry. The link appendix is left out,
+// which is what the search path wants: a snippet is one sentence of the page, and
+// a page's footer of navigation links is never it.
 func FetchPageText(ctx context.Context, channel abstract.ChannelContext, target string) (string, error) {
 	upstream, err := localRequester{}.Fetch(ctx, channel, Query{
 		Contract: abstract.ContractMoonshotFetch,
@@ -259,14 +311,18 @@ func (r localRequester) httpClient() *http.Client {
 // entry the eval corpus and the transport tests replay, and it resolves the user
 // agent from the settings for the moment it runs.
 func (r localRequester) extract(ctx context.Context, target string, limit int64) (localPage, error) {
-	return r.extractMode(ctx, target, localFetchMode{
+	return r.extractMode(ctx, target, target, localFetchMode{
 		limit: int(limit), userAgent: localUserAgent(), keepLinks: true,
 	})
 }
 
 // extractMode reads one page under an explicit fetch mode. The mode is what the
 // cache key names, so the page stored is the page that mode asked for.
-func (r localRequester) extractMode(ctx context.Context, target string, mode localFetchMode) (localPage, error) {
+//
+// requested is the address the client named, before localFetchTarget rewrote it,
+// so a target's own refusal is reported against the address that was asked for
+// rather than against the host the fetch was sent to.
+func (r localRequester) extractMode(ctx context.Context, target, requested string, mode localFetchMode) (localPage, error) {
 	parsed, err := url.Parse(strings.TrimSpace(target))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return localPage{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
@@ -296,8 +352,9 @@ func (r localRequester) extractMode(ctx context.Context, target string, mode loc
 		// The status is carried as a typed value rather than folded into the
 		// message: a caller tells "this page does not exist" from "this host
 		// cannot be reached" only by the status, and both used to read as one
-		// gateway error.
-		return localPage{}, localFetchStatusError{URL: parsed.String(), StatusCode: resp.StatusCode}
+		// gateway error. The address named is the one the client asked for, so a
+		// rewritten GitHub blob address is reported as pasted.
+		return localPage{}, localFetchStatusError{URL: requested, StatusCode: resp.StatusCode}
 	}
 
 	body, err := readLocalBody(resp, int64(mode.limit))
@@ -324,11 +381,17 @@ func (r localRequester) extractMode(ctx context.Context, target string, mode loc
 // Outline and Language are what a footer needs to describe the document, and they
 // are stored with the body rather than read from the response: a later range is
 // sliced out of the cached body, and the response that carried the type is gone.
+//
+// FinalURL is where a redirect finished, which is the address the page's own
+// links and title are relative to. It travels with the cached body for the same
+// reason the outline does: an answer read back from the cache never sees the
+// response that named it.
 type localPage struct {
 	Title    string
 	Content  string
 	Outline  localOutlineMode
 	Language string
+	FinalURL string
 }
 
 // localUserAgent is the agent the fetch names itself with. An operator value

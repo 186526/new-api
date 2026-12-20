@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/service/websearch/request"
@@ -233,16 +234,19 @@ func localLetterRatio(text string) float64 {
 // opening words. A text with no boundary at all is returned whole, capped.
 func localFirstSentence(text string) string {
 	runes := []rune(text)
-	if len(runes) <= snippetMinRunes+len([]rune("x")) {
+	if len(runes) <= snippetMinRunes+1 {
 		return text
 	}
 	start := 0
 	if len(runes) > snippetFirstSentenceAfter {
 		start = snippetFirstSentenceAfter
 	}
+	// The boundary is searched for in the text after the opening words, and its
+	// index is a byte offset in that text; the cut has to land on a character in
+	// the whole text, so the two are converted before they are added.
 	rest := string(runes[start:])
 	if stop := localSentenceEnd.FindStringIndex(rest); stop != nil {
-		return strings.TrimSpace(string(runes[:start+stop[1]]))
+		return strings.TrimSpace(string(runes[:start+utf8.RuneCountInString(rest[:stop[1]])]))
 	}
 	return text
 }

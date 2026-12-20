@@ -20,7 +20,12 @@ func localReadResponse(body []byte, contentType string, requested, finalURL *url
 	switch kind {
 	case localMediaHTML:
 		document := localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), int64(mode.limit))
-		return extractLocalDocument(document, finalURL, mode.keepLinks)
+		page, err := extractLocalDocument(document, finalURL, mode.keepLinks)
+		if err != nil {
+			return localPage{}, err
+		}
+		page.FinalURL = localAddressOf(finalURL)
+		return page, nil
 	case localMediaText:
 		text := capLocalText(string(localTrimCappedBody(decodeLocalText(body, contentType), len(body), int64(mode.limit))))
 		if strings.TrimSpace(text) == "" {
@@ -35,9 +40,19 @@ func localReadResponse(body []byte, contentType string, requested, finalURL *url
 			Content:  text,
 			Outline:  localTextOutlineMode(requested, finalURL, mediaType),
 			Language: localTextLanguage(requested, finalURL),
+			FinalURL: localAddressOf(localTextAddress(requested, finalURL)),
 		}, nil
 	}
 	return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
+}
+
+// localAddressOf writes a URL as the address a fetch reports, or "" when there is
+// none.
+func localAddressOf(target *url.URL) string {
+	if target == nil {
+		return ""
+	}
+	return target.String()
 }
 
 // localResponseKind reports how a body is read. The header decides except where

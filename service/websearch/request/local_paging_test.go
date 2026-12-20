@@ -185,13 +185,13 @@ func TestLocalFetchDropsTheLinkAppendixWhenAsked(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	withLinks := string(fetchPage(t, server, Query{}).Body)
+	withLinks := string(fetchPage(t, server, Query{IncludeLinks: boolPointer(true)}).Body)
 	if !strings.Contains(withLinks, "The archive of this site") {
 		t.Fatalf("the page's link appendix is missing:\n%s", withLinks)
 	}
-	withoutLinks := string(fetchPage(t, server, Query{IncludeLinks: boolPointer(false)}).Body)
+	withoutLinks := string(fetchPage(t, server, Query{}).Body)
 	if strings.Contains(withoutLinks, "The archive of this site") {
-		t.Errorf("the answer keeps the link appendix after include_links=false:\n%s", withoutLinks)
+		t.Errorf("the answer keeps the link appendix when it was not asked for:\n%s", withoutLinks)
 	}
 	if hits.Load() != 2 {
 		t.Errorf("the two modes share one cache entry: %d reads", hits.Load())
@@ -831,4 +831,33 @@ func TestPagedAnswerChargesTheFooterToTheBudget(t *testing.T) {
 	}
 	t.Logf("footer %d bytes, text+footer %d of %d, document %d",
 		footerBytes, measured, maxPagedAnswerBytes, fetchPageEnvelopeBytes(t, upstream.Title, content))
+}
+
+// A paged answer describes the range it holds as data, so a caller that answers
+// with a result document reads the range instead of parsing the footer a model
+// reads.
+func TestPagedAnswerDescribesItsRangeAsData(t *testing.T) {
+	page := "# The document\n\n## First\n\n" + strings.Repeat("The body of this section. ", 40) +
+		"\n\n## Second\n\n" + strings.Repeat("The body of this section. ", 40) + "\n"
+
+	first := SlicePage("The document", page, 0, 200)
+	if !first.Meta.Truncated {
+		t.Fatalf("a range that stops before the page does not say it is truncated")
+	}
+	if first.Meta.NextOffset != 200 {
+		t.Errorf("next_offset = %d, want the end of the range 200", first.Meta.NextOffset)
+	}
+	total := utf8.RuneCountInString(page)
+	if first.Meta.TotalChars != total {
+		t.Errorf("total_chars = %d, want the page's %d", first.Meta.TotalChars, total)
+	}
+	if len(first.Meta.Outline) == 0 {
+		t.Errorf("the answer carries no outline as data:\n%+v", first.Meta)
+	}
+	// A later range carries no outline: the caller already holds the map it used
+	// to choose this offset.
+	later := SlicePage("The document", page, 200, 200)
+	if len(later.Meta.Outline) != 0 {
+		t.Errorf("a continuation repeats the outline as data:\n%+v", later.Meta.Outline)
+	}
 }

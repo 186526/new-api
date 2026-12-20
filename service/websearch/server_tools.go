@@ -55,7 +55,8 @@ const serverFetchDescription = "Fetch a public HTTP(S) web page and return its t
 	"offset alone reads on from that character. " +
 	"A range on a page whose characters take many bytes may be shorter than max_chars asked for; the footer names the range the answer holds. " +
 	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +
-	"A source file (a URL ending in .go, .ts, .py, .rs and the like) answers with a code outline that names each declaration's own offset and len: read one declaration with that offset and max_chars instead of paging through the file. " +
+	"A source file (a URL ending in .go, .ts, .py, .rs and the like) answers with a code outline that names each declaration's own line, offset and len: read one declaration with that offset and max_chars instead of paging through the file. " +
+	"include_links keeps the page's appendix of links; it is off unless you ask for it, and a page read in process is the only kind it applies to. " +
 	"Do not fetch the same page repeatedly: continue with offset instead of refetching."
 
 func ServerToolDefinitions() []dto.ToolCallRequest {
@@ -66,8 +67,34 @@ func ServerToolDefinitions() []dto.ToolCallRequest {
 		}},
 		{Type: "function", Function: dto.FunctionRequest{
 			Name: ServerFetchTool, Description: serverFetchDescription,
-			Parameters: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":%d},"include_links":{"type":"boolean"}},"required":["url"],"additionalProperties":false}`, request.MaxPagingMaxChars)),
+			// The defaults live in the description rather than as JSON Schema
+			// "default" keywords: the same schema is published to chat upstreams,
+			// and a keyword one of them does not know can make it refuse the tool.
+			Parameters: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"url":{"type":"string","description":"The page to read."},"offset":{"type":"integer","minimum":0,"description":"The character the answer starts at. Defaults to 0, the page's start."},"max_chars":{"type":"integer","minimum":1,"maximum":%d,"description":"How many characters the answer holds. Defaults to %d when an offset is named; a call with neither reads the whole page."},"include_links":{"type":"boolean","description":"Keep the page's appendix of links. Defaults to false."}},"required":["url"],"additionalProperties":false}`, request.MaxPagingMaxChars, request.DefaultPagingMaxChars)),
 		}},
+	}
+}
+
+// ServerToolOutputSchemas is the shape of each tool's structured result, published
+// where the protocol version has output schemas. Every member is optional and
+// additional members are allowed: a page answered whole, a page answered by a
+// provider's own body and a result from before paging all read as the same
+// document, and a schema that required a member would make those answers
+// invalid.
+func ServerToolOutputSchemas() map[string]json.RawMessage {
+	return map[string]json.RawMessage{
+		ServerSearchTool: json.RawMessage(`{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"url":{"type":"string"},"snippet":{"type":"string"}}}}},"additionalProperties":true}`),
+		ServerFetchTool: json.RawMessage(`{"type":"object","properties":{` +
+			`"url":{"type":"string"},` +
+			`"final_url":{"type":["string","null"]},` +
+			`"title":{"type":["string","null"]},` +
+			`"truncated":{"type":"boolean"},` +
+			`"total_chars":{"type":"integer"},` +
+			`"next_offset":{"type":["integer","null"]},` +
+			`"outline":{"type":"array","items":{"type":"object","properties":{` +
+			`"kind":{"type":"string"},"name":{"type":"string"},"line":{"type":"integer"},` +
+			`"offset":{"type":"integer"},"len":{"type":"integer"}},"additionalProperties":true}}` +
+			`},"additionalProperties":true}`),
 	}
 }
 
@@ -84,10 +111,19 @@ type ServerToolExecution struct {
 }
 
 func AuthorizeServerTool(c *gin.Context, name string, arguments json.RawMessage) (*ServerToolExecution, *types.NewAPIError) {
+	return AuthorizeServerToolOn(c, request.SurfaceInjected, name, arguments)
+}
+
+// AuthorizeServerToolOn is AuthorizeServerTool for a caller that names the
+// interface it serves, which is how a tool reached over MCP or over one of its
+// own HTTP routes is told apart from the tool the relay loop injects: the footer
+// of a paged answer says what a continuation costs there.
+func AuthorizeServerToolOn(c *gin.Context, surface request.Surface, name string, arguments json.RawMessage) (*ServerToolExecution, *types.NewAPIError) {
 	query, modelName, path, err := parseServerTool(name, arguments)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest)
 	}
+	query.Surface = surface
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
 	if userID <= 0 {
 		return nil, types.NewErrorWithStatusCode(errors.New("authentication required"), types.ErrorCodeInvalidRequest, http.StatusUnauthorized)
@@ -273,7 +309,21 @@ func (tool *ServerToolExecution) Execute(adaptor channel.WebSearchAdaptor) (Answ
 		resp := &http.Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: http.NoBody, Request: tool.Context.Request}
 		return answer, service.RelayErrorHandler(ctx, resp, false)
 	}
-	answer.Body = pageServerToolAnswer(answer.Body, answer.Provider, query)
+	// The range a provider's page was cut to is reported beside the body, so a
+	// caller that answers with data reads the same range the footer names.
+	paged, meta := SliceFetchAnswer(answer.Body, answer.Provider, query)
+	answer.Body = paged
+	if meta.TotalChars != 0 {
+		// The address and the length were read while fetching, which this slice
+		// did not do; it only knows the range it cut.
+		if meta.FinalURL == "" {
+			meta.FinalURL = answer.Meta.FinalURL
+		}
+		if meta.Title == "" {
+			meta.Title = answer.Meta.Title
+		}
+		answer.Meta = meta
+	}
 	return answer, nil
 }
 
@@ -288,20 +338,33 @@ func (tool *ServerToolExecution) Execute(adaptor channel.WebSearchAdaptor) (Answ
 // returned untouched, so a caller that predates paging reads exactly what it read
 // before.
 func pageServerToolAnswer(body []byte, provider string, query request.Query) []byte {
-	if query.Contract != abstract.ContractToolsFetch || provider == websearch_setting.ProviderLocal ||
-		(query.Offset <= 0 && query.MaxChars <= 0) {
-		return body
+	paged, _ := SliceFetchAnswer(body, provider, query)
+	return paged
+}
+
+// SliceFetchAnswer cuts one fetched answer down to the range the caller asked for
+// and reports the page and the range the answer holds. It is the one definition
+// of a paged answer for every provider whose answer is the rendered document, and
+// it is exported because a fetch route of its own serves the same page.
+//
+// The local fetcher has already sliced its own answer, because the whole page it
+// slices is the one it caches; cutting that answer again would take a range of a
+// range. A query with no offset and no length is returned untouched, so a caller
+// that predates paging reads exactly what it read before.
+func SliceFetchAnswer(body []byte, provider string, query request.Query) ([]byte, request.FetchMeta) {
+	if provider == websearch_setting.ProviderLocal || (query.Offset <= 0 && query.MaxChars <= 0) {
+		return body, request.FetchMeta{}
 	}
 	var page struct {
 		Title   string `json:"title"`
 		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(body, &page); err != nil {
-		return body
+		return body, request.FetchMeta{}
 	}
-	sliced := request.SlicePage(page.Title, page.Content, query.Offset, query.MaxChars)
+	sliced := request.SlicePageOn(query.Surface, page.Title, page.Content, query.Offset, query.MaxChars)
 	if sliced.Content == page.Content && sliced.Title == page.Title {
-		return body
+		return body, sliced.Meta
 	}
 	// The title is written into the same document as the text and the page chooses
 	// it, so it is clamped here too: a long one would otherwise push the footer past
@@ -310,9 +373,9 @@ func pageServerToolAnswer(body []byte, provider string, query request.Query) []b
 	page.Content = sliced.Content
 	paged, err := marshalLiteralFetchPage(page)
 	if err != nil {
-		return body
+		return body, request.FetchMeta{}
 	}
-	return paged
+	return paged, sliced.Meta
 }
 
 // marshalLiteralFetchPage writes a paged answer the way the renderer writes an
@@ -394,4 +457,50 @@ func (tool *ServerToolExecution) Billable(answer Answer) bool {
 		return results.IsArray() && len(results.Array()) != 0
 	}
 	return gjson.GetBytes(answer.Body, "content").String() != ""
+}
+
+// FailedFetchPayload is the tool result a failed fetch answers with when the
+// caller reads results as data: the code, the message and the target's status,
+// so a client can tell a missing page from an unreachable host without parsing
+// prose.
+//
+// It carries no "retryable" member: the retry option this server sets on a
+// target's own status is the channel retry switch, and a target that answered
+// 404 is exactly the case where retrying on another channel would be wrong.
+func FailedFetchPayload(apiErr *types.NewAPIError, message string) json.RawMessage {
+	payload := struct {
+		Ok    bool `json:"ok"`
+		Error struct {
+			Code       string `json:"code"`
+			Message    string `json:"message"`
+			StatusCode int    `json:"status_code"`
+		} `json:"error"`
+	}{Ok: false}
+	payload.Error.Code = string(apiErr.GetErrorCode())
+	payload.Error.Message = message
+	payload.Error.StatusCode = apiErr.StatusCode
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+// RequestedURL is the address the caller asked for, which a structured result
+// reports beside the address the fetch finished at.
+func (tool *ServerToolExecution) RequestedURL() string {
+	return tool.query.URL
+}
+
+// Searches reports whether this call is the search half of the tool pair, whose
+// structured result is a list of hits rather than a page.
+func (tool *ServerToolExecution) Searches() bool {
+	return tool.query.Contract.IsSearch()
+}
+
+// Blocked reports that the fetch answered with the reason it was refused rather
+// than with a page. The answer still carries that reason, which is what a client
+// that can show why the fetch failed reads.
+func (tool *ServerToolExecution) Blocked() bool {
+	return tool.blockedPage && tool.query.Contract == abstract.ContractToolsFetch
 }

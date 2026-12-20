@@ -68,6 +68,9 @@ func FetchDocumentAddress(raw string) string {
 type PagedPage struct {
 	Title   string
 	Content string
+	// Meta describes the range the content holds, so a caller that reads the
+	// result as data does not parse the footer.
+	Meta FetchMeta
 }
 
 // SlicePage answers offset..offset+max_chars of an extracted page. The title
@@ -79,7 +82,24 @@ type PagedPage struct {
 // A page handed in this way carries no outline mode, which is the heading outline
 // every page got before source files had one.
 func SlicePage(title, content string, offset, maxChars int) PagedPage {
-	return pagedPage(localPage{Title: title, Content: content}, offset, maxChars)
+	return SlicePageOn(SurfaceHTTP, title, content, offset, maxChars)
+}
+
+// SlicePageOn is SlicePage for a caller that knows which interface it serves: the
+// footer says what a continuation costs there. A surface that is not one of the
+// three reads as an HTTP caller, whose answer is its own request.
+func SlicePageOn(surface Surface, title, content string, offset, maxChars int) PagedPage {
+	return pagedPage(localPage{Title: title, Content: content}, pagingRange{
+		offset: offset, maxChars: maxChars, surface: surface,
+	})
+}
+
+// pagingRange is the range one answer asks for and the interface that asked for
+// it. The surface decides what the footer tells the caller a continuation costs.
+type pagingRange struct {
+	offset   int
+	maxChars int
+	surface  Surface
 }
 
 // pagedPage slices one extracted page for the range a caller asked for. The page
@@ -89,9 +109,14 @@ func SlicePage(title, content string, offset, maxChars int) PagedPage {
 // A max_chars of zero is no request at all: the whole page is returned exactly
 // as the extractor wrote it, which is what every caller that predates paging
 // receives. Paging is asked for by naming max_chars, or by naming an offset.
-func pagedPage(page localPage, offset, maxChars int) PagedPage {
+func pagedPage(page localPage, bounds pagingRange) PagedPage {
+	offset, maxChars := bounds.offset, bounds.maxChars
 	if offset <= 0 && maxChars <= 0 {
-		return PagedPage{Title: page.Title, Content: page.Content}
+		return PagedPage{
+			Title:   page.Title,
+			Content: page.Content,
+			Meta:    FetchMeta{Title: page.Title, TotalChars: len([]rune(page.Content))},
+		}
 	}
 	title := clipText(page.Title, maxPagedTitleChars)
 	runes := []rune(page.Content)
@@ -117,52 +142,109 @@ func pagedPage(page localPage, offset, maxChars int) PagedPage {
 	// The outline is built once and measured as the text it will be written as.
 	// It is the same block whichever range this answer holds, so a caller reading
 	// on by offset keeps the map it used to choose that offset.
-	outline := buildPageOutline(page, runes)
-	// A source file's outline keeps its place on the answer that starts the file,
-	// because reading declarations by offset is what it is for. A later range is a
-	// caller that already holds the map, so the answer is that range alone.
+	outline, entries := buildPageOutline(page, runes)
+	// An outline keeps its place on the answer that starts the document, because
+	// reading declarations and sections by offset is what it is for. A later range
+	// is a caller that already holds the map, so the answer is that range alone.
 	tail := ""
-	if outline != "" && page.outlineMode() == localOutlineCode && offset == 0 {
+	if outline != "" && offset == 0 {
 		tail = outline
 	}
-	end = pagedAnswerEnd(runes, outline, tail, offset, end)
+	end = pagedAnswerEnd(runes, outline, tail, offset, end, bounds.surface)
+	meta := FetchMeta{Title: title, TotalChars: total, Truncated: end < total}
+	if offset == 0 {
+		meta.Outline = entries
+	}
+	if meta.Truncated {
+		meta.NextOffset = end
+	}
 	if end >= total {
 		// The range reaches the end of the page: there is no rest to name, so the
-		// answer is the page's own text and, for a source file, its outline.
+		// answer is the page's own text and, on the range that starts it, its outline.
 		content := string(runes[offset:end])
 		if tail != "" {
 			content += "\n\n" + tail
 		}
-		return PagedPage{Title: title, Content: content}
+		return PagedPage{Title: title, Content: content, Meta: meta}
 	}
 	shown := string(runes[offset:end])
-	return PagedPage{Title: title, Content: shown + "\n\n" + pageTruncationFooter(runes, outline, offset, end)}
+	return PagedPage{
+		Title:   title,
+		Content: shown + "\n\n" + pageTruncationFooter(runes, outline, offset, end, bounds.surface),
+		Meta:    meta,
+	}
+}
+
+// localCodeOutlineEntries writes a source file's outline as data, under the same
+// bounds the rendered block has: the same symbol count and byte budget, so the
+// two forms of one answer name the same declarations.
+func localCodeOutlineEntries(outline localOutline, offsets localLineOffsets) []OutlineEntry {
+	if len(outline.Symbols) == 0 {
+		return nil
+	}
+	entries := make([]OutlineEntry, 0, min(len(outline.Symbols), maxCodeOutlineSymbols))
+	written := 0
+	for index, symbol := range outline.Symbols {
+		if index == maxCodeOutlineSymbols {
+			break
+		}
+		offset, length := offsets.span(symbol.StartLine, symbol.EndLine)
+		name := clipText(symbol.Name, maxCodeOutlineNameChars)
+		if written+len(symbol.Kind)+len(name)+32 > maxCodeOutlineBytes {
+			break
+		}
+		written += len(symbol.Kind) + len(name) + 32
+		entries = append(entries, OutlineEntry{
+			Kind: symbol.Kind, Name: name, Line: symbol.StartLine, Offset: offset, Length: length,
+		})
+	}
+	return entries
+}
+
+// localHeadingEntries writes the heading outline as data, leaving out the
+// level-1 heading the footer leaves out.
+func localHeadingEntries(headings []pagedHeading) []OutlineEntry {
+	if len(headings) == 0 {
+		return nil
+	}
+	entries := make([]OutlineEntry, 0, min(len(headings), maxPagedHeadings))
+	for index, heading := range headings {
+		if index == maxPagedHeadings {
+			break
+		}
+		entries = append(entries, OutlineEntry{
+			Kind: "heading", Name: clipText(heading.text, maxPagedHeadingChars), Offset: heading.offset,
+		})
+	}
+	return entries
 }
 
 // buildPageOutline writes the block a footer carries after its range: a source
-// file's declarations, a page's headings, or nothing.
+// file's declarations, a page's headings, or nothing, and returns the same block
+// as data.
 //
 // A source file's outline names the character range of every declaration, so a
 // caller reads one function by passing the range rather than paging to it. A page
 // that is neither markup nor markdown gets no outline at all: its `#` lines are
 // the document's text, and listing them invented a table of contents of comments.
-func buildPageOutline(page localPage, runes []rune) string {
+func buildPageOutline(page localPage, runes []rune) (string, []OutlineEntry) {
 	switch page.outlineMode() {
 	case localOutlineCode:
 		content := string(runes)
 		outline, ok := buildLocalOutline(content, page.Language)
 		if !ok {
-			return ""
+			return "", nil
 		}
-		return renderLocalCodeOutline(outline, newLocalLineOffsets(content))
+		offsets := newLocalLineOffsets(content)
+		return renderLocalCodeOutline(outline, offsets), localCodeOutlineEntries(outline, offsets)
 	case localOutlineHeadings:
 		headings := pageHeadings(runes)
 		if len(headings) == 0 {
-			return ""
+			return "", nil
 		}
-		return "Heading outline (offset | heading):\n" + pageHeadingOutline(headings)
+		return "Heading outline (offset | heading):\n" + pageHeadingOutline(headings), localHeadingEntries(headings)
 	}
-	return ""
+	return "", nil
 }
 
 // outlineMode is what this page's footer maps. A page with no mode recorded is
@@ -190,7 +272,7 @@ func (page localPage) outlineMode() localOutlineMode {
 // maxPagedTitleChars, which keeps its encoded bytes well inside the 17 KiB this
 // budget leaves over; TestPagingTitleCostFitsTheEnvelopeRemainder holds the two
 // bounds together.
-func pagedAnswerEnd(runes []rune, outline, tail string, offset, end int) int {
+func pagedAnswerEnd(runes []rune, outline, tail string, offset, end int, surface Surface) int {
 	total := len(runes)
 	// Each pass shrinks the range and re-measures the footer for the range it chose,
 	// so the digits the footer names are the ones it will carry. Two passes are
@@ -199,7 +281,7 @@ func pagedAnswerEnd(runes []rune, outline, tail string, offset, end int) int {
 	for pass := 0; end > offset && pass < 4; pass++ {
 		footer := tail
 		if end < total {
-			footer = "\n\n" + pageTruncationFooter(runes, outline, offset, end)
+			footer = "\n\n" + pageTruncationFooter(runes, outline, offset, end, surface)
 		} else if tail != "" {
 			footer = "\n\n" + tail
 		}
@@ -276,7 +358,13 @@ func jsonRuneLen(character rune) int {
 // which is the unit offset is expressed in, and they name places in the whole page
 // rather than in the slice, so a section the slice does not reach is still a place
 // the caller can go.
-func pageTruncationFooter(runes []rune, outline string, offset, end int) string {
+//
+// The Next line names what a continuation costs on the surface the caller reached
+// the tool through. The injected loop of a chat request answers a range of a
+// document it already read without taking a tool call slot and without charging
+// it again; an MCP call and an HTTP call are each their own request, so telling
+// them otherwise would be false.
+func pageTruncationFooter(runes []rune, outline string, offset, end int, surface Surface) string {
 	percent := 0
 	if len(runes) > 0 {
 		percent = end * 100 / len(runes)
@@ -293,12 +381,28 @@ func pageTruncationFooter(runes []rune, outline string, offset, end int) string 
 	out.WriteString("%). Remaining: ")
 	out.WriteString(strconv.Itoa(len(runes) - end))
 	out.WriteString(" chars.]")
-	out.WriteString("\n\nNext: call web_fetch again with the same url and offset=")
-	out.WriteString(strconv.Itoa(end))
-	out.WriteString(" to read the rest of the page. Reading on in the same document this way is a continuation, not a new call: it takes no server tool call slot and is not charged again.")
+	out.WriteString("\n\nNext: ")
+	out.WriteString(continuationAdvice(surface, end))
 	if outline != "" {
 		out.WriteString("\n\n")
 		out.WriteString(outline)
 	}
 	return out.String()
+}
+
+// continuationAdvice is how one surface's footer tells the caller to read on.
+func continuationAdvice(surface Surface, next int) string {
+	offset := strconv.Itoa(next)
+	switch surface {
+	case SurfaceInjected:
+		return "call web_fetch again with the same url and offset=" + offset +
+			" to read the rest of the page. Reading on in the same document this way is a continuation, not a new call: it takes no server tool call slot and is not charged again."
+	case SurfaceMCP:
+		return "call web_fetch again with the same url and offset=" + offset + " to read the rest of the page."
+	case SurfaceMoonshot:
+		// This client writes no offset member: its body carries the URL, and the
+		// range travels in the fragment.
+		return "call the fetch again with the same url plus #offset=" + offset + "&max_chars=N to read the rest of the page."
+	}
+	return "call the fetch again with the same url and offset=" + offset + " to read the rest of the page."
 }

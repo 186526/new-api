@@ -55,13 +55,17 @@ var errForwardResponseTooLarge = errors.New("websearch: upstream response exceed
 // the document's type is gone by the time a later range reads the entry: the
 // address names the file, and the address is not part of the entry.
 type forwardEntry struct {
-	StatusCode  int         `json:"status_code"`
-	ContentType string      `json:"content_type"`
-	Body        []byte      `json:"body"`
-	Title       string      `json:"title"`
-	Outline     string      `json:"outline,omitempty"`
-	Language    string      `json:"language,omitempty"`
-	Header      http.Header `json:"header"`
+	StatusCode  int    `json:"status_code"`
+	ContentType string `json:"content_type"`
+	Body        []byte `json:"body"`
+	Title       string `json:"title"`
+	Outline     string `json:"outline,omitempty"`
+	Language    string `json:"language,omitempty"`
+	// FinalURL is the address a redirect finished at. It is stored for the same
+	// reason the outline is: an answer read back from the cache never sees the
+	// response that carried the address.
+	FinalURL string      `json:"final_url,omitempty"`
+	Header   http.Header `json:"header"`
 }
 
 var (
