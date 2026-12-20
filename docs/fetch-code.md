@@ -34,6 +34,15 @@ rename the document: the language, the outline and the title are read from the
 address asked for when the address the redirect finished at carries no extension
 (`localTextAddress`, `local_source.go`).
 
+A GitHub blob address (`https://github.com/{owner}/{repo}/blob/{ref}/{path}`) is
+rewritten to `https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}`
+before the request is sent (`localFetchTarget`, `local.go`). The blob page is a
+viewer whose markup wraps the file, so fetching it answers the viewer rather than
+the file. A ref holding a slash cannot be told from the path by the URL's syntax,
+so every segment after `blob` is kept and the raw host resolves the branch; an
+address with a `/tree/` segment, a trailing slash or a non-GitHub host is left as
+it is.
+
 ## The outline a footer carries
 
 A text document's footer maps one of three things, decided by the address's
@@ -54,17 +63,19 @@ headings.
 The code outline is written as one entry per declaration:
 
 ```
-Code outline (go, 887 lines, 32903 chars). Each entry names its own range: read one with offset and max_chars.
-- const localBrowserUserAgent | offset=2410 len=178
-- type localRequester | offset=3120 len=140
-  - func localRequester.Fetch | offset=4180 len=2760
-- func FetchPageText | offset=7420 len=310
+Code outline (go, 887 lines, 32903 chars). line is a landmark only: read one with offset and max_chars.
+- const localBrowserUserAgent | line=37 offset=2410 len=178
+- type localRequester | line=52 offset=3120 len=140
+  - func localRequester.Fetch | line=61 offset=4180 len=2760
+- func FetchPageText | line=118 offset=7420 len=310
 ```
 
 Each entry states `offset` and `len` in characters, counted from the start of the
 answer's text, which is the same unit `offset` and `max_chars` take. A caller
 reads one declaration by passing the entry's `offset` as `offset` and its `len`
-as `max_chars`; nothing is counted in lines, so no conversion is needed.
+as `max_chars`. The `line` value is the line the declaration starts on, printed
+as a landmark for a reader; it is not a reading coordinate, so nothing is
+converted from it.
 
 The outline is bounded at 80 entries and 8 KiB. A file with more declarations is
 read as a page: its outline would name a list rather than the code.
@@ -84,13 +95,29 @@ as `'{'`, and Python writes an apostrophe inside a word. A backslash escapes a
 multi-line string's delimiter everywhere except in Go's backtick literal.
 
 `local_codegraph_brace.go` counts the braces outside them and records a declaration
-only at the file's top level or one container deep — a method in a class, a
-function in an `impl` block — and never inside a function body. A brace between
-parentheses is part of the signature rather than the body: `func Foo(v
-interface{})`, `func Bar(x struct{ A int })` and a destructured parameter list all
-open and close before the body's brace. A signature that ends without an operator
-may still own a line that is only `{`, which is how C and C# write a class and a
-method; a cut file's last open block ends at the last line read.
+only outside every function body — at the file's top level, or inside any number
+of container blocks: a method in a class, a method in a class inside a namespace,
+a function in an `impl` block. A brace between parentheses is part of the
+signature rather than the body: `func Foo(v interface{})`, `func Bar(x struct{ A
+int })` and a destructured parameter list all open and close before the body's
+brace. A brace after a colon belongs to the signature too, as TypeScript writes
+`foo(): { a: number } {` and C++ writes `Foo(int x) : a{1}, b(x) {`; the last
+brace on the line is the body when the grouped expression before it closed. A
+signature that ends without an operator may still own a line that is only `{`,
+which is how C and C# write a class and a method; a cut file's last open block
+ends at the last line read.
+
+A keyword names a declaration on the line it is read, and a block declaration
+(`const (`, `var (`, `type (`) is listed once under the first name inside its
+parentheses. A JavaScript or TypeScript method carries no keyword: `listen(port:
+number) {`, `async handleRequest(req) {`, `get body() {`, `static create(): Foo
+{` and `#privateMethod() {` are read inside a class block and named after it. A
+block that no declaration owns is a control-flow body, so the `if`, `for`,
+`while`, `switch` and `catch` statements' contents are not listed. A C-family
+function is read from its return type (`static void *persist_malloc(size_t n)`,
+`HRESULT STDMETHODCALLTYPE foo()`), and recorded only when its body's brace
+arrives: a prototype ends at its semicolon and spends no outline entry or entry
+limit.
 
 `local_codegraph_indent.go` reads Python, whose declarations end where the indent
 returns; a docstring and an indented comment are part of the declaration's range
@@ -110,8 +137,10 @@ pass the tool result limit — whose cut keeps the head and drops the outline �
 spend the caller's context on code it did not ask for.
 
 A later range is answered with that range alone: the caller already holds the
-outline it used to choose the offset. `/moonshot.service/v1/fetch` keeps the whole
-page, because it publishes no range to continue with.
+outline it used to choose the offset. `/moonshot.service/v1/fetch` answers the
+whole file with the outline and one line saying a declaration is read with
+`#offset=N&max_chars=M`, because its range travels in the URL's fragment rather
+than a body member.
 
 The outline is measured against the same 47 KiB budget as the rest of an answer
 (`maxPagedAnswerBytes`, `local_paging.go`), so a file's first answer never passes

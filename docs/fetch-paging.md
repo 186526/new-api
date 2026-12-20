@@ -18,7 +18,7 @@ arguments. Only `url` is required.
 | `url` | string | The page to read. HTTP or HTTPS, without credentials. |
 | `offset` | integer | The character the answer starts at, counted in characters (runes) from the start of the extracted page. Default 0. |
 | `max_chars` | integer | How many characters the answer holds. Between 1 and 400000; a larger value is refused, not silently shortened. |
-| `include_links` | boolean | Whether the answer keeps the page's link appendix. Default true. Applies to the in-process extractor; a provider that returns its own page text ignores it. |
+| `include_links` | boolean | Whether the answer keeps the page's link appendix. Default false. Applies to the in-process extractor; a provider that returns its own page text ignores it. |
 
 A call that names neither `offset` nor `max_chars` is answered with the page
 exactly as it did before paging existed, so paging did not change what that
@@ -39,7 +39,9 @@ interfaces served the call, and the three do not behave alike:
   applies a size limit, so a 500,000-character page is delivered as 500,000
   characters.
 - `/moonshot.service/v1/fetch` writes the rendered body as the HTTP response and
-  never calls `relay.limitToolResult` either, so it also receives the page whole.
+  never calls `relay.limitToolResult` either. It reads a range from the URL's
+  fragment instead of a body member, see below, so a call that names no range
+  receives the page whole.
 
 A range is worth asking for on the two interfaces that read one, for two
 different reasons. On the injected tool a `max_chars` range is what keeps the
@@ -48,9 +50,14 @@ that knows the page continues and one that does not. On the MCP tool there is no
 cut to stay under; a range there saves the tokens a whole page spends, and the
 footer still names where the rest is.
 
-Only the MCP tool and the injected tool publish `offset` and `max_chars`.
-`/moonshot.service/v1/fetch` reads only `url`, so it answers the whole page and
-has no range to ask for.
+`/v1/tools/fetch` takes the same three members in its JSON body and answers the
+same range. `/moonshot.service/v1/fetch` takes one body member, `url`, so its
+range travels in the URL's fragment: `#offset=24000&max_chars=24000`, with
+`#offset=N` alone reading on for one default range. A fragment with neither
+member, such as `#section-2` or a code host's `#L10`, is left to the page, and the
+fragment never reaches the upstream. A control fragment that cannot be read — a
+negative offset, a zero length, a word where a number belongs — is refused with
+HTTP 400 before any fetch.
 
 `offset` alone reads on from that character and asks for one default range
 (24000 characters, `request.DefaultPagingMaxChars`).
@@ -66,10 +73,10 @@ cut keeps the head of the content. A longer answer there loses its footer, its
 page. So one answer spends at most 47 KiB (`maxPagedAnswerBytes`,
 `service/websearch/request/local_paging.go`) on the text it shows plus its
 footer, measured as JSON-encoded bytes, and the remaining 17 KiB of the 64 KiB is
-left for the JSON envelope and the page title. The slice is made below the two
+left for the JSON envelope and the page title. The slice is made below the
 interfaces that read a range — by the local fetcher for a page it extracted, and
-by `pageServerToolAnswer` in `service/websearch/server_tools.go` for any other
-provider — so the MCP tool and the injected tool share the same budget. A page
+by `SliceFetchAnswer` in `service/websearch/server_tools.go` for any other
+provider — so every interface shares the same budget. A page
 answered whole is never trimmed, because a call that names no range is not
 sliced at all.
 
@@ -123,9 +130,9 @@ the answer stopped and which sections are worth jumping to.
 
 ## Reading a page in ranges
 
-These steps are for the two interfaces that read a range — the injected tool of a
-chat request and the MCP tool. `/moonshot.service/v1/fetch` takes a `url` and
-nothing else, so a caller of it reads the page it gets.
+These steps are for the three interfaces that read a range — the injected tool of
+a chat request, the MCP tool and `/moonshot.service/v1/fetch`. The last one names
+its offset in the URL's fragment instead of a body member.
 
 1. Call `web_fetch` with `url` and `max_chars` (24000, the default range). The
    answer is the page when it is shorter than that, and a range plus a footer
@@ -186,17 +193,23 @@ otherwise not alike:
 | --- | --- | --- |
 | Injected `web_fetch` of a chat request (`relay/server_search.go`) | read | cut at 64 KiB by `relay.limitToolResult`, tail lost, no footer |
 | MCP `web_fetch` (`router/mcp-router.go` → `service/mcp/wire_tools.go`) | read | delivered whole, no size limit |
-| `/moonshot.service/v1/fetch` (`router/moonshot_service-router.go:18-31`; the `/pg` alias at `router/relay-router.go:278`) | not read, not published | delivered whole, no size limit |
+| `/v1/tools/fetch` (`relay/deepseek_tools_handler.go`) | `offset`, `max_chars`, `include_links` in the body | delivered whole, no size limit |
+| `/moonshot.service/v1/fetch` (`router/moonshot_service-router.go:18-31`; the `/pg` alias at `router/relay-router.go:278`) | `#offset=N&max_chars=M` in the URL fragment | delivered whole, no size limit |
 
 The first two share the schema, the description and the parse in
 `service/websearch/server_tools.go`; they differ only in what the caller does
 with the answer afterwards. The third builds its own query from `url` alone
 (`relay/moonshot_service_handler.go`) and renders the page as the response body.
 
-The HTTP route `/v1/tools/fetch` does not read the paging members either: it
-builds its own query without them, so a caller of that route receives the whole
-page. Wiring it means copying `offset` and `max_chars` into the query it builds,
-which is a separate change. The route ignores `include_links` for the same reason:
-the argument belongs to the `web_fetch` tool schema, and the route parses neither
-that schema nor its arguments, so a page it fetches in process keeps its link
-appendix.
+The four interfaces do not say the same thing about a continuation. The injected
+loop answers a range of a document it already read without taking a tool call slot
+and without charging it again, and its footer says so; an MCP call, a
+`/v1/tools/fetch` call and a `/moonshot.service/v1/fetch` call are each their own
+request, and their footers name only the offset that continues the page. The
+wording is chosen by the `Surface` member of `request.Query`, which every fetch
+route sets.
+
+The two HTTP routes take the paging members out of the request before it is
+forwarded: members describing how much of the answer to show are not part of the
+upstream's document, and the fetch cache keys on the forwarded body, so leaving
+them in would split one page into one cache entry per range.

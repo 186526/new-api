@@ -4,8 +4,10 @@ MCP（Model Context Protocol）客户端通过同一个 Streamable HTTP 端点�
 
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
-| `web_search` | 必填 `query`，可选 `count`（最多 20） | 搜索网页 |
-| `web_fetch` | 必填 `url` | 获取指定网页的内容 |
+| `web_search` | 必填 `query`，可选 `count`（最多 20） | 搜索网页，每个结果的片段限 400 字符 |
+| `web_fetch` | 必填 `url`，可选 `offset`、`max_chars`（1..400000）、`include_links`（默认 `false`） | 获取指定网页的内容，可分范围读取 |
+
+`web_fetch` 只给 `url` 且目标是源码文件时，返回一页大小的范围与代码大纲；大纲每条给出 `line`、`offset`、`len`，用这组 `offset`/`max_chars` 读取单个声明即可。页脚给出继续读取的 `Next` offset。参数默认值写在描述里，响应 schema 不写 JSON Schema 的 `default` 关键字。
 
 客户端将每条 JSON-RPC 2.0 消息发送到 `POST /mcp`，并在每次请求中携带 `Authorization: Bearer <API 密钥>`。请使用本站的 API 密钥。若密钥限制了可用模型，请按需允许 `tools-search` 和 `tools-fetch`；MCP 请求不传 `model`。
 
@@ -60,6 +62,35 @@ curl --max-time 60 https://gateway.example.com/mcp \
   -H 'MCP-Protocol-Version: 2025-06-18' \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"BIRD routing daemon configuration","count":5}}}'
 ```
+
+## 结构化结果与错误
+
+协议版本 `2025-06-18` 起，`tools/list` 为每个工具带 `outputSchema`，`tools/call` 的成功结果在 `content` 之外带 `structuredContent`：
+
+```json
+{
+  "structuredContent": {
+    "final_url": "https://example.com/redirected",
+    "title": "A page",
+    "truncated": true,
+    "total_chars": 128450,
+    "next_offset": 24000,
+    "outline": [{ "kind": "heading", "name": "Installation", "offset": 2640 }]
+  }
+}
+```
+
+正文仍在 `content[0].text`，调用方不读结构化字段时行为不变。schema 的每个字段都可缺省，`additionalProperties` 为 `true`，所以整页回答、上游原生转发和分页之前的回答都落在同一份 schema 内。
+
+请求未带 `MCP-Protocol-Version` 或带了更早的版本时，服务端按 `2025-03-26` 回答，不输出上述两个字段。
+
+调用失败的结果是 `isError: true`，正文为机器可读的错误对象：
+
+```json
+{ "ok": false, "error": { "code": "bad_response_status_code", "message": "websearch: fetch https://example.com/missing answered 404", "status_code": 404 } }
+```
+
+错误对象不写 `retryable`：目标站返回的状态码本身就是答案，换个渠道重试并不能让它存在。被目标站拦截的页面同样以 `isError: true` 返回，正文说明拦截原因；搜索没有结果与页面没有正文时，结果保持空 `content` 的 `isError: true`。
 
 ## 配置 MCP 客户端
 
