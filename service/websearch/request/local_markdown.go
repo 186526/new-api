@@ -30,6 +30,14 @@ func walkLocalMarkdown(out *strings.Builder, node *html.Node, base *url.URL, lin
 		if localLineNumberCell(node) {
 			return
 		}
+		// A code viewer that writes one element per line is a code sample held in
+		// divs rather than in a pre. Rendering each div as a block put a blank line
+		// between every line of the sample; the lines are joined into the one fenced
+		// block the sample is.
+		if localCodeLineContainer(node) {
+			writeLocalCodeLines(out, node, base)
+			return
+		}
 	}
 	if node.Type == html.ElementNode && localDroppedElement(node) {
 		return

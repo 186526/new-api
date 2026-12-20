@@ -32,7 +32,7 @@ const (
 	// forwardCacheNamespace carries a version because forwardEntry is what the
 	// cache serializes: an entry written by a build whose forwardEntry had
 	// fewer fields would be read back with the new ones unset.
-	forwardCacheNamespace = "websearch:forward:v4"
+	forwardCacheNamespace = "websearch:forward:v5"
 	forwardCacheCapacity  = 5000
 	// forwardResponseLimit caps one upstream body. Every provider this package
 	// speaks to answers with a search result list or one extracted page, so 8
@@ -49,11 +49,18 @@ var errForwardResponseTooLarge = errors.New("websearch: upstream response exceed
 // forwardEntry is what the cache stores: the parts of an answer a renderer
 // reads. Header is kept because a native pass-through returns the upstream's own
 // headers to the client.
+//
+// Outline and Language are what a fetched page's footer needs to describe the
+// document. They are stored rather than derived, because the response that named
+// the document's type is gone by the time a later range reads the entry: the
+// address names the file, and the address is not part of the entry.
 type forwardEntry struct {
 	StatusCode  int         `json:"status_code"`
 	ContentType string      `json:"content_type"`
 	Body        []byte      `json:"body"`
 	Title       string      `json:"title"`
+	Outline     string      `json:"outline,omitempty"`
+	Language    string      `json:"language,omitempty"`
 	Header      http.Header `json:"header"`
 }
 

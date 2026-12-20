@@ -1,29 +1,18 @@
 package request
 
 import (
-	"bufio"
-	"bytes"
-	"compress/flate"
-	"compress/gzip"
-	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
-
-	"github.com/andybalholm/brotli"
-	"golang.org/x/net/html"
 )
 
 const (
@@ -143,19 +132,22 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		if err != nil {
 			return forwardEntry{}, err
 		}
-		// The title is stored beside the body, so a cache hit answers with the
-		// title the page was read with instead of losing it.
+		// The title, the outline mode and the language are stored beside the body,
+		// so a cache hit answers with what the page was read with instead of losing
+		// it: the response header that named the document is gone by then.
 		return forwardEntry{
 			StatusCode:  http.StatusOK,
 			ContentType: "text/markdown; charset=utf-8",
 			Body:        []byte(page.Content),
 			Title:       page.Title,
+			Outline:     string(page.Outline),
+			Language:    page.Language,
 		}, nil
 	})
 	if err != nil {
 		return Upstream{}, err
 	}
-	if query.Offset <= 0 && query.MaxChars <= 0 {
+	if query.Offset <= 0 && query.MaxChars <= 0 && !localAnswersWithOutline(entry, query) {
 		// The whole page is the answer, so it is handed over as the cache holds it:
 		// converting it to a string and back would copy a page this call does not
 		// slice, which is every caller that predates paging.
@@ -167,7 +159,19 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 			Cached:     cached,
 		}, nil
 	}
-	sliced := pagedPage(localPage{Title: entry.Title, Content: string(entry.Body)}, query.Offset, query.MaxChars)
+	offset, maxChars := query.Offset, query.MaxChars
+	if offset <= 0 && maxChars <= 0 {
+		// A source file is read by declaration: the first answer to a bare URL
+		// carries one range and the outline that names every other. The range is the
+		// page default, which is one answer's worth.
+		maxChars = DefaultPagingMaxChars
+	}
+	sliced := pagedPage(localPage{
+		Title:    entry.Title,
+		Content:  string(entry.Body),
+		Outline:  localOutlineMode(entry.Outline),
+		Language: entry.Language,
+	}, offset, maxChars)
 	return Upstream{
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
@@ -175,6 +179,17 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		Title:      sliced.Title,
 		Cached:     cached,
 	}, nil
+}
+
+// localAnswersWithOutline reports whether a bare URL is answered as a range plus
+// the outline that names every declaration. A source file read by the injected
+// tool or by MCP is read by declaration: handing it over whole either passes the
+// tool result limit, whose cut keeps the head and drops the outline, or spends
+// the caller's context on code it did not ask for. The Moonshot contract keeps
+// the whole page, because it publishes no range to continue with.
+func localAnswersWithOutline(entry forwardEntry, query Query) bool {
+	return localOutlineMode(entry.Outline) == localOutlineCode &&
+		query.Contract == abstract.ContractToolsFetch
 }
 
 // localFetchMode is everything one local fetch's answer depends on beyond the
@@ -300,7 +315,15 @@ func (r localRequester) extractMode(ctx context.Context, target string, mode loc
 		finalURL = resp.Request.URL
 	}
 	contentType := resp.Header.Get("Content-Type")
-	switch localMediaKindOf(common.MediaTypeOf(contentType)) {
+	mediaType := common.MediaTypeOf(contentType)
+	kind := localMediaKindOf(mediaType)
+	if kind == localMediaUnknown && localUntypedBodyIsText(mediaType, body) {
+		// A server that names its file application/octet-stream still served the
+		// file, and a code host does that for several extensions. The bytes decide,
+		// and they decide only where the header says nothing.
+		kind = localMediaText
+	}
+	switch kind {
 	case localMediaHTML:
 		return extractLocalDocument(localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), int64(mode.limit)), finalURL, mode.keepLinks)
 	case localMediaText:
@@ -308,10 +331,31 @@ func (r localRequester) extractMode(ctx context.Context, target string, mode loc
 		if strings.TrimSpace(text) == "" {
 			return localPage{}, abstract.ErrEmptyContent
 		}
-		return localPage{Content: text}, nil
+		// A plain-text answer carries no <title>, so the address names the document
+		// and the address's extension names its language. Both travel on the page
+		// into the cache, because a later range is sliced out of the cached body and
+		// no header is read again.
+		return localPage{
+			Title:    localSourceTitle(finalURL),
+			Content:  text,
+			Outline:  localTextOutlineMode(finalURL, mediaType),
+			Language: localSourceLanguageOf(finalURL),
+		}, nil
 	default:
-		return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, common.MediaTypeOf(contentType))
+		return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
 	}
+}
+
+// localUntypedBodyIsText reports whether a body whose header names a type the
+// fetcher cannot read is still a document. It answers only for a type that makes
+// no claim about the body's shape; a PDF, an image or an archive keeps its own
+// answer.
+func localUntypedBodyIsText(mediaType string, body []byte) bool {
+	switch mediaType {
+	case "application/octet-stream", "application/download", "application/unknown", "binary/octet-stream":
+		return localLooksLikeText(body)
+	}
+	return false
 }
 
 // localMediaKind is how the extractor reads a body: as markup to parse, or as
@@ -330,6 +374,10 @@ const (
 // document served as JSON, XML, a feed, a CSV export or a YAML file is the page
 // itself, and answering that the type is unsupported told a reader the URL had no
 // readable content when the whole document was there.
+//
+// A source file is served under its language's own type by several hosts and
+// CDNs: unpkg answers text/typescript, jsDelivr answers application/javascript.
+// Those are text, and refusing them told a reader a .d.ts had nothing in it.
 var localTextMediaTypes = map[string]bool{
 	"text/plain": true, "text/markdown": true, "text/x-markdown": true,
 	"application/json": true, "text/json": true,
@@ -338,6 +386,19 @@ var localTextMediaTypes = map[string]bool{
 	"application/x-yaml": true, "application/yaml": true,
 	"text/yaml": true, "text/x-yaml": true,
 	"text/csv": true, "text/tab-separated-values": true,
+	"text/typescript": true, "application/typescript": true,
+	"text/javascript": true, "application/javascript": true,
+	"application/x-javascript": true, "text/ecmascript": true,
+	"application/ecmascript": true, "text/css": true,
+	"text/x-go": true, "text/x-python": true, "text/x-rust": true,
+	"text/x-java": true, "text/x-c": true, "text/x-c++": true,
+	"text/x-csharp": true, "text/x-ruby": true, "text/x-php": true,
+	"application/x-sh": true, "application/x-httpd-php": true,
+	"text/x-sql": true, "application/sql": true, "text/x-swift": true,
+	"text/x-kotlin": true, "text/x-scala": true, "text/x-lua": true,
+	"text/x-perl": true, "text/x-diff": true, "text/x-patch": true,
+	"application/toml": true, "text/toml": true,
+	"application/graphql": true, "application/x-tex": true, "application/x-latex": true,
 }
 
 // localMediaKindOf reports how a body of the media type is read. An empty type is
@@ -362,9 +423,15 @@ func localMediaKindOf(mediaType string) localMediaKind {
 
 // localPage is one page the in-process fetcher read: its body rendered as
 // markdown, and the document title the body no longer carries.
+//
+// Outline and Language are what a footer needs to describe the document, and they
+// are stored with the body rather than read from the response: a later range is
+// sliced out of the cached body, and the response that carried the type is gone.
 type localPage struct {
-	Title   string
-	Content string
+	Title    string
+	Content  string
+	Outline  localOutlineMode
+	Language string
 }
 
 // localUserAgent is the agent the fetch names itself with. An operator value
@@ -375,433 +442,4 @@ func localUserAgent() string {
 		return agent
 	}
 	return localBrowserUserAgent
-}
-
-// readLocalBody reads the response body up to limit bytes after undoing the
-// Content-Encoding the fetch asked for. Go's transport only decompresses a
-// response it negotiated itself, so a request that sets Accept-Encoding gets the
-// compressed bytes. The limit is applied after decompression: capping the
-// compressed size would stop a large page far short of its text.
-//
-// Decompression is bounded at both ends. The decoded limit is the page ceiling the
-// caller asked for, and the wire ceiling stops a compressed body from being pulled
-// in without end: a deflate stream of empty blocks expands to nothing while it
-// consumes bytes, so the decoded limit alone does not bound what the decoder
-// reads. The decoders are closed on every path, since a flate window is live
-// memory until then.
-func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
-	body, closers, err := localContentBody(resp, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer localCloseDecoders(closers)
-	// The limit is a byte count, so a body cut there can hold the first half of a
-	// multi-byte character. The cut is repaired by the caller once the charset is
-	// known: trimming here ran before the decode and shortened a body in another
-	// encoding, where the same bytes are a whole character.
-	return io.ReadAll(io.LimitReader(body, limit))
-}
-
-// localMaxEncodingLayers is the most Content-Encoding layers one response may
-// name. A browser sends the body folded at most twice, and every layer is another
-// full decode pass over the page: a response naming the same encoding a hundred
-// times would otherwise make the fetch do that work a hundred times over.
-const localMaxEncodingLayers = 4
-
-// localMaxWireBytes is the ceiling on the compressed bytes read from the network
-// for a page of limit decoded bytes. A page of text compresses well, so the ceiling
-// only stops a body whose decoder consumes input without producing output.
-func localMaxWireBytes(limit int64) int64 {
-	if limit <= 0 {
-		return 1 << 20
-	}
-	return 4*limit + 1<<20
-}
-
-// localContentEncodings splits a Content-Encoding value into its layers, in the
-// order the server applied them. An absent or empty value names no encoding.
-func localContentEncodings(header string) []string {
-	var encodings []string
-	for _, field := range strings.Split(header, ",") {
-		if field = strings.TrimSpace(field); field != "" {
-			encodings = append(encodings, field)
-		}
-	}
-	return encodings
-}
-
-// localOpenDecoder opens one Content-Encoding layer. It is a variable so a test
-// can watch the chain release the layers it opened, which a real decoder does not
-// report.
-var localOpenDecoder = localDecompress
-
-// localContentBody wraps the response body with one decoder per Content-Encoding
-// layer. The body's own reader is capped at the wire ceiling first, so the cap
-// applies to what any decoder pulls through it. On failure the layers opened so
-// far are released before the error is returned.
-func localContentBody(resp *http.Response, limit int64) (io.Reader, []io.ReadCloser, error) {
-	encodings := localContentEncodings(resp.Header.Get("Content-Encoding"))
-	if len(encodings) > localMaxEncodingLayers {
-		return nil, nil, fmt.Errorf("websearch: decode body: %d content encodings, at most %d are read",
-			len(encodings), localMaxEncodingLayers)
-	}
-	body := io.Reader(io.LimitReader(resp.Body, localMaxWireBytes(limit)))
-	closers := make([]io.ReadCloser, 0, len(encodings))
-	// A response may name several encodings, each applied in turn; they are
-	// undone from the last one backwards.
-	for index := len(encodings) - 1; index >= 0; index-- {
-		decoded, err := localOpenDecoder(encodings[index], body)
-		if err != nil {
-			localCloseDecoders(closers)
-			return nil, nil, fmt.Errorf("websearch: decode %s body: %w", encodings[index], err)
-		}
-		closers = append(closers, decoded)
-		body = decoded
-	}
-	return body, closers, nil
-}
-
-// localCloseDecoders releases the decoders of a body, outermost first, which is
-// the reverse of the order they were wrapped in: the last layer opened reads
-// through the layers opened before it, so it is the first to go. A closed flate
-// reader drops its window and dictionary instead of keeping them until the next
-// collection.
-func localCloseDecoders(closers []io.ReadCloser) {
-	for index := len(closers) - 1; index >= 0; index-- {
-		_ = closers[index].Close()
-	}
-}
-
-// localTrimCappedBody repairs the cut on a decoded body. Only a body the limit
-// actually stopped is cut: a shorter one was read whole and is left alone, which
-// is why the trim runs after the decode rather than before it — the last bytes of
-// a GBK body are a whole character, and trimming the raw bytes shortened a body
-// that was not cut at all.
-//
-// Two cuts are repaired, because the caller reaches here after the body was
-// decoded. A UTF-8 body still holds the bytes the limit stopped on, so the partial
-// rune is dropped. A body in another encoding holds a replacement character where
-// its last, incomplete unit was: the decoder substitutes rather than reports, so
-// an odd-length UTF-16 body and a GBK body cut between "测"'s two bytes both
-// decoded to "a" plus U+FFFD before this ran. That character is the decoder's
-// answer to the cut rather than the page's text, so it is dropped too.
-func localTrimCappedBody(decoded []byte, read int, limit int64) []byte {
-	if int64(read) < limit {
-		return decoded
-	}
-	return localTrimDecodedTail(localTrimPartialRune(decoded))
-}
-
-// localTrimPartialRune drops a byte sequence the byte limit cut in half. It runs
-// on a body already decoded to UTF-8, so the incomplete tail is a character the
-// limit split rather than one the page wrote.
-func localTrimPartialRune(body []byte) []byte {
-	for cut := 1; cut <= utf8.UTFMax && cut <= len(body); cut++ {
-		tail := body[len(body)-cut:]
-		if utf8.RuneStart(tail[0]) {
-			if utf8.FullRune(tail) {
-				return body
-			}
-			return body[:len(body)-cut]
-		}
-	}
-	return body
-}
-
-// localReplacementRune is U+FFFD in UTF-8, which is what a charset decoder writes
-// for a unit it cannot decode.
-var localReplacementRune = []byte("\uFFFD")
-
-// localTrimDecodedTail drops a trailing replacement character, the decoder's
-// answer to a unit the limit cut. Only the tail is removed: one inside the text is
-// the page's own.
-func localTrimDecodedTail(decoded []byte) []byte {
-	return bytes.TrimSuffix(decoded, localReplacementRune)
-}
-
-// localUnsupportedEncodingError reports a Content-Encoding the fetch has no
-// decoder for. The bytes are left undecoded rather than handed on: a compressed
-// body parsed as markup is binary in the answer, and the page's own text is not
-// in it. It is classed as a body the fetcher cannot read, which is what a caller
-// already answers for an image or an archive.
-type localUnsupportedEncodingError struct {
-	Encoding string
-}
-
-func (e localUnsupportedEncodingError) Error() string {
-	return fmt.Sprintf("websearch: unsupported content type: the body is %q encoded and cannot be read", e.Encoding)
-}
-
-func (e localUnsupportedEncodingError) Unwrap() error { return abstract.ErrUnsupportedContentType }
-
-// localDecompress wraps a reader with the decoder of one Content-Encoding. The
-// caller closes what it gets back. An encoding the fetch asked for is decoded; one
-// it did not ask for is reported, since nothing else can read those bytes.
-func localDecompress(encoding string, body io.Reader) (io.ReadCloser, error) {
-	switch name := strings.ToLower(strings.TrimSpace(encoding)); name {
-	case "", "identity":
-		return io.NopCloser(body), nil
-	case "gzip", "x-gzip":
-		return gzip.NewReader(body)
-	case "deflate":
-		// The header calls the encoding deflate, which the standard says is zlib
-		// and which many servers still send as a raw stream. The two-byte zlib
-		// header has to check out for the first reading; otherwise the bytes are
-		// taken as raw deflate.
-		buffered := bufio.NewReader(body)
-		head, _ := buffered.Peek(2)
-		if len(head) == 2 && head[0]&0x0f == 8 && (int(head[0])<<8|int(head[1]))%31 == 0 {
-			return zlib.NewReader(buffered)
-		}
-		return flate.NewReader(buffered), nil
-	case "br":
-		// A brotli reader holds no resource to release, so its close is a no-op.
-		return localBrotliReader{brotli.NewReader(body)}, nil
-	default:
-		return nil, localUnsupportedEncodingError{Encoding: name}
-	}
-}
-
-// localBrotliReader gives the brotli reader the close every decoder in the chain
-// offers, so the chain is closed the same way whichever encodings it holds.
-type localBrotliReader struct {
-	*brotli.Reader
-}
-
-func (localBrotliReader) Close() error { return nil }
-
-// extractLocalHTML turns a page into markdown, keeping the page's link
-// appendix, which is what every caller of the in-process fetcher received before
-// the appendix became optional.
-func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
-	return extractLocalDocument(body, pageURL, true)
-}
-
-// extractLocalDocument turns a page into markdown. The extractor is deliberately
-// small: it drops the elements that never hold an article body, picks the
-// densest container the page marks as one, removes the named chrome blocks
-// inside it, and renders the text of what remains.
-//
-// keepLinks decides whether the page's link appendix is written. A caller that
-// asked for the body alone skips collecting the links as well as writing them,
-// because a scan of every anchor is work whose result is then discarded.
-func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localPage, error) {
-	doc, err := html.Parse(bytes.NewReader(body))
-	if err != nil {
-		return localPage{}, fmt.Errorf("websearch: parse html: %w", err)
-	}
-
-	// The title is read from the document, before any subtree is chosen or
-	// pruned: <title> sits in <head>, which is never part of the body.
-	title := localDocumentTitle(doc, pageURL)
-
-	roots := findLocalContentRoots(doc)
-	if len(roots) == 0 {
-		return localPage{}, abstract.ErrEmptyContent
-	}
-	// The page's links are collected before any chrome is pruned: the archive,
-	// category and tag links a blog keeps in its sidebar are exactly the blocks
-	// pruning removes, and they are the only way to reach those pages. A caller
-	// that asked for the body alone skips the scan as well as the appendix.
-	var pageLinks localLinkGroups
-	if keepLinks {
-		pageLinks = collectLocalLinks(doc, pageURL, localMaxScannedLinks)
-	}
-	// A page may keep its data in a table beside its article rather than inside
-	// it, and choosing the article leaves the table out of the answer.
-	extraTables := collectLocalTablesBesideTheBody(doc, roots, pageURL)
-	// The page's own shape is read from the parsed tree before any chrome is
-	// pruned, which is what the shape describes: a `<form>` is chrome the extractor
-	// drops, and the credential field it holds exists only in the markup. The score
-	// is handed the rendering before the link appendix is written, because the
-	// appendix writes `## Links` and `## Site navigation` of its own and a rule that
-	// counts headings over the finished page counts the appendix.
-	shape := readLocalDocumentShape(doc)
-
-	var out strings.Builder
-	for _, root := range roots {
-		// Chrome is pruned only inside a container the page marked as its article.
-		// The fallback is the whole body, where a listing page's own entries look
-		// like navigation and pruning them would drop the answer.
-		if root.Data != "body" && root.Data != "html" {
-			pruneLocalChrome(root)
-		}
-		renderLocalNode(&out, root, pageURL)
-	}
-	appendLocalTables(&out, extraTables, pageURL)
-	rendered := renderLocalMarkdown(out.String())
-	// A challenge or a login wall answers 200 and puts the real page behind a
-	// script this extractor never runs, so what it renders is the gate's own
-	// caption. The guard sits in this function because it is the one step both
-	// the fetch and a replay of the stages meet, so the two cannot disagree
-	// about the same bytes.
-	if reason, blocked := localSoftBlock(localPageFacts{
-		page:      localPage{Title: title, Content: rendered},
-		markup:    body,
-		structure: shape,
-	}); blocked {
-		return localPage{}, localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
-	}
-	// The appendix is decided against the whole rendered body and joined before
-	// the cap. Capping first let the appendix push the answer past the bound, and
-	// a page over the bound then arrived with neither a truncation marker nor its
-	// links kept inside the budget. It is kept whole: it is the only list of links
-	// the page offers, so the cap spends its budget on the body and leaves room
-	// for the appendix instead of cutting the appendix off an over-long page.
-	appendix := ""
-	if keepLinks {
-		appendix = renderLocalLinkAppendix(pageLinks, rendered)
-	}
-	content := capLocalTextKeepingTail(rendered, appendix)
-	if content == "" {
-		return localPage{}, abstract.ErrEmptyContent
-	}
-	return localPage{Title: title, Content: content}, nil
-}
-
-// localTitleSeparators are what a page puts between its own name and the site's
-// in <title>. They are the separators a sitemap plugin writes by default.
-var localTitleSeparators = []string{" | ", " - ", " — ", " – ", " · ", " :: "}
-
-// localDocumentTitle reads the page's <title> as the name of the document.
-//
-// A page writes "<page name> <separator> <site name>", so the site suffix is
-// dropped: a document titled "AS47778 - sunoaki.net" is about AS47778 rather
-// than about the site it lives on. The suffix is removed only when it names the
-// page's own host, which keeps a title that merely holds a dash whole: "Export -
-// Import policy" survives because "Import policy" is not a host name.
-func localDocumentTitle(doc *html.Node, pageURL *url.URL) string {
-	// Only the head names the page. An inline SVG carries a <title> of its own,
-	// which labels the icon rather than the document: a page with no head, or a
-	// fragment, would otherwise be called "Close icon" after its first button.
-	var title string
-	if head := findFirstLocalNode(doc, "head"); head != nil {
-		title = collapseLocalSpace(localNodeText(findFirstLocalNode(head, "title")))
-	}
-	if title == "" {
-		return ""
-	}
-	if pageURL == nil {
-		return title
-	}
-	// The split is at the rightmost separator, so a page name that holds one
-	// itself ("Export - Import - Example Blog") keeps it.
-	host := strings.TrimPrefix(strings.ToLower(pageURL.Hostname()), "www.")
-	splitAt, separator := -1, ""
-	for _, candidate := range localTitleSeparators {
-		if index := strings.LastIndex(title, candidate); index > splitAt {
-			splitAt, separator = index, candidate
-		}
-	}
-	if splitAt < 0 {
-		return title
-	}
-	if !localHostMatchesSiteName(host, title[splitAt+len(separator):]) {
-		return title
-	}
-	if name := strings.TrimSpace(title[:splitAt]); name != "" {
-		return name
-	}
-	return title
-}
-
-// localHostMatchesSiteName reports whether a title suffix names the page's host.
-// A site names itself in a title by its bare domain ("sunoaki.net"), by the
-// domain followed by what it does ("sunoaki.net blog"), by the first label of a
-// subdomain ("blog" for blog.example.com), or by the host as written.
-//
-// A suffix that merely begins with one of those words is not the site's name:
-// "news roundup" on news.ycombinator.com, and "example roundup" on example.com,
-// say what the page is about. Only an exact match, or the bare domain followed
-// by more words, drops the suffix, because truncating a real title is worse than
-// keeping a site name.
-func localHostMatchesSiteName(host, site string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(site))
-	if normalized == "" {
-		return false
-	}
-	if host == normalized {
-		return true
-	}
-	labels := strings.Split(host, ".")
-	if len(labels) > 1 {
-		bare := strings.Join(labels[len(labels)-2:], ".")
-		if normalized == bare || strings.HasPrefix(normalized, bare+" ") {
-			return true
-		}
-	}
-	return normalized == labels[0]
-}
-
-// capLocalText bounds one page so a huge document cannot fill the caller's
-// context.
-//
-// The bound is in runes rather than bytes: a page of Chinese is three bytes a
-// character, so a byte cut kept only a third of the characters and, worse, cut
-// inside a character, which the caller's JSON encoding then wrote as a
-// replacement character. The marker names the page's whole length, so a reader
-// knows the answer is a prefix rather than the document.
-func capLocalText(text string) string {
-	if utf8.RuneCountInString(text) <= localExtractMaxChars {
-		return text
-	}
-	cut := 0
-	count := 0
-	for index := range text {
-		if count == localExtractMaxChars {
-			cut = index
-			break
-		}
-		count++
-	}
-	if cut == 0 {
-		return text
-	}
-	return strings.TrimRight(text[:cut], "\n") + "\n\n" + localTruncationMarker(utf8.RuneCountInString(text))
-}
-
-// capLocalTextKeepingTail bounds one page and keeps the appendix whole. The
-// appendix is the only list of links the page offers, and it is written after the
-// body: capping the joined text then cut it off the end of every page over the
-// bound, so a long page answered with no links at all.
-//
-// The room for the appendix is reserved before the body is cut, and the marker
-// still names the document's own length, as the plain cap does. The appendix is
-// the extractor's own addition rather than the page's text, so it is not counted.
-func capLocalTextKeepingTail(text, tail string) string {
-	if tail == "" {
-		return capLocalText(text)
-	}
-	joined := strings.TrimSpace(text) + "\n\n" + tail
-	if utf8.RuneCountInString(joined) <= localExtractMaxChars {
-		return joined
-	}
-	budget := localExtractMaxChars - utf8.RuneCountInString(tail)
-	if budget < localExtractMaxChars/2 {
-		// An appendix half the cap long is not an appendix. The body is capped
-		// on its own and the appendix joins it, which is what the plain cap did:
-		// the alternative is an answer that is a link list with no page above it.
-		return capLocalText(joined)
-	}
-	cut := 0
-	count := 0
-	for index := range text {
-		if count == budget {
-			cut = index
-			break
-		}
-		count++
-	}
-	if cut == 0 {
-		return joined
-	}
-	body := strings.TrimRight(text[:cut], "\n")
-	return body + "\n\n" + localTruncationMarker(utf8.RuneCountInString(text)) + "\n\n" + tail
-}
-
-// localTruncationMarker is the line a capped page ends with. It names the
-// document's own length, which the cap cannot spend a whole line on without
-// making the wrapper's number disagree with what it read.
-func localTruncationMarker(total int) string {
-	return "… (truncated: the page holds " + strconv.Itoa(total) + " characters)"
 }

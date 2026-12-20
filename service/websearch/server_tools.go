@@ -55,6 +55,7 @@ const serverFetchDescription = "Fetch a public HTTP(S) web page and return its t
 	"offset alone reads on from that character. " +
 	"A range on a page whose characters take many bytes may be shorter than max_chars asked for; the footer names the range the answer holds. " +
 	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +
+	"A source file (a URL ending in .go, .ts, .py, .rs and the like) answers with a code outline that names each declaration's own offset and len: read one declaration with that offset and max_chars instead of paging through the file. " +
 	"Do not fetch the same page repeatedly: continue with offset instead of refetching."
 
 func ServerToolDefinitions() []dto.ToolCallRequest {

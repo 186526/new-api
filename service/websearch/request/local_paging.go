@@ -6,22 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// maxPagedHeadings bounds the outline. A page long enough to be paged has a
-// structure worth naming, and a page with hundreds of headings is a listing
-// whose outline would spend the answer's budget on itself.
-const maxPagedHeadings = 40
-
-// maxPagedOutlineBytes bounds the outline as encoded bytes. The body budget is
-// what is left after the footer, and an outline is a map of the page rather than
-// the part of it the caller reads, so it stops well before it could starve the
-// text: a page of very long headings would otherwise push the body out of the
-// answer it is meant to describe.
-const maxPagedOutlineBytes = 8 << 10
-
-// maxPagedHeadingChars bounds one outline line's heading text, so one heading
-// written as a paragraph cannot fill the outline by itself.
-const maxPagedHeadingChars = 100
-
 // maxPagedTitleChars bounds the document title a paged answer carries. The title
 // is a member of the same document as the body and the page writes it, so a page
 // that names itself in a paragraph could spend the answer's whole budget before
@@ -92,6 +76,8 @@ type PagedPage struct {
 //
 // It is the request layer's own slice, exported so a caller that holds a page
 // already rendered into its contract cuts it the same way the local fetcher does.
+// A page handed in this way carries no outline mode, which is the heading outline
+// every page got before source files had one.
 func SlicePage(title, content string, offset, maxChars int) PagedPage {
 	return pagedPage(localPage{Title: title, Content: content}, offset, maxChars)
 }
@@ -128,15 +114,64 @@ func pagedPage(page localPage, offset, maxChars int) PagedPage {
 	if end > total {
 		end = total
 	}
-	headings := pageHeadings(runes)
-	end = pagedAnswerEnd(runes, headings, offset, end)
+	// The outline is built once and measured as the text it will be written as.
+	// It is the same block whichever range this answer holds, so a caller reading
+	// on by offset keeps the map it used to choose that offset.
+	outline := buildPageOutline(page, runes)
+	// A source file's outline keeps its place on the answer that starts the file,
+	// because reading declarations by offset is what it is for. A later range is a
+	// caller that already holds the map, so the answer is that range alone.
+	tail := ""
+	if outline != "" && page.outlineMode() == localOutlineCode && offset == 0 {
+		tail = outline
+	}
+	end = pagedAnswerEnd(runes, outline, tail, offset, end)
 	if end >= total {
-		// The range reaches the end of the page: there is no rest to name and no
-		// outline to read, so the answer is the page's own text.
-		return PagedPage{Title: title, Content: string(runes[offset:end])}
+		// The range reaches the end of the page: there is no rest to name, so the
+		// answer is the page's own text and, for a source file, its outline.
+		content := string(runes[offset:end])
+		if tail != "" {
+			content += "\n\n" + tail
+		}
+		return PagedPage{Title: title, Content: content}
 	}
 	shown := string(runes[offset:end])
-	return PagedPage{Title: title, Content: shown + "\n\n" + pageTruncationFooter(runes, headings, offset, end)}
+	return PagedPage{Title: title, Content: shown + "\n\n" + pageTruncationFooter(runes, outline, offset, end)}
+}
+
+// buildPageOutline writes the block a footer carries after its range: a source
+// file's declarations, a page's headings, or nothing.
+//
+// A source file's outline names the character range of every declaration, so a
+// caller reads one function by passing the range rather than paging to it. A page
+// that is neither markup nor markdown gets no outline at all: its `#` lines are
+// the document's text, and listing them invented a table of contents of comments.
+func buildPageOutline(page localPage, runes []rune) string {
+	switch page.outlineMode() {
+	case localOutlineCode:
+		content := string(runes)
+		outline, ok := buildLocalOutline(content, page.Language)
+		if !ok {
+			return ""
+		}
+		return renderLocalCodeOutline(outline, newLocalLineOffsets(content))
+	case localOutlineHeadings:
+		headings := pageHeadings(runes)
+		if len(headings) == 0 {
+			return ""
+		}
+		return "Heading outline (offset | heading):\n" + pageHeadingOutline(headings)
+	}
+	return ""
+}
+
+// outlineMode is what this page's footer maps. A page with no mode recorded is
+// one every caller gets from SlicePage, which has always written headings.
+func (page localPage) outlineMode() localOutlineMode {
+	if page.Outline == "" {
+		return localOutlineHeadings
+	}
+	return page.Outline
 }
 
 // pagedAnswerEnd trims a range so the text it shows and its own footer fit
@@ -155,16 +190,18 @@ func pagedPage(page localPage, offset, maxChars int) PagedPage {
 // maxPagedTitleChars, which keeps its encoded bytes well inside the 17 KiB this
 // budget leaves over; TestPagingTitleCostFitsTheEnvelopeRemainder holds the two
 // bounds together.
-func pagedAnswerEnd(runes []rune, headings []pagedHeading, offset, end int) int {
+func pagedAnswerEnd(runes []rune, outline, tail string, offset, end int) int {
 	total := len(runes)
 	// Each pass shrinks the range and re-measures the footer for the range it chose,
 	// so the digits the footer names are the ones it will carry. Two passes are
 	// ordinary; the bound is here because each pass is a scan of the range and a
 	// page is at most localExtractMaxChars long.
 	for pass := 0; end > offset && pass < 4; pass++ {
-		footer := ""
+		footer := tail
 		if end < total {
-			footer = "\n\n" + pageTruncationFooter(runes, headings, offset, end)
+			footer = "\n\n" + pageTruncationFooter(runes, outline, offset, end)
+		} else if tail != "" {
+			footer = "\n\n" + tail
 		}
 		budget := maxPagedAnswerBytes - jsonEncodedLen(footer)
 		if budget < 0 {
@@ -229,15 +266,17 @@ func jsonRuneLen(character rune) int {
 }
 
 // pageTruncationFooter names the range the answer shows, the length of the whole
-// page, the offset that continues it, and one offset per heading, so a caller
-// that wants another part of the page asks for it by offset instead of fetching
-// the URL again.
+// page, the offset that continues it, and the outline block, so a caller that
+// wants another part of the page asks for it by offset instead of fetching the
+// URL again.
 //
-// The offsets are counted in runes from the start of the page, which is the unit
-// offset is expressed in, and they are offsets into the whole page rather than
-// into the slice: a heading the slice does not reach is still a place the caller
-// can go.
-func pageTruncationFooter(runes []rune, headings []pagedHeading, offset, end int) string {
+// The outline is handed in already written: it is the same block for every range
+// of one document, and building it per range would rescan the page each time a
+// caller read on. Its offsets are counted in runes from the start of the page,
+// which is the unit offset is expressed in, and they name places in the whole page
+// rather than in the slice, so a section the slice does not reach is still a place
+// the caller can go.
+func pageTruncationFooter(runes []rune, outline string, offset, end int) string {
 	percent := 0
 	if len(runes) > 0 {
 		percent = end * 100 / len(runes)
@@ -257,158 +296,9 @@ func pageTruncationFooter(runes []rune, headings []pagedHeading, offset, end int
 	out.WriteString("\n\nNext: call web_fetch again with the same url and offset=")
 	out.WriteString(strconv.Itoa(end))
 	out.WriteString(" to read the rest of the page. Reading on in the same document this way is a continuation, not a new call: it takes no server tool call slot and is not charged again.")
-	if outline := pageHeadingOutline(headings); outline != "" {
-		out.WriteString("\n\nHeading outline (offset | heading):\n")
+	if outline != "" {
+		out.WriteString("\n\n")
 		out.WriteString(outline)
 	}
 	return out.String()
-}
-
-// pageHeadingOutline writes one line per heading, in the order the headings
-// appear, each naming the offset it starts at.
-//
-// A level-1 heading is left out: on a fetched page it is the document's own
-// title, which is already the answer's title, so listing it spends a line naming
-// a section that has no start of its own.
-func pageHeadingOutline(headings []pagedHeading) string {
-	if len(headings) == 0 {
-		return ""
-	}
-	var out strings.Builder
-	for index, heading := range headings {
-		if index == maxPagedHeadings {
-			out.WriteString("- … ")
-			out.WriteString(strconv.Itoa(len(headings) - maxPagedHeadings))
-			out.WriteString(" more headings\n")
-			break
-		}
-		line := "- offset=" + strconv.Itoa(heading.offset) + " | " + clipText(heading.text, maxPagedHeadingChars) + "\n"
-		if out.Len()+len(line) > maxPagedOutlineBytes {
-			out.WriteString("- … ")
-			out.WriteString(strconv.Itoa(len(headings) - index))
-			out.WriteString(" more headings\n")
-			break
-		}
-		out.WriteString(line)
-	}
-	return strings.TrimRight(out.String(), "\n")
-}
-
-// clipText shortens text to maxChars characters, marking the cut with an ellipsis
-// so the answer does not read as the text's whole value.
-func clipText(text string, maxChars int) string {
-	if utf8.RuneCountInString(text) <= maxChars {
-		return text
-	}
-	return string([]rune(text)[:maxChars-1]) + "…"
-}
-
-// pagedHeading is one outline entry: the rune offset the heading starts at and
-// the text it shows.
-type pagedHeading struct {
-	offset int
-	text   string
-}
-
-// pageHeadings reads the ATX headings out of the markdown the extractor wrote.
-//
-// The extractor writes one heading per line as `## text`, so the scan is over
-// lines rather than over a markdown parser. A `#` inside a fenced code block is
-// a comment in the page's own code rather than a section of the page, so it is
-// skipped. The setext form is not read because the extractor never writes it.
-func pageHeadings(runes []rune) []pagedHeading {
-	headings := make([]pagedHeading, 0, 8)
-	fence := ""
-	offset := 0
-	lineStart := 0
-	for lineStart <= len(runes) {
-		lineEnd := lineStart
-		for lineEnd < len(runes) && runes[lineEnd] != '\n' {
-			lineEnd++
-		}
-		line := string(runes[lineStart:lineEnd])
-		trimmed := strings.TrimSpace(line)
-		if marker, standalone := localFenceMarker(trimmed); marker != "" {
-			switch {
-			case fence == "":
-				fence = marker
-			case standalone && marker[0] == fence[0] && len(marker) >= len(fence):
-				fence = ""
-			}
-		} else if fence == "" {
-			if level, text, ok := localATXHeading(trimmed); ok && level > 1 {
-				headings = append(headings, pagedHeading{
-					offset: offset + localHeadingIndent(line), text: text,
-				})
-			}
-		}
-		offset += utf8.RuneCountInString(line) + 1
-		lineStart = lineEnd + 1
-	}
-	return headings
-}
-
-// localHeadingIndent counts the spaces a heading line carries before its first
-// marker, so the offset names the marker rather than the line's start. The
-// extractor writes headings at column zero, where the two are the same offset.
-func localHeadingIndent(line string) int {
-	return len(line) - len(strings.TrimLeft(line, " \t"))
-}
-
-// localATXHeading reads one line as an ATX heading, returning its level and text.
-// A heading needs the space after its marker, which is what tells the `#include`
-// of a code sample apart from a heading. A closing run of markers is dropped only
-// when whitespace separates it from the heading's text, because `C#` is a name
-// rather than a heading that closes with a marker; a heading left with no text is
-// not one.
-func localATXHeading(line string) (int, string, bool) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 {
-		return 0, "", false
-	}
-	if level == len(line) || (line[level] != ' ' && line[level] != '\t') {
-		return 0, "", false
-	}
-	text := strings.TrimSpace(line[level:])
-	if closing := strings.TrimRight(text, "#"); closing != text &&
-		(closing == "" || strings.HasSuffix(closing, " ") || strings.HasSuffix(closing, "\t")) {
-		text = strings.TrimSpace(closing)
-	}
-	if text == "" {
-		return 0, "", false
-	}
-	return level, text, true
-}
-
-// localFenceMarker reports the fence a line opens or closes, so a heading inside
-// a fenced code block is skipped, and whether that line is only the marker run.
-//
-// A fence is three or more backticks or tildes at the start of a line. The
-// marker is returned whole, because a fence closes only on the same character
-// with at least the same length.
-//
-// Only a line that is the run alone closes a fence: CommonMark reads an opening
-// fence's trailing text as its info string (` ```python `), and every line of the
-// block until a bare run is content. Reporting such a line as a close cut a code
-// sample short, so a `## ` line inside it was listed as a section and every real
-// heading after it was lost.
-func localFenceMarker(line string) (marker string, standalone bool) {
-	if len(line) < 3 {
-		return "", false
-	}
-	character := line[0]
-	if character != '`' && character != '~' {
-		return "", false
-	}
-	length := 0
-	for length < len(line) && line[length] == character {
-		length++
-	}
-	if length < 3 {
-		return "", false
-	}
-	return line[:length], length == len(line)
 }

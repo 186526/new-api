@@ -22,7 +22,10 @@ arguments. Only `url` is required.
 
 A call that names neither `offset` nor `max_chars` is answered with the page
 exactly as it did before paging existed, so paging did not change what that
-call receives. What becomes of that whole page depends on which of three
+call receives. One exception exists: a URL whose extension names a source file
+answers such a call with one page-sized range and a code outline, because a file
+is read by declaration rather than by page; `docs/fetch-code.md` states that
+behaviour. What becomes of any other whole page depends on which of three
 interfaces served the call, and the three do not behave alike:
 
 - The injected `web_fetch` of a chat request passes its result through
