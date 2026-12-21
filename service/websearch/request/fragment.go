@@ -96,10 +96,16 @@ func parseFragmentRange(fragment string) (FragmentQuery, bool, error) {
 }
 
 // namesFragmentRange reports whether a fragment a query parser refused was written
-// as a range: it mentions one of the range's own members. An anchor that carries
-// neither is a place in the page, and its escapes are the page's business.
+// as a range: it names one of the range's own members as a member. An anchor that
+// carries neither is a place in the page, and its escapes are the page's business:
+// `#utc-offset-100%` mentions the word without naming the member.
 func namesFragmentRange(fragment string) bool {
-	return strings.Contains(fragment, "offset") || strings.Contains(fragment, "max_chars")
+	for _, name := range []string{"offset", "max_chars"} {
+		if strings.HasPrefix(fragment, name+"=") || strings.Contains(fragment, "&"+name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 // singleFragmentValue reads one member's value. A member written twice is the
