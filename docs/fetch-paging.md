@@ -56,8 +56,10 @@ range travels in the URL's fragment: `#offset=24000&max_chars=24000`, with
 `#offset=N` alone reading on for one default range. A fragment with neither
 member, such as `#section-2` or a code host's `#L10`, is left to the page, and the
 fragment never reaches the upstream. A control fragment that cannot be read — a
-negative offset, a zero length, a word where a number belongs — is refused with
-HTTP 400 before any fetch.
+negative offset, a zero length, a word where a number belongs, or an escape the
+fragment parser refuses — is refused with HTTP 400 before any fetch. An anchor
+that names no member keeps whatever it holds, including a `%` the address left
+undecoded and a `;` the parser would read as a separator.
 
 `offset` alone reads on from that character and asks for one default range
 (24000 characters, `request.DefaultPagingMaxChars`).

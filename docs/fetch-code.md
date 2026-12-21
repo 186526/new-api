@@ -103,9 +103,15 @@ int })` and a destructured parameter list all open and close before the body's
 brace. A brace after a colon belongs to the signature too, as TypeScript writes
 `foo(): { a: number } {` and C++ writes `Foo(int x) : a{1}, b(x) {`; the last
 brace on the line is the body when the grouped expression before it closed. A
-signature that ends without an operator may still own a line that is only `{`,
-which is how C and C# write a class and a method; a cut file's last open block
-ends at the last line read.
+brace an operator introduces is part of a type expression rather than a body:
+`render(): Promise<{ a: number }>;` and `fetch(): Foo & { ok: boolean };` declare
+a member of an interface and no body at all. A container's colon writes a base
+class rather than a return type (`class A : B {`), so its first brace opens the
+container even when that colon wraps onto the next line. A line ending in a colon
+continues a signature only when the colon closes a parameter list; C++'s
+`public:` and a `case 1:` are labels. A signature that ends without an operator
+may still own a line that is only `{`, which is how C and C# write a class and a
+method; a cut file's last open block ends at the last line read.
 
 A keyword names a declaration on the line it is read, and a block declaration
 (`const (`, `var (`, `type (`) is listed once under the first name inside its
@@ -119,7 +125,9 @@ C-family function is read from its return type (`static void *persist_malloc(siz
 n)`, `HRESULT STDMETHODCALLTYPE foo()`, `static struct Node *create_node(int x)`),
 and recorded only when its body's brace arrives: a prototype ends at its semicolon
 and spends no outline entry or entry limit, and so does a forward declaration
-(`struct Node;`). A constructor or a destructor written outside its class
+declared at the file's top level (`struct Node;`), which C and C++ write but Rust's
+`struct Wrapper(pub i32);` and C# 12's `class Name(int x);` do not — those define
+the type and are listed. A constructor or a destructor written outside its class
 (`Foo::Foo(int x)`, `Foo::~Foo()`) is one of these, and a constructor written inside
 it is read even when its initializer list wraps onto the lines below the
 signature.
