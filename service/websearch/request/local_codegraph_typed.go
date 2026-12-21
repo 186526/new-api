@@ -234,7 +234,14 @@ var localTypeKeywords = map[string]bool{
 // localForwardDeclaration reports a line that names a type without defining it:
 // `struct Foo;` names the type, and `struct Node *head;` names a variable of it.
 // Neither is a definition, and the definition elsewhere is what a reader opens.
+//
+// Only C and C++ write the form. Rust's `struct Wrapper(pub i32);` and C# 12's
+// `class Name(int x);` define a type in exactly this shape, so reading them the
+// same way dropped the definition.
 func localForwardDeclaration(code string, rules localScanRules) bool {
+	if !rules.forwardDeclarations {
+		return false
+	}
 	trimmed := strings.TrimRight(code, " \t\r")
 	if !strings.HasSuffix(trimmed, ";") || strings.ContainsRune(trimmed, '{') {
 		return false

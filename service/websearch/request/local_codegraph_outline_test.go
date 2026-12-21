@@ -521,3 +521,56 @@ func TestLocalCodeOutlineFollowsAReturnTypeOntoTheNextLine(t *testing.T) {
 		t.Errorf("the function spans %d..%d, want 1..4", got.StartLine, got.EndLine)
 	}
 }
+
+// A declaration without a body ends at its semicolon even when its type is an
+// object written under the colon, which is what an overload signature and
+// `declare function` look like. The type's brace is not the body's.
+func TestLocalCodeOutlineLeavesADeclarationWithoutABodyUnderItsColon(t *testing.T) {
+	source := "export declare function render():\n    { a: number };\nexport function next() {\n}\n"
+	render := localScannedRangeOf(t, source, "typescript", "function", "render")
+	if render.EndLine != 1 {
+		t.Errorf("the declaration spans %d..%d, want 1..1", render.StartLine, render.EndLine)
+	}
+	localScannedRangeOf(t, source, "typescript", "function", "next")
+}
+
+// A C++ class writes its base class under a colon that wraps onto the next line,
+// and that line's brace opens the class rather than a body inside it.
+func TestLocalCodeOutlineReadsAContainerWhoseColonWraps(t *testing.T) {
+	source := "class Derived\n    : public Base {\npublic:\n    void f() {}\n};\n"
+	derived := localScannedRange(t, source, "cpp", "Derived")
+	if derived.EndLine != 5 {
+		t.Errorf("the class spans %d..%d, want 1..5", derived.StartLine, derived.EndLine)
+	}
+	if got := localScannedRangeOf(t, source, "cpp", "function", "f"); got.Depth != 1 {
+		t.Errorf("the method sits at depth %d, want 1", got.Depth)
+	}
+}
+
+// A C++ label ends with a colon, and it does not wrap a signature: the line under
+// `public:` opens a container at its first brace, not at the last brace on the
+// line, which may belong to a member's initializer.
+func TestLocalCodeOutlineLeavesALabelOutOfTheSignature(t *testing.T) {
+	source := "class Outer {\npublic:\n    struct Inner : Base {} inst{\n        1};\n};\n"
+	if got := localScannedRangeOf(t, source, "cpp", "struct", "Inner"); got.EndLine != 3 {
+		t.Errorf("the struct spans %d..%d, want 3..3", got.StartLine, got.EndLine)
+	}
+}
+
+// An `&` after a parameter list is C++'s ref-qualifier, and the brace under it is
+// the body, not a type expression.
+func TestLocalCodeOutlineReadsARefQualifiedBody(t *testing.T) {
+	source := "struct Foo {\n    void f() &\n    {\n        int local = 1;\n    }\n};\n"
+	if got := localScannedRangeOf(t, source, "cpp", "function", "f"); got.EndLine != 5 {
+		t.Errorf("the method spans %d..%d, want 2..5", got.StartLine, got.EndLine)
+	}
+}
+
+// Rust writes a tuple struct with a trailing semicolon and no braces, which is a
+// definition rather than the forward declaration C writes in the same shape.
+func TestLocalCodeOutlineReadsARustTupleStruct(t *testing.T) {
+	source := "mod m {\n    pub struct Wrapper(pub i32);\n}\n"
+	if got := localScannedRangeOf(t, source, "rust", "struct", "Wrapper"); got.EndLine != 2 {
+		t.Errorf("the struct spans %d..%d, want 2..2", got.StartLine, got.EndLine)
+	}
+}

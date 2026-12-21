@@ -122,11 +122,21 @@ func localDeclarationKindAt(code string, rules localScanRules) string {
 // localSignatureContinuesAbove reports whether the line above this one left a
 // declaration unfinished, so that a colon on this line writes its return type:
 // TypeScript wraps `render():` and the type that follows onto the next line.
+//
+// The colon has to close a parameter list. A label such as C++'s `public:` and a
+// `case 1:` also end with the character, and reading either as a wrapped signature
+// made the next line's last brace a body where the line's first brace opens the
+// container the label sits in.
 func localSignatureContinuesAbove(index int, masked []string) bool {
 	if index == 0 {
 		return false
 	}
-	return strings.HasSuffix(strings.TrimRight(masked[index-1], " \t\r"), ":")
+	above := strings.TrimRight(masked[index-1], " \t\r")
+	if !strings.HasSuffix(above, ":") {
+		return false
+	}
+	above = strings.TrimRight(above[:len(above)-1], " \t")
+	return strings.HasSuffix(above, ")")
 }
 
 // localLeadingName reads a declaration's name, which is an identifier, possibly

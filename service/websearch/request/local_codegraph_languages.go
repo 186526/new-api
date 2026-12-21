@@ -53,6 +53,10 @@ type localScanRules struct {
 	// typedFunctions reads a C-family function whose declaration starts with its
 	// return type rather than a keyword, such as `int main(int argc, char **argv)`.
 	typedFunctions bool
+	// forwardDeclarations reads `struct Foo;` as a declaration of a type rather
+	// than a definition, which is what C and C++ write ahead of the definition.
+	// Rust writes its unit and tuple structs the same way and defines them there.
+	forwardDeclarations bool
 	// blockDeclarations lists the keywords that may introduce a run of entries in
 	// parentheses instead of naming one: Go writes `const (`, `var (` and `type (`.
 	blockDeclarations map[string]bool
@@ -88,15 +92,17 @@ var localScanRuleTable = map[string]localScanRules{
 		keywords: map[string]string{
 			"struct": "struct", "union": "union", "enum": "enum", "typedef": "typedef",
 		},
-		typedFunctions: true,
+		typedFunctions:      true,
+		forwardDeclarations: true,
 	},
 	"cpp": {
 		keywords: map[string]string{
 			"class": "class", "struct": "struct", "namespace": "namespace",
 			"enum": "enum", "union": "union",
 		},
-		container:      map[string]bool{"class": true, "struct": true, "namespace": true},
-		typedFunctions: true,
+		container:           map[string]bool{"class": true, "struct": true, "namespace": true},
+		typedFunctions:      true,
+		forwardDeclarations: true,
 	},
 	"csharp": {
 		keywords: map[string]string{

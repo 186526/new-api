@@ -46,9 +46,9 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 		hints := localBraceHints{
 			container:          rules.container[localDeclarationKindAt(code, rules)],
 			signatureContinues: localSignatureContinuesAbove(index, masked),
-			initializerList:    pending.stale && (strings.HasPrefix(trimmed, ":") || strings.HasPrefix(trimmed, ",")),
+			initializerList: pending.stale && pending.typed != nil &&
+				(strings.HasPrefix(trimmed, ":") || strings.HasPrefix(trimmed, ",")),
 		}
-		bodyBrace := localBodyBraceIndex(chars, lineParens, hints)
 		if pending.stale {
 			// C and C# write a declaration's opening brace under its signature
 			// rather than at the end of it, so a signature that ended without an
@@ -65,6 +65,7 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 				}
 			}
 		}
+		bodyBrace := localBodyBraceIndex(chars, lineParens, hints)
 		// A block declaration owns everything between its parentheses: the entries
 		// inside `const (` are the block's contents, not declarations beside it.
 		if (blockDecl < 0 || lineParens <= blockDeclParens) && !pending.active() && localScanAtTop(blocks) {
@@ -308,7 +309,12 @@ func localBodyBraceIndex(chars []rune, startParens int, hints localBraceHints) i
 	if hints.signatureContinues {
 		// The declaration began on the line above, so this line holds its type
 		// expression and its body: the first brace may be the type's, and the body's
-		// brace is the last one.
+		// brace is the last one. A line holding only the type expression and no body
+		// — an overload signature, `declare function` — ends at its semicolon, and
+		// that brace is all there is.
+		if len(topBraces) == 1 && localSignatureSemicolon(chars, -1, startParens) {
+			return -1
+		}
 		return topBraces[len(topBraces)-1]
 	}
 	first := topBraces[0]
@@ -330,7 +336,13 @@ func localBodyBraceIndex(chars []rune, startParens int, hints localBraceHints) i
 		return first
 	}
 	last := topBraces[len(topBraces)-1]
-	if localSignatureSemicolon(chars, colon, startParens) {
+	if localTypeExpressionOperator(chars, last) {
+		// A brace an operator introduces is a type expression and not a body:
+		// `fetch(): Foo & { ok: boolean };` writes an intersection whose second
+		// operand is an object type, and the member declares no body at all.
+		return -1
+	}
+	if localSignatureSemicolon(chars[:last], colon, startParens) {
 		// The signature ends at its own semicolon outside every group, so whatever
 		// brace came before it belongs to the type, not to a body. A generic whose
 		// argument is an object (`Promise<{ a: number }>;`) and a union holding one
@@ -353,6 +365,45 @@ func localBodyBraceIndex(chars []rune, startParens int, hints localBraceHints) i
 		return -1
 	}
 	return last
+}
+
+// localTypeExpressionOperator reports whether the brace at the index continues a
+// type expression rather than opening a body. A union or intersection writes its
+// second operand after `|` or `&` (`fetch(): Foo & { ok: boolean }`), and a
+// generic writes its argument after `<` (`render(): Promise<{ a: number }>`); in
+// both, the brace closes an object type the member returns.
+//
+// An `&` that follows a parameter list is C++'s ref-qualifier rather than an
+// intersection, and `void f() & {` still writes a body.
+func localTypeExpressionOperator(chars []rune, brace int) bool {
+	previous := brace - 1
+	for previous >= 0 && (chars[previous] == ' ' || chars[previous] == '\t') {
+		previous--
+	}
+	if previous < 0 {
+		return false
+	}
+	switch chars[previous] {
+	case '<':
+		return true
+	case '&', '|':
+		return !localRefQualifierBefore(chars, previous)
+	}
+	return false
+}
+
+// localRefQualifierBefore reports whether the operator at the index follows a
+// closed parameter list or a closed bracket, which makes it part of a C++
+// signature rather than the start of a type expression.
+func localRefQualifierBefore(chars []rune, operator int) bool {
+	previous := operator - 1
+	for previous >= 0 && (chars[previous] == ' ' || chars[previous] == '\t') {
+		previous--
+	}
+	if previous < 0 {
+		return false
+	}
+	return chars[previous] == ')' || chars[previous] == ']'
 }
 
 // localInitializerBodyBrace reads the body's brace out of a C++ constructor's
