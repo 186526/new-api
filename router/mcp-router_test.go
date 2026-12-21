@@ -93,6 +93,12 @@ func newMCPToolUpstream(t *testing.T) (*httptest.Server, chan mcpUpstreamRequest
 				_, _ = io.WriteString(writer, `{"results":[{"title":"Result","url":"https://example.com/"}]}`)
 			}
 		case "/v1/tools/fetch":
+			if strings.Contains(string(body), "untitled") {
+				// A page whose provider named no title is still a page: the answer
+				// carries its content and nothing else.
+				_, _ = io.WriteString(writer, `{"title":"","content":"abc"}`)
+				return
+			}
 			_, _ = io.WriteString(writer, `{"title":"Example","content":"# Example"}`)
 		default:
 			http.NotFound(writer, request)
@@ -158,9 +164,16 @@ func TestMCPToolCallsChargeAndRefundLikeToolsAPI(t *testing.T) {
 				// tells a missing page from an unreachable host.
 				assert.True(t, payload.Result.IsError)
 				require.Len(t, payload.Result.Content, 1)
-				assert.False(t, gjson.Get(payload.Result.Content[0].Text, "ok").Bool())
-				assert.NotEmpty(t, gjson.Get(payload.Result.Content[0].Text, "error.code").String())
-				assert.NotZero(t, gjson.Get(payload.Result.Content[0].Text, "error.status_code").Int())
+				reason := payload.Result.Content[0].Text
+				assert.False(t, gjson.Get(reason, "ok").Bool())
+				assert.NotEmpty(t, gjson.Get(reason, "error.code").String())
+				assert.NotZero(t, gjson.Get(reason, "error.status_code").Int())
+				// The message is the one a client shows its user, so the address the
+				// request went to is masked out of it.
+				assert.NotContains(t, gjson.Get(reason, "error.message").String(), upstream.URL)
+				// The retry option this server sets on a target's own status is the
+				// channel retry switch, which says nothing about a client's retry.
+				assert.False(t, gjson.Get(reason, "retryable").Exists())
 			default:
 				assert.True(t, payload.Result.IsError)
 				assert.NotNil(t, payload.Result.Content)
@@ -444,8 +457,25 @@ func TestMCPStructuredResultsFollowTheProtocolVersion(t *testing.T) {
 	require.NotEmpty(t, fetched.StructuredContent)
 	assert.Equal(t, "https://example.com/", gjson.GetBytes(fetched.StructuredContent, "url").String())
 	assert.Equal(t, "Example", gjson.GetBytes(fetched.StructuredContent, "title").String())
+	// The page the provider answered is nine characters long, and a caller that
+	// reads the result as data needs that length to decide whether to page.
+	assert.Equal(t, int64(9), gjson.GetBytes(fetched.StructuredContent, "total_chars").Int())
 
 	older := call("web_search", `{"query":"mcp-structured-older"}`, "2025-03-26")
 	require.False(t, older.IsError)
 	assert.Empty(t, older.StructuredContent, "an older client receives structured content it did not ask for")
+
+	// A page whose provider named no title is still a page. The schema declares
+	// structured content on every success, so the answer carries the length it read
+	// instead of leaving the result without one.
+	untitled := call("web_fetch", `{"url":"https://example.com/untitled"}`, "2025-06-18")
+	require.False(t, untitled.IsError)
+	require.NotEmpty(t, untitled.StructuredContent, "a page with no title answered no structured content")
+	assert.Equal(t, int64(3), gjson.GetBytes(untitled.StructuredContent, "total_chars").Int())
+
+	// The version a client omits is the earliest this server speaks, so its
+	// tools/call reads the same answer it always did.
+	unversioned := call("web_search", `{"query":"mcp-structured-unversioned"}`, "")
+	require.False(t, unversioned.IsError)
+	assert.Empty(t, unversioned.StructuredContent, "a client that named no version received structured content")
 }

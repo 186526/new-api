@@ -115,12 +115,20 @@ func failedToolResult(tool *websearch.ServerToolExecution, apiErr *types.NewAPIE
 	if !structured {
 		return FailedToolResult()
 	}
-	message := apiErr.MaskSensitiveError(common.UpstreamAddresses(tool.Context)...)
+	message := apiErr.MaskSensitiveError(toolMaskedAddresses(tool)...)
 	payload := websearch.FailedFetchPayload(apiErr, message)
 	if payload == nil {
 		return FailedToolResult()
 	}
 	return FailedToolResultWithReason(string(payload))
+}
+
+// toolMaskedAddresses are the upstreams an error from this call names, and the
+// global Exa endpoint beside them: the global credential is a candidate for every
+// request, so a failure that went out through it reports an address the selected
+// channel never names.
+func toolMaskedAddresses(tool *websearch.ServerToolExecution) []string {
+	return append(common.UpstreamAddresses(tool.Context), websearch_setting.ExaEndpoint())
 }
 
 // structuredAnswer writes the machine-readable half of a successful fetch. A
