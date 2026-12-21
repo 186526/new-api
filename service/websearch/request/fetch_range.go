@@ -23,13 +23,20 @@ type FetchRange struct {
 var ErrInvalidFetchRange = errors.New("websearch: invalid fetch range")
 
 // ReadFetchRange reads the paging members of a fetch body. A member that is
-// absent is the whole page; one written with another type is refused rather than
-// coerced, because "abc" as an offset is a client bug and a silently read zero
-// would answer the wrong range.
+// absent is the whole page; one written with another type, or as null, is refused
+// rather than coerced, because "abc" as an offset is a client bug and a silently
+// read zero would answer the wrong range.
+//
+// A member written twice is refused as well: the body no longer says one thing,
+// the forwarding delete removes only the first of them, and the rest would reach
+// an upstream this server had already decided not to page.
 func ReadFetchRange(body []byte) (FetchRange, error) {
 	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
+	if err := json.Unmarshal(body, &members); err != nil || members == nil {
 		return FetchRange{}, fmt.Errorf("%w: the body is not a JSON object", ErrInvalidFetchRange)
+	}
+	if repeated, err := repeatedFetchRangeMember(body); err != nil || repeated != "" {
+		return FetchRange{}, fmt.Errorf("%w: %s is written twice", ErrInvalidFetchRange, repeated)
 	}
 	var page FetchRange
 	offset, hasOffset, err := intMember(members, "offset")
@@ -76,14 +83,50 @@ func WithoutFetchRange(body []byte) []byte {
 	return body
 }
 
+// repeatedFetchRangeMember names a paging member the body writes more than once,
+// or "" when each is written at most once.
+//
+// A JSON object may repeat a key, and a decoder keeps the last value while every
+// deleting writer removes the first key it finds. The two disagree, which is how a
+// range read as 20 left offset: 20 in the body an upstream received. The names are
+// read from the object's own tokens, because that is the only place a repetition
+// is still visible.
+func repeatedFetchRangeMember(body []byte) (string, error) {
+	seen := map[string]bool{}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if _, err := decoder.Token(); err != nil {
+		return "", err
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return "", err
+		}
+		name, _ := token.(string)
+		switch name {
+		case "offset", "max_chars", "include_links":
+			if seen[name] {
+				return name, nil
+			}
+			seen[name] = true
+		}
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
 // intMember reads one integer member. A member written as a float, a string, a
-// boolean or null is refused: it names no count.
+// boolean or null is refused: it names no count, and a client that wrote null
+// stated a paging request it could not finish.
 func intMember(members map[string]json.RawMessage, name string) (int, bool, error) {
 	raw, present := members[name]
-	if !present || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if !present {
 		return 0, false, nil
 	}
-	if !validInteger(json.RawMessage(bytes.TrimSpace(raw))) {
+	if !validInteger(bytes.TrimSpace(raw)) {
 		return 0, true, fmt.Errorf("%w: %s=%s is not an integer", ErrInvalidFetchRange, name, raw)
 	}
 	var value int
@@ -93,12 +136,17 @@ func intMember(members map[string]json.RawMessage, name string) (int, bool, erro
 	return value, true, nil
 }
 
-// boolMember reads one boolean member, refusing a string that spells one: a
-// client that wrote "true" is not stating a flag this server reads.
+// boolMember reads one boolean member, refusing a string that spells one: a client
+// that wrote "true" is not stating a flag this server reads.
 func boolMember(members map[string]json.RawMessage, name string) (bool, bool, error) {
 	raw, present := members[name]
-	if !present || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if !present {
 		return false, false, nil
+	}
+	// encoding/json reads null into a bool without an error and leaves it false, so
+	// a member written as null would pass for a stated false.
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false, true, fmt.Errorf("%w: %s=%s is not a boolean", ErrInvalidFetchRange, name, raw)
 	}
 	var value bool
 	if err := json.Unmarshal(raw, &value); err != nil {

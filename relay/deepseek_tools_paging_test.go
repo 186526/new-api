@@ -65,13 +65,16 @@ func TestDeepSeekToolsFetchRefusesAMemberOfTheWrongType(t *testing.T) {
 		`{"url":"https://a.example/","max_chars":1.5}`,
 		`{"url":"https://a.example/","max_chars":0}`,
 		`{"url":"https://a.example/","include_links":"true"}`,
+		`{"url":"https://a.example/","offset":null}`,
+		`{"url":"https://a.example/","offset":10,"offset":20}`,
 	} {
-		_, settlement, _, _, apiErr := runDeepSeekToolsHelper(t, toolsFetchPath, body,
+		_, settlement, _, gotBody, apiErr := runDeepSeekToolsHelper(t, toolsFetchPath, body,
 			http.StatusOK, toolsFetchPage(), constant.ChannelTypeDeepSeek)
 		require.NotNil(t, apiErr, body)
 		assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode, body)
 		assert.True(t, types.IsSkipRetryError(apiErr), body)
 		assert.Empty(t, settlement.settled, body)
+		assert.Empty(t, gotBody, "a refused range still reached the upstream")
 	}
 }
 
@@ -85,4 +88,17 @@ func TestDeepSeekToolsFetchDefaultsTheLengthOfAnOffset(t *testing.T) {
 	require.Nil(t, apiErr)
 	assert.JSONEq(t, `{"url":"https://a.example/"}`, gotBody)
 	assert.Contains(t, recorder.Body.String(), "[TRUNCATED: showing chars 80..")
+}
+
+// A paging member is a member of the answer's contract, so the request an
+// upstream receives is the document it publishes.
+func TestDeepSeekToolsFetchStripsTheRangeFromWhatItForwards(t *testing.T) {
+	initLegacyWebsearchTest(t)
+
+	_, _, _, gotBody, apiErr := runDeepSeekToolsHelper(t, toolsFetchPath,
+		`{"url":"https://a.example/page","offset":100,"max_chars":50,"include_links":true,"query":"kept"}`,
+		http.StatusOK, toolsFetchPage(), constant.ChannelTypeDeepSeek)
+	require.Nil(t, apiErr)
+	assert.JSONEq(t, `{"url":"https://a.example/page","query":"kept"}`, gotBody,
+		"a paging member reached the upstream")
 }

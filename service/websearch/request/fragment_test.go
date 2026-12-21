@@ -73,3 +73,40 @@ func TestWithoutFetchRangeLeavesTheDocument(t *testing.T) {
 	got := string(WithoutFetchRange([]byte(`{"url":"https://a.example/","offset":5,"max_chars":6,"include_links":false}`)))
 	assert.JSONEq(t, `{"url":"https://a.example/"}`, got)
 }
+
+// A body that is not an object, and a paging member written with a value the
+// route cannot use, are refused before anything is fetched. A member written
+// twice is refused as well: the decoder reads the last value while the delete
+// that prepares the upstream request removes the first.
+func TestFetchRangeRefusesWhatItCannotRead(t *testing.T) {
+	for _, body := range []string{
+		"null",
+		`[]`,
+		`{"offset":null}`,
+		`{"max_chars":null}`,
+		`{"include_links":null}`,
+		`{"offset":1.0}`,
+		`{"offset":1e3}`,
+		`{"offset":"10"}`,
+		`{"offset":99999999999999999999}`,
+		`{"max_chars":0}`,
+		`{"max_chars":400001}`,
+		`{"include_links":"true"}`,
+		`{"offset":10,"offset":20}`,
+		`{"max_chars":10,"max_chars":20}`,
+		`{"include_links":true,"include_links":false}`,
+	} {
+		if _, err := ReadFetchRange([]byte(body)); err == nil {
+			t.Errorf("%s was read as a range", body)
+		}
+	}
+	for _, body := range []string{
+		`{"url":"https://a.example/"}`,
+		`{"offset":0}`,
+		`{"include_links":false}`,
+	} {
+		if _, err := ReadFetchRange([]byte(body)); err != nil {
+			t.Errorf("%s is a readable body: %v", body, err)
+		}
+	}
+}

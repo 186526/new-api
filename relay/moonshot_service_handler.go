@@ -207,7 +207,7 @@ func moonshotServiceFetch(c *gin.Context, info *relaycommon.RelayInfo, channel a
 		moonshotServiceOutcomeSuccess,
 		moonshotServiceCacheLabel(answer.Cached),
 	)
-	answer.Body = []byte(moonshotServicePagedBody(range_, answer))
+	answer.Body = []byte(moonshotServicePagedBody(range_, answer, query.URL))
 	writeMoonshotServiceBody(c, answer, "text/markdown; charset=utf-8")
 	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
@@ -222,35 +222,46 @@ func moonshotServiceFetch(c *gin.Context, info *relaycommon.RelayInfo, channel a
 // would name places the caller cannot reach with the address it holds. The page is
 // the renderer's whole output, and one range of it is answered with the same
 // footer every other fetch route writes.
-func moonshotServicePagedBody(range_ request.FragmentQuery, answer websearch.Answer) string {
+//
+// target is the address the fetch asked for, which names the language of a source
+// file: a provider that bridged the page into this contract reports no final
+// address of its own.
+func moonshotServicePagedBody(range_ request.FragmentQuery, answer websearch.Answer, target string) string {
 	body := string(answer.Body)
+	language := request.LanguageOf(answer.Meta.FinalURL)
+	if language == "" {
+		language = request.LanguageOf(target)
+	}
 	if !range_.Named || range_.MaxChars <= 0 {
 		// A bare URL is answered whole. A source file is not: it is read by
 		// declaration, so the answer carries the outline that names every one.
-		if outline := moonshotServiceSourceOutline(body, answer); outline != "" {
+		if outline := moonshotServiceSourceOutline(body, answer, language); outline != "" {
 			return body + "\n\n" + outline +
 				"\n\nRead one declaration with #offset=N&max_chars=M in the same URL."
 		}
 		return body
 	}
-	sliced := request.SlicePageOn(request.SurfaceMoonshot, "", body, range_.Offset, range_.MaxChars)
-	return sliced.Content
+	if language != "" {
+		// A source file's range is cut with its declarations in the footer, so the
+		// caller reads one function from a range answer rather than paging to it.
+		return request.SliceTitledSourcePageOn(
+			request.SurfaceMoonshot, body, answer.Meta.Title, range_.Offset, range_.MaxChars, language,
+		).Content
+	}
+	return request.SlicePageOn(request.SurfaceMoonshot, "", body, range_.Offset, range_.MaxChars).Content
 }
 
 // moonshotServiceSourceOutline is the outline a source file's first answer carries,
 // or "" for a page whose lines are not declarations. The footer this route writes
 // names a continuation in the address its client holds, which is the fragment.
 //
-// The outline is read from the page the route answers with, so its offsets and
-// line numbers are counted over the text the caller holds: a title the renderer
-// wrote over the file is part of that text, and an offset that ignored it would
-// land short of the declaration it named.
-func moonshotServiceSourceOutline(body string, answer websearch.Answer) string {
-	language := request.LanguageOf(answer.Meta.FinalURL)
+// The outline is scanned over the file the renderer titled, and its offsets are
+// moved past the title, which is part of the text the caller holds.
+func moonshotServiceSourceOutline(body string, answer websearch.Answer, language string) string {
 	if language == "" {
 		return ""
 	}
-	return request.RenderSourceOutline(body, language)
+	return request.RenderTitledSourceOutline(body, answer.Meta.Title, language)
 }
 
 // moonshotServiceRefund releases the reservation of a call that produced
