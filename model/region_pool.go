@@ -584,6 +584,10 @@ func revokeRegionLease(region string, subjectType string, subjectID string, epoc
 // grantLeaseScript raises the subject's outstanding total only when the new
 // lease still fits under the central balance. Doing the check and the
 // increment in one script keeps two admins from granting the same free quota.
+//
+// The total the script reads is written by reconcileRegionOutstanding just
+// before this call, so it is the leases' own record rather than a counter kept
+// by hand.
 const grantLeaseScript = `
 local outstanding = tonumber(redis.call('HGET', KEYS[1], 'Total') or '0')
 local balance = tonumber(ARGV[1])
@@ -598,6 +602,46 @@ end
 redis.call('HINCRBY', KEYS[1], 'Total', amount)
 return amount`
 
+// reconcileRegionOutstanding rewrites the subject's outstanding total from the
+// leases it actually holds: the sum over every region of Granted − Reported.
+//
+// The total is the guard a grant checks against the wallet balance, so it has
+// to equal what is leased out. It was a counter that only grants raised:
+// ReportRegionBatch moved Reported and the wallet, and nothing lowered the
+// total, so every reported spend narrowed the free room twice. Once the sum
+// of reported spend passed the wallet, the room went negative and the admin
+// refused every top-up for good — a user whose wallet still held quota could
+// only be answered with "insufficient quota". Deriving the total from the
+// leases makes a reported batch narrow the room exactly once, and repairs a
+// total a previous build inflated.
+//
+// A report applied between this read and the grant that follows it leaves the
+// total briefly too high, which refuses a grant that would have fit; the next
+// grant reads the corrected state.
+func reconcileRegionOutstanding(subjectType string, subjectID string) (int, error) {
+	regions, err := KnownRegions()
+	if err != nil {
+		return 0, err
+	}
+	ctx := context.Background()
+	held := 0
+	for _, region := range regions {
+		values, err := common.RDB.HGetAll(ctx, poolRegionKey(region, subjectType, subjectID)).Result()
+		if err != nil {
+			return 0, err
+		}
+		granted, _ := strconv.Atoi(values["Granted"])
+		reported, _ := strconv.Atoi(values["Reported"])
+		if outstanding := granted - reported; outstanding > 0 {
+			held += outstanding
+		}
+	}
+	if err := common.RDB.HSet(ctx, poolOutstandingKey(subjectType, subjectID), "Total", held).Err(); err != nil {
+		return 0, err
+	}
+	return held, nil
+}
+
 // GrantRegionLease moves quota from a subject's central balance into a
 // region's lease. It refuses to grant more than the central balance minus
 // every outstanding lease, so regions cannot jointly overdraw the account.
@@ -607,6 +651,9 @@ func GrantRegionLease(region string, subjectType string, subjectID string, amoun
 	}
 	balance, err := regionSubjectCentralBalance(subjectType, subjectID)
 	if err != nil {
+		return 0, err
+	}
+	if _, err := reconcileRegionOutstanding(subjectType, subjectID); err != nil {
 		return 0, err
 	}
 	ctx := context.Background()
