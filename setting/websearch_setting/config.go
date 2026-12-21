@@ -303,6 +303,17 @@ func ExaEndpoint() string {
 	return strings.TrimRight(endpoint, "/")
 }
 
+// CustomExaEndpoint is the base URL an operator configured, or "" while it is
+// still the built-in one. The default is a public endpoint, so an error message
+// keeps it readable; only a configured address is masked.
+func CustomExaEndpoint() string {
+	endpoint := strings.TrimRight(strings.TrimSpace(Get().ExaBaseURL), "/")
+	if endpoint == "" || endpoint == defaultExaBaseURL {
+		return ""
+	}
+	return endpoint
+}
+
 // AntigravityModel is the model an Antigravity search is sent to.
 func AntigravityModel() string {
 	return strings.TrimSpace(Get().AntigravitySearchModel)

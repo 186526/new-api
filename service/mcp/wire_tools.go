@@ -128,7 +128,7 @@ func failedToolResult(tool *websearch.ServerToolExecution, apiErr *types.NewAPIE
 // request, so a failure that went out through it reports an address the selected
 // channel never names.
 func toolMaskedAddresses(tool *websearch.ServerToolExecution) []string {
-	return append(common.UpstreamAddresses(tool.Context), websearch_setting.ExaEndpoint())
+	return append(common.UpstreamAddresses(tool.Context), websearch_setting.CustomExaEndpoint())
 }
 
 // structuredAnswer writes the machine-readable half of a successful fetch. A

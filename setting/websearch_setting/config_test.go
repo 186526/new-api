@@ -171,3 +171,16 @@ func defaultSettingWith(candidateOrder string) WebSearchSetting {
 		ExaBaseURL:                   defaultExaBaseURL,
 	}
 }
+
+// The built-in Exa endpoint is a public address, so an error message keeps it
+// readable; only an address an operator configured is masked.
+func TestCustomExaEndpointLeavesTheDefaultReadable(t *testing.T) {
+	saveAndRestore(t)
+
+	assert.Empty(t, CustomExaEndpoint(), "the default endpoint is not a private address")
+
+	setting := Get()
+	setting.ExaBaseURL = "https://exa.internal.example/"
+	require.NoError(t, apply(t, setting))
+	assert.Equal(t, "https://exa.internal.example", CustomExaEndpoint())
+}
