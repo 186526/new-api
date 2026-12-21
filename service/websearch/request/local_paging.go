@@ -94,12 +94,28 @@ func SlicePageOn(surface Surface, title, content string, offset, maxChars int) P
 	})
 }
 
+// SliceTitledSourcePageOn answers one range of a source page that a renderer wrote
+// a markdown title over, as the Moonshot route's renderer does. The outline is read
+// over the file the title was written over, and its ranges are moved past the
+// title, so the footer names declarations the caller can reach with the offsets it
+// holds.
+func SliceTitledSourcePageOn(surface Surface, body, title string, offset, maxChars int, language string) PagedPage {
+	block := titledSourceOutline(body, title, language)
+	return pagedPage(localPage{Content: body, Outline: localOutlineCode, Language: language}, pagingRange{
+		offset: offset, maxChars: maxChars, surface: surface, outline: &block,
+	})
+}
+
 // pagingRange is the range one answer asks for and the interface that asked for
 // it. The surface decides what the footer tells the caller a continuation costs.
 type pagingRange struct {
 	offset   int
 	maxChars int
 	surface  Surface
+	// outline is the block the answer ends with when the caller already built it
+	// over the text it holds, as a route does for a page it titled itself. A nil
+	// outline is built from the page.
+	outline *localOutlineBlock
 }
 
 // pagedPage slices one extracted page for the range a caller asked for. The page
@@ -142,7 +158,13 @@ func pagedPage(page localPage, bounds pagingRange) PagedPage {
 	// The outline is built once and measured as the text it will be written as.
 	// It is the same block whichever range this answer holds, so a caller reading
 	// on by offset keeps the map it used to choose that offset.
-	outline, entries := buildPageOutline(page, runes)
+	var outline string
+	var entries []OutlineEntry
+	if bounds.outline != nil {
+		outline, entries = bounds.outline.Text, bounds.outline.Entries
+	} else {
+		outline, entries = buildPageOutline(page, runes)
+	}
 	// An outline keeps its place on the answer that starts the document, because
 	// reading declarations and sections by offset is what it is for. A later range
 	// is a caller that already holds the map, so the answer is that range alone.
@@ -150,7 +172,10 @@ func pagedPage(page localPage, bounds pagingRange) PagedPage {
 	if outline != "" && offset == 0 {
 		tail = outline
 	}
-	end = pagedAnswerEnd(runes, outline, tail, offset, end, bounds.surface)
+	// The truncation footer carries the outline only on the range that starts the
+	// document: a later range is a caller that already holds the map, and repeating
+	// it there spent up to 8 KiB of every page on a block the caller read.
+	end = pagedAnswerEnd(runes, tail, offset, end, bounds.surface)
 	meta := FetchMeta{Title: title, TotalChars: total, Truncated: end < total}
 	if offset == 0 {
 		meta.Outline = entries
@@ -170,35 +195,20 @@ func pagedPage(page localPage, bounds pagingRange) PagedPage {
 	shown := string(runes[offset:end])
 	return PagedPage{
 		Title:   title,
-		Content: shown + "\n\n" + pageTruncationFooter(runes, outline, offset, end, bounds.surface),
+		Content: shown + "\n\n" + pageTruncationFooter(runes, tail, offset, end, bounds.surface),
 		Meta:    meta,
 	}
 }
 
-// localCodeOutlineEntries writes a source file's outline as data, under the same
-// bounds the rendered block has: the same symbol count and byte budget, so the
-// two forms of one answer name the same declarations.
-func localCodeOutlineEntries(outline localOutline, offsets localLineOffsets) []OutlineEntry {
-	if len(outline.Symbols) == 0 {
-		return nil
+// localCodeOutlineEntries writes a source file's outline as data and as text. It
+// is the one place a code outline is cut to the byte budget, so a footer and a
+// caller reading the answer as data name the same declarations.
+func localCodeOutline(page localPage, content string) localOutlineBlock {
+	outline, ok := buildLocalOutline(content, page.Language)
+	if !ok {
+		return localOutlineBlock{}
 	}
-	entries := make([]OutlineEntry, 0, min(len(outline.Symbols), maxCodeOutlineSymbols))
-	written := 0
-	for index, symbol := range outline.Symbols {
-		if index == maxCodeOutlineSymbols {
-			break
-		}
-		offset, length := offsets.span(symbol.StartLine, symbol.EndLine)
-		name := clipText(symbol.Name, maxCodeOutlineNameChars)
-		if written+len(symbol.Kind)+len(name)+32 > maxCodeOutlineBytes {
-			break
-		}
-		written += len(symbol.Kind) + len(name) + 32
-		entries = append(entries, OutlineEntry{
-			Kind: symbol.Kind, Name: name, Line: symbol.StartLine, Offset: offset, Length: length,
-		})
-	}
-	return entries
+	return buildLocalOutlineBlock(outline, newLocalLineOffsets(content), 0)
 }
 
 // localHeadingEntries writes the heading outline as data, leaving out the
@@ -230,13 +240,8 @@ func localHeadingEntries(headings []pagedHeading) []OutlineEntry {
 func buildPageOutline(page localPage, runes []rune) (string, []OutlineEntry) {
 	switch page.outlineMode() {
 	case localOutlineCode:
-		content := string(runes)
-		outline, ok := buildLocalOutline(content, page.Language)
-		if !ok {
-			return "", nil
-		}
-		offsets := newLocalLineOffsets(content)
-		return renderLocalCodeOutline(outline, offsets), localCodeOutlineEntries(outline, offsets)
+		block := localCodeOutline(page, string(runes))
+		return block.Text, block.Entries
 	case localOutlineHeadings:
 		headings := pageHeadings(runes)
 		if len(headings) == 0 {
@@ -272,18 +277,38 @@ func (page localPage) outlineMode() localOutlineMode {
 // maxPagedTitleChars, which keeps its encoded bytes well inside the 17 KiB this
 // budget leaves over; TestPagingTitleCostFitsTheEnvelopeRemainder holds the two
 // bounds together.
-func pagedAnswerEnd(runes []rune, outline, tail string, offset, end int, surface Surface) int {
+// pagedAnswerEnd trims a range so the text it shows and its own footer fit
+// maxPagedAnswerBytes. The range is what the caller asked for until its characters
+// take more bytes than one answer has, which is the normal case on a page of CJK
+// text: 24,000 characters of it encode as 72,002 bytes against a 64 KiB
+// tool result budget.
+//
+// Trimming here rather than leaving it to the tool result limit is what keeps the
+// footer: that limit keeps the head of the content, so a range too long for it
+// loses the very part that says where the rest of the page is. The trimmed range
+// ends before the page does, so the answer carries a footer naming what it showed
+// and the offset that continues it.
+//
+// The title is not subtracted here because it is already clamped to
+// maxPagedTitleChars, which keeps its encoded bytes well inside the 17 KiB this
+// budget leaves over; TestPagingTitleCostFitsTheEnvelopeRemainder holds the two
+// bounds together.
+//
+// outline is the block the answer ends with, which is the outline on the range
+// that starts the document and nothing on a later one; the measure is the same
+// whether the range reaches the end of the page or not.
+func pagedAnswerEnd(runes []rune, outline string, offset, end int, surface Surface) int {
 	total := len(runes)
 	// Each pass shrinks the range and re-measures the footer for the range it chose,
 	// so the digits the footer names are the ones it will carry. Two passes are
 	// ordinary; the bound is here because each pass is a scan of the range and a
 	// page is at most localExtractMaxChars long.
 	for pass := 0; end > offset && pass < 4; pass++ {
-		footer := tail
+		footer := ""
 		if end < total {
 			footer = "\n\n" + pageTruncationFooter(runes, outline, offset, end, surface)
-		} else if tail != "" {
-			footer = "\n\n" + tail
+		} else if outline != "" {
+			footer = "\n\n" + outline
 		}
 		budget := maxPagedAnswerBytes - jsonEncodedLen(footer)
 		if budget < 0 {

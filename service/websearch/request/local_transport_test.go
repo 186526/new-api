@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/stretchr/testify/assert"
 )
 
 // localCappedPage builds a page whose article holds enough text to be capped,
@@ -751,4 +752,32 @@ func TestLocalFetchDecodesALayeredBody(t *testing.T) {
 	if !strings.Contains(got, "Layered") || !strings.Contains(got, "This is the body of the page.") {
 		t.Errorf("a body folded twice was not decoded:\n%s", got)
 	}
+}
+
+// A source file reached through a redirect to an address with no extension keeps
+// its name, its language and its outline from the address asked for, because that
+// is the only statement of what the file is; the address the fetch finished at is
+// still the one it reports, since that is where the bytes came from.
+func TestLocalFetchReportsTheAddressARedirectFinishedAt(t *testing.T) {
+	source := "package sample\n\nfunc First() {\n\treturn\n}\n"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sample.go", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/download/abc123", http.StatusFound)
+	})
+	mux.HandleFunc("/download/abc123", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(source))
+	})
+	server := newStubServer(t, mux)
+	t.Cleanup(server.Close)
+
+	upstream := fetchPage(t, server, Query{URL: server.URL + "/sample.go", MaxChars: 100})
+	assert.Equal(t, server.URL+"/download/abc123", upstream.Meta.FinalURL,
+		"the answer names the address asked for rather than the one the bytes came from")
+	assert.Equal(t, "sample.go", upstream.Title, "the redirect dropped the file name")
+	assert.Contains(t, string(upstream.Body), "Code outline (go")
+
+	cached := fetchPage(t, server, Query{URL: server.URL + "/sample.go", MaxChars: 100})
+	assert.True(t, cached.Cached)
+	assert.Equal(t, server.URL+"/download/abc123", cached.Meta.FinalURL, "the cached answer lost the address it finished at")
 }

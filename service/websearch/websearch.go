@@ -291,11 +291,12 @@ func render(ctx context.Context, upstream request.Upstream, renderer response.Re
 		answer.Body = upstream.Body
 		// A native search is a document of the client's own contract, so its title
 		// and length are read here; a native fetch is the provider's page, which
-		// carries no range this server chose.
+		// carries no range this server chose but does name its title and its length.
 		if search {
 			answer.Meta = request.FetchMeta{}
-		} else if title := gjson.GetBytes(upstream.Body, "title").String(); title != "" {
-			answer.Meta.Title = title
+		} else {
+			answer.Meta.Title = gjson.GetBytes(upstream.Body, "title").String()
+			answer.Meta.TotalChars = utf8.RuneCountInString(gjson.GetBytes(upstream.Body, "content").String())
 		}
 		return answer, nil
 	}

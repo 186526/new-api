@@ -246,9 +246,9 @@ func TestLocalFetchCacheKeyFollowsTheFragmentAndTheAgent(t *testing.T) {
 // silently shortened page, which is the failure paging exists to prevent.
 func TestLocalFetchKeepsTheFooterOfADenseCJKDefaultRange(t *testing.T) {
 	var body strings.Builder
-	for index := 0; index < 60; index++ {
+	for index := 0; index < 120; index++ {
 		body.WriteString("## 第")
-		body.WriteString(string(rune('一' + index)))
+		body.WriteString(string(rune('一' + index%40)))
 		body.WriteString("部分 认证与令牌\n\n")
 		body.WriteString(strings.Repeat("这是一段用来测试翻页的中文正文，内容足够长以进入下一页。", 12))
 		body.WriteString("\n\n")
@@ -264,8 +264,8 @@ func TestLocalFetchKeepsTheFooterOfADenseCJKDefaultRange(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	cut := string(fetchPage(t, server, Query{Offset: 1, MaxChars: DefaultPagingMaxChars - 1}).Body)
-	if !strings.Contains(cut, "[TRUNCATED: showing chars 1..") {
+	cut := string(fetchPage(t, server, Query{MaxChars: DefaultPagingMaxChars}).Body)
+	if !strings.Contains(cut, "[TRUNCATED: showing chars 0..") {
 		t.Fatalf("the default range carries no footer:\n%s", cut[max(0, len(cut)-200):])
 	}
 	if !strings.Contains(cut, "Heading outline (offset | heading):") {
@@ -523,8 +523,8 @@ func TestLocalFetchKeepsTheFooterUnderALongTitle(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	upstream := fetchPage(t, server, Query{Offset: 1, MaxChars: DefaultPagingMaxChars - 1})
-	if !strings.Contains(string(upstream.Body), "[TRUNCATED: showing chars 1..") {
+	upstream := fetchPage(t, server, Query{MaxChars: DefaultPagingMaxChars})
+	if !strings.Contains(string(upstream.Body), "[TRUNCATED: showing chars 0..") {
 		t.Fatalf("the range carries no footer under a long title:\n%s", string(upstream.Body)[max(0, len(upstream.Body)-200):])
 	}
 	if !strings.Contains(string(upstream.Body), "Heading outline (offset | heading):") {
@@ -855,9 +855,13 @@ func TestPagedAnswerDescribesItsRangeAsData(t *testing.T) {
 		t.Errorf("the answer carries no outline as data:\n%+v", first.Meta)
 	}
 	// A later range carries no outline: the caller already holds the map it used
-	// to choose this offset.
+	// to choose this offset, and the footer that continues it spends no part of the
+	// budget on a block it read on the first answer.
 	later := SlicePage("The document", page, 200, 200)
 	if len(later.Meta.Outline) != 0 {
 		t.Errorf("a continuation repeats the outline as data:\n%+v", later.Meta.Outline)
+	}
+	if strings.Contains(later.Content, "Heading outline") {
+		t.Errorf("a continuation repeats the outline in its footer:\n%s", later.Content[max(0, len(later.Content)-300):])
 	}
 }

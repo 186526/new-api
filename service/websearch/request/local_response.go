@@ -34,13 +34,15 @@ func localReadResponse(body []byte, contentType string, requested, finalURL *url
 		// A plain-text answer carries no <title>, so the address names the document
 		// and the address's extension names its language. Both travel on the page
 		// into the cache, because a later range is sliced out of the cached body and
-		// no header is read again.
+		// no header is read again. The title, the language and the outline mode name
+		// the requested address when the redirect dropped the file extension; the
+		// address the fetch finished at is still where it finished.
 		return localPage{
 			Title:    localTextTitle(requested, finalURL),
 			Content:  text,
 			Outline:  localTextOutlineMode(requested, finalURL, mediaType),
 			Language: localTextLanguage(requested, finalURL),
-			FinalURL: localAddressOf(localTextAddress(requested, finalURL)),
+			FinalURL: localAddressOf(finalURL),
 		}, nil
 	}
 	return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)

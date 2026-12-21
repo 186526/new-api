@@ -147,8 +147,28 @@ func (offsets localLineOffsets) span(startLine, endLine int) (offset, length int
 // file. The starting line is printed beside it as a landmark for a human reader;
 // a read is always made by offset, never by line.
 func renderLocalCodeOutline(outline localOutline, offsets localLineOffsets) string {
+	return buildLocalOutlineBlock(outline, offsets, 0).Text
+}
+
+// localOutlineBlock is one source file's outline in the two forms an answer carries
+// it: the block of text a footer appends, and the same declarations as data. Both
+// are cut by the same limits in the same pass, so the footer and a caller reading
+// the answer as data name the same declarations.
+type localOutlineBlock struct {
+	Text    string
+	Entries []OutlineEntry
+}
+
+// buildLocalOutlineBlock renders one declaration per line and collects the same
+// declarations as entries.
+//
+// offsetShift moves every character range past text a renderer wrote over the file,
+// which is how a route that titles a page keeps an offset usable against the answer
+// it hands back. The line numbers stay the file's own, since the text written over
+// it is no line of the file.
+func buildLocalOutlineBlock(outline localOutline, offsets localLineOffsets, offsetShift int) localOutlineBlock {
 	if len(outline.Symbols) == 0 {
-		return ""
+		return localOutlineBlock{}
 	}
 	var out strings.Builder
 	out.WriteString("Code outline (")
@@ -158,27 +178,36 @@ func renderLocalCodeOutline(outline localOutline, offsets localLineOffsets) stri
 	out.WriteString(" lines, ")
 	out.WriteString(strconv.Itoa(outline.Chars))
 	out.WriteString(" chars). line is a landmark only: read one with offset and max_chars.\n")
+	block := localOutlineBlock{}
 	for index, symbol := range outline.Symbols {
 		if index == maxCodeOutlineSymbols {
-			out.WriteString("- … ")
-			out.WriteString(strconv.Itoa(len(outline.Symbols) - index))
-			out.WriteString(" more declarations\n")
+			out.WriteString(moreDeclarations(len(outline.Symbols) - index))
 			break
 		}
 		offset, length := offsets.span(symbol.StartLine, symbol.EndLine)
+		name := clipText(symbol.Name, maxCodeOutlineNameChars)
 		line := strings.Repeat("  ", symbol.Depth) + "- " + symbol.Kind
-		if name := clipText(symbol.Name, maxCodeOutlineNameChars); name != "" {
+		if name != "" {
 			line += " " + name
 		}
 		line += " | line=" + strconv.Itoa(symbol.StartLine) +
-			" offset=" + strconv.Itoa(offset) + " len=" + strconv.Itoa(length) + "\n"
+			" offset=" + strconv.Itoa(offset+offsetShift) + " len=" + strconv.Itoa(length) + "\n"
 		if out.Len()+len(line) > maxCodeOutlineBytes {
-			out.WriteString("- … ")
-			out.WriteString(strconv.Itoa(len(outline.Symbols) - index))
-			out.WriteString(" more declarations\n")
+			out.WriteString(moreDeclarations(len(outline.Symbols) - index))
 			break
 		}
 		out.WriteString(line)
+		block.Entries = append(block.Entries, OutlineEntry{
+			Kind: symbol.Kind, Name: name, Line: symbol.StartLine,
+			Offset: offset + offsetShift, Length: length,
+		})
 	}
-	return strings.TrimRight(out.String(), "\n")
+	block.Text = strings.TrimRight(out.String(), "\n")
+	return block
+}
+
+// moreDeclarations writes the line that stands for the declarations an outline
+// left out, so a caller knows the map is incomplete.
+func moreDeclarations(count int) string {
+	return "- … " + strconv.Itoa(count) + " more declarations\n"
 }
