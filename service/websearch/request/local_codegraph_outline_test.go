@@ -485,3 +485,39 @@ func TestLocalCodeOutlineKeepsANonASCIIIdentifier(t *testing.T) {
 		t.Errorf("the word read as %q, want 计算", got)
 	}
 }
+
+// A C function that starts with the type it returns is a function, not a type:
+// `struct Node *create_node(int x)` names the type after the keyword rather than
+// the declaration, and `struct Node;` is a declaration the definition repeats.
+func TestLocalCodeOutlineReadsATypeKeywordFunction(t *testing.T) {
+	source := "struct Node;\nclass Impl;\nstruct Node *create_node(int x) {\n    return 0;\n}\nstruct Node *head;\n"
+	if got := localScannedRangeOf(t, source, "cpp", "function", "create_node"); got.EndLine != 5 {
+		t.Errorf("the type-keyword function spans %d..%d, want 3..5", got.StartLine, got.EndLine)
+	}
+	for _, symbol := range localScannedSymbols(source, "cpp") {
+		if symbol.Kind == "struct" || symbol.Kind == "class" {
+			t.Errorf("a line that defines no type was listed: %+v", symbol)
+		}
+	}
+}
+
+// A type expression whose arguments are objects is the last thing on a member's
+// line, and the member declares no body: an interface's `Promise<{ a: number }>`
+// and `Foo & { ok: boolean }` are types, not methods.
+func TestLocalCodeOutlineLeavesAnInterfaceMemberWithoutABody(t *testing.T) {
+	source := "interface API {\n  render(): Promise<{ a: number }>;\n  fetch(): Foo & { ok: boolean };\n  handle(x: number): void;\n}\n"
+	for _, symbol := range localScannedSymbols(source, "typescript") {
+		if symbol.Kind == "method" {
+			t.Errorf("a member with no body was listed as a method: %+v", symbol)
+		}
+	}
+}
+
+// A return type written under the colon is still the signature, so the body's
+// brace is the last one on its line rather than the type's.
+func TestLocalCodeOutlineFollowsAReturnTypeOntoTheNextLine(t *testing.T) {
+	source := "export function render():\n    { a: number } {\n    return { a: 1 };\n}\n"
+	if got := localScannedRangeOf(t, source, "typescript", "function", "render"); got.EndLine != 4 {
+		t.Errorf("the function spans %d..%d, want 1..4", got.StartLine, got.EndLine)
+	}
+}

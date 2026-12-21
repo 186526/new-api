@@ -43,7 +43,12 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 		chars := []rune(code)
 		trimmed := strings.TrimLeft(code, " \t")
 		lineParens := parens
-		bodyBrace := localBodyBraceIndex(chars, lineParens)
+		hints := localBraceHints{
+			container:          rules.container[localDeclarationKindAt(code, rules)],
+			signatureContinues: localSignatureContinuesAbove(index, masked),
+			initializerList:    pending.stale && (strings.HasPrefix(trimmed, ":") || strings.HasPrefix(trimmed, ",")),
+		}
+		bodyBrace := localBodyBraceIndex(chars, lineParens, hints)
 		if pending.stale {
 			// C and C# write a declaration's opening brace under its signature
 			// rather than at the end of it, so a signature that ended without an
@@ -235,6 +240,23 @@ func localStatementContinues(code string) bool {
 	return false
 }
 
+// localBraceHints tell localBodyBraceIndex what else the line says. The same
+// brace is a container's body, a signature's type expression or an initializer's
+// list depending on the declaration around it, and the braces alone cannot say
+// which.
+type localBraceHints struct {
+	// container marks a line whose declaration opens a container, whose body is
+	// its first brace whatever the colon after its name means: `class A : B {`
+	// writes an inheritance, not a return type.
+	container bool
+	// signatureContinues marks a line that is the rest of a declaration started
+	// above it, as a return type is written under the colon on the next line.
+	signatureContinues bool
+	// initializerList marks a C++ constructor's initializer list continued under
+	// its signature, where `a{x}` names a member rather than a body.
+	initializerList bool
+}
+
 // localBodyBraceIndex reports the brace on this line that opens a declaration's
 // body, or -1 when the line holds none. Without a colon the first brace outside
 // parentheses and brackets is the body. A colon before that brace writes the
@@ -242,10 +264,10 @@ func localStatementContinues(code string) bool {
 // line, and a line whose only brace after the colon is the type expression has no
 // body: TypeScript's `foo(): { a: number };` declares a member.
 //
-// The colon-led expression is read as a balanced group. A semicolon inside it or
-// after it ends the signature, which is how a member declaration is told from a
-// method with a body.
-func localBodyBraceIndex(chars []rune, startParens int) int {
+// The colon-led expression is read as a balanced group. A semicolon outside every
+// group on the line ends the signature, which is how a member declaration is told
+// from a method with a body.
+func localBodyBraceIndex(chars []rune, startParens int, hints localBraceHints) int {
 	parens := startParens
 	var topBraces, topColons []int
 	var open []int
@@ -277,6 +299,18 @@ func localBodyBraceIndex(chars []rune, startParens int) int {
 	if len(topBraces) == 0 {
 		return -1
 	}
+	if hints.initializerList {
+		// An initializer list's `a{x}` names a member rather than a body. The body
+		// is the brace that follows a closed parameter list or a closed initializer,
+		// and a list with no brace after one has no body on the line.
+		return localInitializerBodyBrace(chars, topBraces)
+	}
+	if hints.signatureContinues {
+		// The declaration began on the line above, so this line holds its type
+		// expression and its body: the first brace may be the type's, and the body's
+		// brace is the last one.
+		return topBraces[len(topBraces)-1]
+	}
 	first := topBraces[0]
 	colon := -1
 	for _, candidate := range topColons {
@@ -289,10 +323,19 @@ func localBodyBraceIndex(chars []rune, startParens int) int {
 		// brace as its body: `class A { void f() {} }` opens at the first one.
 		return first
 	}
+	if hints.container {
+		// `class A : B {` writes its base after the colon; the brace that follows
+		// opens the container, and a member written after it on the same line is
+		// inside that body rather than the declaration's.
+		return first
+	}
 	last := topBraces[len(topBraces)-1]
-	if localSignatureSemicolon(chars, colon, last, startParens) {
-		// The signature ends at its own semicolon before any body's brace, so
-		// whatever brace came before it belongs to the type, not to a body.
+	if localSignatureSemicolon(chars, colon, startParens) {
+		// The signature ends at its own semicolon outside every group, so whatever
+		// brace came before it belongs to the type, not to a body. A generic whose
+		// argument is an object (`Promise<{ a: number }>;`) and a union holding one
+		// (`Foo & { ok: boolean };`) end with a brace of their own and are caught
+		// here, because the semicolon that follows them is outside every group.
 		return -1
 	}
 	switch localFirstCodeRune(chars, colon+1) {
@@ -310,6 +353,27 @@ func localBodyBraceIndex(chars []rune, startParens int) int {
 		return -1
 	}
 	return last
+}
+
+// localInitializerBodyBrace reads the body's brace out of a C++ constructor's
+// initializer list, where `a{x}` and `b(1)` name members. The body is the brace
+// that opens after a closed parameter list or a closed initializer, and a list
+// that ends without one leaves the body to the line below.
+func localInitializerBodyBrace(chars []rune, braces []int) int {
+	for _, index := range braces {
+		previous := index - 1
+		for previous >= 0 && (chars[previous] == ' ' || chars[previous] == '\t') {
+			previous--
+		}
+		if previous < 0 {
+			return index
+		}
+		switch chars[previous] {
+		case ')', '}', ',':
+			return index
+		}
+	}
+	return -1
 }
 
 // localMatchingAngleAt reports the index of the angle bracket closing the one at
@@ -331,17 +395,18 @@ func localMatchingAngleAt(chars []rune, from int) int {
 }
 
 // localSignatureSemicolon reports whether the signature that began at the colon
-// ends at a semicolon before the brace this line's body could open.
+// ends at a semicolon outside every group. A semicolon inside a body's group
+// closes a statement there, not the declaration: `foo(): number { return 1; }`
+// writes a body on one line, and `class A : B { int x; }` writes a container.
+// Reading either as a member declaration dropped the body's brace, and with it
+// the declaration.
 //
-// A semicolon written inside the last brace's group closes a statement in that
-// group, not the declaration: `foo(): number { return 1; }` writes a body on one
-// line, and `class A : B { int x; }` writes a container. Reading either as a
-// member declaration dropped the body's brace, and with it the declaration. A
-// semicolon anywhere outside every group still ends a member declaration, which is
-// what `render(): { a: number };` writes.
-func localSignatureSemicolon(chars []rune, colon, last, startParens int) bool {
-	parens := startParens
-	for index := colon + 1; index < len(chars) && index < last; index++ {
+// The scan runs to the end of the line because a member declaration is written
+// with its own semicolon after its type, `render(): { a: number };`, and that
+// semicolon is the last character on the line rather than one inside a body.
+func localSignatureSemicolon(chars []rune, colon, startParens int) bool {
+	parens, groups := startParens, 0
+	for index := colon + 1; index < len(chars); index++ {
 		switch chars[index] {
 		case '(', '[':
 			parens++
@@ -349,8 +414,14 @@ func localSignatureSemicolon(chars []rune, colon, last, startParens int) bool {
 			if parens > startParens {
 				parens--
 			}
+		case '{':
+			groups++
+		case '}':
+			if groups > 0 {
+				groups--
+			}
 		case ';':
-			if parens == startParens {
+			if parens == startParens && groups == 0 {
 				return true
 			}
 		}

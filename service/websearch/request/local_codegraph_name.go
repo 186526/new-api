@@ -99,6 +99,36 @@ func localLeadingWord(text string) string {
 	return text
 }
 
+// localDeclarationKindAt reports the kind of container a line opens, or "" for a
+// line that opens none. It is localDeclarationAt without the receiver and the
+// name, for a caller that only needs to know whether the line's colon writes a
+// return type rather than an inheritance.
+func localDeclarationKindAt(code string, rules localScanRules) string {
+	trimmed := strings.TrimLeft(code, " \t")
+	for {
+		word := localLeadingWord(trimmed)
+		if !localScanModifiers[word] {
+			break
+		}
+		trimmed = strings.TrimLeft(trimmed[len(word):], " \t")
+	}
+	kind, ok := rules.keywords[localLeadingWord(trimmed)]
+	if !ok || !rules.container[kind] {
+		return ""
+	}
+	return kind
+}
+
+// localSignatureContinuesAbove reports whether the line above this one left a
+// declaration unfinished, so that a colon on this line writes its return type:
+// TypeScript wraps `render():` and the type that follows onto the next line.
+func localSignatureContinuesAbove(index int, masked []string) bool {
+	if index == 0 {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(masked[index-1], " \t\r"), ":")
+}
+
 // localLeadingName reads a declaration's name, which is an identifier, possibly
 // dotted or namespaced. A trailing colon is the block's separator rather than
 // part of the name: Python writes `class Store:`.

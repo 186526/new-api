@@ -39,9 +39,9 @@ func localMethodAt(code string, rules localScanRules, blocks []localBlock, symbo
 		return "", false
 	}
 	// A method's declaration ends at its body's brace. A member an interface
-	// declares with an object return type has a brace of its own — `render(): { a:
+	// declares with a type expression has a brace of its own — `render(): { a:
 	// number };` — and no body, so the brace is read rather than merely looked for.
-	if localBodyBraceIndex([]rune(code), 0) < 0 {
+	if localBodyBraceIndex([]rune(code), 0, localBraceHints{}) < 0 {
 		return "", false
 	}
 	return symbols[container].Name + "." + name, true
@@ -161,7 +161,10 @@ func localTypedFunctionAt(code string, rules localScanRules, blocks []localBlock
 	if len(fields) == 0 {
 		return "", false
 	}
-	if localControlFlowWords[fields[0]] {
+	if localControlFlowWords[fields[0]] && !(localTypeKeywords[fields[0]] && len(fields) > 1) {
+		// A line that starts with a statement's word is not a declaration. A type
+		// keyword is the exception when a return type follows it, as C writes
+		// `struct Node *create_node(int x)`.
 		return "", false
 	}
 	last := fields[len(fields)-1]
@@ -228,14 +231,15 @@ var localTypeKeywords = map[string]bool{
 	"struct": true, "union": true, "enum": true, "class": true,
 }
 
-// localForwardDeclaration reports a type declared and not defined on its line:
-// `struct Foo;`. It names a type an outline does not need, since the definition
-// that follows is the one a reader opens.
+// localForwardDeclaration reports a line that names a type without defining it:
+// `struct Foo;` names the type, and `struct Node *head;` names a variable of it.
+// Neither is a definition, and the definition elsewhere is what a reader opens.
 func localForwardDeclaration(code string, rules localScanRules) bool {
 	trimmed := strings.TrimRight(code, " \t\r")
 	if !strings.HasSuffix(trimmed, ";") || strings.ContainsRune(trimmed, '{') {
 		return false
 	}
+	trimmed = strings.TrimLeft(trimmed, " \t")
 	for {
 		word := localLeadingWord(trimmed)
 		if !localScanModifiers[word] {
