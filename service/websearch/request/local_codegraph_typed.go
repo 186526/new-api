@@ -38,7 +38,10 @@ func localMethodAt(code string, rules localScanRules, blocks []localBlock, symbo
 	if end < 0 {
 		return "", false
 	}
-	if !strings.Contains(rest[end+1:], "{") {
+	// A method's declaration ends at its body's brace. A member an interface
+	// declares with an object return type has a brace of its own — `render(): { a:
+	// number };` — and no body, so the brace is read rather than merely looked for.
+	if localBodyBraceIndex([]rune(code), 0) < 0 {
 		return "", false
 	}
 	return symbols[container].Name + "." + name, true
@@ -169,6 +172,7 @@ func localTypedFunctionAt(code string, rules localScanRules, blocks []localBlock
 	if operator := localIndexOfField(fields, "operator"); operator >= 0 {
 		name = strings.Join(fields[operator:], " ")
 	} else {
+		qualified := strings.Contains(last, "::")
 		name = strings.TrimLeft(last, "*&")
 		if separator := strings.LastIndex(name, "::"); separator >= 0 {
 			name = name[separator+2:]
@@ -176,16 +180,75 @@ func localTypedFunctionAt(code string, rules localScanRules, blocks []localBlock
 		if name == "" || !localNameRune([]rune(name)[0]) {
 			return "", false
 		}
-	}
-	if len(fields) == 1 {
-		// A constructor writes only its own name. It is a declaration only when
-		// that name is the class it sits in.
-		container := localInnermostContainerSymbol(blocks)
-		if container < 0 || strings.TrimLeft(name, "~") != symbols[container].Name {
-			return "", false
+		if len(fields) == 1 && !qualified {
+			// A constructor writes only its own name, unqualified and inside its class.
+			// A qualified `Foo::Foo(int x)` is a definition written outside the class,
+			// which is where most C++ constructors and every destructor live.
+			container := localInnermostContainerSymbol(blocks)
+			if container < 0 || strings.TrimLeft(name, "~") != symbols[container].Name {
+				return "", false
+			}
 		}
 	}
 	return name, true
+}
+
+// localTypeKeywordFunction reports whether a line starts with a type keyword and
+// names a function after it: `static struct Node *create_node(int x)`. The keyword
+// opens a declaration of the type in every other shape, so only a parameter list
+// before the body reads as a function.
+func localTypeKeywordFunction(code string, rules localScanRules) bool {
+	if !rules.typedFunctions {
+		return false
+	}
+	trimmed := strings.TrimLeft(code, " \t")
+	for {
+		word := localLeadingWord(trimmed)
+		if !localScanModifiers[word] {
+			break
+		}
+		trimmed = strings.TrimLeft(trimmed[len(word):], " \t")
+	}
+	if !localTypeKeywords[localLeadingWord(trimmed)] {
+		return false
+	}
+	open := strings.IndexByte(trimmed, '(')
+	if open < 0 {
+		return false
+	}
+	if brace := strings.IndexByte(trimmed, '{'); brace >= 0 && brace < open {
+		return false
+	}
+	return true
+}
+
+// localTypeKeywords open a declaration of a type rather than of a function, except
+// in the one shape a C function returning a pointer to that type is written in.
+var localTypeKeywords = map[string]bool{
+	"struct": true, "union": true, "enum": true, "class": true,
+}
+
+// localForwardDeclaration reports a type declared and not defined on its line:
+// `struct Foo;`. It names a type an outline does not need, since the definition
+// that follows is the one a reader opens.
+func localForwardDeclaration(code string, rules localScanRules) bool {
+	trimmed := strings.TrimRight(code, " \t\r")
+	if !strings.HasSuffix(trimmed, ";") || strings.ContainsRune(trimmed, '{') {
+		return false
+	}
+	for {
+		word := localLeadingWord(trimmed)
+		if !localScanModifiers[word] {
+			break
+		}
+		trimmed = strings.TrimLeft(trimmed[len(word):], " \t")
+	}
+	keyword := localLeadingWord(trimmed)
+	if !localTypeKeywords[keyword] {
+		return false
+	}
+	_, declared := rules.keywords[keyword]
+	return declared
 }
 
 // localControlFlowWords are the words that start a statement rather than a typed

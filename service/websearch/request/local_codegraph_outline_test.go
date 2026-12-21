@@ -186,6 +186,19 @@ func localScannedRange(t *testing.T, content, language, name string) localSymbol
 	return localSymbol{}
 }
 
+// localScannedRangeOf reads the outline entry of one kind and name. A file names
+// the same word as a class and as its constructor, so the kind tells them apart.
+func localScannedRangeOf(t *testing.T, content, language, kind, name string) localSymbol {
+	t.Helper()
+	for _, symbol := range localScannedSymbols(content, language) {
+		if symbol.Kind == kind && symbol.Name == name {
+			return symbol
+		}
+	}
+	t.Fatalf("no %s named %s is in the outline of:\n%s", kind, name, content)
+	return localSymbol{}
+}
+
 // A file cut at the read limit ends inside its last declaration's body. What was
 // read is that body, so the declaration's range reaches the last line rather than
 // stopping at its signature.
@@ -353,15 +366,53 @@ func TestLocalCodeOutlineFindsTheBodyAfterASignatureBrace(t *testing.T) {
 	if box.StartLine != 1 || box.EndLine != 4 {
 		t.Errorf("the returned object type ended the declaration at %d..%d, want 1..4", box.StartLine, box.EndLine)
 	}
+	// A body written on the signature's own line closes with its statement's
+	// semicolon, which must not read as the signature ending.
+	oneLine := "export function answer(): number { return 42; }\nexport function after(): void {\n}\n"
+	if got := localScannedRange(t, oneLine, "typescript", "answer"); got.EndLine != 1 {
+		t.Errorf("a one-line body ends at line %d, want 1", got.EndLine)
+	}
+	localScannedRange(t, oneLine, "typescript", "after")
+
 	cpp := "class Foo {\npublic:\n    Foo(int x) : a{x}, b(x) {\n        int local = 1;\n    }\n};\n"
 	foo := localScannedRange(t, cpp, "cpp", "Foo")
 	if foo.EndLine != 6 {
 		t.Errorf("the initializer list ended the class at line %d, want 6", foo.EndLine)
 	}
+	// The constructor the initializer list belongs to is a declaration of its own,
+	// and its body reaches past the line the list was written on.
+	constructor := localScannedRangeOf(t, cpp, "cpp", "function", "Foo")
+	if constructor.StartLine != 3 || constructor.EndLine != 5 {
+		t.Errorf("the constructor spans %d..%d, want 3..5", constructor.StartLine, constructor.EndLine)
+	}
 	for _, symbol := range localScannedSymbols(cpp, "cpp") {
 		if symbol.Name == "local" {
 			t.Errorf("a local variable in an initialised constructor was listed: %+v", symbol)
 		}
+	}
+}
+
+// A C++ initializer list wraps onto the lines below the signature, and the body's
+// brace then sits on a line of its own. The declaration is still being written
+// there, so the scan keeps waiting for its brace.
+func TestLocalCodeOutlineFollowsAnInitializerListOntoTheNextLine(t *testing.T) {
+	source := "class Foo {\npublic:\n    Foo(int x, int y)\n        : a(x)\n        , b(y)\n    {\n        int local = 1;\n    }\n};\n"
+	constructor := localScannedRangeOf(t, source, "cpp", "function", "Foo")
+	if constructor.StartLine != 3 || constructor.EndLine != 8 {
+		t.Errorf("the constructor spans %d..%d, want 3..8", constructor.StartLine, constructor.EndLine)
+	}
+}
+
+// A function declared outside its class names its own class before its own name,
+// and it is a definition like any other: most C++ constructors and every
+// destructor are written that way.
+func TestLocalCodeOutlineReadsAnOutOfClassConstructor(t *testing.T) {
+	source := "Foo::Foo(int x)\n    : a(x)\n{\n}\n\nFoo::~Foo() { }\n"
+	if got := localScannedRangeOf(t, source, "cpp", "function", "Foo"); got.EndLine != 4 {
+		t.Errorf("the out-of-class constructor ends at line %d, want 4", got.EndLine)
+	}
+	if got := localScannedRangeOf(t, source, "cpp", "function", "~Foo"); got.EndLine != 6 {
+		t.Errorf("the out-of-class destructor ends at line %d, want 6", got.EndLine)
 	}
 }
 

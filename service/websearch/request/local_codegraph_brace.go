@@ -47,12 +47,15 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 		if pending.stale {
 			// C and C# write a declaration's opening brace under its signature
 			// rather than at the end of it, so a signature that ended without an
-			// operator still owns a line that carries that brace. Any other next
-			// line with code on it means the declaration is complete on its own
-			// line; a blank line keeps the question open.
+			// operator still owns a line that carries that brace. A C++ initializer
+			// list continues on the next line after a colon or a comma, so the
+			// signature is still being written there too. Any other next line with
+			// code on it means the declaration is complete on its own line; a blank
+			// line keeps the question open.
 			if trimmed != "" {
 				pending.stale = false
-				if !strings.HasPrefix(trimmed, "{") {
+				if !strings.HasPrefix(trimmed, "{") &&
+					!strings.HasPrefix(trimmed, ":") && !strings.HasPrefix(trimmed, ",") {
 					pending = localPending{symbol: -1}
 				}
 			}
@@ -60,30 +63,45 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 		// A block declaration owns everything between its parentheses: the entries
 		// inside `const (` are the block's contents, not declarations beside it.
 		if (blockDecl < 0 || lineParens <= blockDeclParens) && !pending.active() && localScanAtTop(blocks) {
-			if kind, ok := localBlockDeclarationAt(code, rules); ok {
-				symbols = append(symbols, localSymbol{
-					Kind: kind, Name: localBlockDeclarationName(masked, index),
-					Depth: localContainerDepth(blocks), StartLine: lineNumber, EndLine: lineNumber,
-				})
-				blockDecl, blockDeclParens = len(symbols)-1, lineParens
-			} else if kind, name, ok := localDeclarationAt(code, rules); ok {
-				symbols = append(symbols, localSymbol{
-					Kind: kind, Name: name, Depth: localContainerDepth(blocks),
-					StartLine: lineNumber, EndLine: lineNumber,
-				})
-				pending = localPending{symbol: len(symbols) - 1, container: rules.container[kind]}
-			} else if name, ok := localMethodAt(code, rules, blocks, symbols); ok {
-				symbols = append(symbols, localSymbol{
-					Kind: "method", Name: name, Depth: localContainerDepth(blocks),
-					StartLine: lineNumber, EndLine: lineNumber,
-				})
-				pending = localPending{symbol: len(symbols) - 1}
-			} else if name, ok := localTypedFunctionAt(code, rules, blocks, symbols); ok {
-				held := localSymbol{
-					Kind: "function", Name: name, Depth: localContainerDepth(blocks),
-					StartLine: lineNumber, EndLine: lineNumber,
+			switch {
+			case localForwardDeclaration(code, rules):
+				// A forward declaration names a type the definition will name again.
+			case localTypeKeywordFunction(code, rules):
+				// A C function returning a pointer to a type it names: the keyword
+				// opens the declaration, and the parameter list makes it a function.
+				if name, ok := localTypedFunctionAt(code, rules, blocks, symbols); ok {
+					held := localSymbol{
+						Kind: "function", Name: name, Depth: localContainerDepth(blocks),
+						StartLine: lineNumber, EndLine: lineNumber,
+					}
+					pending = localPending{symbol: -1, typed: &held}
 				}
-				pending = localPending{symbol: -1, typed: &held}
+			default:
+				if kind, ok := localBlockDeclarationAt(code, rules); ok {
+					symbols = append(symbols, localSymbol{
+						Kind: kind, Name: localBlockDeclarationName(masked, index),
+						Depth: localContainerDepth(blocks), StartLine: lineNumber, EndLine: lineNumber,
+					})
+					blockDecl, blockDeclParens = len(symbols)-1, lineParens
+				} else if kind, name, ok := localDeclarationAt(code, rules); ok {
+					symbols = append(symbols, localSymbol{
+						Kind: kind, Name: name, Depth: localContainerDepth(blocks),
+						StartLine: lineNumber, EndLine: lineNumber,
+					})
+					pending = localPending{symbol: len(symbols) - 1, container: rules.container[kind]}
+				} else if name, ok := localMethodAt(code, rules, blocks, symbols); ok {
+					symbols = append(symbols, localSymbol{
+						Kind: "method", Name: name, Depth: localContainerDepth(blocks),
+						StartLine: lineNumber, EndLine: lineNumber,
+					})
+					pending = localPending{symbol: len(symbols) - 1}
+				} else if name, ok := localTypedFunctionAt(code, rules, blocks, symbols); ok {
+					held := localSymbol{
+						Kind: "function", Name: name, Depth: localContainerDepth(blocks),
+						StartLine: lineNumber, EndLine: lineNumber,
+					}
+					pending = localPending{symbol: -1, typed: &held}
+				}
 			}
 		}
 		for position, character := range chars {
@@ -272,10 +290,9 @@ func localBodyBraceIndex(chars []rune, startParens int) int {
 		return first
 	}
 	last := topBraces[len(topBraces)-1]
-	semicolon := localTopLevelSemicolon(chars, colon, startParens)
-	if semicolon >= 0 && semicolon > colon {
-		// The signature ends at its own semicolon, so whatever brace came before
-		// it belongs to the type or to an initializer, not to a body.
+	if localSignatureSemicolon(chars, colon, last, startParens) {
+		// The signature ends at its own semicolon before any body's brace, so
+		// whatever brace came before it belongs to the type, not to a body.
 		return -1
 	}
 	switch localFirstCodeRune(chars, colon+1) {
@@ -285,7 +302,7 @@ func localBodyBraceIndex(chars []rune, startParens int) int {
 		}
 		return -1
 	case '<':
-		if close := localMatchingAngleAt(chars, first); close >= 0 {
+		if close := localMatchingAngleAt(chars, colon+1); close >= 0 {
 			if next := localNextTopBrace(chars, close, startParens); next >= 0 {
 				return next
 			}
@@ -313,11 +330,18 @@ func localMatchingAngleAt(chars []rune, from int) int {
 	return -1
 }
 
-// localTopLevelSemicolon reports the last semicolon outside parentheses, or -1.
-func localTopLevelSemicolon(chars []rune, from, startParens int) int {
+// localSignatureSemicolon reports whether the signature that began at the colon
+// ends at a semicolon before the brace this line's body could open.
+//
+// A semicolon written inside the last brace's group closes a statement in that
+// group, not the declaration: `foo(): number { return 1; }` writes a body on one
+// line, and `class A : B { int x; }` writes a container. Reading either as a
+// member declaration dropped the body's brace, and with it the declaration. A
+// semicolon anywhere outside every group still ends a member declaration, which is
+// what `render(): { a: number };` writes.
+func localSignatureSemicolon(chars []rune, colon, last, startParens int) bool {
 	parens := startParens
-	found := -1
-	for index := from; index < len(chars); index++ {
+	for index := colon + 1; index < len(chars) && index < last; index++ {
 		switch chars[index] {
 		case '(', '[':
 			parens++
@@ -327,11 +351,11 @@ func localTopLevelSemicolon(chars []rune, from, startParens int) int {
 			}
 		case ';':
 			if parens == startParens {
-				found = index
+				return true
 			}
 		}
 	}
-	return found
+	return false
 }
 
 // localNextTopBrace reports the first brace after the index that is outside
