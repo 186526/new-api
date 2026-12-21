@@ -111,13 +111,18 @@ A keyword names a declaration on the line it is read, and a block declaration
 (`const (`, `var (`, `type (`) is listed once under the first name inside its
 parentheses. A JavaScript or TypeScript method carries no keyword: `listen(port:
 number) {`, `async handleRequest(req) {`, `get body() {`, `static create(): Foo
-{` and `#privateMethod() {` are read inside a class block and named after it. A
-block that no declaration owns is a control-flow body, so the `if`, `for`,
-`while`, `switch` and `catch` statements' contents are not listed. A C-family
-function is read from its return type (`static void *persist_malloc(size_t n)`,
-`HRESULT STDMETHODCALLTYPE foo()`), and recorded only when its body's brace
-arrives: a prototype ends at its semicolon and spends no outline entry or entry
-limit.
+{` and `#privateMethod() {` are read inside a class block and named after it; a
+member an interface writes without a body (`render(): { a: number };`) is not a
+method. A block that no declaration owns is a control-flow body, so the `if`,
+`for`, `while`, `switch` and `catch` statements' contents are not listed. A
+C-family function is read from its return type (`static void *persist_malloc(size_t
+n)`, `HRESULT STDMETHODCALLTYPE foo()`, `static struct Node *create_node(int x)`),
+and recorded only when its body's brace arrives: a prototype ends at its semicolon
+and spends no outline entry or entry limit, and so does a forward declaration
+(`struct Node;`). A constructor or a destructor written outside its class
+(`Foo::Foo(int x)`, `Foo::~Foo()`) is one of these, and a constructor written inside
+it is read even when its initializer list wraps onto the lines below the
+signature.
 
 `local_codegraph_indent.go` reads Python, whose declarations end where the indent
 returns; a docstring and an indented comment are part of the declaration's range

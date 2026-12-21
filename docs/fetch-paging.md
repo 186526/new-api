@@ -101,8 +101,8 @@ the page wrote it; a paged answer carries the clamped title.
 ## The truncation footer
 
 A range that does not reach the end of the page ends with a footer that names the
-range, the length of the page, the offset that continues it, and a heading
-outline:
+range, the length of the page, the offset that continues it and, on the range that
+starts the document, an outline:
 
 ```
 [TRUNCATED: showing chars 0..24000 of 128450 (18%). Remaining: 104450 chars.]
@@ -126,7 +126,9 @@ listed, each heading is shortened to 100 characters, and the outline stops at
 8 KiB; the entries it leaves out are counted.
 
 The footer is the part to read after a truncated first page: it names both where
-the answer stopped and which sections are worth jumping to.
+the answer stopped and which sections are worth jumping to. A later range carries
+no outline: the caller read the map on the answer that started the document, and
+repeating it there spent up to 8 KiB of every page on a block already read.
 
 ## Reading a page in ranges
 
@@ -140,12 +142,12 @@ its offset in the URL's fragment instead of a body member.
    of a chat request the 64 KiB result limit then cuts a long answer from the
    tail with no marker, and the model reads the surviving head as the whole page;
    on the MCP tool the same call delivers the page entire.
-2. Read the footer for the `Next` offset and for the heading outline. Continue by
-   calling `web_fetch` with the same `url` and that `offset`. The page is cached,
-   so naming the offset answers from the copy already read instead of fetching
-   the URL again; a second call with no offset answers the whole cached page —
-   whole, not the first range, and on the injected tool again subject to the
-   result limit.
+2. Read the footer for the `Next` offset and, on the answer that started the
+   document, for the heading outline. Continue by calling `web_fetch` with the
+   same `url` and that `offset`. The page is cached, so naming the offset answers
+   from the copy already read instead of fetching the URL again; a second call
+   with no offset answers the whole cached page — whole, not the first range, and
+   on the injected tool again subject to the result limit.
 3. To jump to another part of the page instead of reading on, use the offset the
    outline names for it.
 
