@@ -58,9 +58,18 @@ func ReadFragment(raw string) (string, FragmentQuery, error) {
 
 // parseFragmentRange reads the range a fragment names. A fragment with neither
 // member is an anchor; one with a member it cannot read is an error.
+//
+// The fragment arrives already decoded once by url.Parse, so a client can write an
+// escape that is valid there and invalid here: `#offset=10%25ZZ` decodes to
+// `offset=10%ZZ`, which this reader refuses. A fragment that names no member is an
+// anchor whatever it holds, and a semicolon is a separator this reader no longer
+// accepts rather than an anchor character.
 func parseFragmentRange(fragment string) (FragmentQuery, bool, error) {
 	values, err := url.ParseQuery(fragment)
 	if err != nil {
+		if namesFragmentRange(fragment) {
+			return FragmentQuery{}, true, invalidFragmentMember("fragment", fragment)
+		}
 		return FragmentQuery{}, false, nil
 	}
 	offsetText, hasOffset := singleFragmentValue(values, "offset")
@@ -84,6 +93,13 @@ func parseFragmentRange(fragment string) (FragmentQuery, bool, error) {
 		range_.MaxChars = length
 	}
 	return range_, true, nil
+}
+
+// namesFragmentRange reports whether a fragment a query parser refused was written
+// as a range: it mentions one of the range's own members. An anchor that carries
+// neither is a place in the page, and its escapes are the page's business.
+func namesFragmentRange(fragment string) bool {
+	return strings.Contains(fragment, "offset") || strings.Contains(fragment, "max_chars")
 }
 
 // singleFragmentValue reads one member's value. A member written twice is the

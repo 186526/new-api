@@ -33,6 +33,20 @@ func TestReadFragmentDefaultsTheLengthOfAnOffset(t *testing.T) {
 	assert.Equal(t, DefaultPagingMaxChars, bounds.MaxChars)
 }
 
+// url.Parse decodes the fragment once, so an escape that is valid in the address
+// can still be invalid in the fragment itself. A fragment that names a range and
+// then fails to parse is refused; an anchor that names none stays the page's.
+func TestReadFragmentRefusesARangeThatFailsToDecodeTwice(t *testing.T) {
+	_, _, err := ReadFragment("https://a.example/page#offset=10%25ZZ")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidFragment)
+
+	target, bounds, err := ReadFragment("https://a.example/page#section%25ZZ")
+	require.NoError(t, err)
+	assert.Equal(t, "https://a.example/page#section%25ZZ", target)
+	assert.False(t, bounds.Named)
+}
+
 // A range the fragment cannot read is refused rather than read as zero.
 func TestReadFragmentRefusesARangeItCannotRead(t *testing.T) {
 	for _, address := range []string{
