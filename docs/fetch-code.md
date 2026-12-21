@@ -132,6 +132,15 @@ the type and are listed. A constructor or a destructor written outside its class
 it is read even when its initializer list wraps onto the lines below the
 signature.
 
+A C-family function is also read when the return type stands on the line above
+the name, which is how GNU-style projects write all of them (`static u32` then
+`openssl_ops_enc (…)`). A macro body is text the preprocessor expands rather than
+code the file defines, so a `#define` and its `\`-continued lines are skipped:
+VPP writes a whole family of functions inside one and the template is not what a
+reader opens. A `typedef` is listed under the name it defines, which is the last
+identifier before its semicolon — or the name inside a function pointer's own
+parentheses — and for `typedef struct { … } Point;` the closing brace names it.
+
 `local_codegraph_indent.go` reads Python, whose declarations end where the indent
 returns; a docstring and an indented comment are part of the declaration's range
 even though the masker blanks them. `local_codegraph_languages.go` states each

@@ -451,7 +451,7 @@ func TestLocalCodeOutlineReadsTypedCFunctions(t *testing.T) {
 		{Kind: "function", Name: "persist_malloc", StartLine: 5, EndLine: 8},
 		{Kind: "function", Name: "compute", StartLine: 10, EndLine: 12},
 		{Kind: "function", Name: "main", StartLine: 14, EndLine: 16},
-		{Kind: "typedef", Name: "struct", StartLine: 18, EndLine: 20},
+		{Kind: "typedef", Name: "Point", StartLine: 18, EndLine: 20},
 	}
 	if len(symbols) != len(want) {
 		t.Fatalf("the outline lists %d declarations, want %d: %+v", len(symbols), len(want), symbols)
@@ -472,6 +472,65 @@ func TestLocalCodeOutlineReadsTypedCFunctions(t *testing.T) {
 	csharp := "public class Widget {\n    public HRESULT STDMETHODCALLTYPE foo() {\n        return 0;\n    }\n}\n"
 	if got := localScannedRange(t, csharp, "csharp", "foo"); got.StartLine != 2 || got.EndLine != 4 {
 		t.Errorf("a C# method with a calling-convention macro spans %d..%d, want 2..4", got.StartLine, got.EndLine)
+	}
+}
+
+// A file written the way GNU-style C projects do declares every function in two
+// lines, with the return type on the line above the name, and names its types
+// after the closing brace. Neither shape was read: the two-line functions were
+// missing and every typedef was listed as `typedef typedef`.
+func TestLocalCodeOutlineReadsGNUCStyleDeclarations(t *testing.T) {
+	source := "typedef struct\n{\n  int x;\n} Point;\n\n" +
+		"typedef const EVP_MD *(*openssl_md_fn_t) (void);\n\n" +
+		"static_always_inline u32\n" +
+		"openssl_ops_enc (vnet_crypto_op_t *ops[], u32 n_ops,\n" +
+		"                 clib_thread_index_t thread_index)\n" +
+		"{\n  return 0;\n}\n\n" +
+		"static void\n" +
+		"openssl_ctx_del (vnet_crypto_ctx_t *ctx)\n" +
+		"{\n}\n"
+	symbols := localScannedSymbols(source, "c")
+	want := []localSymbol{
+		{Kind: "typedef", Name: "Point", StartLine: 1, EndLine: 4},
+		{Kind: "typedef", Name: "openssl_md_fn_t", StartLine: 6, EndLine: 6},
+		{Kind: "function", Name: "openssl_ops_enc", StartLine: 9, EndLine: 13},
+		{Kind: "function", Name: "openssl_ctx_del", StartLine: 16, EndLine: 18},
+	}
+	if len(symbols) != len(want) {
+		t.Fatalf("the outline lists %d declarations, want %d: %+v", len(symbols), len(want), symbols)
+	}
+	for index, expected := range want {
+		if symbols[index] != expected {
+			t.Errorf("entry %d = %+v, want %+v", index, symbols[index], expected)
+		}
+	}
+}
+
+// A macro body is a template the preprocessor expands, not a declaration the file
+// defines. VPP writes a whole family of functions inside `#define _(m, a, ...)`
+// and the outline used to list the template once per continuation line.
+func TestLocalCodeOutlineLeavesAMacroBodyOut(t *testing.T) {
+	source := "#define _(m, a, b)                                                        \\\n" +
+		"  static u32 openssl_ops_enc_##a (vnet_crypto_op_t *ops[], u32 n_ops)     \\\n" +
+		"  {                                                                        \\\n" +
+		"    return 0;                                                              \\\n" +
+		"  }\n" +
+		"foreach_openssl_aes_evp_op;\n\n" +
+		"static u32\n" +
+		"defined_here (u32 n_ops)\n" +
+		"{\n  return n_ops;\n}\n"
+	symbols := localScannedSymbols(source, "c")
+	if len(symbols) != 1 || symbols[0].Name != "defined_here" {
+		t.Errorf("the macro body was listed as a declaration: %+v", symbols)
+	}
+}
+
+// An `else` on a line of its own is followed by a call, and a call is not a
+// function definition named by the line above it.
+func TestLocalCodeOutlineLeavesAnElseLineAlone(t *testing.T) {
+	source := "static u32\nrun (u32 n)\n{\n  if (n)\n    one (n);\n  else\n    two (n);\n  return n;\n}\n"
+	if symbols := localScannedSymbols(source, "c"); len(symbols) != 1 || symbols[0].Name != "run" {
+		t.Errorf("a call under else was read as a definition: %+v", symbols)
 	}
 }
 

@@ -57,6 +57,10 @@ type localScanRules struct {
 	// than a definition, which is what C and C++ write ahead of the definition.
 	// Rust writes its unit and tuple structs the same way and defines them there.
 	forwardDeclarations bool
+	// preprocessor reads `#` as the start of a directive, so a macro body's
+	// continuation lines are not read as declarations. TypeScript writes a private
+	// member with the same character.
+	preprocessor bool
 	// blockDeclarations lists the keywords that may introduce a run of entries in
 	// parentheses instead of naming one: Go writes `const (`, `var (` and `type (`.
 	blockDeclarations map[string]bool
@@ -94,6 +98,7 @@ var localScanRuleTable = map[string]localScanRules{
 		},
 		typedFunctions:      true,
 		forwardDeclarations: true,
+		preprocessor:        true,
 	},
 	"cpp": {
 		keywords: map[string]string{
@@ -103,6 +108,7 @@ var localScanRuleTable = map[string]localScanRules{
 		container:           map[string]bool{"class": true, "struct": true, "namespace": true},
 		typedFunctions:      true,
 		forwardDeclarations: true,
+		preprocessor:        true,
 	},
 	"csharp": {
 		keywords: map[string]string{
@@ -113,6 +119,7 @@ var localScanRuleTable = map[string]localScanRules{
 			"class": true, "interface": true, "struct": true, "record": true, "namespace": true,
 		},
 		typedFunctions: true,
+		preprocessor:   true,
 	},
 	"php": {
 		keywords: map[string]string{

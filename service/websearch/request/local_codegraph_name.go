@@ -59,6 +59,12 @@ func localDeclarationAt(code string, rules localScanRules) (kind, name string, o
 		}
 	}
 	name = localLeadingName(rest)
+	if kind == "typedef" {
+		// A typedef names the type after its definition: `typedef struct { ... }
+		// Point;`, `typedef unsigned long long u64;`, and a function pointer inside
+		// its own parentheses `typedef const EVP_MD *(*openssl_md_fn_t) (void);`.
+		name = localTypedefName(rest)
+	}
 	if name == keyword || name == "" {
 		// A declaration that names nothing keeps its kind alone: `namespace {` is
 		// anonymous, and the outline writes one word rather than `namespace
@@ -152,6 +158,91 @@ func localLeadingName(text string) string {
 		}
 	}
 	return strings.TrimRight(text, ":")
+}
+
+// localReturnTypeAbove reports whether the line above this one is a return type
+// waiting for the name that follows it, which is how GNU-style C files write every
+// function: `static u32` on one line, `openssl_ops_enc (…)` on the next.
+func localReturnTypeAbove(masked []string, index int) bool {
+	if index == 0 {
+		return false
+	}
+	above := strings.TrimRight(masked[index-1], " \t\r")
+	if above == "" || strings.HasSuffix(above, ";") || strings.HasSuffix(above, "{") ||
+		strings.HasSuffix(above, "}") || strings.HasSuffix(above, ")") || strings.HasSuffix(above, ",") {
+		return false
+	}
+	trimmed := strings.TrimLeft(above, " \t")
+	if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
+		return false
+	}
+	word := localLeadingWord(trimmed)
+	if localControlFlowWords[word] && !localTypeKeywords[word] {
+		// `else` on a line of its own is followed by a call, which reads as a
+		// declaration if the call is taken for the name.
+		return false
+	}
+	return strings.HasPrefix(trimmed, "static") || strings.HasPrefix(trimmed, "extern") ||
+		strings.HasPrefix(trimmed, "inline") || strings.HasPrefix(trimmed, "typedef") ||
+		word == trimmed
+}
+
+// localNamesFunctionHere reports whether the line names a function and opens its
+// parameter list, which is what makes the return type above it a signature rather
+// than a member declaration left over from a struct.
+func localNamesFunctionHere(trimmed string) bool {
+	name := localLeadingName(trimmed)
+	if name == "" {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimLeft(trimmed[len(name):], " \t"), "(")
+}
+
+// localTypedefName reads the name a `typedef` defines. The name is the last
+// identifier before the semicolon, and a function pointer writes it inside its own
+// parentheses: `typedef const EVP_MD *(*openssl_md_fn_t) (void);` names
+// openssl_md_fn_t. A definition whose body is a block names nothing here, because
+// the closing brace carries the name.
+func localTypedefName(rest string) string {
+	if index := localTopBraceIndex(rest); index >= 0 {
+		return ""
+	}
+	trimmed := strings.TrimRight(strings.TrimSpace(rest), ";")
+	if open := strings.IndexByte(trimmed, '('); open >= 0 {
+		if end := localMatchingParen(trimmed[open:]); end > 0 {
+			if inner := localLastIdentifier(trimmed[open+1 : open+end]); inner != "" {
+				return inner
+			}
+		}
+	}
+	return localLastIdentifier(trimmed)
+}
+
+// localLastIdentifier reads the rightmost identifier in text, which is the name a
+// declaration ends with.
+func localLastIdentifier(text string) string {
+	end := len(strings.TrimRight(text, " \t"))
+	start := end
+	for start > 0 {
+		character := rune(text[start-1])
+		if character != '_' && character != '$' && !unicode.IsLetter(character) && !unicode.IsDigit(character) {
+			break
+		}
+		start--
+	}
+	return text[start:end]
+}
+
+// localTypedefNameAfterBrace reads the name a `typedef struct { ... } Point;`
+// writes after the closing brace. C names an anonymous struct's type there, so
+// the block's opening line has no name of its own to list.
+func localTypedefNameAfterBrace(text string) string {
+	text = strings.TrimLeft(text, " \t")
+	name := localLeadingName(text)
+	if name == "" {
+		return ""
+	}
+	return name
 }
 
 // localMatchingParen reports the index of the parenthesis closing the one at the

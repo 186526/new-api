@@ -38,11 +38,22 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 	pending := localPending{symbol: -1}
 	parens := 0
 	blockDecl, blockDeclParens := -1, 0
+	inMacro := false
 	for index, code := range masked {
 		lineNumber := index + 1
 		chars := []rune(code)
 		trimmed := strings.TrimLeft(code, " \t")
 		lineParens := parens
+		macroLine := false
+		if rules.preprocessor {
+			macroLine = inMacro || strings.HasPrefix(trimmed, "#")
+			if strings.HasPrefix(trimmed, "#define") && strings.HasSuffix(strings.TrimRight(code, " \t\r"), "\\") {
+				inMacro = true
+			}
+			if inMacro && !strings.HasSuffix(strings.TrimRight(code, " \t\r"), "\\") {
+				inMacro = false
+			}
+		}
 		hints := localBraceHints{
 			container:          rules.container[localDeclarationKindAt(code, rules)],
 			signatureContinues: localSignatureContinuesAbove(index, masked),
@@ -66,9 +77,13 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 			}
 		}
 		bodyBrace := localBodyBraceIndex(chars, lineParens, hints)
+		// A macro body is text the preprocessor expands rather than code the file
+		// defines. `#define _(m, a, b, f, l) static u32 openssl_ops_enc_##a (...)`
+		// writes a declaration on each continuation line, and an outline of the
+		// macro points a reader at a template instead of at what the file defines.
 		// A block declaration owns everything between its parentheses: the entries
 		// inside `const (` are the block's contents, not declarations beside it.
-		if (blockDecl < 0 || lineParens <= blockDeclParens) && !pending.active() && localScanAtTop(blocks) {
+		if !macroLine && (blockDecl < 0 || lineParens <= blockDeclParens) && !pending.active() && localScanAtTop(blocks) {
 			switch {
 			case localForwardDeclaration(code, rules):
 				// A forward declaration names a type the definition will name again.
@@ -83,6 +98,12 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 					pending = localPending{symbol: -1, typed: &held}
 				}
 			default:
+				declaration := code
+				if localReturnTypeAbove(masked, index) && localNamesFunctionHere(trimmed) {
+					// The return type is on the line above and the name here, which is
+					// how GNU-style C files declare every function.
+					declaration = masked[index-1] + " " + trimmed
+				}
 				if kind, ok := localBlockDeclarationAt(code, rules); ok {
 					symbols = append(symbols, localSymbol{
 						Kind: kind, Name: localBlockDeclarationName(masked, index),
@@ -101,7 +122,7 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 						StartLine: lineNumber, EndLine: lineNumber,
 					})
 					pending = localPending{symbol: len(symbols) - 1}
-				} else if name, ok := localTypedFunctionAt(code, rules, blocks, symbols); ok {
+				} else if name, ok := localTypedFunctionAt(declaration, rules, blocks, symbols); ok {
 					held := localSymbol{
 						Kind: "function", Name: name, Depth: localContainerDepth(blocks),
 						StartLine: lineNumber, EndLine: lineNumber,
@@ -154,8 +175,15 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 				blocks = append(blocks, block)
 			case '}':
 				if last := len(blocks) - 1; last >= 0 {
-					if blocks[last].symbol >= 0 {
-						symbols[blocks[last].symbol].EndLine = lineNumber
+					if index := blocks[last].symbol; index >= 0 {
+						symbols[index].EndLine = lineNumber
+						if symbols[index].Kind == "typedef" {
+							// `typedef struct { ... } Point;` names the type after the
+							// closing brace, so the block's own line names nothing.
+							if name := localTypedefNameAfterBrace(string(chars[position+1:])); name != "" {
+								symbols[index].Name = name
+							}
+						}
 					}
 					blocks = blocks[:last]
 				}
