@@ -172,17 +172,24 @@ func TestStripClaudeRemovesCarriersAndEmptyTurns(t *testing.T) {
 	assert.Equal(t, "tool_result", userBlocks[0].Type)
 }
 
-func TestCarrierOfClaudeRedactedFindsFirst(t *testing.T) {
+func TestCarrierOfClaudeRedactedReturnsTheNewest(t *testing.T) {
 	keyring := newTestKeyring(t, "k1")
-	carrier, err := keyring.Seal(Envelope{Source: "gemini", Target: "claude"})
+	older, err := keyring.Seal(Envelope{Source: "gemini", Target: "claude", Turn: "older"})
+	require.NoError(t, err)
+	newer, err := keyring.Seal(Envelope{Source: "gemini", Target: "claude", Turn: "newer"})
 	require.NoError(t, err)
 	messages := []dto.ClaudeMessage{
 		blockMessage("assistant", dto.ClaudeMediaMessage{Type: redactedThinkingType, Data: "native"}),
-		blockMessage("assistant", dto.ClaudeMediaMessage{Type: redactedThinkingType, Data: carrier}),
+		blockMessage("assistant", dto.ClaudeMediaMessage{Type: redactedThinkingType, Data: older}),
+		blockMessage("assistant", dto.ClaudeMediaMessage{Type: redactedThinkingType, Data: newer}),
 	}
 	found, ok := CarrierOfClaudeRedacted(messages)
 	require.True(t, ok)
-	assert.Equal(t, carrier, found)
+	assert.Equal(t, newer, found)
+
+	first, ok := CarrierOfClaudeRedactedInOrder(messages)
+	require.True(t, ok)
+	assert.Equal(t, older, first)
 
 	_, ok = CarrierOfClaudeRedacted(messages[:1])
 	assert.False(t, ok)

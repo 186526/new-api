@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { SettingsPage } from '../components/settings-page'
 import type { SecuritySettings } from '../types'
+import { safeguardClassifierDefaults } from './safeguard-classifier-defaults'
 import {
   SECURITY_DEFAULT_SECTION,
   getSecuritySectionContent,
@@ -42,6 +43,7 @@ const defaultSecuritySettings: SecuritySettings = {
   'fetch_setting.allowed_ports': [],
   'fetch_setting.apply_ip_filter_for_domain': false,
   'token_setting.max_user_tokens': 1000,
+  ...safeguardClassifierDefaults(),
 }
 
 export function SecuritySettings() {

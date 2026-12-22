@@ -19,8 +19,8 @@ const NoResultText = "[no result: the tool call did not complete]"
 
 // ClaudeMessages repairs a Claude Messages history:
 //
-//   - A tool_use with no later tool_result gains one, marked is_error, in the
-//     next user turn. Anthropic rejects the whole request otherwise
+//   - A tool_use with no result gains one, marked is_error, in the next user
+//     turn. Anthropic rejects the whole request otherwise
 //     ("tool_use ids were found without tool_result blocks").
 //   - A tool_result whose id names no earlier tool_use keeps its text as user
 //     text.
@@ -35,7 +35,14 @@ func ClaudeMessages(ctx context.Context, messages []dto.ClaudeMessage) ([]dto.Cl
 		return nil, err
 	}
 	callOwners := indexToolUses(contents)
-	repair := claudeRepair{ctx: ctx, messages: messages, contents: contents, parsed: parsed, callOwners: callOwners}
+	repair := claudeRepair{
+		ctx:          ctx,
+		messages:     messages,
+		contents:     contents,
+		parsed:       parsed,
+		callOwners:   callOwners,
+		placeholders: make(map[string]struct{}),
+	}
 	for index := range messages {
 		repair.turn(index)
 	}
@@ -53,34 +60,38 @@ type claudeRepair struct {
 	callOwners map[string]int
 	repaired   []dto.ClaudeMessage
 	pending    []dto.ClaudeMediaMessage
+	// placeholders records the ids this repair wrote into pending, so a
+	// client's own tool_result with the same text is never mistaken for one.
+	placeholders map[string]struct{}
 }
 
 func (repair *claudeRepair) turn(index int) {
 	message := repair.messages[index]
 	isUser := message.Role == "user"
 	if !isUser && len(repair.pending) > 0 {
-		repair.flushPending("interrupted")
+		repair.releasePending(index)
 	}
 	if !repair.parsed[index] {
-		repair.plainTurn(message, isUser)
+		repair.plainTurn(message, index, isUser)
 		return
 	}
 	repair.repaired = append(repair.repaired, dto.ClaudeMessage{Role: message.Role, Content: repair.contentBlocks(index, isUser)})
 	if !isUser {
-		appendDanglingCalls(&repair.pending, repair.contents, index)
+		appendDanglingCalls(&repair.pending, repair.placeholders, repair.contents, index)
 	}
 }
 
 // plainTurn keeps a string-content message, annexing pending placeholders to
 // a user turn so the call still reaches the model.
-func (repair *claudeRepair) plainTurn(message dto.ClaudeMessage, isUser bool) {
+func (repair *claudeRepair) plainTurn(message dto.ClaudeMessage, index int, isUser bool) {
 	if isUser && len(repair.pending) > 0 {
-		text := fmt.Sprint(message.Content)
-		blocks := append([]dto.ClaudeMediaMessage(nil), repair.pending...)
-		repair.pending = nil
-		blocks = append(blocks, dto.ClaudeMediaMessage{Type: "text", Text: &text})
-		repair.repaired = append(repair.repaired, dto.ClaudeMessage{Role: message.Role, Content: blocks})
-		return
+		blocks := repair.takePending(index, nil)
+		if len(blocks) > 0 {
+			text := fmt.Sprint(message.Content)
+			blocks = append(blocks, dto.ClaudeMediaMessage{Type: "text", Text: &text})
+			repair.repaired = append(repair.repaired, dto.ClaudeMessage{Role: message.Role, Content: blocks})
+			return
+		}
 	}
 	repair.repaired = append(repair.repaired, message)
 }
@@ -91,16 +102,8 @@ func (repair *claudeRepair) contentBlocks(index int, isUser bool) []dto.ClaudeMe
 	blocks := repair.contents[index]
 	kept := make([]dto.ClaudeMediaMessage, 0, len(blocks)+len(repair.pending))
 	if isUser {
-		kept = append(kept, repair.pending...)
+		kept = append(kept, repair.takePending(index, toolResultsIn(blocks))...)
 	}
-	repair.pending = nil
-	answeredHere := make(map[string]struct{})
-	for _, block := range blocks {
-		if block.Type == "tool_result" {
-			answeredHere[block.ToolUseId] = struct{}{}
-		}
-	}
-	kept = withoutAnsweredPlaceholders(kept, answeredHere)
 	for _, block := range blocks {
 		if block.Type != "tool_result" || answersEarlierCall(repair.callOwners, block.ToolUseId, index) {
 			kept = append(kept, block)
@@ -119,6 +122,54 @@ func (repair *claudeRepair) contentBlocks(index int, isUser bool) []dto.ClaudeMe
 	return kept
 }
 
+// takePending removes this turn's answered placeholders and drops placeholders
+// whose real result arrives after an intervening turn. The remaining placeholder
+// blocks are returned for this user turn.
+func (repair *claudeRepair) takePending(index int, answeredHere map[string]struct{}) []dto.ClaudeMediaMessage {
+	blocks := append([]dto.ClaudeMediaMessage(nil), repair.pending...)
+	repair.pending = nil
+	kept := blocks[:0]
+	for _, block := range blocks {
+		if _, isPlaceholder := repair.placeholders[block.ToolUseId]; !isPlaceholder {
+			kept = append(kept, block)
+			continue
+		}
+		if _, answered := answeredHere[block.ToolUseId]; answered {
+			continue
+		}
+		if laterAnsweredFrom(repair.contents, block.ToolUseId, index+1) {
+			repair.outOfOrder(block.ToolUseId)
+			continue
+		}
+		kept = append(kept, block)
+	}
+	return kept
+}
+
+// releasePending drops calls a later turn answers and flushes placeholders for
+// the calls no turn answers.
+func (repair *claudeRepair) releasePending(index int) {
+	kept := repair.pending[:0]
+	for _, block := range repair.pending {
+		if laterAnsweredFrom(repair.contents, block.ToolUseId, index) {
+			repair.outOfOrder(block.ToolUseId)
+			continue
+		}
+		kept = append(kept, block)
+	}
+	repair.pending = kept
+	repair.flushPending("interrupted")
+}
+
+func (repair *claudeRepair) outOfOrder(id string) {
+	convdiag.Add(repair.ctx, types.ConversionDiagnostic{
+		Code:     "tool_result_out_of_order",
+		Path:     "messages",
+		Message:  fmt.Sprintf("tool_result %q arrives after an intervening turn; no placeholder was written", id),
+		Severity: types.ConversionDiagnosticWarning,
+	})
+}
+
 func (repair *claudeRepair) flushPending(reason string) {
 	if len(repair.pending) == 0 {
 		return
@@ -133,19 +184,14 @@ func (repair *claudeRepair) flushPending(reason string) {
 	repair.pending = nil
 }
 
-// withoutAnsweredPlaceholders drops stand-in results whose call the same turn
-// answers for real, which the upstream would read as a duplicate.
-func withoutAnsweredPlaceholders(blocks []dto.ClaudeMediaMessage, answered map[string]struct{}) []dto.ClaudeMediaMessage {
-	kept := blocks[:0]
+func toolResultsIn(blocks []dto.ClaudeMediaMessage) map[string]struct{} {
+	answered := make(map[string]struct{})
 	for _, block := range blocks {
-		if block.Type == "tool_result" && block.Content == NoResultText {
-			if _, ok := answered[block.ToolUseId]; ok {
-				continue
-			}
+		if block.Type == "tool_result" {
+			answered[block.ToolUseId] = struct{}{}
 		}
-		kept = append(kept, block)
 	}
-	return kept
+	return answered
 }
 
 func parseContents(messages []dto.ClaudeMessage) ([][]dto.ClaudeMediaMessage, []bool, error) {
@@ -178,15 +224,18 @@ func indexToolUses(contents [][]dto.ClaudeMediaMessage) map[string]int {
 }
 
 // appendDanglingCalls queues a stand-in result for every call in the given
-// turn that no later turn answers.
-func appendDanglingCalls(pending *[]dto.ClaudeMediaMessage, contents [][]dto.ClaudeMediaMessage, index int) {
+// turn that this repair has not queued yet. A call a later turn answers is
+// queued too: takePending drops the stand-in when that result arrives, and
+// releasePending reports the result that arrives after an intervening turn.
+func appendDanglingCalls(pending *[]dto.ClaudeMediaMessage, placeholders map[string]struct{}, contents [][]dto.ClaudeMediaMessage, index int) {
 	for _, block := range contents[index] {
 		if block.Type != "tool_use" || block.Id == "" {
 			continue
 		}
-		if laterAnswered(contents, block.Id, index) {
+		if _, queued := placeholders[block.Id]; queued {
 			continue
 		}
+		placeholders[block.Id] = struct{}{}
 		*pending = append(*pending, dto.ClaudeMediaMessage{
 			Type:      "tool_result",
 			ToolUseId: block.Id,
@@ -196,10 +245,11 @@ func appendDanglingCalls(pending *[]dto.ClaudeMediaMessage, contents [][]dto.Cla
 	}
 }
 
-// laterAnswered reports whether a turn after index carries a tool_result for
-// this call.
-func laterAnswered(contents [][]dto.ClaudeMediaMessage, id string, index int) bool {
-	for later := index + 1; later < len(contents); later++ {
+func laterAnsweredFrom(contents [][]dto.ClaudeMediaMessage, id string, from int) bool {
+	if from < 0 {
+		from = 0
+	}
+	for later := from; later < len(contents); later++ {
 		for _, block := range contents[later] {
 			if block.Type == "tool_result" && block.ToolUseId == id {
 				return true

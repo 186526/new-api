@@ -174,6 +174,15 @@ Rows here are short facts; the rule files and `docs/` above hold the reasoning.
 | `model/channel_cache.go` | publishes enabled models for the price collector |
 | `model/log_other.go` | `publicInt` helper for consume-log fields |
 | `pkg/perf_metrics/metrics.go` | `RecordRelayResult` takes the username label |
+| `relaykit/dto/claude.go` (`ClaudeRequest.Extra`) | forwards unknown top-level Claude members without reviving a modelled member removed by channel filtering |
+| `service/safeguard/` | System One and LLM tool-call classifier, transcript trimming, verdict parsing and the `safeguard_classifier` server-tool contract |
+| `setting/{safeguard_setting,cache_setting}/` | persisted safeguard policy and Claude prompt-cache injection policy |
+| `relaykit/relayconvert/internal/{cachebreak,carry,sanitize,contextmgmt,pipeline}/` | Claude breakpoint budget, encrypted reasoning carriers, tool pairing, context clearing and the fixed request-repair order |
+| `relay/upstream_param_learning.go` | learns unknown request members from channel 400/422 answers per channel, model and member key |
+| `pkg/hookjs/` | bounded QuickJS/WASI request and response Hook contract with a shared compilation cache and instance pool |
+| `relaykit/relayconvert/internal/texttools/` | recovers Hermes/Qwen, DeepSeek DSML and GLM tool calls written in answer text |
+| `service/geminicache/` | explicit Gemini `cachedContents` prefix keys and the Gemini 2.5/3 minimum-token thresholds |
+| `relay/channel/aws/converse_*.go` | Bedrock Converse translation and `cachePoint` insertion for Claude requests |
 | `relay/responses_compaction_chat.go`, `relaykit/dto/openai_compaction_items.go` | answers `POST /v1/responses/compact` on a channel without a compact endpoint with one Chat completion; expands the `newapi:v2:` compaction blob (AES-256-GCM, written by this relay) and the legacy cleartext `newapi:v1:` blob (read only) into a user message before any conversion. The encryption protects the return path, not the answer: the same summary also travels in a cleartext message item |
 | `relay/responses_compaction_trigger.go`, `docs/responses-compaction.md` | answers a `POST /v1/responses` whose `input` ends with a `compaction_trigger` item by summarizing the conversation through the compact path — the native compact endpoint when `common.SupportsResponsesCompact` holds, one Chat completion otherwise, whatever the channel setting says — and publishing one `assistant`/`output_text` message item plus one compaction item; keeps the trigger out of the upstream body and the answer |
 | `Dockerfile` | backend image exposes 3000 (API) and 9090 (metrics); the `web` stage serves the dashboard from OpenResty on port 80 |

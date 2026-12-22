@@ -71,6 +71,11 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	// bridge from it before DoRequest.
 	var convertedRequest any
 	if bridgeApplies(info, types.RelayFormatOpenAIResponses) {
+		// A tool_search declaration and a deferred function definition are
+		// Responses members a Chat or Messages upstream cannot read; the bridge
+		// converts the request into one of those formats, so the definitions are
+		// expanded into the request first.
+		expandDeferredResponsesTools(c, request)
 		bridgedRequest, apiErr := bridgeRequest(c, info, adaptor, types.RelayFormatOpenAIResponses, request)
 		if apiErr != nil {
 			return nil, nil, nil, apiErr

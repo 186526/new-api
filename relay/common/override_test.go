@@ -2394,6 +2394,9 @@ func TestRemoveDisabledFieldsDropsStatefulAndCacheHintsPerTarget(t *testing.T) {
 		"prompt_cache_retention":"24h"
 	}`
 
+	// The zero value keeps the prompt cache hints of a member outside the
+	// two groups, because every member a group does not name is left alone;
+	// only the stateful pair is removed.
 	stateless, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{})
 	require.NoError(t, err)
 	assertJSONEqual(t, `{"model":"gpt-4o","prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(stateless))
@@ -2406,7 +2409,7 @@ func TestRemoveDisabledFieldsDropsStatefulAndCacheHintsPerTarget(t *testing.T) {
 	require.NoError(t, err)
 	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"}}`, string(claude))
 
-	keep, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, true, dto.TargetRequestFields{})
+	keep, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, true, dto.TargetRequestFields{DropsPromptCache: true})
 	require.NoError(t, err)
 	require.Equal(t, input, string(keep))
 }

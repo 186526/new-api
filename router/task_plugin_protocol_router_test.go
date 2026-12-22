@@ -16,7 +16,6 @@ func TestHostProtocolRegistryDrivesProtocolRoutesOnce(t *testing.T) {
 	expected := []string{
 		"POST /v1/responses",
 		"POST /responses",
-		"GET /v1/responses/:response_id",
 		"POST /v1/videos",
 		"GET /v1/videos/:task_id",
 		"GET /v1/videos/:task_id/content",

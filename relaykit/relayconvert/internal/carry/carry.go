@@ -208,9 +208,26 @@ func StripClaude(messages []dto.ClaudeMessage) []dto.ClaudeMessage {
 	return stripped
 }
 
-// CarrierOfClaudeRedacted returns the first carrier found in a redacted_thinking
-// block, so a reader can decode the sidecar a previous turn parked there.
+// CarrierOfClaudeRedacted returns the latest carrier found in a redacted_thinking
+// block, so a reader can decode the sidecar the newest turn parked there. The
+// history walks backwards because a carrier repeats on every assistant turn it
+// trails, and the last one names the most recent reasoning state.
 func CarrierOfClaudeRedacted(messages []dto.ClaudeMessage) (string, bool) {
+	for index := len(messages) - 1; index >= 0; index-- {
+		message := messages[index]
+		for _, block := range claudeBlocks(message) {
+			if block.Type == redactedThinkingType && IsCarrier(block.Data) {
+				return block.Data, true
+			}
+		}
+	}
+	return "", false
+}
+
+// CarrierOfClaudeRedactedInOrder returns the first carrier in request order.
+// It stays for callers that name the turn they mean; the newest state is read
+// through CarrierOfClaudeRedacted.
+func CarrierOfClaudeRedactedInOrder(messages []dto.ClaudeMessage) (string, bool) {
 	for _, message := range messages {
 		for _, block := range claudeBlocks(message) {
 			if block.Type == redactedThinkingType && IsCarrier(block.Data) {
@@ -219,6 +236,119 @@ func CarrierOfClaudeRedacted(messages []dto.ClaudeMessage) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// CarrierOfChatDetails returns the carrier a Chat history holds in a
+// reasoning_details entry of type reasoning.encrypted. The newest entry wins,
+// because a repeated carrier names the most recent reasoning state.
+func CarrierOfChatDetails(details json.RawMessage) (string, bool) {
+	for index := len(detailList(details)) - 1; index >= 0; index-- {
+		detail := detailList(details)[index]
+		if detail.Type != reasoningEncryptedType || !IsCarrier(detail.Data) {
+			continue
+		}
+		return detail.Data, true
+	}
+	return "", false
+}
+
+// WriteChatDetails replaces the gateway carrier in a reasoning_details value
+// with value and answers the encoded list. Every entry that is not a carrier
+// keeps its bytes. It reports false when the list is not a JSON array, so a
+// caller leaves a value it cannot read alone instead of rewriting it.
+func WriteChatDetails(details json.RawMessage, value string) (json.RawMessage, bool) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(details, &entries); err != nil {
+		return details, false
+	}
+	written := false
+	for index, entry := range entries {
+		detail, err := decodeDetail(entry)
+		if err != nil || detail.Type != reasoningEncryptedType || !IsCarrier(detail.Data) {
+			continue
+		}
+		entries[index] = encodeDetail(detail.Type, detail.ID, value)
+		written = true
+	}
+	if !written {
+		entries = append(entries, encodeDetail(reasoningEncryptedType, "", value))
+	}
+	encoded, err := json.Marshal(entries)
+	if err != nil {
+		return details, false
+	}
+	return encoded, true
+}
+
+// StripChatDetails removes the gateway carrier from a Chat reasoning_details
+// value. A value that holds nothing else becomes nil, so the request to a
+// native upstream carries no reasoning member at all.
+func StripChatDetails(details json.RawMessage) json.RawMessage {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(details, &entries); err != nil {
+		return details
+	}
+	kept := make([]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
+		detail, err := decodeDetail(entry)
+		if err == nil && detail.Type == reasoningEncryptedType && IsCarrier(detail.Data) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(kept) == len(entries) {
+		return details
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return details
+	}
+	return encoded
+}
+
+const reasoningEncryptedType = "reasoning.encrypted"
+
+// reasoningDetail names the two members a carrier entry keeps. Every other
+// member of the entry (a summary, an id of another type) is not needed to find
+// the carrier again.
+type reasoningDetail struct {
+	Type string `json:"type"`
+	Data string `json:"data"`
+	ID   string `json:"id"`
+}
+
+func detailList(details json.RawMessage) []reasoningDetail {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(details, &entries); err != nil {
+		return nil
+	}
+	decoded := make([]reasoningDetail, 0, len(entries))
+	for _, entry := range entries {
+		detail, err := decodeDetail(entry)
+		if err != nil {
+			continue
+		}
+		decoded = append(decoded, detail)
+	}
+	return decoded
+}
+
+func decodeDetail(entry json.RawMessage) (reasoningDetail, error) {
+	var detail reasoningDetail
+	err := json.Unmarshal(entry, &detail)
+	return detail, err
+}
+
+func encodeDetail(kind string, id string, data string) json.RawMessage {
+	fields := map[string]string{"type": kind, "data": data}
+	if id != "" {
+		fields["id"] = id
+	}
+	encoded, _ := json.Marshal(fields)
+	return encoded
 }
 
 // TurnDigest hashes the id, name and input of every tool call, in order. The

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
@@ -139,7 +140,7 @@ func applyDeepSeekV4OpenAIThinkingSuffix(c *gin.Context, info *relaycommon.Relay
 	}
 	baseModel, thinkingType, effort, ok := deepSeekThinking(info, modelName)
 	if !ok {
-		if !isThinkingDisabled(request.THINKING) {
+		if reasoningHistoryEnabled(info) && !isThinkingDisabled(request.THINKING) {
 			replayReasoningHistory(c, info, request)
 		}
 		return nil
@@ -163,7 +164,7 @@ func applyDeepSeekV4OpenAIThinkingSuffix(c *gin.Context, info *relaycommon.Relay
 		}
 		info.SetReasoningEffort(deepSeekRunEffort(thinkingType, effort))
 	}
-	if thinkingType != "disabled" {
+	if thinkingType != "disabled" && reasoningHistoryEnabled(info) {
 		replayReasoningHistory(c, info, request)
 	}
 	return nil
@@ -312,7 +313,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	default:
 		adaptor := openai.Adaptor{}
 		usage, err = adaptor.DoResponse(c, resp, info)
-		if err == nil && info.IsStream {
+		if err == nil && info.IsStream && reasoningHistoryEnabled(info) {
 			storeReasoningTurn(c, info, info.UpstreamReasoningContent())
 		}
 		return usage, err
@@ -346,6 +347,25 @@ func replayReasoningHistory(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 		info.DeepSeekReasoningHistory = state
 	}
+}
+
+// reasoningHistoryEnabled reports whether this channel keeps and replays the
+// missing reasoning_content placeholders. A channel of this type always does;
+// a clone that speaks the same protocol opts in through its channel setting.
+// A caller that states no channel type sends the request to the DeepSeek
+// protocol itself; a different type opts in through the channel setting.
+func reasoningHistoryEnabled(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return true
+	}
+	channelType := info.ChannelType
+	if info.ChannelMeta != nil {
+		channelType = info.ChannelMeta.ChannelType
+	}
+	if channelType == appconstant.ChannelTypeDeepSeek {
+		return true
+	}
+	return channelType == 0 || info.ChannelMeta.ChannelSetting.DeepSeekReasoningHistory
 }
 
 func fillMissingReasoningContent(messages []dto.Message) {

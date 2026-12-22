@@ -18,6 +18,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// attachSafeguardVerdict copies the automatic safeguard judgement the retry
+// loop stored on the request's context into the consume log, so an annotated
+// or blocked answer can be audited afterwards. relay imports service, so the
+// copy is read through the context member instead of calling relay.
+func attachSafeguardVerdict(ctx *gin.Context, other *model.LogOther) {
+	if ctx == nil || other == nil {
+		return
+	}
+	stored, found := ctx.Get("newapi_safeguard_classifier_verdict")
+	if !found {
+		return
+	}
+	if record, ok := stored.(interface{ LogFields() map[string]any }); ok {
+		other.SetPublic("newapi_safeguard_classifier", record.LogFields())
+		return
+	}
+	other.SetPublic("newapi_safeguard_classifier", stored)
+}
+
 // attachQuotaSaturationToOther nests a quota saturation marker under
 // other.admin_info.quota_saturation. Nesting under admin_info makes it
 // admin-only for free, since model.formatUserLogs strips the whole admin_info
@@ -193,6 +212,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
+	attachSafeguardVerdict(ctx, other)
 	if !relayInfo.UpstreamHeaderTime.IsZero() {
 		other.SetPublic("upstream_header_ms", float64(relayInfo.UpstreamHeaderTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 		if relayInfo.FirstResponseTime.After(relayInfo.UpstreamHeaderTime) {
@@ -221,7 +241,22 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendParamOverrideInfo(relayInfo, other)
 	appendStreamStatus(ctx, relayInfo, other)
 	appendRequestObservation(relayInfo, other)
+	appendContextCompaction(relayInfo, other)
 	return other
+}
+
+// appendContextCompaction records under other.compaction the summary round a
+// compact_20260112 edit spent. The round is settled inside this request, so the
+// figure explains the charge instead of adding one.
+func appendContextCompaction(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
+	if relayInfo == nil || relayInfo.ContextCompaction == nil || other == nil {
+		return
+	}
+	other.SetPublic("compaction", gin.H{
+		"replaced_turns":    relayInfo.ContextCompaction.ReplacedTurns,
+		"prompt_tokens":     relayInfo.ContextCompaction.PromptTokens,
+		"completion_tokens": relayInfo.ContextCompaction.CompletionTokens,
+	})
 }
 
 func AppendResponseModelLogInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {

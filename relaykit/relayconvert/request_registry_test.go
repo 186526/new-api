@@ -1141,7 +1141,9 @@ func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
 			require.NoError(t, err)
 			var wire dto.GeneralOpenAIRequest
 			require.NoError(t, kitutil.Unmarshal(body, &wire))
-			require.Len(t, wire.Messages, 1)
+			// A dangling call gains its placeholder tool message so the
+			// upstream does not reject the history.
+			require.Len(t, wire.Messages, 1+tt.wantCalls)
 			assistant := wire.Messages[0]
 			assert.Equal(t, "assistant", assistant.Role)
 			content := assistant.ParseContent()

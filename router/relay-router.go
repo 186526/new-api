@@ -82,6 +82,9 @@ func SetRelayRouter(router *gin.Engine) {
 		wsRouter.GET("/realtime", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIRealtime)
 		})
+		// A translation session carries audio in and transcripts out; the
+		// relay upgrades it and relays it like a realtime session.
+		wsRouter.GET("/realtime/translations", controller.RelayTranslations)
 	}
 	{
 		//http router
@@ -92,12 +95,17 @@ func SetRelayRouter(router *gin.Engine) {
 		// capacity failure.
 		httpRouter.Use(middleware.SystemOneBodyLimit())
 		httpRouter.Use(middleware.SystemOneModelGuard())
+		// The request Hook runs before the distributor, so a script may change
+		// the model the request is routed with; the response Hook buffers the
+		// answer of a non-streaming request.
+		httpRouter.Use(middleware.GatewayHook())
 		httpRouter.Use(middleware.Distribute())
 
 		// claude related routes
 		// CountClaudeTokens answers from the request alone, so it needs no
 		// channel beyond the one Distribute selects for the model, and it
 		// neither pre-consumes quota nor settles.
+		httpRouter.POST("/tokenize", controller.Tokenize)
 		httpRouter.POST("/messages/count_tokens", controller.CountClaudeTokens)
 		httpRouter.POST("/messages", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatClaude)
@@ -115,6 +123,13 @@ func SetRelayRouter(router *gin.Engine) {
 		httpRouter.POST("/responses/compact", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIResponsesCompaction)
 		})
+		// A stored response is read back and deleted on the channel that kept
+		// it; the id names that channel (see service/upstreamobject).
+		// The id parameter is spelled :response_id because the task plugin
+		// store and the upstream proxy share this path, and gin allows one
+		// name per path segment.
+		httpRouter.GET("/responses/:response_id", controller.RetrieveResponsesObject)
+		httpRouter.DELETE("/responses/:response_id", controller.ProxyResponsesObject)
 
 		// alpha search related routes (Codex standalone web search)
 		httpRouter.POST("/alpha/search", func(c *gin.Context) {
@@ -128,11 +143,16 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatSystemOne)
 		})
 
-		// DeepSeek Search and Fetch API routes
-		httpRouter.POST("/tools/search", func(c *gin.Context) {
+		// The three tool routes share authentication and the request limit. A
+		// safeguard judgement selects its saved judge model inside the service,
+		// so only search and fetch run the caller-model distributor.
+		toolRouter := relayV1Router.Group("")
+		toolRouter.POST("/tools/safeguard", controller.HandleSafeguardClassifier)
+		toolRouter.Use(middleware.Distribute())
+		toolRouter.POST("/tools/search", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
-		httpRouter.POST("/tools/fetch", func(c *gin.Context) {
+		toolRouter.POST("/tools/fetch", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 
@@ -177,13 +197,26 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAI)
 		})
 
+		// files and batches are forwarded to the channel that serves them; the
+		// gateway stores neither the bytes nor the job (see
+		// docs/endpoint-coverage.md).
+		httpRouter.GET("/files", controller.ProxyFiles)
+		httpRouter.POST("/files", controller.ProxyFiles)
+		httpRouter.GET("/files/:id", controller.ProxyFiles)
+		httpRouter.DELETE("/files/:id", controller.ProxyFiles)
+		httpRouter.GET("/files/:id/content", controller.ProxyFiles)
+		httpRouter.GET("/batches", controller.ProxyBatches)
+		httpRouter.POST("/batches", controller.ProxyBatches)
+		httpRouter.GET("/batches/:id", controller.ProxyBatches)
+		httpRouter.POST("/batches/:id/cancel", controller.ProxyBatches)
+		httpRouter.GET("/batches/:id/output", controller.ProxyBatches)
+		// The Assistants API is retired; 410 tells an SDK to stop retrying.
+		httpRouter.GET("/assistants", controller.ProxyAssistants)
+		httpRouter.POST("/assistants", controller.ProxyAssistants)
+		httpRouter.DELETE("/assistants", controller.ProxyAssistants)
+
 		// not implemented
 		httpRouter.POST("/images/variations", controller.RelayNotImplemented)
-		httpRouter.GET("/files", controller.RelayNotImplemented)
-		httpRouter.POST("/files", controller.RelayNotImplemented)
-		httpRouter.DELETE("/files/:id", controller.RelayNotImplemented)
-		httpRouter.GET("/files/:id", controller.RelayNotImplemented)
-		httpRouter.GET("/files/:id/content", controller.RelayNotImplemented)
 		httpRouter.POST("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes/:id", controller.RelayNotImplemented)

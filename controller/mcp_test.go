@@ -57,7 +57,7 @@ func TestMCPToolsList(t *testing.T) {
 		} `json:"result"`
 	}
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
-	require.Len(t, payload.Result.Tools, 2)
+	require.Len(t, payload.Result.Tools, 3)
 	assert.Equal(t, "web_search", payload.Result.Tools[0].Name)
 	assert.JSONEq(t, `{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}`, string(payload.Result.Tools[0].InputSchema))
 	assert.Equal(t, "web_fetch", payload.Result.Tools[1].Name)
@@ -87,7 +87,7 @@ func TestMCPToolsListOmitsOutputSchemasBeforeStructuredResults(t *testing.T) {
 		} `json:"result"`
 	}
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
-	require.Len(t, payload.Result.Tools, 2)
+	require.Len(t, payload.Result.Tools, 3)
 	for _, tool := range payload.Result.Tools {
 		assert.Empty(t, tool.OutputSchema, "%s publishes an output schema to a client on an older version", tool.Name)
 	}

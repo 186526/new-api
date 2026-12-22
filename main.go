@@ -31,6 +31,8 @@ import (
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/service/batchsettle"
+	"github.com/QuantumNous/new-api/service/geminicache"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -145,6 +147,16 @@ func main() {
 	if common.RunsAdmin() {
 		go controller.StartMistralBalanceRefresh(controller.MistralBalanceRefreshInterval)
 		go service.StartMistralProbe()
+	}
+
+	// Explicit Gemini cachedContents resources are renewed and retired by one
+	// instance at a time, under a Redis lock (see docs/gemini-cache.md).
+	if common.RunsAdmin() {
+		geminicache.StartRenewLoop(context.Background())
+		// Forwarded batches are charged after their output files become
+		// available; the loop settles each tracked batch once.
+		batchsettle.PriceUsage = controller.PriceBatchOutputUsage
+		batchsettle.Start(context.Background(), controller.FetchBatchOutput, controller.SettleTrackedBatch)
 	}
 
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day

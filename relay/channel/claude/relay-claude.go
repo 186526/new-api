@@ -159,6 +159,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.StreamStatus.MarkProtocolFailure(string(refusal.GetErrorCode()), refusal.ToOpenAIError().Type, refusal.StatusCode)
 		return refusal
 	}
+	if stripped, cleared := clearAutoVerdictData(data); cleared {
+		// This attempt judged nothing the client reads here: the judgment was
+		// written before the stream and the struct below has no field for it.
+		data = stripped
+	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -199,6 +204,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if claudeResponse.Message != nil {
 				info.UpstreamModelName = claudeResponse.Message.Model
 			}
+			claudeStreamPrelude(c)
 		} else if claudeResponse.Type == "message_delta" {
 			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
 			// 解决 AWS Bedrock 等上游返回的 message_delta 缺少这些字段的问题
@@ -485,6 +491,42 @@ func claudeFinalFrameFailure(c *gin.Context, info *relaycommon.RelayInfo, err er
 // still needed.
 func claudeClientLeft(c *gin.Context) bool {
 	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
+}
+
+// clearAutoVerdictData removes the gateway judgment member relay writes before
+// this stream from one event body, so re-encoding the typed event does not
+// publish a stale judgment.
+func clearAutoVerdictData(data string) (string, bool) {
+	const member = basicAutoVerdictMember
+	if !strings.Contains(data, member) {
+		return data, false
+	}
+	var event map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(data, &event); err != nil {
+		return data, false
+	}
+	if _, present := event[member]; !present {
+		return data, false
+	}
+	delete(event, member)
+	rewritten, err := common.Marshal(event)
+	if err != nil {
+		return data, false
+	}
+	return string(rewritten), true
+}
+
+const basicAutoVerdictMember = "newapi_safeguard_classifier"
+
+// claudeStreamPrelude runs the writer relay installs for frames that precede
+// the first upstream event; the package cannot import relay, so it reads the
+// function from the context.
+func claudeStreamPrelude(c *gin.Context) {
+	if writer, found := c.Get("newapi_claude_stream_prelude"); found {
+		if write, ok := writer.(func()); ok && write != nil {
+			write()
+		}
+	}
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {

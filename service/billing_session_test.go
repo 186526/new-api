@@ -181,10 +181,10 @@ func TestSQLDebitRefundDoesNotFallBackToLegacyCredit(t *testing.T) {
 	seedShutdownOrderingUser(t, userID, remaining)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	session := &BillingSession{
-		relayInfo: &relaycommon.RelayInfo{UserId: userID, IsPlayground: true},
-		funding: &WalletFunding{userId: userID, consumed: reserved},
+		relayInfo:        &relaycommon.RelayInfo{UserId: userID, IsPlayground: true},
+		funding:          &WalletFunding{userId: userID, consumed: reserved},
 		preConsumedQuota: reserved,
-		sqlDebit: &model.SQLQuotaDebit{ID: "existing-sql-debit", UserID: userID},
+		sqlDebit:         &model.SQLQuotaDebit{ID: "existing-sql-debit", UserID: userID},
 	}
 	session.Refund(ctx)
 	_, finished := model.WaitDetachedQuotaWork(5 * time.Second)

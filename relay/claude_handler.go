@@ -118,6 +118,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return newConvertRequestFailedError(c, info, err)
 	}
+	// A client that spells an integer argument as a float (2500.0) is refused
+	// by a strict upstream parser, so the arguments are rewritten to their
+	// integer form before the channel sees them.
+	relayconvert.NormalizeClaudeToolArguments(request)
 
 	adaptor := adaptorFor(info.ApiType)
 	if adaptor == nil {
@@ -171,15 +175,27 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if apiErr := relayClientSearchBackfill(c, info, request); apiErr != nil {
 		return apiErr
 	}
+	// A compact_20260112 edit run by the gateway before the body is built: the
+	// channel cannot apply it, and the summary round is billed with this request.
+	if apiErr := applyContextCompaction(c, info, request); apiErr != nil {
+		return apiErr
+	}
 	if !round.passThrough {
 		// A gateway carrier written by an earlier hop is gateway state: a native
 		// Anthropic, Bedrock or Vertex upstream would reject it or read it as a
 		// real redacted_thinking block, and the request also carries whatever
 		// breakpoints the client wrote. Both are repaired before the body is built.
+		if err := relayconvert.ApplyNativeContextManagement(c.Request.Context(), request); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		relayconvert.StripGatewayCarriers(request)
-		relayconvert.TrimPromptCacheBreakpoints(request)
+		if info.GetChannelType() != constant.ChannelTypeAnthropic {
+			stripClaudeBillingHeader(request)
+		}
 		if info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
-			relayconvert.ApplyPromptCacheBreakpoints(request, info.GetEstimatePromptTokens())
+			relayconvert.ApplyPromptCachePolicy(request, promptCachePolicy(), info.GetEstimatePromptTokens())
+		} else {
+			relayconvert.TrimPromptCacheBreakpoints(request)
 		}
 	}
 
@@ -201,8 +217,18 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return apiErr
 	}
 
+	if info.IsStream {
+		installClaudeAutoVerdictPrelude(c)
+	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
+}
+
+// installClaudeAutoVerdictPrelude makes the auto-judged turn travel as one
+// gateway event before the answer, the way the non-streaming body carries it
+// as a top-level member.
+func installClaudeAutoVerdictPrelude(c *gin.Context) {
+	InstallClaudeStreamPrelude(c)
 }
 
 // claudeLedgerBody converts the Claude request into the chat body Mistral
@@ -238,6 +264,12 @@ func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
+	}
+	if info.IsStream {
+		// Install before the outbound body is built, so the Claude writer,
+		// which writes the judgment before the first upstream event, sees it
+		// on the very first attempt.
+		InstallClaudeStreamPrelude(c)
 	}
 	// remove disabled fields for Claude API
 	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))

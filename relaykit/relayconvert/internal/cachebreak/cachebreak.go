@@ -98,6 +98,66 @@ func Trim(request *dto.ClaudeRequest, limit int) []string {
 	return removed
 }
 
+// Positions names the injection candidates a caller allows. A zero Positions
+// allows every one of them.
+type Positions struct {
+	System bool
+	Tools  bool
+	Turn   bool
+}
+
+// AllowAllPositions is the policy of a gateway that lets every candidate be
+// marked.
+var AllowAllPositions = Positions{System: true, Tools: true, Turn: true}
+
+// InjectWithPositions is Inject restricted to the named candidates. The
+// trimming and size rules are the same: a request already at limit, or below
+// minimumTokens, is left as it is.
+func InjectWithPositions(request *dto.ClaudeRequest, positions Positions, estimatedTokens int, minimumTokens int, limit int) []string {
+	if request == nil {
+		return nil
+	}
+	if minimumTokens <= 0 {
+		minimumTokens = DefaultMinimumTokens
+	}
+	if estimatedTokens < minimumTokens {
+		return nil
+	}
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	Trim(request, limit)
+	document := loadDocument(request)
+	injected := make([]string, 0, MaxInjected)
+	for _, candidate := range document.stampCandidates() {
+		if len(document.breaks) >= limit {
+			break
+		}
+		if candidate.marked || !positions.allows(candidate.Path) {
+			continue
+		}
+		document.stamp(candidate.Path)
+		document.breaks = document.listBreaks()
+		injected = append(injected, candidate.Path)
+	}
+	document.save()
+	return injected
+}
+
+// allows answers whether the section a path names is one the caller permits.
+func (positions Positions) allows(path string) bool {
+	switch {
+	case strings.HasPrefix(path, "system["):
+		return positions.System
+	case strings.HasPrefix(path, "tools["):
+		return positions.Tools
+	case strings.HasPrefix(path, "messages["):
+		return positions.Turn
+	default:
+		return false
+	}
+}
+
 // Inject adds up to MaxInjected breakpoints to a request whose prefix is long
 // enough to cache.
 //

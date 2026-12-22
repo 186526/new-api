@@ -18,7 +18,7 @@ import (
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 // previous_response_id / conversation: 有状态的 Responses 字段，只发往自身持有响应状态的上游
-// prompt_cache_key / prompt_cache_options / prompt_cache_retention: OpenAI 的缓存提示，发往 Claude 或 Gemini 上游前剥离
+// prompt_cache_key / prompt_cache_options / prompt_cache_retention: OpenAI 的缓存提示，发往 OpenAI 家族以外的上游（含 Claude、Gemini）前剥离
 //
 // target 描述这一份请求最终发往的上游，取自 relay.TargetRequestFieldsFor(info)。
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool, target dto.TargetRequestFields) ([]byte, error) {
@@ -100,15 +100,45 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	return jsonDataAfter, nil
 }
 
+// targetMemberGroup is one set of top-level members only some upstreams
+// understand, with the predicate that keeps the whole set.
+type targetMemberGroup struct {
+	members []string
+	kept    func(dto.TargetRequestFields) bool
+}
+
+// targetMemberGroups is the one list both the byte filter here and the typed
+// Responses rewrite in relay/request_shape.go read through KeptByTarget, so a
+// member cannot be dropped on one path and kept on the other.
+var targetMemberGroups = []targetMemberGroup{
+	{members: []string{"previous_response_id", "conversation"}, kept: func(target dto.TargetRequestFields) bool { return target.ResponsesStateful }},
+	{members: []string{"prompt_cache_key", "prompt_cache_options", "prompt_cache_retention"}, kept: func(target dto.TargetRequestFields) bool { return !target.DropsPromptCache }},
+}
+
+// KeptByTarget reports whether the named member reaches the selected upstream.
+// It answers from the same groups targetDisabledFields lists, so the typed
+// Responses rewrite and the byte filter cannot disagree about a member. A
+// member outside the groups is kept.
+func KeptByTarget(target dto.TargetRequestFields, member string) bool {
+	for _, group := range targetMemberGroups {
+		for _, candidate := range group.members {
+			if candidate == member {
+				return group.kept(target)
+			}
+		}
+	}
+	return true
+}
+
 // targetDisabledFields lists the top-level members that only one kind of
 // upstream understands.
 func targetDisabledFields(target dto.TargetRequestFields) []string {
 	fields := make([]string, 0, 5)
-	if !target.ResponsesStateful {
-		fields = append(fields, "previous_response_id", "conversation")
-	}
-	if target.DropsPromptCache {
-		fields = append(fields, "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention")
+	for _, group := range targetMemberGroups {
+		if group.kept(target) {
+			continue
+		}
+		fields = append(fields, group.members...)
 	}
 	return fields
 }

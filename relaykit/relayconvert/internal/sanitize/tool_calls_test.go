@@ -2,6 +2,7 @@ package sanitize
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -102,4 +103,127 @@ func TestEmptyToolResultTextUsesThePlaceholder(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, NoResultText, converted.GetText())
 	assert.Equal(t, "text", converted.Type)
+}
+
+// A client's own result may repeat the placeholder sentence; identity, not
+// text, decides which blocks the repair may drop.
+func TestClientResultWithPlaceholderTextSurvives(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	messages := []dto.ClaudeMessage{
+		{Role: "user", Content: "run it"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{{Type: "tool_use", Id: "toolu_1", Name: "ls", Input: map[string]any{}}}},
+		{Role: "user", Content: []dto.ClaudeMediaMessage{{Type: "tool_result", ToolUseId: "toolu_1", Content: NoResultText}}},
+	}
+	repaired, err := ClaudeMessages(ctx, messages)
+	require.NoError(t, err)
+	require.Len(t, repaired, 3)
+	blocks, err := repaired[2].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	assert.Equal(t, NoResultText, blocks[0].Content)
+	assert.Nil(t, blocks[0].IsError)
+	assert.Empty(t, collector.Diagnostics())
+}
+
+// A duplicated tool_use id gets one placeholder, not one per declaration.
+func TestDuplicateToolUseIDIsQueuedOnce(t *testing.T) {
+	messages := []dto.ClaudeMessage{
+		{Role: "user", Content: "run it"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{{Type: "tool_use", Id: "toolu_1", Name: "ls", Input: map[string]any{}}}},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{{Type: "tool_use", Id: "toolu_1", Name: "ls", Input: map[string]any{}}}},
+	}
+	repaired, err := ClaudeMessages(context.Background(), messages)
+	require.NoError(t, err)
+	placeholders := 0
+	for _, message := range repaired {
+		blocks, err := message.ParseContent()
+		if err != nil {
+			continue
+		}
+		for _, block := range blocks {
+			if block.Type == "tool_result" && block.ToolUseId == "toolu_1" {
+				placeholders++
+			}
+		}
+	}
+	assert.Equal(t, 1, placeholders)
+}
+
+// A result that arrives after an intervening turn is left where the client put
+// it: the call is reported, no placeholder is inserted before the interruption.
+func TestOutOfOrderAnsweredCallIsReported(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	messages := []dto.ClaudeMessage{
+		{Role: "user", Content: "run it"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{{Type: "tool_use", Id: "toolu_1", Name: "ls", Input: map[string]any{}}}},
+		{Role: "system", Content: "reminder"},
+		{Role: "user", Content: []dto.ClaudeMediaMessage{{Type: "tool_result", ToolUseId: "toolu_1", Content: "a.go"}}},
+	}
+	repaired, err := ClaudeMessages(ctx, messages)
+	require.NoError(t, err)
+	require.Len(t, repaired, 4)
+	codes := make([]string, 0, len(collector.Diagnostics()))
+	for _, diagnostic := range collector.Diagnostics() {
+		codes = append(codes, diagnostic.Code)
+	}
+	assert.Contains(t, codes, "tool_result_out_of_order")
+	assert.NotContains(t, codes, "tool_result_interrupted")
+	assert.NotContains(t, codes, "tool_result_pending")
+}
+
+func TestAnsweredHistoryIsByteIdentical(t *testing.T) {
+	messages := []dto.ClaudeMessage{
+		{Role: "user", Content: "run it"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+			{Type: "text", Text: pointerToString("running")},
+			{Type: "tool_use", Id: "toolu_1", Name: "ls", Input: map[string]any{"path": "/"}},
+		}},
+		{Role: "user", Content: []dto.ClaudeMediaMessage{{Type: "tool_result", ToolUseId: "toolu_1", Content: "a.go"}}},
+	}
+	before, err := json.Marshal(messages)
+	require.NoError(t, err)
+	repaired, err := ClaudeMessages(context.Background(), messages)
+	require.NoError(t, err)
+	after, err := json.Marshal(repaired)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(before), string(after))
+	assert.Equal(t, string(before), string(after))
+}
+
+func pointerToString(value string) *string {
+	return &value
+}
+
+// A split batch reports each answered call and still flushes a placeholder for
+// the call no turn answers.
+func TestSplitBatchReportsAnsweredAndFlushesUnanswered(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	messages := []dto.ClaudeMessage{
+		{Role: "user", Content: "run both"},
+		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+			{Type: "tool_use", Id: "toolu_answered", Name: "ls", Input: map[string]any{}},
+			{Type: "tool_use", Id: "toolu_dropped", Name: "ls", Input: map[string]any{}},
+		}},
+		{Role: "assistant", Content: "one moment"},
+		{Role: "user", Content: []dto.ClaudeMediaMessage{{Type: "tool_result", ToolUseId: "toolu_answered", Content: "a.go"}}},
+	}
+	repaired, err := ClaudeMessages(ctx, messages)
+	require.NoError(t, err)
+	require.Len(t, repaired, 5)
+	flushed, err := repaired[2].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, flushed, 1)
+	assert.Equal(t, "toolu_dropped", flushed[0].ToolUseId)
+	codes := make([]string, 0, len(collector.Diagnostics()))
+	for _, diagnostic := range collector.Diagnostics() {
+		codes = append(codes, diagnostic.Code)
+	}
+	assert.Contains(t, codes, "tool_result_out_of_order")
+	assert.Contains(t, codes, "tool_result_interrupted")
+	for _, diagnostic := range collector.Diagnostics() {
+		if diagnostic.Code == "tool_result_out_of_order" {
+			assert.Equal(t, "messages", diagnostic.Path)
+			assert.Contains(t, diagnostic.Message, "toolu_answered")
+		}
+	}
 }

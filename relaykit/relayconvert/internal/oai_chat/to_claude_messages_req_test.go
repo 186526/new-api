@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -269,4 +270,30 @@ func TestOpenAIChatRequestToClaudeMessagesMergesAdjacentAssistantToolCalls(t *te
 			assert.Equal(t, tt.wantToolUses, toolUses)
 		})
 	}
+}
+
+// A gateway carrier a Chat upstream parked in reasoning_details reaches the
+// Claude request as a redacted_thinking block; a native upstream strips it
+// before the request leaves, so the block never reaches Anthropic.
+func TestChatReasoningCarrierBecomesRedactedThinking(t *testing.T) {
+	const carrier = "newapi:v2:example"
+	details, err := json.Marshal([]map[string]string{{"type": "reasoning.encrypted", "data": carrier}})
+	require.NoError(t, err)
+	request := dto.GeneralOpenAIRequest{
+		Model:     "claude-sonnet-4",
+		MaxTokens: kitutil.GetPointer(uint(256)),
+		Messages: []dto.Message{
+			{Role: "user", Content: "go on"},
+			{Role: "assistant", Content: "answered", ReasoningDetails: details},
+		},
+	}
+	converted, err := OpenAIChatRequestToClaudeMessages(context.Background(), &convmeta.Values{}, request)
+	require.NoError(t, err)
+	require.Len(t, converted.Messages, 2)
+	assert.Equal(t, "assistant", converted.Messages[1].Role)
+	blocks, err := converted.Messages[1].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, blocks, 2)
+	assert.Equal(t, "redacted_thinking", blocks[1].Type)
+	assert.Equal(t, carrier, blocks[1].Data)
 }

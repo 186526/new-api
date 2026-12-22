@@ -861,7 +861,11 @@ func TestRequestRedactionDropsSafeguardsOnlyWhenBodyChanges(t *testing.T) {
 	if strings.Contains(string(out), "safeguards") || strings.Contains(string(out), "alice@example.invalid") {
 		t.Fatalf("rewritten Claude body kept the stale safeguards member: %s", out)
 	}
-	unchanged := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"carol@example.invalid"}]` + safeguards + `}`)
+	// A body the policy does not touch keeps every member. The text below
+	// matches no built-in rule, so the session must return it unchanged. An
+	// address would be rewritten by the email rule, which would make this
+	// assertion pass for the wrong reason.
+	unchanged := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"no secret here"}]` + safeguards + `}`)
 	unchangedSession, err := policy.NewSession(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -870,14 +874,10 @@ func TestRequestRedactionDropsSafeguardsOnlyWhenBodyChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(kept), "safeguards") {
-		fields := make([]string, 0)
+	if !strings.Contains(string(kept), "safeguards") {
 		var document map[string]any
 		_ = json.Unmarshal(kept, &document)
-		for field := range document {
-			fields = append(fields, field)
-		}
-		t.Fatalf("a body the redaction did not change keeps its safeguards member: %v", fields)
+		t.Fatalf("a body the redaction did not change lost its safeguards member: %v", document)
 	}
 	chat := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"alice@example.invalid"}],"safeguards":[]}`)
 	chatSession, err := policy.NewSession(nil)

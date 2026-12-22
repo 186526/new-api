@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
@@ -175,6 +176,9 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if len(claudeRequest.Messages) > 0 || len(systemMessages) > 0 {
 		claudeRequest.Messages = ensureClaudeMessagesStartWithUser(claudeRequest.Messages)
 	}
+	if err := internal.ApplyConvertedContextManagement(claudeRequest); err != nil {
+		return nil, err
+	}
 	sanitized, err := sanitize.ClaudeMessages(c, claudeRequest.Messages)
 	if err != nil {
 		return nil, err
@@ -255,12 +259,17 @@ const (
 	responsesInputTypeItemReference = "item_reference"
 )
 
-// appendClaudeReasoningItem lands a replayed Responses reasoning item on the
-// Claude request. The item is upstream reasoning state, never a message: it
-// uses the Claude reasoning fields and leaves a provider-specific encrypted
-// payload as the item carried it. An item holding neither encryption nor
-// summary text is skipped instead of becoming an empty user turn.
-func appendClaudeReasoningItem(c context.Context, request *dto.ClaudeRequest, item map[string]any) {
+// appendClaudeReasoningItem decides what a replayed Responses reasoning item
+// does on the way to a Claude upstream.
+//
+// Nothing from the item is written as a thinking block. A Claude thinking
+// block is signed state: Anthropic verifies the signature against the
+// conversation, and a block this gateway builds from a Responses summary has
+// none, so a native upstream rejects the turn with 400. The summary is
+// therefore reported as unsent, and an encrypted payload waits for the carry
+// sidecar that seals it into a block the next hop can read. An item holding
+// neither is skipped instead of becoming an empty user turn.
+func appendClaudeReasoningItem(c context.Context, _ *dto.ClaudeRequest, item map[string]any) {
 	if encrypted := strings.TrimSpace(kitutil.Interface2String(item["encrypted_content"])); encrypted != "" {
 		convdiag.Add(c, types.ConversionDiagnostic{
 			Code:     "continuation_state_unsent",
@@ -271,9 +280,11 @@ func appendClaudeReasoningItem(c context.Context, request *dto.ClaudeRequest, it
 		return
 	}
 	if summary := responsesReasoningSummaryText(item["summary"]); summary != "" {
-		request.Messages = appendClaudeReasoningBlock(request.Messages, dto.ClaudeMediaMessage{
-			Type: "thinking",
-			Text: kitutil.GetPointer(summary),
+		convdiag.Add(c, types.ConversionDiagnostic{
+			Code:     "reasoning_summary_unsent",
+			Path:     "input",
+			Message:  "a reasoning summary cannot become a Claude thinking block without the signature the upstream issued; it was omitted",
+			Severity: types.ConversionDiagnosticWarning,
 		})
 		return
 	}
@@ -283,17 +294,6 @@ func appendClaudeReasoningItem(c context.Context, request *dto.ClaudeRequest, it
 		Message:  "a reasoning item carried neither encrypted content nor summary text; it was skipped",
 		Severity: types.ConversionDiagnosticWarning,
 	})
-}
-
-func appendClaudeReasoningBlock(messages []dto.ClaudeMessage, block dto.ClaudeMediaMessage) []dto.ClaudeMessage {
-	if len(messages) > 0 && messages[len(messages)-1].Role == "assistant" && !messages[len(messages)-1].IsStringContent() {
-		last := messages[len(messages)-1]
-		parts := claudeMessageContentParts(last.Content)
-		last.Content = append(parts, block)
-		messages[len(messages)-1] = last
-		return messages
-	}
-	return append(messages, dto.ClaudeMessage{Role: "assistant", Content: []dto.ClaudeMediaMessage{block}})
 }
 
 // responsesReasoningSummaryText joins the summary parts of a reasoning item.

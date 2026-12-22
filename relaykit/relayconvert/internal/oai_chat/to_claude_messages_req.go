@@ -1,13 +1,13 @@
 package oaichat
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
-	"context"
-
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/carry"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
@@ -18,6 +18,19 @@ import (
 )
 
 func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
+	claudeRequest, err := chatRequestToClaudeMessages(c, info, textRequest)
+	if err != nil {
+		return nil, err
+	}
+	sanitized, err := sanitize.ClaudeMessages(c, claudeRequest.Messages)
+	if err != nil {
+		return nil, err
+	}
+	claudeRequest.Messages = sanitized
+	return claudeRequest, nil
+}
+
+func chatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
 	opts := convmeta.OptionsOf(info)
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
@@ -153,6 +166,9 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		if message.Role == "assistant" && message.ToolCalls != nil {
 			fmtMessage.ToolCalls = message.ToolCalls
 		}
+		// The reasoning carrier must survive the merge into fmtMessage: the
+		// loop below puts the carrier block on the assistant turn it belongs to.
+		fmtMessage.ReasoningDetails = message.ReasoningDetails
 		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
 			if lastMessage.IsStringContent() && message.IsStringContent() {
 				previousToolCalls := lastMessage.ParseToolCalls()
@@ -328,6 +344,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			}
 			claudeMessage.Content = claudeMediaMessages
 		}
+		appendChatReasoningCarrier(&claudeMessage, message)
 		claudeMessages = append(claudeMessages, claudeMessage)
 	}
 	if len(claudeMessages) == 0 && len(systemMessages) > 0 {
@@ -339,11 +356,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	}
 
 	claudeRequest.Prompt = ""
-	sanitized, err := sanitize.ClaudeMessages(c, claudeMessages)
-	if err != nil {
-		return nil, err
-	}
-	claudeRequest.Messages = sanitized
+	claudeRequest.Messages = claudeMessages
 	// Checked last so every injection path (default hook, thinking adapter
 	// floor) has had its chance to satisfy the required field.
 	if claudeRequest.MaxTokens == nil {
@@ -369,4 +382,45 @@ func parseClaudeStopSequences(stop any) []string {
 	default:
 		return nil
 	}
+}
+
+// appendChatReasoningCarrier parks a gateway reasoning carrier a Chat upstream
+// returned in a reasoning_details entry as a redacted_thinking block, so the
+// next Claude-dialect hop reads it back. A Claude upstream would reject a
+// fabricated block, so the block is only the gateway's own carrier. Native
+// upstreams strip it before the request leaves (relayconvert.StripGatewayCarriers).
+func appendChatReasoningCarrier(claudeMessage *dto.ClaudeMessage, message dto.Message) {
+	carrier, found := carry.CarrierOfChatDetails(message.ReasoningDetails)
+	if !found {
+		return
+	}
+
+	blocks := claudeBlocksOf(claudeMessage)
+	claudeMessage.Content = append(blocks, dto.ClaudeMediaMessage{
+		Type: "redacted_thinking",
+		Data: carrier,
+	})
+
+}
+
+// claudeBlocksOf answers a message's content as blocks, wrapping plain text so
+// the carrier can follow it.
+func claudeBlocksOf(message *dto.ClaudeMessage) []dto.ClaudeMediaMessage {
+	switch content := message.Content.(type) {
+	case []dto.ClaudeMediaMessage:
+		return content
+	case []any:
+		blocks := make([]dto.ClaudeMediaMessage, 0, len(content))
+		for _, item := range content {
+			if block, ok := item.(dto.ClaudeMediaMessage); ok {
+				blocks = append(blocks, block)
+			}
+		}
+		return blocks
+	case string:
+		if content != "" {
+			return []dto.ClaudeMediaMessage{{Type: "text", Text: kitutil.GetPointer(content)}}
+		}
+	}
+	return nil
 }

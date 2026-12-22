@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"encoding/json"
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	websearchrequest "github.com/QuantumNous/new-api/service/websearch/request"
@@ -22,6 +25,8 @@ import (
 func Tools(version string) []Tool {
 	definitions := websearch.ServerToolDefinitions()
 	schemas := websearch.ServerToolOutputSchemas()
+	definitions = append(definitions, safeguard.ServerToolDefinitions()...)
+	schemas[safeguard.ServerToolName] = safeguard.ServerToolOutputSchema()
 	structured := SupportsStructuredResults(version)
 	tools := make([]Tool, 0, len(definitions))
 	for _, definition := range definitions {
@@ -37,11 +42,95 @@ func Tools(version string) []Tool {
 
 func ExecuteTool(c *gin.Context, call ToolCall) (ToolResult, *types.NewAPIError) {
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+	return executeAuthorizedTool(c, call, structuredFor(c))
+}
+
+// serverToolContract names the behavior a declared tool selects. Web search and
+// fetch share the websearch contract; the safeguard judge has its own contract.
+type serverToolContract string
+
+const (
+	contractSafeguard serverToolContract = "safeguard/classifier"
+	contractWebSearch serverToolContract = "tools/search"
+	contractWebFetch  serverToolContract = "tools/fetch"
+)
+
+func contractForTool(name string) serverToolContract {
+	switch name {
+	case safeguard.ServerToolName:
+		return contractSafeguard
+	case websearch.ServerFetchTool:
+		return contractWebFetch
+	default:
+		return contractWebSearch
+	}
+}
+
+func executeAuthorizedTool(c *gin.Context, call ToolCall, structured bool) (ToolResult, *types.NewAPIError) {
+	contract := contractForTool(call.Name)
+	if contract == contractSafeguard {
+		return executeSafeguardTool(c, call, structured)
+	}
 	tool, apiErr := websearch.AuthorizeServerToolOn(c, websearchrequest.SurfaceMCP, call.Name, call.Arguments)
 	if apiErr != nil {
 		return ToolResult{}, apiErr
 	}
-	return executeAuthorizedTool(tool, structuredFor(c))
+	return executeWebSearchTool(tool, contract, structured)
+}
+
+func executeSafeguardTool(c *gin.Context, call ToolCall, structured bool) (ToolResult, *types.NewAPIError) {
+	request, err := safeguard.ParseServerTool(call.Arguments)
+	if err != nil {
+		return ToolResult{}, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	started := time.Now()
+	result, err := safeguard.NewClassifier().Classify(c.Request.Context(), safeguard.ClassifyRequest{
+		ToolCalls: request.ToolUses, Transcript: request.Transcript,
+		PermissionMode: request.PermissionMode, Guidance: request.Guidance,
+		GinContext: c,
+	})
+	if err != nil {
+		return ToolResult{}, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	payload := safeguardResult(result, time.Since(started))
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ToolResult{}, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
+	}
+	toolResult := ToolResult{Content: []TextContent{{Type: "text", Text: string(encoded)}}}
+	if structured {
+		toolResult.StructuredContent = encoded
+	}
+	return toolResult, nil
+}
+
+type safeguardVerdictResult struct {
+	Flagged     bool   `json:"flagged"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+type safeguardToolResult struct {
+	Status   string                            `json:"status"`
+	Backend  string                            `json:"backend"`
+	Model    string                            `json:"model"`
+	Flagged  bool                              `json:"flagged"`
+	Verdicts map[string]safeguardVerdictResult `json:"verdicts"`
+	Elapsed  int64                             `json:"elapsed_ms"`
+}
+
+func safeguardResult(result safeguard.ClassifyResult, elapsed time.Duration) safeguardToolResult {
+	verdicts := make(map[string]safeguardVerdictResult, len(result.Verdicts))
+	for index, verdict := range result.Verdicts {
+		id := verdict.ID
+		if id == "" {
+			id = "call_" + strconv.Itoa(index)
+		}
+		verdicts[id] = safeguardVerdictResult{Flagged: verdict.Flagged, Explanation: verdict.Explanation}
+	}
+	return safeguardToolResult{
+		Status: result.Status, Backend: result.Backend, Model: result.Model,
+		Flagged: result.Flagged(), Verdicts: verdicts, Elapsed: elapsed.Milliseconds(),
+	}
 }
 
 // structuredFor reports whether the request this context carries is answered
@@ -53,10 +142,10 @@ func structuredFor(c *gin.Context) bool {
 	return SupportsStructuredResults(negotiated)
 }
 
-func executeAuthorizedTool(tool *websearch.ServerToolExecution, structured bool) (ToolResult, *types.NewAPIError) {
+func executeWebSearchTool(tool *websearch.ServerToolExecution, declared serverToolContract, structured bool) (ToolResult, *types.NewAPIError) {
 	ctx, info := tool.Context, tool.Info
 	contract := abstract.ContractToolsFetch
-	if info.OriginModelName == constant.ToolsSearchModel {
+	if declared == contractWebSearch {
 		contract = abstract.ContractToolsSearch
 	}
 	if apiErr := relay.PrepareRequestBilling(ctx, info); apiErr != nil {

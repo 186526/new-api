@@ -46,4 +46,3 @@ func TestClaudeRequestExtraNeverOverridesModelledMember(t *testing.T) {
 	assert.False(t, strings.Contains(string(encoded), `"model":"other"`))
 	assert.Contains(t, string(encoded), `"future_field_x":true`)
 }
-

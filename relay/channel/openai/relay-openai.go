@@ -513,6 +513,16 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
 
+	if recoverTextToolCalls(info, &simpleResponse) {
+		// The recovered calls have to be written, so the typed response is
+		// marshalled back for the lane that would otherwise forward the
+		// upstream bytes unchanged.
+		responseBody, err = common.Marshal(simpleResponse)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
+		}
+	}
+
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if usageModified {

@@ -571,6 +571,13 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	if newAPIError != nil {
 		return newAPIError
 	}
+	// A session bound to this channel reaches the same upstream key again, so the
+	// prefix cache that key holds keeps being read. A binding whose key is gone
+	// from the channel falls back to the rotation above and is rewritten by the
+	// next successful turn.
+	if boundKey, found := service.BindChannelAffinityKey(c, channel.Id); found {
+		key = boundKey
+	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
 		common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
