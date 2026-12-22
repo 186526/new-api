@@ -148,6 +148,7 @@ func updateChannelCommandCodeBalance(channel *model.Channel) (float64, error) {
 		RemainingUSD: balance,
 		Windows:      windows,
 		RefreshedAt:  time.Now(),
+		Status:       channel.Status,
 	})
 	return balance, nil
 }

@@ -232,17 +232,17 @@ func TestParseRedisInfo(t *testing.T) {
 }
 
 func TestObserveChannelBalanceUSDUsesDisplayNameThenID(t *testing.T) {
-	ObserveChannelBalanceUSD("test-balance-named", 7, 12.5)
-	assert.Equal(t, 12.5, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("test-balance-named", channelConfiguredValue(true))))
+	ObserveChannelBalanceUSD("test-balance-named", 7, common.ChannelStatusEnabled, 12.5)
+	assert.Equal(t, 12.5, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("test-balance-named", channelConfiguredValue(true), shouldAlertValue(true))))
 
-	ObserveChannelBalanceUSD("", 42, 3.25)
-	assert.Equal(t, 3.25, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("42", channelConfiguredValue(true))))
+	ObserveChannelBalanceUSD("", 42, common.ChannelStatusEnabled, 3.25)
+	assert.Equal(t, 3.25, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("42", channelConfiguredValue(true), shouldAlertValue(true))))
 }
 
 func TestObserveChannelBalanceUSDSkipsUnidentifiedChannel(t *testing.T) {
 	before := testutil.CollectAndCount(channelBalanceUSD)
 
-	ObserveChannelBalanceUSD("", 0, 9)
+	ObserveChannelBalanceUSD("", 0, common.ChannelStatusEnabled, 9)
 
 	assert.Equal(t, before, testutil.CollectAndCount(channelBalanceUSD))
 }

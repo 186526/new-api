@@ -10,7 +10,7 @@ var (
 	channelBalanceUSD = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "newapi_channel_balance_usd",
 		Help: "Remaining upstream credit of a channel, in US dollars.",
-	}, []string{"channel", "channel_configured"})
+	}, []string{labelChannel, labelChannelConfigured, labelShouldAlert})
 
 	upstreamCreditsUsedUSD = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "newapi_upstream_credits_used_usd",
@@ -49,23 +49,32 @@ type ChannelBalance struct {
 	RemainingUSD float64
 	Windows      []CreditsWindow
 	RefreshedAt  time.Time
+	// Status is the channels.status of the channel the balance was read from.
+	// An auto-disabled channel (status 3) keeps being swept, and its frozen
+	// balance still publishes, but under should_alert="false".
+	Status int
 }
 
-func setChannelBalance(channel string, remainingUSD float64) {
+// setChannelBalance writes one balance series, deleting the series left under
+// the other should_alert value first. The status is read from the channel row on
+// every refresh, so a channel that flips between in service and disabled leaves
+// only the series of its current state behind.
+func setChannelBalance(channel string, shouldAlert string, remainingUSD float64) {
 	if channel == "" {
 		return
 	}
 	// Every balance series is published from a channel New API holds, so the
 	// channel_configured label keeps its single value here. The label exists so a
 	// dashboard can filter the whole upstream-allowance family the same way.
-	channelBalanceUSD.WithLabelValues(channel, channelConfiguredValue(true)).Set(remainingUSD)
+	dropFlippedSeries(channelBalanceUSD, labelShouldAlert, shouldAlert, prometheus.Labels{labelChannel: channel})
+	channelBalanceUSD.WithLabelValues(channel, channelConfiguredValue(true), shouldAlert).Set(remainingUSD)
 }
 
 // ObserveChannelBalanceUSD publishes the remaining balance of a channel whose
 // upstream answers a balance query but reports no rolling windows, so every
 // provider New API can query shows up next to the credit-reporting ones.
-func ObserveChannelBalanceUSD(channelName string, channelID int, remainingUSD float64) {
-	setChannelBalance(labelName(channelName, channelID), remainingUSD)
+func ObserveChannelBalanceUSD(channelName string, channelID, status int, remainingUSD float64) {
+	setChannelBalance(labelName(channelName, channelID), shouldAlertValue(channelInService(status, false)), remainingUSD)
 }
 
 // ObserveChannelBalance publishes a successful upstream credit lookup. The
@@ -75,7 +84,7 @@ func ObserveChannelBalance(balance ChannelBalance) {
 	if balance.Channel == "" {
 		return
 	}
-	setChannelBalance(balance.Channel, balance.RemainingUSD)
+	setChannelBalance(balance.Channel, shouldAlertValue(channelInService(balance.Status, false)), balance.RemainingUSD)
 	for _, window := range balance.Windows {
 		if window.Name == "" || window.CapUSD <= 0 {
 			continue

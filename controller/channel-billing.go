@@ -628,7 +628,7 @@ func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) 
 	}
 	balance, err := updateStandardChannelBalance(channel)
 	if err == nil {
-		appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, balance)
+		appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, channel.Status, balance)
 	}
 	return channelBalanceResult{Balance: balance}, err
 }

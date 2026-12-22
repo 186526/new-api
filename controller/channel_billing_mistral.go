@@ -113,6 +113,7 @@ func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
 		Channel:     quota.Channel,
 		Windows:     mistralQuotaWindows(quota),
 		RefreshedAt: quota.FetchedAt,
+		Status:      channel.Status,
 	})
 	return applyMistralChannelBalance(channel, quota)
 }
@@ -172,6 +173,6 @@ func applyMistralChannelBalance(channel *model.Channel, quota *service.MistralQu
 			"Mistral quota account %q has no plan amount for its monthly allowance", channel.Name))
 	}
 	channel.UpdateBalance(balance)
-	appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, balance)
+	appmetrics.ObserveChannelBalanceUSD(channel.Name, channel.Id, channel.Status, balance)
 	return balance, nil
 }

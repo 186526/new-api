@@ -58,6 +58,7 @@ func antigravityQuota(channel *model.Channel, usage *service.AntigravityUsage) a
 	quota := appmetrics.UpstreamQuota{
 		Channel:     channel.Name,
 		RefreshedAt: time.Unix(usage.FetchedAt, 0),
+		Status:      channel.Status,
 	}
 	for _, group := range usage.Groups {
 		for _, bucket := range group.Buckets {

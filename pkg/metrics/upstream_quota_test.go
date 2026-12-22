@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -236,14 +237,15 @@ func TestObserveUpstreamQuotaLabelsTheAllowanceOfAnAccountWithoutAChannel(t *tes
 	assert.Equal(t, "true", configured)
 }
 
-// TestUpstreamQuotaKeepsItsLabelsAndAddsOnlyTheConfiguredOne pins the label set
-// of the three allowance metrics, so the numeric meaning of an existing series
-// is the one it had before the label: the same channel, scope and window values
-// key the same figure, and channel_configured is the only new member. The
+// TestUpstreamQuotaKeepsItsLabelsAndAddsTheConfiguredAndAlertOnes pins the label
+// set of the three allowance metrics, so the numeric meaning of an existing
+// series is the one it had before the labels: the same channel, scope and window
+// values key the same figure, and channel_configured and should_alert are the
+// only new members. The
 // windows carry a reset time because the reset gauge is published only for a
 // window that has one, so the test must not depend on another test having
 // published that family first.
-func TestUpstreamQuotaKeepsItsLabelsAndAddsOnlyTheConfiguredOne(t *testing.T) {
+func TestUpstreamQuotaKeepsItsLabelsAndAddsTheConfiguredAndAlertOnes(t *testing.T) {
 	reset := time.Unix(1_700_100_000, 0)
 	ObserveUpstreamQuota(UpstreamQuota{
 		Channel: "label-set probe live",
@@ -261,11 +263,11 @@ func TestUpstreamQuotaKeepsItsLabelsAndAddsOnlyTheConfiguredOne(t *testing.T) {
 		ChannelOrphaned: true,
 	})
 
-	assert.Equal(t, []string{"channel", "channel_configured", "scope", "window"},
+	assert.Equal(t, []string{"channel", "channel_configured", "scope", "should_alert", "window"},
 		labelNames(t, "newapi_upstream_quota_remaining_ratio"))
-	assert.Equal(t, []string{"channel", "channel_configured", "scope", "window"},
+	assert.Equal(t, []string{"channel", "channel_configured", "scope", "should_alert", "window"},
 		labelNames(t, "newapi_upstream_quota_reset_timestamp_seconds"))
-	assert.Equal(t, []string{"channel", "channel_configured"},
+	assert.Equal(t, []string{"channel", "channel_configured", "should_alert"},
 		labelNames(t, "newapi_upstream_quota_refresh_timestamp_seconds"))
 }
 
@@ -488,17 +490,221 @@ func seriesCountByConfigured(t *testing.T, metricName, channel string) map[strin
 	return counts
 }
 
-// TestObserveChannelBalanceKeepsItsLabelsAndAddsOnlyTheConfiguredOne pins the
-// balance label set. Every balance series is published from a channel that
-// exists, so the new label is always "true"; the assertion on the figure keeps
-// the numeric meaning of the series unchanged.
-func TestObserveChannelBalanceKeepsItsLabelsAndAddsOnlyTheConfiguredOne(t *testing.T) {
-	ObserveChannelBalanceUSD("balance-label probe", 0, 12.5)
+// TestObserveChannelBalanceKeepsItsLabelsAndAddsTheAlertOnes pins the balance
+// label set. The channel_configured value is always "true", because a balance
+// series only exists for a channel New API holds; should_alert is set below.
+func TestObserveChannelBalanceKeepsItsLabelsAndAddsTheAlertOnes(t *testing.T) {
+	ObserveChannelBalanceUSD("balance-label probe", 0, common.ChannelStatusEnabled, 12.5)
 
-	assert.Equal(t, 12.5, testutil.ToFloat64(channelBalanceUSD.WithLabelValues("balance-label probe", channelConfiguredValue(true))))
-	assert.Equal(t, []string{"channel", "channel_configured"}, labelNames(t, "newapi_channel_balance_usd"))
+	assert.Equal(t, 12.5, testutil.ToFloat64(channelBalanceUSD.WithLabelValues(
+		"balance-label probe", channelConfiguredValue(true), shouldAlertValue(true))))
+	assert.Equal(t, []string{"channel", "channel_configured", "should_alert"}, labelNames(t, "newapi_channel_balance_usd"))
 	configured, balance, ok := configuredLabel(t, "newapi_channel_balance_usd", "balance-label probe", "", "")
 	require.True(t, ok)
 	assert.Equal(t, "true", configured)
 	assert.InDelta(t, 12.5, balance, 1e-9)
+}
+
+// TestInServiceChannelStatusMatchesTheConstant pins the status the metrics
+// package treats as in service. The package cannot import constant, so the value
+// is copied; this test keeps the copy from drifting.
+func TestInServiceChannelStatusMatchesTheConstant(t *testing.T) {
+	assert.Equal(t, common.ChannelStatusEnabled, inServiceChannelStatus)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, 3)
+}
+
+// TestObserveChannelBalanceSetsShouldAlertFromTheChannelStatus requires an
+// in-service channel to carry should_alert="true" and an auto-disabled one to
+// carry "false", for both the plain balance and the balance with windows.
+func TestObserveChannelBalanceSetsShouldAlertFromTheChannelStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		want       string
+		observe    func(channel string)
+		checkPaths []string
+	}{
+		{
+			name:   "balance in service",
+			status: common.ChannelStatusEnabled,
+			want:   channelConfiguredTrue,
+			observe: func(channel string) {
+				ObserveChannelBalanceUSD(channel, 0, common.ChannelStatusEnabled, 4)
+			},
+		},
+		{
+			name:   "balance auto disabled",
+			status: common.ChannelStatusAutoDisabled,
+			want:   channelConfiguredFalse,
+			observe: func(channel string) {
+				ObserveChannelBalanceUSD(channel, 0, common.ChannelStatusAutoDisabled, 0)
+			},
+		},
+		{
+			name:   "windows in service",
+			status: common.ChannelStatusEnabled,
+			want:   channelConfiguredTrue,
+			observe: func(channel string) {
+				ObserveChannelBalance(ChannelBalance{Channel: channel, RemainingUSD: 4, Status: common.ChannelStatusEnabled})
+			},
+		},
+		{
+			name:   "windows auto disabled",
+			status: common.ChannelStatusAutoDisabled,
+			want:   channelConfiguredFalse,
+			observe: func(channel string) {
+				ObserveChannelBalance(ChannelBalance{Channel: channel, RemainingUSD: 0, Status: common.ChannelStatusAutoDisabled})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := "balance should_alert (" + tt.name + ")"
+			tt.observe(channel)
+
+			assert.Equal(t, 1, seriesCountByShouldAlert(t, "newapi_channel_balance_usd", channel)[tt.want],
+				"status %d must publish should_alert=%q", tt.status, tt.want)
+			for _, value := range []string{channelConfiguredTrue, channelConfiguredFalse} {
+				if value == tt.want {
+					continue
+				}
+				assert.Equal(t, 0, seriesCountByShouldAlert(t, "newapi_channel_balance_usd", channel)[value])
+			}
+		})
+	}
+}
+
+// TestObserveChannelBalanceDropsTheSeriesOfTheFlippedShouldAlert requires a
+// channel that is auto disabled to leave only the disabled series behind. The
+// sweep keeps reading a disabled channel's balance, so without the deletion the
+// series written while it was in service stays at should_alert="true" and the
+// low-balance alert fires forever on the frozen figure.
+func TestObserveChannelBalanceDropsTheSeriesOfTheFlippedShouldAlert(t *testing.T) {
+	channel := "balance flipped should_alert"
+
+	ObserveChannelBalanceUSD(channel, 0, common.ChannelStatusEnabled, 3)
+	require.Equal(t, 1, seriesCountByShouldAlert(t, "newapi_channel_balance_usd", channel)[channelConfiguredTrue])
+
+	ObserveChannelBalanceUSD(channel, 0, common.ChannelStatusAutoDisabled, 0)
+	counts := seriesCountByShouldAlert(t, "newapi_channel_balance_usd", channel)
+	assert.Equal(t, 0, counts[channelConfiguredTrue], "the in-service series must be deleted on disable")
+	assert.Equal(t, 1, counts[channelConfiguredFalse])
+
+	// The channel comes back: the disabled series must go the same way.
+	ObserveChannelBalanceUSD(channel, 0, common.ChannelStatusEnabled, 6)
+	counts = seriesCountByShouldAlert(t, "newapi_channel_balance_usd", channel)
+	assert.Equal(t, 1, counts[channelConfiguredTrue])
+	assert.Equal(t, 0, counts[channelConfiguredFalse])
+}
+
+// TestObserveUpstreamQuotaLabelsShouldAlert requires the quota families to carry
+// the same in-service test as the balance one, and an orphan account, which has
+// no channel to ask, to carry "false" so its allowance never raises an alert.
+func TestObserveUpstreamQuotaLabelsShouldAlert(t *testing.T) {
+	reset := time.Unix(1_700_600_000, 0)
+	refresh := time.Unix(1_700_000_000, 0)
+
+	tests := []struct {
+		name   string
+		quota  UpstreamQuota
+		inSvc  int
+		alerts int
+	}{
+		{name: "in service", quota: UpstreamQuota{Status: common.ChannelStatusEnabled}},
+		{name: "auto disabled", quota: UpstreamQuota{Status: common.ChannelStatusAutoDisabled}},
+		{name: "manually disabled", quota: UpstreamQuota{Status: common.ChannelStatusManuallyDisabled}},
+		{name: "orphan account", quota: UpstreamQuota{ChannelOrphaned: true, Status: common.ChannelStatusEnabled}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := "quota should_alert (" + tt.name + ")"
+			tt.quota.Channel = channel
+			tt.quota.Windows = []QuotaWindow{{Scope: "monthly", Window: "monthly", RemainingRatio: 0.0, ResetAt: reset}}
+			tt.quota.RefreshedAt = refresh
+			ObserveUpstreamQuota(tt.quota)
+
+			want := channelConfiguredFalse
+			if tt.name == "in service" {
+				want = channelConfiguredTrue
+			}
+			for _, metric := range []string{
+				"newapi_upstream_quota_remaining_ratio",
+				"newapi_upstream_quota_reset_timestamp_seconds",
+				"newapi_upstream_quota_refresh_timestamp_seconds",
+			} {
+				counts := seriesCountByShouldAlert(t, metric, channel)
+				assert.Equal(t, 1, counts[want], "%s must publish should_alert=%q", metric, want)
+				other := channelConfiguredTrue
+				if want == channelConfiguredTrue {
+					other = channelConfiguredFalse
+				}
+				assert.Equal(t, 0, counts[other], "%s must not publish should_alert=%q", metric, other)
+			}
+		})
+	}
+}
+
+// TestObserveUpstreamQuotaDropsTheSeriesOfTheFlippedShouldAlert requires an
+// auto-disabled channel's quota series to move to should_alert="false" with
+// nothing left under "true": the quota refresh keeps visiting disabled channels,
+// so both values would otherwise persist and the alert would keep firing.
+func TestObserveUpstreamQuotaDropsTheSeriesOfTheFlippedShouldAlert(t *testing.T) {
+	channel := "quota flipped should_alert"
+	quota := func(status int) UpstreamQuota {
+		return UpstreamQuota{
+			Channel:     channel,
+			Windows:     []QuotaWindow{{Scope: "monthly", Window: "monthly", RemainingRatio: 0, ResetAt: time.Unix(1_700_600_000, 0)}},
+			RefreshedAt: time.Unix(1_700_000_000, 0),
+			Status:      status,
+		}
+	}
+	metrics := []string{
+		"newapi_upstream_quota_remaining_ratio",
+		"newapi_upstream_quota_reset_timestamp_seconds",
+		"newapi_upstream_quota_refresh_timestamp_seconds",
+	}
+
+	ObserveUpstreamQuota(quota(common.ChannelStatusEnabled))
+	ObserveUpstreamQuota(quota(common.ChannelStatusAutoDisabled))
+	for _, metric := range metrics {
+		counts := seriesCountByShouldAlert(t, metric, channel)
+		assert.Equal(t, 0, counts[channelConfiguredTrue], "%s: the in-service series must be deleted on disable", metric)
+		assert.Equal(t, 1, counts[channelConfiguredFalse], metric)
+	}
+
+	ObserveUpstreamQuota(quota(common.ChannelStatusEnabled))
+	for _, metric := range metrics {
+		counts := seriesCountByShouldAlert(t, metric, channel)
+		assert.Equal(t, 1, counts[channelConfiguredTrue], metric)
+		assert.Equal(t, 0, counts[channelConfiguredFalse], "%s: the disabled series must be deleted on re-enable", metric)
+	}
+}
+
+// seriesCountByShouldAlert counts the published series of one metric for a
+// channel, keyed by should_alert value.
+func seriesCountByShouldAlert(t *testing.T, metricName, channel string) map[string]int {
+	t.Helper()
+	gathered, err := registry.Gather()
+	require.NoError(t, err)
+	counts := map[string]int{channelConfiguredTrue: 0, channelConfiguredFalse: 0}
+	for _, family := range gathered {
+		if family.GetName() != metricName {
+			continue
+		}
+		for _, sample := range family.GetMetric() {
+			name, shouldAlert := "", ""
+			for _, label := range sample.GetLabel() {
+				switch label.GetName() {
+				case labelChannel:
+					name = label.GetValue()
+				case labelShouldAlert:
+					shouldAlert = label.GetValue()
+				}
+			}
+			if name == channel {
+				counts[shouldAlert]++
+			}
+		}
+	}
+	return counts
 }

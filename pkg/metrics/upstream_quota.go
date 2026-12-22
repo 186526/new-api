@@ -15,6 +15,7 @@ const (
 	labelChannelConfigured = "channel_configured"
 	labelScope             = "scope"
 	labelWindow            = "window"
+	labelShouldAlert       = "should_alert"
 
 	channelConfiguredTrue  = "true"
 	channelConfiguredFalse = "false"
@@ -41,21 +42,30 @@ func oppositeChannelConfigured(configured string) string {
 	return channelConfiguredTrue
 }
 
+// shouldAlertValue is the value the should_alert label carries: "true" only for
+// a channel that is still in service, "false" for one that is not (status 3, auto
+// disabled) and for every series that belongs to no channel at all. The alert
+// rules filter on it so a disabled channel's frozen balance of zero stops firing
+// the low-balance alert.
+func shouldAlertValue(inService bool) string {
+	return channelConfiguredValue(inService)
+}
+
 var (
 	upstreamQuotaRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "newapi_upstream_quota_remaining_ratio",
 		Help: "Remaining fraction of an upstream quota window, from 0 to 1.",
-	}, []string{labelChannel, labelScope, labelWindow, labelChannelConfigured})
+	}, []string{labelChannel, labelScope, labelWindow, labelChannelConfigured, labelShouldAlert})
 
 	upstreamQuotaResetTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "newapi_upstream_quota_reset_timestamp_seconds",
 		Help: "Unix time at which an upstream quota window resets.",
-	}, []string{labelChannel, labelScope, labelWindow, labelChannelConfigured})
+	}, []string{labelChannel, labelScope, labelWindow, labelChannelConfigured, labelShouldAlert})
 
 	upstreamQuotaRefreshTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "newapi_upstream_quota_refresh_timestamp_seconds",
 		Help: "Unix time of the last successful upstream quota lookup.",
-	}, []string{labelChannel, labelChannelConfigured})
+	}, []string{labelChannel, labelChannelConfigured, labelShouldAlert})
 
 	upstreamQuotaWindowSeries = newQuotaWindowSeries(upstreamQuotaRemainingRatio, upstreamQuotaResetTimestamp)
 )
@@ -113,15 +123,15 @@ type publishWindow struct {
 // reports, whichever channel_configured value they were written with. The lock
 // spans the writes and the deletions, so two publishes of the same channel
 // cannot leave the record describing a vector that the next deletion misses.
-func (s *quotaWindowSeries) publish(channel, configured string, windows []publishWindow) {
+func (s *quotaWindowSeries) publish(channel, configured, shouldAlert string, windows []publishWindow) {
 	current := make(map[quotaWindowKey]struct{}, len(windows))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, window := range windows {
 		current[window.key] = struct{}{}
-		s.ratios.WithLabelValues(channel, window.key.scope, window.key.window, configured).Set(window.remainingRatio)
+		s.ratios.WithLabelValues(channel, window.key.scope, window.key.window, configured, shouldAlert).Set(window.remainingRatio)
 		if !window.resetAt.IsZero() {
-			s.resets.WithLabelValues(channel, window.key.scope, window.key.window, configured).Set(float64(window.resetAt.Unix()))
+			s.resets.WithLabelValues(channel, window.key.scope, window.key.window, configured, shouldAlert).Set(float64(window.resetAt.Unix()))
 		}
 	}
 	for key := range s.byChannel[channel] {
@@ -151,6 +161,10 @@ type UpstreamQuota struct {
 	// rows while the account stays configured. A caller that read the windows
 	// from a channel it holds leaves it false, which publishes "true".
 	ChannelOrphaned bool
+	// Status is the channels.status of the channel the windows were read from,
+	// 0 when the caller holds no channel. Only the in-service status lets the
+	// should_alert label say "true"; see channelInService.
+	Status int
 }
 
 // ObserveUpstreamQuota publishes a successful quota lookup. The refresh
@@ -161,6 +175,7 @@ func ObserveUpstreamQuota(quota UpstreamQuota) {
 		return
 	}
 	configured := channelConfiguredValue(!quota.ChannelOrphaned)
+	shouldAlert := shouldAlertValue(channelInService(quota.Status, quota.ChannelOrphaned))
 	worst := make(map[string]QuotaWindow, len(quota.Windows))
 	for _, window := range quota.Windows {
 		if window.Scope == "" || window.Window == "" {
@@ -188,10 +203,17 @@ func ObserveUpstreamQuota(quota UpstreamQuota) {
 	// Nothing is deleted when this tick publishes no window: a channel with
 	// nothing publishable has no information about its windows this time, and
 	// dropping the last figure would show it as gone rather than as unread.
+	//
+	// The should_alert label flips when a channel is auto disabled or re-enabled,
+	// so its opposite value is deleted the same way; the caller reads the status
+	// from the channel row on every tick, which is what makes the new value the
+	// one that survives.
 	if len(worst) > 0 {
 		channelLabels := prometheus.Labels{labelChannel: quota.Channel}
 		dropFlippedConfiguredSeries(upstreamQuotaRemainingRatio, configured, channelLabels)
 		dropFlippedConfiguredSeries(upstreamQuotaResetTimestamp, configured, channelLabels)
+		dropFlippedSeries(upstreamQuotaRemainingRatio, labelShouldAlert, shouldAlert, channelLabels)
+		dropFlippedSeries(upstreamQuotaResetTimestamp, labelShouldAlert, shouldAlert, channelLabels)
 
 		windows := make([]publishWindow, 0, len(worst))
 		for _, window := range worst {
@@ -201,13 +223,13 @@ func ObserveUpstreamQuota(quota UpstreamQuota) {
 				resetAt:        window.ResetAt,
 			})
 		}
-		upstreamQuotaWindowSeries.publish(quota.Channel, configured, windows)
+		upstreamQuotaWindowSeries.publish(quota.Channel, configured, shouldAlert, windows)
 	}
 	if !quota.RefreshedAt.IsZero() {
-		dropFlippedConfiguredSeries(upstreamQuotaRefreshTimestamp, configured, prometheus.Labels{
-			labelChannel: quota.Channel,
-		})
-		upstreamQuotaRefreshTimestamp.WithLabelValues(quota.Channel, configured).Set(float64(quota.RefreshedAt.Unix()))
+		refreshLabels := prometheus.Labels{labelChannel: quota.Channel}
+		dropFlippedConfiguredSeries(upstreamQuotaRefreshTimestamp, configured, refreshLabels)
+		dropFlippedSeries(upstreamQuotaRefreshTimestamp, labelShouldAlert, shouldAlert, refreshLabels)
+		upstreamQuotaRefreshTimestamp.WithLabelValues(quota.Channel, configured, shouldAlert).Set(float64(quota.RefreshedAt.Unix()))
 	}
 }
 
@@ -224,4 +246,27 @@ func dropFlippedConfiguredSeries(vec *prometheus.GaugeVec, configured string, se
 		labels[name] = value
 	}
 	vec.DeletePartialMatch(labels)
+}
+
+// dropFlippedSeries deletes the series a previous publish left under the other
+// value of a binary label. A disabled channel's balance keeps being read, so
+// without the deletion the series written while it was in service would stay
+// behind with should_alert="true" and the alert would never stop firing.
+func dropFlippedSeries(vec *prometheus.GaugeVec, label, value string, series prometheus.Labels) {
+	labels := prometheus.Labels{label: oppositeChannelConfigured(value)}
+	for name, extra := range series {
+		labels[name] = extra
+	}
+	vec.DeletePartialMatch(labels)
+}
+
+// inServiceChannelStatus is the channels.status of a channel that serves
+// requests. The metrics package cannot import constant, so the value is pinned
+// here; pkg/metrics tests assert it against common.ChannelStatusEnabled.
+const inServiceChannelStatus = 1
+
+// channelInService reports whether a channel with the given status should raise
+// alerts. A series that belongs to no channel never should.
+func channelInService(status int, orphaned bool) bool {
+	return !orphaned && status == inServiceChannelStatus
 }
