@@ -1,7 +1,11 @@
 import { useTranslation } from 'react-i18next'
 
+import {
+  TOOL_ENDPOINTS,
+  type ToolContract,
+} from '@/features/tools-api/lib/group-policies'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 
 import type { LogOtherData } from '../../types'
 import { DetailRow, DetailSection } from './log-detail-layout'
@@ -17,7 +21,10 @@ export function RequestObservationDetails(props: {
   const image = other?.image_compression
   const redaction = other?.request_redaction
   const reasoning = other?.automatic_reasoning
-  if (!tool && !image && !redaction && !reasoning) return null
+  const toolCalls = other?.server_tool_calls ?? []
+  if (!tool && !image && !redaction && !reasoning && toolCalls.length === 0) {
+    return null
+  }
 
   const provider = props.isAdmin
     ? other?.admin_info?.tool_execution?.provider
@@ -88,8 +95,57 @@ export function RequestObservationDetails(props: {
     reasoning?.reason
   )
 
+  const toolNames: Partial<Record<string, string>> = {
+    web_search: t('Web search'),
+    web_fetch: t('Web page fetch'),
+  }
+  const calledQuota = toolCalls.reduce((sum, call) => sum + call.quota, 0)
+  const chargedQuota = other?.server_tool_charges
+    ? other.server_tool_charges.reduce((sum, charge) => sum + charge.quota, 0)
+    : 0
+
   return (
     <DetailSection label={t('Request observations')}>
+      {toolCalls.length > 0 && (
+        <div className='min-w-0 space-y-1'>
+          {toolCalls.map((call) => (
+            <DetailRow
+              key={`${call.tool}:${call.contract}:${call.channel_id}:${String(call.quota)}`}
+              label={toolNames[call.tool] ?? call.tool}
+              value={
+                <span className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
+                  <span>
+                    {TOOL_ENDPOINTS[call.contract as ToolContract] ??
+                      call.contract}
+                  </span>
+                  <span className='text-muted-foreground'>
+                    {observationLabel(outcomes, call.outcome) ?? call.outcome}
+                  </span>
+                  {call.cache_hit ? (
+                    <span className='text-muted-foreground'>
+                      {t('Cache hit')}
+                    </span>
+                  ) : null}
+                  {props.isAdmin && call.channel_id > 0 ? (
+                    <span className='text-muted-foreground'>
+                      {`${t('Channel')} ${call.channel_id}`}
+                    </span>
+                  ) : null}
+                  {call.quota > 0 ? (
+                    <span>{formatLogQuota(call.quota)}</span>
+                  ) : null}
+                </span>
+              }
+            />
+          ))}
+          {chargedQuota > 0 && chargedQuota !== calledQuota && (
+            <DetailRow
+              label={t('Tool charges')}
+              value={formatLogQuota(chargedQuota)}
+            />
+          )}
+        </div>
+      )}
       {tool && (
         <>
           <DetailRow label={t('Tool API')} value={tool.contract} mono />

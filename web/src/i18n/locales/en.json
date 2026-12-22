@@ -8315,6 +8315,10 @@
     "The character the answer starts at.": "The character the answer starts at.",
     "How many characters one answer holds.": "How many characters one answer holds.",
     "Keep the page's link list in the answer.": "Keep the page's link list in the answer.",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "Read a range by adding #offset=N&max_chars=M to the URL."
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "Read a range by adding #offset=N&max_chars=M to the URL.",
+    "Web page fetch": "Web page fetch",
+    "Tool charges": "Tool charges",
+    "Search ×{{count}}": "Search ×{{count}}",
+    "Fetch ×{{count}}": "Fetch ×{{count}}"
   }
 }

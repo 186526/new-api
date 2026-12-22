@@ -8309,6 +8309,10 @@
     "The character the answer starts at.": "回答從第幾個字元開始。",
     "How many characters one answer holds.": "一次回答包含的字元數。",
     "Keep the page's link list in the answer.": "在回答中保留頁面的連結清單。",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "在 URL 後加上 #offset=N&max_chars=M 即可讀取指定範圍。"
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "在 URL 後加上 #offset=N&max_chars=M 即可讀取指定範圍。",
+    "Web page fetch": "網頁抓取",
+    "Tool charges": "工具費用",
+    "Search ×{{count}}": "搜尋 ×{{count}}",
+    "Fetch ×{{count}}": "抓取 ×{{count}}"
   }
 }

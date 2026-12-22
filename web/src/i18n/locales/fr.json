@@ -8319,6 +8319,10 @@
     "The character the answer starts at.": "Le caractère où commence la réponse.",
     "How many characters one answer holds.": "Nombre de caractères dans une réponse.",
     "Keep the page's link list in the answer.": "Conserver la liste des liens de la page dans la réponse.",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "Lisez une plage en ajoutant #offset=N&max_chars=M à l'URL."
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "Lisez une plage en ajoutant #offset=N&max_chars=M à l'URL.",
+    "Web page fetch": "Récupération de page",
+    "Tool charges": "Frais d'outils",
+    "Search ×{{count}}": "Recherche ×{{count}}",
+    "Fetch ×{{count}}": "Récupération ×{{count}}"
   }
 }

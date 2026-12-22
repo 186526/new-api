@@ -267,6 +267,7 @@ func serverTraceEntry(call dto.ToolCallRequest, result string, skipped bool) ser
 }
 
 func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *service.ServerSearchQuota, call dto.ToolCallRequest, charges *fetchCharges) (string, *types.NewAPIError) {
+	record := service.ServerToolCall{Tool: call.Function.Name}
 	tool, apiErr := websearch.AuthorizeServerTool(c, call.Function.Name, json.RawMessage(call.Function.Arguments))
 	if apiErr != nil {
 		if apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized {
@@ -277,6 +278,7 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 			call.Function.Name, apiErr.StatusCode, apiErr.GetErrorCode(), apiErr.MaskSensitiveError(common.UpstreamAddresses(c)...)))
 		return serverToolErrorPayload(c, apiErr), nil
 	}
+	record.Contract = tool.Contract()
 	if err := prepareServerToolBilling(tool.Context, tool.Info, chat, quota); err != nil {
 		return "", err
 	}
@@ -289,27 +291,38 @@ func executeSearchCall(c *gin.Context, chat *relaycommon.RelayInfo, quota *servi
 	if apiErr != nil {
 		logger.LogWarn(c, common.LogText("server tool %s execution failed: status_code=%d code=%s message=%s",
 			call.Function.Name, apiErr.StatusCode, apiErr.GetErrorCode(), apiErr.MaskSensitiveError(common.UpstreamAddresses(tool.Context)...)))
+		record.Outcome = "upstream_error"
+		quota.AddCall(tool.Info, record)
 		return serverToolErrorPayload(tool.Context, apiErr), nil
 	}
-	if tool.Billable(answer) {
+	record.Provider = answer.Provider
+	record.CacheHit = answer.Cached
+	billable := tool.Billable(answer)
+	record.Outcome = "success"
+	if !billable {
+		record.Outcome = "empty"
+	}
+	if billable {
 		// The request already paid for this document when it read an earlier range
 		// or another anchor of it, and the copy that read stored is what answered
 		// this one. A read the cache could not answer went to the source again, so
 		// it is a second read and is charged like the first.
 		document := fetchDocument(call)
+		record.Channel = tool.Info.ChannelId
+		if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
+			record.Channel = 0
+		}
 		if charges.charging(document) || !answer.Cached {
 			price, err := service.PriceServerTool(tool.Context, tool.Info)
 			if err != nil {
 				return "", searchPricingError(err)
 			}
-			channelID := tool.Info.ChannelId
-			if answer.Origin == abstract.OriginGlobalCredential || answer.Provider == websearch_setting.ProviderLocal {
-				channelID = 0
-			}
-			quota.AddTool(tool.Info, price, channelID)
+			quota.AddTool(tool.Info, price, record.Channel)
+			record.Quota = price
 			charges.markPaid(document)
 		}
 	}
+	quota.AddCall(tool.Info, record)
 	return string(limitToolResult(answer.Body)), nil
 }
 

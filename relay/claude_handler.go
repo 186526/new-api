@@ -164,6 +164,13 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return runClaudeServerSearch(c, info, request, round, hosted)
 	}
 
+	// A retried attempt starts from the client's own body, so the result the
+	// earlier attempt filled in is written again from what that attempt paid for.
+	claudeResumeClientSearchBackfill(c, request)
+	if apiErr := relayClientSearchBackfill(c, info, request); apiErr != nil {
+		return apiErr
+	}
+
 	if !round.passThrough &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&

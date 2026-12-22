@@ -114,6 +114,20 @@ func (fixture *claudeSearchFixture) run(t *testing.T, body string) (*httptest.Re
 	return client, info, ClaudeHelper(c, info)
 }
 
+// attempt runs one attempt of a request on the context run built for it, the
+// way the controller replays an attempt after a failure.
+func (fixture *claudeSearchFixture) attempt(t *testing.T, c *gin.Context) (*relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+	require.NoError(t, err)
+	info := relaycommon.GenRelayInfoClaude(c, request)
+	info.PriceData.ModelRatio = 1
+	info.PriceData.CompletionRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.Billing = &recordedSettlement{}
+	return info, ClaudeHelper(c, info)
+}
+
 // consumeLogs reads what the request wrote to the consume log.
 func (fixture *claudeSearchFixture) consumeLogs(t *testing.T) []model.Log {
 	t.Helper()
@@ -499,6 +513,13 @@ func TestClaudeHostedSearchIsServedWithoutAToolsCapableChannel(t *testing.T) {
 	logs := fixture.consumeLogs(t)
 	require.Len(t, logs, 1)
 	require.Len(t, gjson.Get(logs[0].Other, "server_tool_charges").Array(), 1)
+	// The log names what the search was, not only what it cost.
+	calls := gjson.Get(logs[0].Other, "server_tool_calls").Array()
+	require.Len(t, calls, 1)
+	require.Equal(t, "web_search", calls[0].Get("tool").String())
+	require.Equal(t, "tools/search", calls[0].Get("contract").String())
+	require.Equal(t, "success", calls[0].Get("outcome").String())
+	require.Equal(t, int64(fixture.toolChannel), calls[0].Get("channel_id").Int())
 }
 
 // A search no channel can run degrades into the tool result the hosted tool

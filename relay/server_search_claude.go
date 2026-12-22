@@ -524,7 +524,13 @@ func runClaudeServerSearch(c *gin.Context, info *relaycommon.RelayInfo, request 
 				}
 			}
 			info.IsStream = clientStream
-			if apiErr := writeClaudeSearchReply(c, info, reply, answer, session); apiErr != nil {
+			// A search this loop ran reads the same consume log fields an injected
+			// search does, so a caller can tell from the log line that the request
+			// searched, not only which model answered. The log is written after the
+			// answer, so an observation is published only once the answer went out:
+			// a failed write would otherwise record a search the client never read.
+			searchObservation := quota.ToolExecution()
+			if apiErr := writeClaudeSearchReply(c, info, reply, answer, session, searchObservation); apiErr != nil {
 				return apiErr
 			}
 			quota.Post(c, info)
@@ -707,7 +713,7 @@ func stripClaudeHostedToolChoice(request *dto.ClaudeRequest) error {
 // writeClaudeSearchReply delivers the final round as the Messages protocol the
 // client reads: the searches it executed as server_tool_use and
 // web_search_tool_result blocks, followed by the blocks the model answered with.
-func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, answer *claudeSearchAnswer, session claudeSearchSession) *types.NewAPIError {
+func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *searchReply, answer *claudeSearchAnswer, session claudeSearchSession, observation *relaycommon.ToolExecutionMeta) *types.NewAPIError {
 	if answer.id == "" {
 		answer.id = "msg_" + common.NewRequestId()
 	}
@@ -724,9 +730,14 @@ func writeClaudeSearchReply(c *gin.Context, info *relaycommon.RelayInfo, reply *
 		header.Set("Content-Type", "application/json")
 		header.Del("Content-Encoding")
 		service.IOCopyBytesGracefully(c, &http.Response{Header: header, StatusCode: http.StatusOK}, document)
+		info.ToolExecution = observation
 		return nil
 	}
-	return writeClaudeSearchStream(c, info, answer, content, session)
+	if apiErr := writeClaudeSearchStream(c, info, answer, content, session); apiErr != nil {
+		return apiErr
+	}
+	info.ToolExecution = observation
+	return nil
 }
 
 // claudeSearchDocument is the non-streaming answer: the searches of this request

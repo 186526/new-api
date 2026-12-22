@@ -443,6 +443,12 @@ func blockedFetchNote(reason string) string {
 		"Fetching the same URL again returns the same answer, so read this page through a search result summary instead, or fetch a different source."
 }
 
+// Contract names the tool endpoint that served this call, as the consume log
+// records it.
+func (tool *ServerToolExecution) Contract() string {
+	return string(tool.query.Contract)
+}
+
 func (tool *ServerToolExecution) Billable(answer Answer) bool {
 	if answer.StatusCode < 200 || answer.StatusCode >= 300 {
 		return false

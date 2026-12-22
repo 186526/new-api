@@ -10,6 +10,11 @@ const (
 	ContextKeyOriginalModel    ContextKey = "original_model"
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
 
+	// ContextKeyClientSearchBackfill holds the ledger of the searches this
+	// gateway ran for a client-owned search tool whose result came back empty,
+	// so a retried attempt writes what it already paid for.
+	ContextKeyClientSearchBackfill ContextKey = "client_search_backfill"
+
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
 	ContextKeyTokenKey               ContextKey = "token_key"

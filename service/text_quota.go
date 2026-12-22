@@ -406,7 +406,20 @@ type textCharge struct {
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
-	postTextCharge(ctx, relayInfo, priceTextCharge(ctx, relayInfo, usage), extraContent, nil)
+	postTextCharge(ctx, relayInfo, priceTextCharge(ctx, relayInfo, usage), extraContent, ClientSearchBackfill(ctx))
+}
+
+// ClientSearchBackfill is the ledger of the searches this gateway ran for a
+// client-owned search tool whose result came back empty, or nil when the
+// request filled none in. A caller that settles a request through
+// PostTextConsumeQuota passes it so those searches are priced beside the
+// request they were run for.
+func ClientSearchBackfill(ctx *gin.Context) *ServerSearchQuota {
+	quota, ok := common.GetContextKeyType[*ServerSearchQuota](ctx, constant.ContextKeyClientSearchBackfill)
+	if !ok || !quota.hasCalls() {
+		return nil
+	}
+	return quota
 }
 
 func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textCharge {

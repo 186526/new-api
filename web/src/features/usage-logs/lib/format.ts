@@ -156,6 +156,21 @@ export function hasToolSurcharge(other: LogOtherData | null): boolean {
   )
 }
 
+/** Counts the searches and fetches a relay request ran inside its own loop. */
+export function getToolCallCounts(other: LogOtherData | null): {
+  search: number
+  fetch: number
+} {
+  const calls = other?.server_tool_calls ?? []
+  let search = 0
+  let fetch = 0
+  for (const call of calls) {
+    if (call.tool === 'web_search') search++
+    else if (call.tool === 'web_fetch') fetch++
+  }
+  return { search, fetch }
+}
+
 /**
  * Parse the 'other' field from JSON string to object
  */

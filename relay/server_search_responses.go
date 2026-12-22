@@ -780,6 +780,7 @@ func runResponsesServerSearch(c *gin.Context, info *relaycommon.RelayInfo, reque
 				}
 			}
 			info.IsStream = clientStream
+			info.ToolExecution = quota.ToolExecution()
 			if apiErr := writeResponsesSearchReply(c, info, reply, answer, session, round); apiErr != nil {
 				return apiErr
 			}

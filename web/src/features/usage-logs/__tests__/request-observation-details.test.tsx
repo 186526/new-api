@@ -140,3 +140,39 @@ it('distinguishes unknown outbound reasoning from an observed empty result', () 
     screen.getByText('No outbound reasoning fields returned.')
   ).toBeTruthy()
 })
+
+it('lists the tools a relay request ran inside its own loop', () => {
+  const other: LogOtherData = {
+    server_tool_calls: [
+      {
+        tool: 'web_search',
+        contract: 'tools/search',
+        outcome: 'success',
+        cache_hit: false,
+        channel_id: 52,
+        quota: 5000,
+        model: 'tools-search',
+      },
+      {
+        tool: 'web_fetch',
+        contract: 'tools/fetch',
+        outcome: 'empty',
+        cache_hit: true,
+        channel_id: 0,
+        quota: 0,
+        model: 'tools-fetch',
+      },
+    ],
+  }
+  const { rerender } = render(
+    <RequestObservationDetails other={other} isAdmin={false} />
+  )
+  expect(screen.getByText('Web search')).toBeTruthy()
+  expect(screen.getByText('/v1/tools/search')).toBeTruthy()
+  expect(screen.getByText('Web page fetch')).toBeTruthy()
+  expect(screen.getByText('No results')).toBeTruthy()
+  expect(screen.getByText('Cache hit')).toBeTruthy()
+  expect(screen.queryByText('Channel 52')).toBeNull()
+  rerender(<RequestObservationDetails other={other} isAdmin />)
+  expect(screen.getByText('Channel 52')).toBeTruthy()
+})

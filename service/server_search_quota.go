@@ -15,12 +15,36 @@ import (
 type ServerSearchQuota struct {
 	rounds []textCharge
 	tools  []serverToolCharge
+	calls  []ServerToolCall
+	// backfilled keeps the text each query a client-owned search tool asked for
+	// was answered with, so a retried attempt writes the same search from here
+	// instead of running and paying for it again.
+	backfilled map[string]string
 }
 
 type serverToolCharge struct {
 	Model   string `json:"model"`
 	Channel int    `json:"channel_id"`
 	Quota   int    `json:"quota"`
+}
+
+// ServerToolCall is one tool execution a relay request ran in the middle layer:
+// what it asked for, where the answer came from and what it cost. Charges say
+// how much the request spent on tools in total; these say what that money was
+// spent on, which a model-only log line cannot show.
+type ServerToolCall struct {
+	Tool     string `json:"tool"`
+	Contract string `json:"contract"`
+	Provider string `json:"provider,omitempty"`
+	Outcome  string `json:"outcome"`
+	CacheHit bool   `json:"cache_hit"`
+	// Channel is the channel that answered the call: the tool channel, or 0
+	// when a global credential or the in-process fetcher answered.
+	Channel int `json:"channel_id"`
+	Quota   int `json:"quota"`
+	// Model is the tool model the call was priced under, kept for the same
+	// reason serverToolCharge keeps it.
+	Model string `json:"model"`
 }
 
 func (q *ServerSearchQuota) AddRound(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) error {
@@ -34,6 +58,36 @@ func (q *ServerSearchQuota) AddRound(ctx *gin.Context, info *relaycommon.RelayIn
 
 func (q *ServerSearchQuota) AddTool(info *relaycommon.RelayInfo, quota, channelID int) {
 	q.tools = append(q.tools, serverToolCharge{Model: info.GetBillingModelName(), Channel: channelID, Quota: quota})
+}
+
+// RememberBackfill keeps the text a backfilled client search was answered with,
+// keyed by its query.
+func (q *ServerSearchQuota) RememberBackfill(query, text string) {
+	if q.backfilled == nil {
+		q.backfilled = make(map[string]string)
+	}
+	q.backfilled[query] = text
+}
+
+// Backfilled reports the text an earlier attempt of this request wrote for the
+// query, and whether it wrote one.
+func (q *ServerSearchQuota) Backfilled(query string) (string, bool) {
+	text, ok := q.backfilled[query]
+	return text, ok
+}
+
+// hasCalls reports whether any tool call was recorded in this ledger.
+func (q *ServerSearchQuota) hasCalls() bool {
+	return len(q.calls) > 0
+}
+
+// AddCall records one executed tool call and the quota it was charged. It is
+// recorded whether or not the call was billable, because an empty result or an
+// unavailable provider is what a caller needs to see when a search answered
+// nothing.
+func (q *ServerSearchQuota) AddCall(info *relaycommon.RelayInfo, call ServerToolCall) {
+	call.Model = info.GetBillingModelName()
+	q.calls = append(q.calls, call)
 }
 
 func (q *ServerSearchQuota) ReservationTarget(chatEstimate, toolEstimate int) (int, error) {
@@ -95,6 +149,9 @@ func (q *ServerSearchQuota) updateChannelQuotas(chatChannelID int) {
 
 func (q *ServerSearchQuota) appendLog(other *model.LogOther) {
 	other.SetPublic("server_tool_charges", q.tools)
+	if len(q.calls) > 0 {
+		other.SetPublic("server_tool_calls", q.calls)
+	}
 	type modelRound struct {
 		Quota int    `json:"quota"`
 		Tier  string `json:"tier,omitempty"`
@@ -131,4 +188,22 @@ func PriceServerTool(ctx *gin.Context, info *relaycommon.RelayInfo) (int, error)
 		return 0, errors.New("server search: tool pricing failed")
 	}
 	return charge.summary.Quota, nil
+}
+
+// ToolExecution is the observation of the tools one request ran, in the shape
+// the consume log publishes: the contract and cache state of the first call,
+// and the outcome of the last one that followed it. A request runs one kind of
+// tool per loop today, so that pair describes it; the per-call detail travels
+// in server_tool_calls.
+func (q *ServerSearchQuota) ToolExecution() *relaycommon.ToolExecutionMeta {
+	if len(q.calls) == 0 {
+		return nil
+	}
+	first, last := q.calls[0], q.calls[len(q.calls)-1]
+	return &relaycommon.ToolExecutionMeta{
+		Contract: first.Contract,
+		Provider: first.Provider,
+		Outcome:  last.Outcome,
+		CacheHit: first.CacheHit,
+	}
 }

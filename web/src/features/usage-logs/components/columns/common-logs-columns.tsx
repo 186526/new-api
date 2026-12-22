@@ -59,6 +59,7 @@ import {
   formatModelName,
   decodeBillingExprB64,
   getTieredBillingSummary,
+  getToolCallCounts,
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
@@ -685,6 +686,15 @@ export function useCommonLogsColumns(
           if (!isDisplayableLogType(log.type)) return null
 
           const modelInfo = formatModelName(log)
+          const toolCalls = getToolCallCounts(parseLogOther(log.other))
+          const toolLabels = [
+            toolCalls.search > 0
+              ? t('Search ×{{count}}', { count: toolCalls.search })
+              : '',
+            toolCalls.fetch > 0
+              ? t('Fetch ×{{count}}', { count: toolCalls.fetch })
+              : '',
+          ].filter(Boolean)
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>
@@ -693,6 +703,11 @@ export function useCommonLogsColumns(
                 actualModel={modelInfo.actualModel}
                 responseModel={modelInfo.responseModel}
               />
+              {toolLabels.length > 0 && (
+                <span className='text-muted-foreground text-xs leading-tight'>
+                  {toolLabels.join(' · ')}
+                </span>
+              )}
             </div>
           )
         },

@@ -105,6 +105,28 @@ The client never sees `__newapi_web_search`: a block naming it is dropped from t
 
 `message_start` carries the start frame's usage: the prompt the last round sent, no completion, and no search count, because nothing has been generated when the message opens. The finished counts, including `usage.server_tool_use.web_search_requests`, arrive with `message_delta`.
 
+## The client's own search tool
+
+An agent such as Claude Code runs its own web search: the model writes a `WebSearch` `tool_use`, the client runs the search, and the next request carries a `tool_result` whose text ends in `Links: [...]`. A gateway in front of this relay (CPA, LiteLLM and the like) may forward that result with an empty link list, and an upstream model then reads the history as a search that never happened: it asks again, the client answers with nothing again, and the turn ends with the model saying it did not search.
+
+`relay/claude_client_search.go` fills that result in before the request reaches the upstream. It is not a tool loop: the tools, the stream and the channel stay the ones the request chose, and the model reads the request the client sent with one member changed.
+
+- It reads only the last `user` message, and only the `tool_result` blocks whose `tool_use_id` names a `tool_use` of a client tool called `WebSearch` (or `mcp__<server>__WebSearch`). The value of the last `Links:` member in the result text is read as a JSON array, across lines; a result with no such member, one that is not an array, one carrying a `url`, or one marked `is_error` is left alone. An earlier empty result is history and is never refilled, so a follow-up question does not rerun searches the user has moved past.
+- Each empty query runs once through `executeSearchCall`, the same authorized entry, provider selection and price the injected loops use, and is bounded to four searches per request. A search that finds nothing, fails or is refused leaves the client's result as written.
+- A filled result replaces the client's text with `Web search results for query: "<query>"`, a blank line, and `Links: [{"title": ..., "url": ...}]`.
+- The message slice is copied before the result is written: the controller reuses the request across attempts, so the body it holds keeps the client's own result and every attempt writes its own copy. A retry writes the earlier attempt's search from the ledger instead of running and paying for it again.
+
+The search is priced beside the request it was run for: the ledger travels in the context (`constant.ContextKeyClientSearchBackfill`) and `PostTextConsumeQuota` prices it with the text charge, so the consume log carries `server_tool_calls` and `server_tool_charges` for a request that itself answered as the model.
+
+## Tool calls in the consume log
+
+Every loop publishes what it ran, beside what it cost:
+
+- `server_tool_charges` (unchanged) totals the quota a request spent on tools, one entry per tool model and channel.
+- `server_tool_calls` lists each execution: `tool` (`web_search` or `web_fetch`), `contract` (`tools/search`, `tools/fetch`, `alpha/search`, `moonshot/search`, `moonshot/fetch`), `provider`, `outcome` (`success`, `empty`, `upstream_error` or `unavailable`), `cache_hit`, `channel_id` (the tool channel, or 0 for a global credential or the in-process fetcher), `quota` and the tool `model`.
+
+The loops also set `info.ToolExecution` once their answer has been written, so a looped request is found by the log page's tool endpoint filter (`model/log.go`, `applyToolContractLogFilter`) beside a request that called the tool route itself. That filter reads `other.server_tool_calls` as well as `other.tool_execution.contract`.
+
 ## Failures
 
 A failed search does not fail the request unless authorization was refused. The result block carries an error instead:

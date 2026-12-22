@@ -8309,6 +8309,10 @@
     "The character the answer starts at.": "回答の開始位置となる文字です。",
     "How many characters one answer holds.": "1 回の回答に含める文字数です。",
     "Keep the page's link list in the answer.": "ページのリンク一覧を回答に含めます。",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "URL に #offset=N&max_chars=M を付けると範囲を読み取れます。"
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "URL に #offset=N&max_chars=M を付けると範囲を読み取れます。",
+    "Web page fetch": "ウェブページ取得",
+    "Tool charges": "ツール料金",
+    "Search ×{{count}}": "検索 ×{{count}}",
+    "Fetch ×{{count}}": "取得 ×{{count}}"
   }
 }

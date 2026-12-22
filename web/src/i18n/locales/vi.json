@@ -8309,6 +8309,10 @@
     "The character the answer starts at.": "Ký tự mà câu trả lời bắt đầu.",
     "How many characters one answer holds.": "Số ký tự một câu trả lời chứa.",
     "Keep the page's link list in the answer.": "Giữ danh sách liên kết của trang trong câu trả lời.",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "Đọc một phạm vi bằng cách thêm #offset=N&max_chars=M vào URL."
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "Đọc một phạm vi bằng cách thêm #offset=N&max_chars=M vào URL.",
+    "Web page fetch": "Tải trang web",
+    "Tool charges": "Phí công cụ",
+    "Search ×{{count}}": "Tìm kiếm ×{{count}}",
+    "Fetch ×{{count}}": "Tải ×{{count}}"
   }
 }

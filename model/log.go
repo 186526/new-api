@@ -536,7 +536,27 @@ func applyToolContractLogFilter(tx *gorm.DB, contract string) (*gorm.DB, error) 
 	default:
 		expression = `json_extract(CASE WHEN json_valid(logs.other) THEN logs.other ELSE '{}' END, '$.tool_execution.contract')`
 	}
-	return tx.Where(expression+" = ?", contract), nil
+	return tx.Where(`(`+expression+` = ? OR `+toolCallContractExists(tx.Dialector.Name())+`)`, contract, contract), nil
+}
+
+// toolCallContractExists matches a log whose middle layer ran a tool against
+// the contract in any of its calls. A request that searched inside its own tool
+// loop has no tool_execution member, so the tool endpoint filter reads the
+// per-call list as well; the placeholder is bound to the same contract.
+func toolCallContractExists(dialect string) string {
+	switch dialect {
+	case "clickhouse":
+		return `arrayExists(member -> JSONExtractString(member, 'contract') = ?, JSONExtractArrayRaw(JSONExtractString(logs.other, 'server_tool_calls')))`
+	case "postgres":
+		// jsonb, not json: json operations raise on a non-array value, so the
+		// member is read only when it is one. A log whose other is not JSON gives
+		// null here, which is not an array either.
+		return `EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(CASE WHEN logs.other IS JSON THEN CAST(logs.other AS jsonb) ELSE 'null'::jsonb END -> 'server_tool_calls') = 'array' THEN CAST(logs.other AS jsonb) -> 'server_tool_calls' ELSE '[]'::jsonb END) AS member WHERE member ->> 'contract' = ?)`
+	case "mysql":
+		return `EXISTS (SELECT 1 FROM JSON_TABLE(IF(JSON_VALID(logs.other), logs.other, '{}'), '$.server_tool_calls[*]' COLUMNS (contract VARCHAR(64) PATH '$.contract')) AS member WHERE member.contract = ?)`
+	default:
+		return `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(logs.other) THEN logs.other ELSE '{}' END, '$.server_tool_calls') AS member WHERE json_extract(member.value, '$.contract') = ?)`
+	}
 }
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {

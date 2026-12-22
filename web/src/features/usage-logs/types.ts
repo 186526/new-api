@@ -123,6 +123,29 @@ export interface ToolSurchargeItem {
   price: number
 }
 
+/** One tool a relay request ran inside its own loop, beside the model rounds. */
+export type ServerToolCall = {
+  tool: string
+  contract: string
+  provider?: string
+  outcome: 'success' | 'empty' | 'upstream_error' | 'unavailable'
+  cache_hit: boolean
+  channel_id: number
+  quota: number
+  model: string
+}
+
+export type ServerToolCharge = {
+  model: string
+  channel_id: number
+  quota: number
+}
+
+export type ServerSearchRound = {
+  quota: number
+  tier?: string
+}
+
 type ToolExecution = {
   contract: string
   provider?: string
@@ -141,6 +164,9 @@ type ImageCompressionWork = {
 
 export interface LogOtherData {
   tool_execution?: ToolExecution
+  server_tool_calls?: ServerToolCall[]
+  server_tool_charges?: ServerToolCharge[]
+  server_search_rounds?: ServerSearchRound[]
   image_compression?: ImageCompressionWork & {
     reason?: string
     outbound_status?: string

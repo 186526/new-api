@@ -8323,6 +8323,10 @@
     "The character the answer starts at.": "Символ, с которого начинается ответ.",
     "How many characters one answer holds.": "Сколько символов содержит один ответ.",
     "Keep the page's link list in the answer.": "Сохранять список ссылок страницы в ответе.",
-    "Read a range by adding #offset=N&max_chars=M to the URL.": "Чтобы прочитать диапазон, добавьте к URL #offset=N&max_chars=M."
+    "Read a range by adding #offset=N&max_chars=M to the URL.": "Чтобы прочитать диапазон, добавьте к URL #offset=N&max_chars=M.",
+    "Web page fetch": "Загрузка страницы",
+    "Tool charges": "Стоимость инструментов",
+    "Search ×{{count}}": "Поиск ×{{count}}",
+    "Fetch ×{{count}}": "Загрузка ×{{count}}"
   }
 }
