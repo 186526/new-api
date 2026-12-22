@@ -91,6 +91,9 @@ func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
 	if len(s.counts) == 0 {
 		return raw, nil
 	}
+	if document, ok := rewritten.(map[string]any); ok {
+		dropRewrittenSafeguards(document, format)
+	}
 	out, err := json.Marshal(rewritten)
 	if err != nil {
 		return nil, ErrInvalidDocument
@@ -99,6 +102,19 @@ func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
 		return nil, ErrLimit
 	}
 	return out, nil
+}
+
+// dropRewrittenSafeguards removes the top-level Anthropic safeguards member
+// once the body has been rewritten. That member describes the client's own
+// tool calls, which the rewritten text no longer matches, so forwarding it
+// would describe a request the upstream never receives. A body left unchanged
+// keeps it byte for byte. The anthropic-beta header is not touched: Claude
+// Code reads the feature flag there regardless of the body.
+func dropRewrittenSafeguards(document map[string]any, format Format) {
+	if format != Claude {
+		return
+	}
+	delete(document, "safeguards")
 }
 
 func (s *Session) walk(node any, format Format, active scope, key string, depth int) (any, error) {

@@ -118,6 +118,11 @@ type ChannelSettings struct {
 	// "native" keep the native endpoint; "chat" summarizes the conversation
 	// through one Chat completion instead.
 	ResponsesCompaction string `json:"responses_compaction,omitempty"`
+	// CacheControlPassthrough sends a Claude cache_control breakpoint on the
+	// content parts of a Chat request. Most OpenAI-compatible upstreams reject
+	// the member as an unknown field, so it is off unless the channel's
+	// operator turns it on; OpenRouter's Claude surface accepts it regardless.
+	CacheControlPassthrough bool `json:"cache_control_passthrough,omitempty"`
 }
 
 const (
@@ -983,4 +988,16 @@ func validateAdvancedCustomRouteAuth(index int, auth *AdvancedCustomRouteAuth) e
 	default:
 		return fmt.Errorf("advanced_custom.advanced_routes[%d].auth.type is invalid: %s", index, auth.Type)
 	}
+}
+
+// TargetRequestFields names, for the upstream one request attempt targets, the
+// members that upstream cannot read. The host fills it from the selected
+// channel; zero value keeps every member.
+type TargetRequestFields struct {
+	// ResponsesStateful reports an upstream that holds Responses state, so
+	// previous_response_id and conversation reach it.
+	ResponsesStateful bool
+	// DropsPromptCache reports an upstream that has no OpenAI prompt cache
+	// hints (Claude and Gemini), so prompt_cache_* is removed before sending.
+	DropsPromptCache bool
 }

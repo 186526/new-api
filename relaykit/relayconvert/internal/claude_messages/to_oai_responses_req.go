@@ -46,6 +46,7 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 	// the raw Claude value would produce an invalid upstream request.
 	responsesRequest := &dto.OpenAIResponsesRequest{
 		Model:             claudeRequest.Model,
+		PromptCacheKey:    claudePromptCacheKeyRaw(claudeRequest.Metadata),
 		Input:             input,
 		Instructions:      instructions,
 		Metadata:          append(json.RawMessage(nil), claudeRequest.Metadata...),

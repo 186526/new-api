@@ -17,11 +17,15 @@ import (
 // store: 数据存储授权字段，涉及用户隐私（仅 OpenAI、Responses API 支持，默认允许透传，禁用后可能导致 Codex 无法使用）
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
-func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
+// previous_response_id / conversation: 有状态的 Responses 字段，只发往自身持有响应状态的上游
+// prompt_cache_key / prompt_cache_options / prompt_cache_retention: OpenAI 的缓存提示，发往 Claude 或 Gemini 上游前剥离
+//
+// target 描述这一份请求最终发往的上游，取自 relay.TargetRequestFieldsFor(info)。
+func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool, target dto.TargetRequestFields) ([]byte, error) {
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
 		return jsonData, nil
 	}
-	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {
+	if !hasRemovableDisabledField(jsonData, channelOtherSettings, target) {
 		return jsonData, nil
 	}
 
@@ -86,6 +90,8 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 		}
 	}
 
+	deleteTargetDisabledFields(data, target)
+
 	jsonDataAfter, err := common.Marshal(data)
 	if err != nil {
 		common.SysError(common.LogText("RemoveDisabledFields Marshal error :%s", err.Error()))
@@ -94,7 +100,26 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	return jsonDataAfter, nil
 }
 
-func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) bool {
+// targetDisabledFields lists the top-level members that only one kind of
+// upstream understands.
+func targetDisabledFields(target dto.TargetRequestFields) []string {
+	fields := make([]string, 0, 5)
+	if !target.ResponsesStateful {
+		fields = append(fields, "previous_response_id", "conversation")
+	}
+	if target.DropsPromptCache {
+		fields = append(fields, "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention")
+	}
+	return fields
+}
+
+func deleteTargetDisabledFields(data map[string]json.RawMessage, target dto.TargetRequestFields) {
+	for _, field := range targetDisabledFields(target) {
+		delete(data, field)
+	}
+}
+
+func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, target dto.TargetRequestFields) bool {
 	values := gjson.GetManyBytes(
 		jsonData,
 		"service_tier",
@@ -105,12 +130,20 @@ func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.Channel
 		"stream_options.include_obfuscation",
 	)
 
-	return (!channelOtherSettings.AllowServiceTier && values[0].Exists()) ||
+	if (!channelOtherSettings.AllowServiceTier && values[0].Exists()) ||
 		(!channelOtherSettings.AllowInferenceGeo && values[1].Exists()) ||
 		(!channelOtherSettings.AllowSpeed && values[2].Exists()) ||
 		(channelOtherSettings.DisableStore && values[3].Exists()) ||
 		(!channelOtherSettings.AllowSafetyIdentifier && values[4].Exists()) ||
-		(!channelOtherSettings.AllowIncludeObfuscation && values[5].Exists())
+		(!channelOtherSettings.AllowIncludeObfuscation && values[5].Exists()) {
+		return true
+	}
+	for _, field := range targetDisabledFields(target) {
+		if gjson.GetBytes(jsonData, field).Exists() {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoveGeminiDisabledFields removes disabled fields from Gemini request JSON data

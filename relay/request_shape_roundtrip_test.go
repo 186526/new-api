@@ -33,7 +33,7 @@ func legacyChatRequest(t *testing.T, request *dto.GeneralOpenAIRequest, info *re
 	if err != nil {
 		t.Fatalf("marshal chat request: %v", err)
 	}
-	chatJSON, err = relaycommon.RemoveDisabledFields(chatJSON, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	chatJSON, err = relaycommon.RemoveDisabledFields(chatJSON, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		t.Fatalf("remove disabled fields: %v", err)
 	}

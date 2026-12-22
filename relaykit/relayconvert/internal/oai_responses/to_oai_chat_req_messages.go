@@ -78,6 +78,10 @@ type chatToolTurn struct {
 func (t *chatToolTurn) consume(ctx context.Context, item map[string]any, messages *[]dto.Message) error {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	switch itemType {
+	case responsesInputTypeReasoning, responsesInputTypeItemReference:
+		// Reasoning state and references to items the upstream holds have no
+		// Chat message form; skipping keeps them from becoming empty turns.
+		return nil
 	case responsesInputTypeFunctionCall, responsesInputTypeCustomToolCall:
 		var toolCall dto.ToolCallRequest
 		var err error

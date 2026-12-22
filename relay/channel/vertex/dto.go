@@ -2,7 +2,9 @@ package vertex
 
 import (
 	"encoding/json"
+	"maps"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -37,6 +39,34 @@ type VertexAIClaudeRequest struct {
 	ChatTemplateKwargs json.RawMessage     `json:"chat_template_kwargs,omitempty"`
 	Speed              json.RawMessage     `json:"speed,omitempty"`
 	ServiceTier        string              `json:"service_tier,omitempty"`
+
+	// Extra carries the top-level members ClaudeRequest.Extra held that this
+	// struct does not model. MarshalJSON never writes a modelled member from it.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// vertexClaudeRequestMembers names every member VertexAIClaudeRequest models.
+var vertexClaudeRequestMembers = []string{
+	"anthropic_version", "prompt", "messages", "system", "cache_control",
+	"inference_geo", "max_tokens", "max_tokens_to_sample", "stop_sequences",
+	"temperature", "top_p", "top_k", "stream", "tools", "safeguards",
+	"context_management", "output_config", "output_format", "container",
+	"tool_choice", "thinking", "mcp_servers", "metadata", "chat_template_kwargs",
+	"speed", "service_tier",
+}
+
+func (r VertexAIClaudeRequest) MarshalJSON() ([]byte, error) {
+	type requestFields VertexAIClaudeRequest
+	data, err := common.Marshal(requestFields(r))
+	if err != nil || len(r.Extra) == 0 {
+		return data, err
+	}
+	merged := make(map[string]json.RawMessage, len(r.Extra)+len(vertexClaudeRequestMembers))
+	maps.Copy(merged, r.Extra)
+	if err := common.Unmarshal(data, &merged); err != nil {
+		return nil, err
+	}
+	return common.Marshal(merged)
 }
 
 func copyRequest(req *dto.ClaudeRequest, version string) *VertexAIClaudeRequest {
@@ -67,5 +97,6 @@ func copyRequest(req *dto.ClaudeRequest, version string) *VertexAIClaudeRequest 
 		ChatTemplateKwargs: req.ChatTemplateKwargs,
 		Speed:              req.Speed,
 		ServiceTier:        req.ServiceTier,
+		Extra:              req.Extra,
 	}
 }

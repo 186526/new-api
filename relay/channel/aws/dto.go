@@ -1,10 +1,12 @@
 package aws
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,22 +16,136 @@ import (
 
 type AwsClaudeRequest struct {
 	// AnthropicVersion should be "bedrock-2023-05-31"
-	AnthropicVersion  string              `json:"anthropic_version"`
-	AnthropicBeta     json.RawMessage     `json:"anthropic_beta,omitempty"`
-	System            any                 `json:"system,omitempty"`
-	Messages          []dto.ClaudeMessage `json:"messages"`
-	MaxTokens         *uint               `json:"max_tokens,omitempty"`
-	Temperature       *float64            `json:"temperature,omitempty"`
-	TopP              *float64            `json:"top_p,omitempty"`
-	TopK              *int                `json:"top_k,omitempty"`
-	StopSequences     []string            `json:"stop_sequences,omitempty"`
-	Tools             any                 `json:"tools,omitempty"`
-	ToolChoice        any                 `json:"tool_choice,omitempty"`
-	Safeguards        json.RawMessage     `json:"safeguards,omitempty"`
-	ContextManagement json.RawMessage     `json:"context_management,omitempty"`
-	Thinking          *dto.Thinking       `json:"thinking,omitempty"`
-	OutputConfig      json.RawMessage     `json:"output_config,omitempty"`
-	//Metadata         json.RawMessage     `json:"metadata,omitempty"`
+	AnthropicVersion   string              `json:"anthropic_version"`
+	AnthropicBeta      json.RawMessage     `json:"anthropic_beta,omitempty"`
+	System             any                 `json:"system,omitempty"`
+	Messages           []dto.ClaudeMessage `json:"messages"`
+	MaxTokens          *uint               `json:"max_tokens,omitempty"`
+	Temperature        *float64            `json:"temperature,omitempty"`
+	TopP               *float64            `json:"top_p,omitempty"`
+	TopK               *int                `json:"top_k,omitempty"`
+	StopSequences      []string            `json:"stop_sequences,omitempty"`
+	Tools              any                 `json:"tools,omitempty"`
+	ToolChoice         any                 `json:"tool_choice,omitempty"`
+	Safeguards         json.RawMessage     `json:"safeguards,omitempty"`
+	ContextManagement  json.RawMessage     `json:"context_management,omitempty"`
+	Thinking           *dto.Thinking       `json:"thinking,omitempty"`
+	OutputConfig       json.RawMessage     `json:"output_config,omitempty"`
+	Container          json.RawMessage     `json:"container,omitempty"`
+	McpServers         json.RawMessage     `json:"mcp_servers,omitempty"`
+	Metadata           json.RawMessage     `json:"metadata,omitempty"`
+	ChatTemplateKwargs json.RawMessage     `json:"chat_template_kwargs,omitempty"`
+	Speed              json.RawMessage     `json:"speed,omitempty"`
+	ServiceTier        string              `json:"service_tier,omitempty"`
+	OutputFormat       json.RawMessage     `json:"output_format,omitempty"`
+
+	// Extra keeps top-level members this struct does not model, so a member
+	// ClaudeRequest.Extra carried to Bedrock is forwarded instead of dropped.
+	// MarshalJSON never writes a modelled member from it.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// awsClaudeRequestMembers names every member AwsClaudeRequest models, so
+// UnmarshalJSON keeps the rest in Extra and MarshalJSON never writes a modelled
+// member from it. The order decides the byte order of the members AwsClaudeRequest
+// writes, so a request without Extra renders exactly as it did before Extra
+// existed.
+var awsClaudeRequestMembers = []string{
+	"anthropic_version", "anthropic_beta", "system", "messages", "max_tokens",
+	"temperature", "top_p", "top_k", "stop_sequences", "tools", "tool_choice",
+	"safeguards", "context_management", "thinking", "output_config", "container",
+	"mcp_servers", "metadata", "chat_template_kwargs", "speed", "service_tier",
+	"output_format",
+}
+
+func (r *AwsClaudeRequest) UnmarshalJSON(data []byte) error {
+	type requestFields AwsClaudeRequest
+	if err := common.Unmarshal(data, (*requestFields)(r)); err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage
+	if err := common.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	for _, known := range awsClaudeRequestMembers {
+		delete(all, known)
+	}
+	// Bedrock InvokeModel rejects a top-level cache_control, which Anthropic's
+	// own endpoint accepts. It has never been modelled here, so drop it rather
+	// than forward it as an unknown member. model and stream belong to the
+	// caller and are removed again in buildAwsRequestBody.
+	delete(all, "cache_control")
+	delete(all, "model")
+	delete(all, "stream")
+	if len(all) > 0 {
+		r.Extra = all
+	}
+	return nil
+}
+
+func (r AwsClaudeRequest) MarshalJSON() ([]byte, error) {
+	type requestFields AwsClaudeRequest
+	data, err := common.Marshal(requestFields(r))
+	if err != nil {
+		return nil, err
+	}
+	if len(r.Extra) == 0 {
+		return data, nil
+	}
+	var modelledFields map[string]json.RawMessage
+	if err := common.Unmarshal(data, &modelledFields); err != nil {
+		return nil, err
+	}
+	ordered, err := mergedClaudeRequestFields(modelledFields, r.Extra, awsClaudeRequestMembers)
+	if err != nil {
+		return nil, err
+	}
+	return ordered, nil
+}
+
+// mergedClaudeRequestFields writes the modelled members in their declared
+// order and every extra member after them. model and stream are members of the
+// caller's request rather than of this struct, so a cleared field of the
+// struct never hides them.
+func mergedClaudeRequestFields(modelled, extra map[string]json.RawMessage, order []string) ([]byte, error) {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	first := true
+	writeMember := func(name string, value json.RawMessage) error {
+		if !first {
+			out.WriteByte(',')
+		}
+		first = false
+		encodedName, err := common.Marshal(name)
+		if err != nil {
+			return err
+		}
+		out.Write(encodedName)
+		out.WriteByte(':')
+		out.Write(value)
+		return nil
+	}
+	for _, name := range order {
+		value, ok := modelled[name]
+		if !ok {
+			continue
+		}
+		if err := writeMember(name, value); err != nil {
+			return nil, err
+		}
+	}
+	names := make([]string, 0, len(extra))
+	for name := range extra {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := writeMember(name, extra[name]); err != nil {
+			return nil, err
+		}
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
 }
 
 func formatRequest(requestBody io.Reader, requestHeader http.Header) (*AwsClaudeRequest, error) {

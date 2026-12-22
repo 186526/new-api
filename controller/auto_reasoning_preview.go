@@ -262,7 +262,7 @@ func previewApplyReasoningOverrides(info *relaycommon.RelayInfo, value any, remo
 	}
 	if removeDisabled {
 		var err error
-		raw, err = relaycommon.RemoveDisabledFields(raw, info.ChannelOtherSettings, false)
+		raw, err = relaycommon.RemoveDisabledFields(raw, info.ChannelOtherSettings, false, relaycommon.TargetRequestFieldsFor(info))
 		if err != nil {
 			return nil, err
 		}

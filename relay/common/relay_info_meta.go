@@ -201,16 +201,25 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	if info != nil && info.convOptions != nil {
 		return info.convOptions
 	}
-	otherSettings, hasOtherSettings := info.channelOtherSettings()
-	options := ConvOptionsFor(info.GetChannelType(), otherSettings, hasOtherSettings)
+	channelType, otherSettings, hasOtherSettings := info.conversionChannelSettings()
+	options := ConvOptionsFor(channelType, otherSettings, hasOtherSettings)
+	if info != nil && info.ChannelMeta != nil && info.ChannelSetting.CacheControlPassthrough {
+		options.CacheControlPassthrough = true
+	}
 	if info != nil {
 		info.convOptions = options
 	}
 	return options
 }
 
-// channelOtherSettings is the per-channel tool-loss policy source, read from
-// ChannelMeta when the handler has attached it.
+// conversionChannelSettings is the per-channel tool-loss policy source and the
+// channel type. A nil RelayInfo keeps the zero type and no settings.
+func (info *RelayInfo) conversionChannelSettings() (int, dto.ChannelOtherSettings, bool) {
+	otherSettings, hasOtherSettings := info.channelOtherSettings()
+	return info.GetChannelType(), otherSettings, hasOtherSettings
+}
+
+// channelOtherSettings is read from ChannelMeta when the handler has attached it.
 func (info *RelayInfo) channelOtherSettings() (dto.ChannelOtherSettings, bool) {
 	if info == nil || info.ChannelMeta == nil {
 		return dto.ChannelOtherSettings{}, false
@@ -228,6 +237,7 @@ func ConvOptionsFor(channelType int, otherSettings dto.ChannelOtherSettings, has
 	claudeSettings := model_setting.GetClaudeSettings()
 	geminiSettings := model_setting.GetGeminiSettings()
 	options := &convmeta.Options{
+		CacheControlPassthrough: channelType == constant.ChannelTypeOpenRouter,
 		Claude: convmeta.ClaudeOptions{
 			ThinkingAdapterEnabled:                claudeSettings.ThinkingAdapterEnabled,
 			ThinkingAdapterBudgetTokensPercentage: claudeSettings.ThinkingAdapterBudgetTokensPercentage,

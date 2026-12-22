@@ -435,6 +435,10 @@ type ResponsesOutput struct {
 	ItemError           json.RawMessage `json:"error,omitempty"`
 	ApprovalRequestID   string          `json:"approval_request_id,omitempty"`
 	MCPTools            json.RawMessage `json:"tools,omitempty"`
+	// EncryptedContent is the opaque reasoning state a Responses upstream
+	// returns on a reasoning item and accepts back on the next turn. Without
+	// it the state is dropped at decode time and a replay cannot carry it.
+	EncryptedContent *string `json:"encrypted_content,omitempty"`
 }
 
 // MarshalJSON keeps every item type within its protocol-specific schema.
@@ -498,12 +502,13 @@ func (r ResponsesOutput) MarshalJSON() ([]byte, error) {
 			summary = []ResponsesReasoningSummaryPart{}
 		}
 		return kitutil.Marshal(struct {
-			Type    string                          `json:"type"`
-			ID      string                          `json:"id,omitempty"`
-			Status  string                          `json:"status,omitempty"`
-			Summary []ResponsesReasoningSummaryPart `json:"summary"`
-			Content []ResponsesOutputContent        `json:"content,omitempty"`
-		}{Type: r.Type, ID: r.ID, Status: r.Status, Summary: summary, Content: r.Content})
+			Type             string                          `json:"type"`
+			ID               string                          `json:"id,omitempty"`
+			Status           string                          `json:"status,omitempty"`
+			Summary          []ResponsesReasoningSummaryPart `json:"summary"`
+			Content          []ResponsesOutputContent        `json:"content,omitempty"`
+			EncryptedContent *string                         `json:"encrypted_content,omitempty"`
+		}{Type: r.Type, ID: r.ID, Status: r.Status, Summary: summary, Content: r.Content, EncryptedContent: r.EncryptedContent})
 	case "function_call":
 		arguments := r.Arguments
 		if len(arguments) == 0 {

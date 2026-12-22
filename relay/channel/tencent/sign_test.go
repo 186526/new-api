@@ -172,7 +172,7 @@ func TestDoRequestSignsTheBytesItSends(t *testing.T) {
 
 			jsonData, err := common.Marshal(converted)
 			require.NoError(t, err)
-			jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, false)
+			jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, false, dto.TargetRequestFields{})
 			require.NoError(t, err)
 			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 			require.NoError(t, err)

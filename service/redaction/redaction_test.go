@@ -841,3 +841,54 @@ func decodeRedactionFixture(t *testing.T, body []byte) map[string]any {
 	}
 	return document
 }
+
+func TestRequestRedactionDropsSafeguardsOnlyWhenBodyChanges(t *testing.T) {
+	cfg := DefaultConfig()
+	policy, err := Compile(cfg, 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safeguards := `,"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]`
+	changed := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"alice@example.invalid"}]` + safeguards + `}`)
+	session, err := policy.NewSession(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := session.RewriteJSON(changed, Claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "safeguards") || strings.Contains(string(out), "alice@example.invalid") {
+		t.Fatalf("rewritten Claude body kept the stale safeguards member: %s", out)
+	}
+	unchanged := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"carol@example.invalid"}]` + safeguards + `}`)
+	unchangedSession, err := policy.NewSession(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := unchangedSession.RewriteJSON(unchanged, Claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(kept), "safeguards") {
+		fields := make([]string, 0)
+		var document map[string]any
+		_ = json.Unmarshal(kept, &document)
+		for field := range document {
+			fields = append(fields, field)
+		}
+		t.Fatalf("a body the redaction did not change keeps its safeguards member: %v", fields)
+	}
+	chat := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"alice@example.invalid"}],"safeguards":[]}`)
+	chatSession, err := policy.NewSession(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatOut, err := chatSession.RewriteJSON(chat, Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(chatOut), "safeguards") {
+		t.Fatalf("only the Claude format drops safeguards: %s", chatOut)
+	}
+}

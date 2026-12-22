@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -170,6 +171,17 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if apiErr := relayClientSearchBackfill(c, info, request); apiErr != nil {
 		return apiErr
 	}
+	if !round.passThrough {
+		// A gateway carrier written by an earlier hop is gateway state: a native
+		// Anthropic, Bedrock or Vertex upstream would reject it or read it as a
+		// real redacted_thinking block, and the request also carries whatever
+		// breakpoints the client wrote. Both are repaired before the body is built.
+		relayconvert.StripGatewayCarriers(request)
+		relayconvert.TrimPromptCacheBreakpoints(request)
+		if info.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
+			relayconvert.ApplyPromptCacheBreakpoints(request, info.GetEstimatePromptTokens())
+		}
+	}
 
 	if !round.passThrough &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
@@ -228,7 +240,7 @@ func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 		}
 	}
 	// remove disabled fields for Claude API
-	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

@@ -13,6 +13,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -224,6 +225,15 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		convertedRequest = nativeRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
+	// A request converted into the Claude dialect ends at an Anthropic-dialect
+	// upstream. Strip a carrier an earlier hop parked in the history and manage
+	// the breakpoints the upstream charges for; a marker is only written when the
+	// prefix is long enough to be cached.
+	if claudeRequest, ok := convertedRequest.(*dto.ClaudeRequest); ok {
+		relayconvert.StripGatewayCarriers(claudeRequest)
+		relayconvert.TrimPromptCacheBreakpoints(claudeRequest)
+		relayconvert.ApplyPromptCacheBreakpoints(claudeRequest, info.GetEstimatePromptTokens())
+	}
 	systemPromptRewritten := false
 	if req, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
 		before := len(req.Messages)
@@ -241,7 +251,7 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
-	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

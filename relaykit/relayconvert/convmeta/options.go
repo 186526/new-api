@@ -19,6 +19,10 @@ type Options struct {
 	// stream with a protocol-native failure event instead.
 	ToolLossPolicy types.ConversionLossPolicy
 
+	// CacheControlPassthrough reports whether the channel operator allowed a
+	// Claude cache_control breakpoint to cross into a Chat request body.
+	CacheControlPassthrough bool
+
 	// OpenRouterDialect marks the upstream as OpenRouter's OpenAI-compatible
 	// surface, which accepts extra fields (reasoning config, cache_control on
 	// system parts) that converters emit only for that dialect. The host sets
@@ -137,4 +141,10 @@ func (o *Options) EffectiveToolLossPolicy() types.ConversionLossPolicy {
 		return types.ConversionLossPolicyAllow
 	}
 	return o.ToolLossPolicy
+}
+
+// CacheControlPassthroughOf reports whether cache_control may cross to the
+// upstream of this conversion. OptionsOf already tolerates a nil Meta.
+func CacheControlPassthroughOf(m Meta) bool {
+	return OptionsOf(m).CacheControlPassthrough
 }
