@@ -19,7 +19,8 @@ const (
 )
 
 // Script is the administrator's named JavaScript source. The setting around
-// it uses fields and size from the model scope room contract.
+// it names the scripts the Hook middleware matches by group, model or fallback
+// key.
 type Script struct {
 	Name string          `json:"name"`
 	Body json.RawMessage `json:"body"`
@@ -44,7 +45,7 @@ type scriptSet struct {
 var activeScripts atomic.Pointer[scriptSet]
 var scriptRegistryMu sync.Mutex
 
-// ParseScripts reads the room-shaped setting and returns each key's JavaScript
+// ParseScripts reads the Hook setting and returns each key's JavaScript
 // source. Empty entries are ignored. Duplicate keys and non-string scripts are
 // rejected.
 func ParseScripts(raw string) (map[string]string, error) {
@@ -125,15 +126,16 @@ func Load(sources map[string]string) error {
 	return nil
 }
 
-// Select returns the exact room key when loaded, then the empty-key fallback.
-func Select(model string, roomKey string) string {
+// Select returns the exact key when loaded, then the model key, then the
+// empty-key fallback.
+func Select(model string, key string) string {
 	scripts := activeScripts.Load()
 	if scripts == nil {
 		return ""
 	}
-	roomKey = strings.TrimSpace(roomKey)
-	if _, ok := scripts.runtimes[roomKey]; ok {
-		return roomKey
+	key = strings.TrimSpace(key)
+	if _, ok := scripts.runtimes[key]; ok {
+		return key
 	}
 	model = strings.TrimSpace(model)
 	if _, ok := scripts.runtimes[model]; ok {

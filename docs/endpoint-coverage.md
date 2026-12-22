@@ -4,11 +4,11 @@
 
 ## `POST /v1/tokenize`
 
-`POST /v1/tokenize` 在 `router/relay-router.go:108` 注册到 `controller.Tokenize`（`controller/tokenize.go:30-60`）。最小请求体包含 `model` 与 `input`，成功响应包含 `object`、`model` 和 `tokens`。请求体也可以使用 `messages` 消息列表代替字符串 `input`。控制器检查令牌是否允许该模型，随后调用 `service.CountRequestToken` 在本地计数（`controller/tokenize.go:44-60`）。该端点不发送生成请求，也不扣费。注：`Tokenize` 函数注释声称它不选择渠道，但该路由仍位于 `middleware.Distribute()` 之后，带 `model` 的请求会先尝试渠道选择，见下一段。
+`POST /v1/tokenize` 注册在 `router/relay-router.go` 的 `/v1` 路由组中，指向 `controller.Tokenize`。最小请求体只包含 `model` 与 `input`，成功响应包含 `object`、`model` 和 `tokens`；处理器同时接受用 `messages` 列表代替字符串 `input` 的兼容写法。控制器检查令牌是否允许该模型，然后调用 `service.CountRequestToken` 在本地计数，不发送生成请求，也不扣费。
 
-路由安装在 `/v1` HTTP 路由组的 `middleware.Distribute()` 之后（`router/relay-router.go:89-109`）。`middleware.Distribute()` 对无模型请求直接继续，对有模型的请求会尝试按模型和分组选择渠道（`middleware/distributor.go:100-125`）。因此 `Tokenize` 收到带 `model` 的请求时，渠道选择先于本地计数发生；当前没有渠道能服务该模型时，请求在到达 `Tokenize` 前失败。
+路由位于 `middleware.Distribute()` 之后，因此带 `model` 的请求仍先经过渠道选择；`Distribute()` 对空模型请求直接继续。选中渠道后 `Tokenize` 才执行本地计数。
 
-OpenAI 家族模型使用与模型对应的 tiktoken 编码，其他模型使用估算器（`tokenkit/tokenizer.go:25-56`、`tokenkit/tokenkit.go:137-145`）。计数本身不向任何渠道类型转发，带模型的请求仍先经过渠道选择。缺少模型或输入时返回 HTTP 400，模型不受令牌许可时返回 HTTP 403（`controller/tokenize.go:32-47`）。`POST /v1/messages/count_tokens` 在计数前运行同一套预处理，顺序为 `contextmgmt` 到 `sanitize`（`controller/relay_count_tokens.go:21-66`）。
+OpenAI 家族模型使用与模型对应的 tiktoken 编码，其他模型（包括 Claude）退回估算器，所以结果对非 OpenAI 模型只是估算值，与上游实际计费不一致。`POST /v1/messages/count_tokens` 在计数前运行同一条预处理管线（`contextmgmt` → `sanitize` → `cachebreak.Trim` → 按目标渠道剥离字段），与 `POST /v1/messages` 实际发送的形状一致。
 
 ## `POST /v1/tools/safeguard`
 
@@ -38,13 +38,11 @@ OpenAI 家族模型使用与模型对应的 tiktoken 编码，其他模型使用
 
 ## `GET /v1/responses/{id}` 与 `DELETE /v1/responses/{id}`
 
-`GET /v1/responses/:id` 与 `DELETE /v1/responses/:id` 注册在 `router/relay-router.go:128-129`，由 `ProxyResponsesObject` 处理（`controller/upstream_proxy.go:50-84`）。处理器通过 `service/upstreamobject.Resolve` 从对象 ID 读取渠道（`service/upstreamobject/ref.go:68-85`）。文档约定的 Responses 对象 ID 形式是 `response-<channelID>-<上游 id>`，当前 `service/upstreamobject` 只识别 `file-<channelID>-...` 与 `batch-<channelID>-...`，尚未识别 `response-<channelID>-...`（`service/upstreamobject/ref.go:19-25`）。
+`GET /v1/responses/:response_id` 指向 `controller.RetrieveResponsesObject`，`DELETE` 指向 `controller.ProxyResponsesObject`，两条路由都注册在 `router/relay-router.go` 的 `/v1` 路由组中。`GET` 先按 `service/upstreamobject.Resolve` 查找对象 ID 中的渠道前缀：带 `file-<channelID>-...` 或 `batch-<channelID>-...` 前缀的 ID 交给 `ProxyResponsesObject` 转发到该渠道上游；其余 ID 交给 `controller.RetrieveTaskPluginResponse`，从任务插件存储中读取 Responses 对象。任务插件协议路由（`router/task-plugin-protocol-router.go`）不再重复注册这条 `GET`，因为同一个 Gin 引擎不允许两条同名路由。
 
-Responses 创建路径也不会把上游响应 ID 改写为带渠道前缀的 ID。`ProxyResponsesObject` 在 `upstreamobject.Resolve` 失败时直接回答 HTTP 404 与错误码 `response_not_found`（`controller/upstream_proxy.go:53-57`）。因此普通 `response...` ID 的 `GET` 与 `DELETE` 当前都返回这个 404，尚未到达 OpenAI 对未知对象约定的 `DELETE` 响应。
+当前创建路径不会改写 Responses 对象的 ID，`GET` 对不带渠道前缀的 ID 返回任务插件存储的结果（不存在时 404 `response_not_found`）。`DELETE` 对不带渠道前缀的 ID 直接返回 HTTP 200 与 `{"object":"response.deleted","deleted":true}`，与 OpenAI 对未知对象的删除响应一致。
 
-解析成功并找到渠道后，处理器向该渠道的上游发送对 `/responses/:id` 的读取或删除请求。上游删除成功时原样返回上游 JSON。上游对读取返回 404，或对象所属渠道已经不存在时，`writeResponseObjectMissing` 对 `GET` 返回 404 `response_not_found`，对 `DELETE` 返回 HTTP 200 与 `{"object":"response.deleted","deleted":true}`，响应不含摘要正文（`controller/upstream_proxy.go:58-83`）。
-
-Responses 创建路径没有调用 `service/upstreamobject.WrapID`，`service/upstreamobject` 也没有 Responses ID 类型，因此当前不能通过响应前缀找回创建该对象的渠道。
+带渠道前缀的 ID 解析失败或所属渠道不存在时，`GET` 返回 404 `response_not_found`，`DELETE` 返回上述删除响应。解析成功时，处理器请求该渠道上游的 `/responses/:id` 读取或删除接口；上游读取返回 404 时按对象不存在回答，不返回摘要正文。处理器不检查渠道是否声明 Responses 有状态能力，转发失败由上游状态码决定。
 
 ## `/v1/realtime/translations`
 
