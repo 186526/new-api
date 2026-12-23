@@ -245,7 +245,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	// The frame that ends the answer is still held back, and the recovery runs
 	// on the way out: a call closed inside it, or the text it held, would
-	// otherwise reach the client unread or be dropped.
+	// otherwise reach the client unread or be dropped. closingTemplate is that
+	// frame as the upstream sent it, the envelope the release writes into even
+	// when the recovery held every piece of its text; nothing of the frame is
+	// sent afterwards in that case.
+	closingTemplate := lastStreamData
 	if !downstreamGone && recoverableStreamFrame(info, lastStreamData, toolRecovery) {
 		rewritten, err := toolRecovery.recoverStreamToolDelta(lastStreamData)
 		if err != nil {
@@ -259,7 +263,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// The answer ended, so the text still held for an unterminated tag is sent
 	// as prose: dropping it would silently cut the answer the client reads.
 	if !downstreamGone && !formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
-		if err := writeHeldStreamText(c, info, toolRecovery, lastStreamData); err != nil {
+		if err := writeHeldStreamText(c, info, toolRecovery, closingTemplate); err != nil {
 			streamWriteErr = helper.WriteError(err)
 			downstreamGone = true
 		}
