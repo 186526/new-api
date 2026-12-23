@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service/safeguard"
 
 	"github.com/gin-gonic/gin"
 )
@@ -36,24 +36,24 @@ func contextCompactionRequested(request *dto.ClaudeRequest) bool {
 
 // applyContextCompaction answers a compact_20260112 edit on a channel that
 // cannot run it: the clear edits run first on the history they were written for,
-// then the older turns are summarized by one round on the same channel, the
-// summary takes their place, and the edit is removed so the upstream never sees
-// a strategy it cannot apply.
+// the older turns that remain are summarized by one round on the same channel,
+// the summary takes their place, and the edit is removed so the upstream never
+// sees a strategy it cannot apply.
 //
-// The summarization round bills as part of the Claude request: its usage is
-// folded into the usage the Claude helper settles with the request's own
-// billing session, so one inbound request writes one consume log. A round that
-// settled on its own would also settle the pre-charge before the answer it was
-// summarizing for had run.
+// The summarization round carries the administrator self-test marker in a
+// private context, so the Claude helper skips its own quota settlement and the
+// round bills as part of the request: its usage is folded into the usage the
+// outer request settles with, and one inbound request writes one consume log.
 func applyContextCompaction(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) *types.NewAPIError {
 	if !contextCompactionRequested(request) || len(request.Messages) <= compactEditSummaries {
 		relayconvert.ClearContextManagementMember(request)
 		return nil
 	}
+	before := len(request.Messages)
 	// The clear edit runs before the summary: the summary has to describe the
 	// history the edit leaves, and running it afterwards would summarize tool
 	// results the clear strategy meant to drop.
-	if _, err := relayconvert.ApplyContextManagement(context.Background(), request, 0); err != nil {
+	if _, err := relayconvert.ApplyContextManagement(c.Request.Context(), request, 0); err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	if len(request.Messages) <= compactEditSummaries {
@@ -64,7 +64,7 @@ func applyContextCompaction(c *gin.Context, info *relaycommon.RelayInfo, request
 	if apiErr != nil {
 		return apiErr
 	}
-	replaced := len(request.Messages) - compactEditSummaries - 1
+	replaced := before - compactEditSummaries
 	request.Messages = summarized.messages
 	request.ContextManagement = nil
 	RecordContextCompaction(info, replaced, summarized.usage)
@@ -122,6 +122,11 @@ func runClaudeSummaryRound(c *gin.Context, info *relaycommon.RelayInfo, request 
 	if err != nil {
 		return "", nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed)
 	}
+	// The round runs inside this request, so its own quota settlement is
+	// replaced by the one the request settles with after folding this usage in.
+	savedHTTPRequest := c.Request
+	c.Request = savedHTTPRequest.WithContext(safeguard.WithNoBilling(savedHTTPRequest.Context()))
+	defer func() { c.Request = savedHTTPRequest }()
 	restoreBody, err := installRequestBody(c, body)
 	if err != nil {
 		return "", nil, types.NewError(err, types.ErrorCodeConvertRequestFailed)

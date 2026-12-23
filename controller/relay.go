@@ -290,10 +290,13 @@ relayAttempts:
 			// The retry reads the stored body again, so the carrier has to leave
 			// the storage now; a body still carrying one would only be refused
 			// again, and the marker above answers that second refusal instead of
-			// retrying it.
-			relay.StripCarrierFromRequest(c)
-			service.RecordPolicyFailure(c, channel.Id, newAPIError, service.PolicyDecision{Action: "retry", Reason: "gateway_carrier_retried", Source: "system"})
-			continue
+			// retrying it. A body that cannot be rewritten is passed through
+			// unchanged, so the retry would repeat the refused bytes: the
+			// refusal then reaches the client instead.
+			if relay.StripCarrierFromRequest(c) && !service.DownstreamCommitted(c) {
+				service.RecordPolicyFailure(c, channel.Id, newAPIError, service.PolicyDecision{Action: "retry", Reason: "gateway_carrier_retried", Source: "system"})
+				continue
+			}
 		}
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)

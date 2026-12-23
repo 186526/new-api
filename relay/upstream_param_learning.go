@@ -136,6 +136,19 @@ func canonicalLearnableParam(name string) string {
 	return ""
 }
 
+// PrepareOutboundBody hands the body a request is about to send to the
+// corrections that outlived a refused attempt on this channel and model. A
+// member the upstream named as unsupported is removed from this attempt and
+// every later one until the learned entry expires, so a resend does not repeat
+// the same refusal.
+func PrepareOutboundBody(body []byte, channelID int, modelName string) []byte {
+	if len(body) == 0 || channelID <= 0 {
+		return body
+	}
+	stripped, _ := StripLearnedParams(body, channelID, modelName)
+	return stripped
+}
+
 // StripLearnedParams removes the parameters this channel and model refused
 // before, and reports them as diagnostics so the change stays visible.
 func StripLearnedParams(body []byte, channelID int, modelName string) ([]byte, []string) {

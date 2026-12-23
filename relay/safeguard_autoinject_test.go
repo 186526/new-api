@@ -86,6 +86,15 @@ func TestAutoJudgeStoresFlaggedVerdictAndKeepsTheAnswer(t *testing.T) {
 	assert.Equal(t, "call_1", verdict.Results[0].ID)
 }
 
+func TestAttachAutoVerdictWritesTheJudgementOnce(t *testing.T) {
+	c := safeguardContext(t)
+	c.Set(autoVerdictKey, &AutoVerdict{Status: safeguard.StatusOK})
+	body := []byte(`{"type":"message","content":[]}`)
+	attached := AttachAutoVerdict(c, body)
+	assert.Contains(t, string(attached), AutoVerdictMember)
+	assert.Equal(t, `{"type":"message","content":[]}`, string(body), "the stored body is left as it was")
+}
+
 func TestAutoJudgeSkipsATokenWithoutTheSwitch(t *testing.T) {
 	previous := safeguard_setting.Get()
 	t.Cleanup(func() { safeguard_setting.Activate(previous) })

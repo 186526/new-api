@@ -236,27 +236,29 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	recordChannelAffinityKey(c, cacheKey, channelID, time.Duration(ttlSeconds)*time.Second)
 }
 
-// BindChannelAffinityKey returns the upstream key the session is bound to, if
-// the bound channel is still the one selected and still serves the key.
-func BindChannelAffinityKey(c *gin.Context, channelID int) (string, bool) {
+// BindChannelAffinityKey returns the upstream key the session is bound to and
+// its index in the channel, if the bound channel is still the one selected and
+// still serves the key. The distributor keeps the index on the context so the
+// turn records the binding it actually used.
+func BindChannelAffinityKey(c *gin.Context, channelID int) (string, int, bool) {
 	cacheKey, _, ok := getChannelAffinityContext(c)
 	if !ok || cacheKey == "" || channelID <= 0 {
-		return "", false
+		return "", 0, false
 	}
 	binding, found, err := getChannelAffinityKeyCache().Get(channelAffinityKeyCacheKey(cacheKey))
 	if err != nil || !found || binding.ChannelID != channelID || binding.KeyID == "" {
-		return "", false
+		return "", 0, false
 	}
 	channel, err := model.GetChannelById(channelID, true)
 	if err != nil || channel == nil {
-		return "", false
+		return "", 0, false
 	}
-	for _, key := range channel.GetKeys() {
+	for index, key := range channel.GetKeys() {
 		if channelAffinityKeyID(key) == binding.KeyID {
-			return key, true
+			return key, index, true
 		}
 	}
-	return "", false
+	return "", 0, false
 }
 
 // recordChannelAffinityKey stores the key that served this request. A channel

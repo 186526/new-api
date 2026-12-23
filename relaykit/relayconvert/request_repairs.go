@@ -54,7 +54,8 @@ type CachePolicy struct {
 
 // ApplyPromptCachePolicy is the relay's entry point: it marks the allowed
 // positions of a request that carries no breakpoint of its own, and trims a
-// request over the upstream's limit. It answers the labels it marked.
+// request over the upstream's limit. It answers the labels it changed, trimmed
+// before marked.
 func ApplyPromptCachePolicy(request *dto.ClaudeRequest, policy CachePolicy, estimatedTokens int) []string {
 	if request == nil {
 		return nil
@@ -63,13 +64,17 @@ func ApplyPromptCachePolicy(request *dto.ClaudeRequest, policy CachePolicy, esti
 	if limit <= 0 {
 		limit = cachebreak.DefaultLimit
 	}
-	cachebreak.Trim(request, limit)
+	removed := cachebreak.Trim(request, limit)
 	if !policy.Inject {
-		return nil
+		return removed
 	}
-	return ApplyPromptCacheBreakpointsWith(request,
+	injected := ApplyPromptCacheBreakpointsWith(request,
 		cachebreak.Positions{System: policy.System, Tools: policy.Tools, Turn: policy.Turn},
 		estimatedTokens, policy.MinimumToken, limit)
+	if len(injected) == 0 {
+		return removed
+	}
+	return append(removed, injected...)
 }
 
 // TrimPromptCacheBreakpoints keeps a client request with too many breakpoints

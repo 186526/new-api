@@ -217,19 +217,8 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return apiErr
 	}
 	usage = settleContextCompactionUsage(info, usage)
-
-	if info.IsStream {
-		installClaudeAutoVerdictPrelude(c)
-	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
-}
-
-// installClaudeAutoVerdictPrelude makes the auto-judged turn travel as one
-// gateway event before the answer, the way the non-streaming body carries it
-// as a top-level member.
-func installClaudeAutoVerdictPrelude(c *gin.Context) {
-	InstallClaudeStreamPrelude(c)
 }
 
 // claudeLedgerBody converts the Claude request into the chat body Mistral
@@ -276,6 +265,9 @@ func claudeLedgerBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	if !c.GetBool(ginKeyServerSearchRound) {
+		jsonData = PrepareOutboundBody(jsonData, info.ChannelId, info.OriginModelName)
 	}
 	// apply param override
 	if len(info.ParamOverride) > 0 {

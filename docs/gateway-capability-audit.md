@@ -22,7 +22,7 @@
 | 四个缓存断点上限 | ✅ | `relaykit/relayconvert/internal/cachebreak/cachebreak.go:22-33`、`:79-99` | 第二批。超限时按请求顺序保留靠前的断点。 |
 | 自动注入避开最新助手轮次 | ✅ | `relaykit/relayconvert/internal/cachebreak/cachebreak.go:113-145`、`:281-298` | 第二批。候选为最后一个 system 块、最后一个工具定义和倒数第二个助手轮次。 |
 | Chat/Responses 到 Claude 自动写断点 | ✅ | `relay/prompt_cache.go:8-20`、`relay/claude_handler.go:195-199`、`relay/compatible_handler.go:234-242` | 第二批。发送目标为 Claude 方言时应用断点策略，转换到其它目标时只裁剪已有断点。 |
-| 渠道与多 key 会话粘性 | ✅ | `service/channel_affinity.go:205-310`、`middleware/distributor.go:570-580` | 第二批。绑定保存渠道 ID 和 key 的短哈希，key 不存在时回退轮询并重写绑定。 |
+| 渠道与多 key 会话粘性 | ✅ | `service/channel_affinity.go:205-310`、`:239-264`、`middleware/distributor.go:575-586` | 第二批。绑定保存渠道 ID 和 key 的短哈希；命中时 `BindChannelAffinityKey` 同时返回 key 下标，请求结束按实际使用的 key 重写绑定。key 不存在时回退轮询。 |
 | 缓存用量驱动粘性 TTL | ✅ | `service/text_quota.go:466-490`、`service/channel_affinity.go:312-353` | 第二批。只有上游确实返回缓存字段且读写都为零时缩短 TTL。 |
 
 ## 跨协议往返与上下文管理
@@ -34,7 +34,7 @@
 | 无主 `tool_result` 改为用户文本 | ✅ | `relaykit/relayconvert/internal/sanitize/tool_calls.go:101-123` | 第一批，提交 `c1ddaf5d4`。保留结果文字并移除没有对应调用的工具结构。 |
 | `clear_tool_uses_20250919` | ✅ | `relaykit/relayconvert/internal/contextmgmt/clear.go:25-70`、`:127-166`、`:228-252` | 第三批。支持触发器、保留轮次、`clear_at_least`、排除工具和输入清理。 |
 | `clear_tool_inputs` 保留 schema 必填项 | ✅ | `relaykit/relayconvert/internal/contextmgmt/clear.go:228-252`、`relaykit/relayconvert/internal/contextmgmt/clear_test.go:328-384` | 第三批。输入不是对象或缺少 schema 时不清空该调用。 |
-| `compact_20260112` 上下文管理 | 🟡 | `relay/claude_context_compaction.go:1-140`、`relay/claude_handler.go:178-181`、`relaykit/relayconvert/internal/contextmgmt/clear.go:25-70` | 第三批。转换到 Claude 的 Chat 与 Responses 请求会执行 clear 编辑；compact 编辑由 `applyContextCompaction` 在 Claude 原生 handler 中通过一次 Chat 摘要完成。该路径先摘要后执行 clear，摘要轮次经 `ClaudeHelper` 自行结算，两条都待合并。 |
+| `compact_20260112` 上下文管理 | ✅ | `relay/claude_context_compaction.go:38-70`、`:105-160`、`relaykit/relayconvert/internal/contextmgmt/clear.go:25-70` | 第三批。转换到 Claude 的 Chat 与 Responses 请求会执行 clear 编辑；compact 编辑由 `applyContextCompaction` 先执行 clear，再对剩余历史做一次 Chat 摘要。摘要轮次携带 `safeguard.WithNoBilling`，用量并入外层请求，一次入站请求只写一条消费日志。 |
 | 原生 Claude 路径清理上下文并剥离载体 | ✅ | `relay/claude_handler.go:183-199` | 第三批。发送前执行上下文管理、载体剥离和缓存断点策略。 |
 | 转换到 Claude 的 Chat/Responses 请求修复 | ✅ | `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go:20-30`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:178-192`、`relaykit/relayconvert/internal/to_claude_messages_common.go:12-28` | 第一、三批。两个主要入口在返回前执行工具配对；两个入口都会执行 `context_management` 并删除已经处理的成员。 |
 | carry 信封、AES-GCM 与 32 KiB 上限 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:31-80`、`:109-175` | 第二批。前缀为 `newapi:v2:`，随机 nonce 与密文合计最多 32 KiB。 |
@@ -47,7 +47,8 @@
 | Responses reasoning item 跳过空用户轮 | ✅ | `relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:257-297` | 第一批，提交 `c1ddaf5d4`。不能发送的推理项被跳过并记录诊断，不再生成空 user 轮。 |
 | 原生 Responses 状态字段按目标剥离 | ✅ | `relay/common/target_request_fields.go:26-43`、`relay/common/relay_info_request_fields.go:113-115`、`relay/request_shape.go:201-212` | 第二批。最终格式为 Responses 且渠道类型为 Codex 或 OpenAI 时保留 `previous_response_id` 与 `conversation`，其它目标删除。 |
 | 非流式正文工具调用恢复 | ✅ | `relay/channel/openai/relay-openai.go:516`、`relaykit/relayconvert/text_tool_calls.go:11-38`、`relaykit/relayconvert/internal/texttools/parse.go:1-17` | 第四批。支持 Hermes/Qwen、DeepSeek DSML 和 GLM 三类正文。 |
-| 流式正文工具调用恢复 | 🟡 | `relaykit/relayconvert/internal/texttools/stream.go:8-124` | 第四批。解析器和缓冲上限已有，生产 SSE 路径尚未调用 `NewStreamParser`。 |
+| 流式正文工具调用恢复 | ✅ | `relay/channel/openai/stream_tool_recovery.go:55-150`、`relay/channel/openai/helper.go:89-100`、`relay/channel/openai/relay-openai.go:167-347`、`relaykit/relayconvert/text_tool_stream.go:14-82` | 第四批。OpenAI 格式的 Chat 流每个 choice 各持一个 `StreamParser`，标签跨 delta 时扣留，闭合后在同帧改写为 `tool_calls`；原生 `tool_calls` 出现后停止解析，代码块与引用块内不解析。开关读取 `TextToolCallRecovery`，与非流式路径一致。 |
+| 流式复读检测 | ✅ | `relay/channel/openai/stream_repeat.go:14-79`、`relay/channel/openai/stream_repeat_cycle.go:10-35`、`setting/operation_setting/general_setting.go:23-25` | 第三批。`StreamRepeatDetection` 默认关闭；开启后读取 16 KiB 的回答正文，命中重复周期时只把 `repeated_text_cycle` 写入流状态，不改变任何字节。 |
 | integer 工具参数规范化 | ✅ | `relay/claude_handler.go:121-124`、`relay/compatible_handler.go:91-94`、`relaykit/relayconvert/normalize_tool_arguments.go:9-121` | 第三批。Claude 与 Chat handler 在渠道映射后规范化工具参数，整数形式的浮点数写成整数。 |
 
 ## 自适应降级、端点与扩展
@@ -55,7 +56,7 @@
 | 能力 | 状态 | 源码证据 | 修复批次与当前结果 |
 | --- | --- | --- | --- |
 | 运行时拒绝参数的学习 | ✅ | `relay/upstream_param_learning.go:19-44`、`:96-164`、`controller/relay.go:275-281` | 第三批。收到上游 400 或 422 且错误点名未知参数后，按渠道、模型和参数键缓存十分钟。 |
-| 学习结果从后续请求删除 | 🟡 | `relay/upstream_param_learning.go:139-164` | 第三批。`StripLearnedParams` 只有测试调用，发送请求的构造路径尚未调用它。 |
+| 学习结果从后续请求删除 | ✅ | `relay/upstream_param_learning.go:139-169`、`relay/claude_handler.go:269-271`、`relay/compatible_handler.go:265-267` | 第三批。Claude 与 Chat handler 在参数覆写前调用 `PrepareOutboundBody` 删除学习到的成员；服务端搜索的内部轮次保持原样。 |
 | DeepSeek 克隆渠道推理占位 | ✅ | `relaykit/dto/channel_settings.go:130-136`、`relay/channel/deepseek/adaptor.go:143-167`、`:352-362` | 第三批。DeepSeek 类型始终启用，同协议克隆渠道按 `deepseek_reasoning_history` 开启。 |
 | Bedrock Converse `cachePoint` | ✅ | `relay/channel/aws/converse_request.go:334-351`、`:373-424` | 第四批。断点写在对应内容或工具之后，超过四个时保留请求顺序靠前的四个。 |
 | Hook 的 200 ms、64 MiB 与实例池 | 🟡 | `pkg/hookjs/contract.go:13-35`、`pkg/hookjs/execute.go:152-202`、`pkg/hookjs/pool.go:12-128`、`pkg/hookjs/runtime_config.go:18-40`、`middleware/hook.go:45-79` | 第四批。带 `hookjs_wasi` 构建标签的 WASI 运行时、`pkg/hookjs/quickjs.wasm`、wazero 依赖、编译缓存、时间与内存上限、实例池和 relay 中间件已经存在；默认构建返回 `ErrRuntimeNotBundled`。管理员通过 `hookjs` 模型设置保存脚本，匹配顺序为分组、模型和空键回退；请求 Hook 可以改写完整 JSON 请求体、`model` 与请求头，也可以拒绝请求。完整非流式响应可以由响应 Hook 改写正文与响应头。当前没有独立的 Hook 上传页面，渠道 ID 不参与脚本匹配，生产中间件尚未收集流式终止帧并调用响应 Hook。请求 Hook 与响应 Hook 各用一份 1 秒截止时间；请求 Hook 改写 `model` 时同步 `original_model` 与请求体长度。 |
@@ -76,7 +77,7 @@
 | 按 token 开启自动分类器 | 🟡 | `model/token.go:31-38`、`model/token_cache.go:220-238`、`relay/safeguard_autoinject.go:30-33` | 第三批。字段和缓存已有，认证上下文没有写入该开关，自动入口也只检查全局设置。 |
 | 自动分类器短超时与限流 | ✅ | `relay/safeguard_autoinject.go:56-75`、`:108-117` | 第三批。默认 5 秒，每分钟每个 token 20 次，零表示不限制。 |
 | Claude 流式自动分类结果 | ✅ | `relay/claude_handler.go:220-232`、`relay/channel/claude/relay-claude.go:202-208`、`relay/safeguard_autoinject.go:337-413` | 第三批。首个 `message_start` 前写一个网关自有事件。 |
-| 非流式自动分类结果 | 🟡 | `relay/safeguard_autoinject.go:305-327` | 第三批。`AttachAutoVerdict` 已经实现，生产响应 handler 尚未调用它。 |
+| 非流式自动分类结果 | 🟡 | `relay/safeguard_autoinject.go:311-336`、`relay/claude_handler.go:246-262`、`relay/compatible_handler.go:262-267` | 第三批。`AttachAutoVerdict` 已能写入正文；Claude 流式判定帧改在出站 body 构造前安装，判定不再依赖响应后的回调。非流式回答的 handler 尚未调用 `AttachAutoVerdict`。 |
 
 ## 六个真实复现场景
 
@@ -102,4 +103,4 @@ Codex 返回带 `encrypted_content` 或 `rs_*` 的 reasoning item，下一轮经
 
 ### 6. `reasoning.effort=minimal` 打到不支持的渠道
 
-请求带上游不认识的 `reasoning.effort` 时，过去只会换渠道，下一个渠道仍返回 400。重试循环现在会从 400 或 422 错误正文学习未知成员，按渠道、模型和参数缓存十分钟（`relay/upstream_param_learning.go:19-44`、`:96-164`、`controller/relay.go:275-281`）。`StripLearnedParams` 已能删除 `reasoning.effort`，但发送路径尚未调用它，因此同一渠道和模型的后续请求仍可能重复发送该成员（`relay/upstream_param_learning.go:139-164`）。
+请求带上游不认识的 `reasoning.effort` 时，过去只会换渠道，下一个渠道仍返回 400。重试循环现在会从 400 或 422 错误正文学习未知成员，按渠道、模型和参数缓存十分钟（`relay/upstream_param_learning.go:19-44`、`:96-164`、`controller/relay.go:275-281`）。Claude 与 Chat handler 在构造出站 body 时调用 `PrepareOutboundBody`（`relay/upstream_param_learning.go:139-169`、`relay/claude_handler.go:269-271`、`relay/compatible_handler.go:265-267`），因此同一渠道与模型的后续请求不再发送被拒绝的成员。

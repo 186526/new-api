@@ -575,8 +575,12 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	// prefix cache that key holds keeps being read. A binding whose key is gone
 	// from the channel falls back to the rotation above and is rewritten by the
 	// next successful turn.
-	if boundKey, found := service.BindChannelAffinityKey(c, channel.Id); found {
+	if boundKey, boundIndex, found := service.BindChannelAffinityKey(c, channel.Id); found {
 		key = boundKey
+		// The index names the key the request leaves with, and the affinity
+		// record reads it back at the end of the turn: keeping the rotation's
+		// index here would rewrite the binding to a key the session never used.
+		index = boundIndex
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)

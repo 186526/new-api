@@ -183,7 +183,10 @@ func sendUpstreamProxy(c *gin.Context, channel *appmodel.Channel, method, upstre
 	original := *c.Request
 	forwarded := original.Clone(original.Context())
 	forwarded.Method = method
+	// The gateway path named the object; the channel reads its own management
+	// path, which carries no gateway prefix.
 	forwarded.URL.Path = upstreamPath
+	forwarded.URL.RawPath = ""
 	if contentType != "" {
 		forwarded.Header.Set("Content-Type", contentType)
 	}

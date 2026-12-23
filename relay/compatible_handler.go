@@ -120,9 +120,6 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if apiErr != nil {
 		return apiErr
 	}
-	if info.IsStream {
-		InstallClaudeStreamPrelude(c)
-	}
 	if safeguard.NoBilling(c.Request.Context()) {
 		return nil
 	}
@@ -264,6 +261,9 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	if !c.GetBool(ginKeyServerSearchRound) {
+		jsonData = PrepareOutboundBody(jsonData, info.ChannelId, info.OriginModelName)
 	}
 	if len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)

@@ -55,6 +55,16 @@ func TestStripLearnedParamsRemovesOnlyTheRefusedMembers(t *testing.T) {
 	assert.Equal(t, body, untouched)
 }
 
+func TestPrepareOutboundBodyRemovesTheLearnedMember(t *testing.T) {
+	channelID := 9_000_003
+	LearnUpstreamParamRefusalFor(channelID, "model-d", http.StatusUnprocessableEntity, []byte(`unsupported parameter "reasoning.effort"`))
+	body := []byte(`{"model":"model-d","reasoning":{"effort":"minimal"},"messages":[]}`)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(PrepareOutboundBody(body, channelID, "model-d"), &decoded))
+	reasoning := decoded["reasoning"].(map[string]any)
+	assert.NotContains(t, reasoning, "effort")
+}
+
 func normalizeOrder(values []string) []string {
 	sorted := append([]string(nil), values...)
 	for i := range sorted {
