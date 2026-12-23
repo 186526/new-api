@@ -2,6 +2,8 @@ package geminicache
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -159,11 +161,15 @@ func RenewLoop(ctx context.Context) {
 	if common.RDB == nil {
 		return
 	}
-	acquired, err := common.RDB.SetNX(ctx, renewLockKey, "1", renewLockTTL).Result()
+	owner, err := newRenewLockOwner()
+	if err != nil {
+		return
+	}
+	acquired, err := common.RDB.SetNX(ctx, renewLockKey, owner, renewLockTTL).Result()
 	if err != nil || !acquired {
 		return
 	}
-	defer common.RDB.Del(context.WithoutCancel(ctx), renewLockKey)
+	defer releaseRenewLock(context.WithoutCancel(ctx), owner)
 	if err := renewRecords(ctx); err != nil {
 		common.SysError(common.LogText("Gemini cache renewal failed: %v", err))
 	}
@@ -230,4 +236,30 @@ func cacheRecordKeys(ctx context.Context) ([]string, error) {
 		keys = append(keys, iter.Val())
 	}
 	return keys, iter.Err()
+}
+
+// renewLockOwnerScript deletes the renewal lock only when it still holds the
+// caller's owner token. A pass that runs past the lock TTL no longer owns the
+// lock another instance took, and its cleanup must leave that instance's lock
+// alone.
+var renewLockOwnerScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`
+
+// newRenewLockOwner names one renewal pass, so a stale pass cannot release the
+// lock of a pass that replaced it.
+func newRenewLockOwner() (string, error) {
+	buffer := make([]byte, 16)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buffer), nil
+}
+
+// releaseRenewLock deletes the lock only when owner still holds it.
+func releaseRenewLock(ctx context.Context, owner string) {
+	_ = common.RDB.Eval(ctx, renewLockOwnerScript, []string{renewLockKey}, owner).Err()
 }

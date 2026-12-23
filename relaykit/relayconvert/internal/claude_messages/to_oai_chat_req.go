@@ -59,8 +59,10 @@ func claudePromptCacheKeyOf(metadata json.RawMessage) string {
 		return ""
 	}
 	sessionId = strings.TrimSpace(sessionId)
+	// The cache key is capped in bytes, but the cut lands on a character
+	// boundary so a multi-byte session id never becomes invalid UTF-8.
 	if len(sessionId) > 64 {
-		sessionId = sessionId[:64]
+		sessionId = strings.ToValidUTF8(sessionId[:64], "")
 	}
 	return sessionId
 }

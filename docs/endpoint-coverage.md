@@ -38,11 +38,11 @@ OpenAI 家族模型使用与模型对应的 tiktoken 编码，其他模型（包
 
 ## `GET /v1/responses/{id}` 与 `DELETE /v1/responses/{id}`
 
-`GET /v1/responses/:response_id` 指向 `controller.RetrieveResponsesObject`，`DELETE` 指向 `controller.ProxyResponsesObject`，两条路由都注册在 `router/relay-router.go` 的 `/v1` 路由组中。`GET` 先按 `service/upstreamobject.Resolve` 查找对象 ID 中的渠道前缀：带 `file-<channelID>-...` 或 `batch-<channelID>-...` 前缀的 ID 交给 `ProxyResponsesObject` 转发到该渠道上游；其余 ID 交给 `controller.RetrieveTaskPluginResponse`，从任务插件存储中读取 Responses 对象。任务插件协议路由（`router/task-plugin-protocol-router.go`）不再重复注册这条 `GET`，因为同一个 Gin 引擎不允许两条同名路由。
+`GET /v1/responses/:response_id` 指向 `controller.RetrieveResponsesObject`，`DELETE` 指向 `controller.ProxyResponsesObject`，两条路由都注册在 `router/relay-router.go` 的 `/v1` 路由组中。`GET` 先按 `service/upstreamobject.Resolve` 查找对象 ID 中的渠道前缀：带 `file-<channelID>-...`、`batch-<channelID>-...` 或 `response-<channelID>-...` 前缀的 ID 交给 `ProxyResponsesObject` 转发到该渠道上游；其余 ID 交给 `controller.RetrieveTaskPluginResponse`，从任务插件存储中读取 Responses 对象。任务插件协议路由（`router/task-plugin-protocol-router.go`）不再重复注册这条 `GET`，因为同一个 Gin 引擎不允许两条同名路由。
 
-当前创建路径不会改写 Responses 对象的 ID，`GET` 对不带渠道前缀的 ID 返回任务插件存储的结果（不存在时 404 `response_not_found`）。`DELETE` 对不带渠道前缀的 ID 直接返回 HTTP 200 与 `{"object":"response.deleted","deleted":true}`，与 OpenAI 对未知对象的删除响应一致。
+非流式 `POST /v1/responses` 的答案由 `relay/channel/openai/relay_responses.go` 的 `writeResponsesJSON` 调用 `upstreamobject.RewriteResponses`，把顶层 `id` 改写为 `response-<channelID>-...`；流式答案的 `response.created` 仍发上游原 ID。`GET` 对不带渠道前缀的 ID 返回任务插件存储的结果（不存在时 404 `response_not_found`）。`DELETE` 对不带渠道前缀的 ID 直接返回 HTTP 200 与 `{"object":"response.deleted","deleted":true}`，与 OpenAI 对未知对象的删除响应一致。
 
-带渠道前缀的 ID 解析失败或所属渠道不存在时，`GET` 返回 404 `response_not_found`，`DELETE` 返回上述删除响应。解析成功时，处理器请求该渠道上游的 `/responses/:id` 读取或删除接口；上游读取返回 404 时按对象不存在回答，不返回摘要正文。处理器不检查渠道是否声明 Responses 有状态能力，转发失败由上游状态码决定。
+带渠道前缀的 ID 解析失败或所属渠道不存在时，`GET` 返回 404 `response_not_found`，`DELETE` 返回上述删除响应。解析成功时，处理器请求该渠道上游的 `/responses/:id` 读取或删除接口；上游读取返回 404 时按对象不存在回答，不返回摘要正文。处理器只对 OpenAI 与 Azure 渠道转发；其他渠道的 `GET` 按对象不存在回答，`DELETE` 返回删除形状。
 
 ## `/v1/realtime/translations`
 

@@ -176,7 +176,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if len(claudeRequest.Messages) > 0 || len(systemMessages) > 0 {
 		claudeRequest.Messages = ensureClaudeMessagesStartWithUser(claudeRequest.Messages)
 	}
-	if err := internal.ApplyConvertedContextManagement(claudeRequest); err != nil {
+	if err := internal.ApplyConvertedContextManagement(c, claudeRequest); err != nil {
 		return nil, err
 	}
 	sanitized, err := sanitize.ClaudeMessages(c, claudeRequest.Messages)

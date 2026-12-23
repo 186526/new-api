@@ -210,6 +210,30 @@ type document struct {
 	turnBlocks [][]json.RawMessage
 	tools      []json.RawMessage
 	breaks     []Break
+	// edited holds the sections a stamp or a clear changed, so save writes
+	// only those back. A section the package never touched keeps its original
+	// bytes, and a string system or string message content stays a string
+	// instead of being replaced by the empty decoded list, which is null.
+	edited editedSections
+}
+
+// editedSections names the sections save may rewrite.
+type editedSections struct {
+	system   bool
+	messages bool
+	tools    bool
+}
+
+// changed records the section a stamp or clear edited.
+func (document *document) changed(path string) {
+	switch section, _, _ := parsePath(path); section {
+	case "system":
+		document.edited.system = true
+	case "messages":
+		document.edited.messages = true
+	case "tools":
+		document.edited.tools = true
+	}
 }
 
 // loadDocument decodes the request through its JSON form. The members edited
@@ -269,6 +293,7 @@ func (document *document) clear(found Break) {
 	document.edit(found.Path, func(members map[string]json.RawMessage) {
 		setRawField(members, nil)
 	})
+	document.changed(found.Path)
 }
 
 // Mark is one injection candidate: the block a path labels, with whether it
@@ -308,6 +333,7 @@ func (document *document) stamp(path string) {
 	document.edit(path, func(members map[string]json.RawMessage) {
 		members["cache_control"] = stamped(members["cache_control"])
 	})
+	document.changed(path)
 }
 
 // edit rewrites the members of the one block a path labels. A path that does
@@ -363,23 +389,36 @@ func (document *document) setBlock(path string, block json.RawMessage) {
 	}
 }
 
-// save writes the edited blocks back into the request through its decoder, so
-// tools stay raw for the upstream, every other member is unchanged, and the
-// field view of the request (System, Message.Content) matches its JSON form.
+// save writes the sections a stamp or clear edited back into the request
+// through its decoder, so tools stay raw for the upstream, every other member is
+// unchanged, and the field view of the request (System, Message.Content)
+// matches its JSON form. A section that was not edited is never written: a
+// string system or string message content has no decoded block list, and
+// writing the empty list back would turn the member into null. Saving when
+// nothing changed leaves the request exactly as it came in.
 func (document *document) save() {
-	for messageIndex := range document.turnBlocks {
-		if document.turnBlocks[messageIndex] == nil {
-			continue
-		}
-		var members map[string]json.RawMessage
-		if kitutil.Unmarshal(document.messages[messageIndex], &members) == nil {
-			members["content"] = encodeRaw(document.turnBlocks[messageIndex])
-			document.messages[messageIndex] = encodeRawObject(members)
-		}
+	if !document.edited.system && !document.edited.messages && !document.edited.tools {
+		return
 	}
-	document.members["system"] = encodeRaw(document.system)
-	document.members["messages"] = encodeRaw(document.messages)
-	document.members["tools"] = encodeRaw(document.tools)
+	if document.edited.messages {
+		for messageIndex := range document.turnBlocks {
+			if document.turnBlocks[messageIndex] == nil {
+				continue
+			}
+			var members map[string]json.RawMessage
+			if kitutil.Unmarshal(document.messages[messageIndex], &members) == nil {
+				members["content"] = encodeRaw(document.turnBlocks[messageIndex])
+				document.messages[messageIndex] = encodeRawObject(members)
+			}
+		}
+		document.members["messages"] = encodeRaw(document.messages)
+	}
+	if document.edited.system {
+		document.members["system"] = encodeRaw(document.system)
+	}
+	if document.edited.tools {
+		document.members["tools"] = encodeRaw(document.tools)
+	}
 	encoded, err := kitutil.Marshal(document.members)
 	if err != nil {
 		return
@@ -388,13 +427,17 @@ func (document *document) save() {
 	if kitutil.Unmarshal(encoded, &request) != nil {
 		return
 	}
-	request.System = describeValues(document.members["system"])
-	for messageIndex := range request.Messages {
-		var members map[string]json.RawMessage
-		if kitutil.Unmarshal(document.messages[messageIndex], &members) != nil {
-			continue
+	if document.edited.system {
+		request.System = describeValues(document.members["system"])
+	}
+	if document.edited.messages {
+		for messageIndex := range request.Messages {
+			var members map[string]json.RawMessage
+			if kitutil.Unmarshal(document.messages[messageIndex], &members) != nil {
+				continue
+			}
+			request.Messages[messageIndex].Content = describeValues(members["content"])
 		}
-		request.Messages[messageIndex].Content = describeValues(members["content"])
 	}
 	*document.request = request
 }

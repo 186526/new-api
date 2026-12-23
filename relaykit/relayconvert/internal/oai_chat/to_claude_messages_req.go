@@ -361,7 +361,7 @@ func chatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequ
 
 	claudeRequest.Prompt = ""
 	claudeRequest.Messages = claudeMessages
-	if err := convinternal.ApplyConvertedContextManagement(&claudeRequest); err != nil {
+	if err := convinternal.ApplyConvertedContextManagement(c, &claudeRequest); err != nil {
 		return nil, err
 	}
 	// Checked last so every injection path (default hook, thinking adapter

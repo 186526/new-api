@@ -25,7 +25,7 @@ func TestParseScriptsRejectsDuplicateKeysAndNonStringScript(t *testing.T) {
 	}{
 		{name: "duplicate", raw: `{"fields":[{"key":"chat","path":"","mode":"exact","script":"a"},{"key":"chat","path":"","mode":"exact","script":"b"}],"size":2}`},
 		{name: "non-string", raw: `{"fields":[{"key":"chat","path":"","mode":"exact","script":{}}],"size":1}`},
-		{name: "empty key", raw: `{"fields":[{"key":"","path":"","mode":"exact","script":"a"}],"size":1}`},
+		{name: "whitespace key", raw: `{"fields":[{"key":"   ","path":"","mode":"exact","script":"a"}],"size":1}`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -91,3 +91,12 @@ func (*failingRunner) Run(context.Context, []byte) ([]byte, error) {
 }
 
 func (*failingRunner) close(context.Context) error { return nil }
+
+func TestParseScriptsKeepsTheFallbackScript(t *testing.T) {
+	sources, err := ParseScripts(`{
+		"fields":[{"key":"","path":"","mode":"exact","script":"function requestHook(){return {action: 'pass'}}"}],
+		"size":1
+	}`)
+	require.NoError(t, err)
+	assert.Equal(t, "function requestHook(){return {action: 'pass'}}", sources[""])
+}

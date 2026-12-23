@@ -174,6 +174,7 @@ func SettleTrackedBatch(ctx context.Context, record batchsettle.Record, result b
 		"completion_tokens": result.CompletionTokens,
 		"precharged_quota":  record.PrechargedQuota,
 		"refunded_quota":    result.RefundQuota,
+		"additional_quota":  result.AdditionalQuota,
 		"unbilled":          result.Unbilled,
 	})
 	if result.RefundQuota > 0 {
@@ -181,6 +182,20 @@ func SettleTrackedBatch(ctx context.Context, record batchsettle.Record, result b
 			return err
 		}
 		appmodel.UpdateUserUsedQuota(record.UserID, -result.RefundQuota)
+	}
+	// The batch is settled from its output, which can cost more than the
+	// reservation made from the input file's head. The part above the
+	// reservation is debited here, where the wallet and the token still name
+	// the caller; a debt is recorded rather than dropped when the wallet falls
+	// short, since the upstream work has already been done.
+	if result.AdditionalQuota > 0 {
+		if err := appmodel.DecreaseUserQuota(record.UserID, result.AdditionalQuota, true); err != nil {
+			return err
+		}
+		if err := appmodel.DecreaseTokenQuota(record.TokenID, record.TokenKey, result.AdditionalQuota); err != nil {
+			return err
+		}
+		appmodel.UpdateUserUsedQuota(record.UserID, result.AdditionalQuota)
 	}
 	appmodel.RecordBatchConsumeLog(record, result, other)
 	return nil

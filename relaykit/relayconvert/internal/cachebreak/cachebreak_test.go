@@ -242,3 +242,30 @@ func TestInjectReportsNothingWhenClientFillLimit(t *testing.T) {
 	assert.Empty(t, injected)
 	assert.Equal(t, before[:DefaultLimit], BreaksOf(request))
 }
+
+func TestInjectKeepsStringFields(t *testing.T) {
+	request := &dto.ClaudeRequest{
+		Model:  "claude-sonnet-4-5",
+		System: "you are helpful",
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "hello"},
+			{Role: "assistant", Content: "hi"},
+			{Role: "user", Content: "again"},
+		},
+	}
+	Inject(request, 4096, 0, 0)
+	encoded, err := json.Marshal(request)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"claude-sonnet-4-5","system":"you are helpful","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"again"}]}`, string(encoded))
+}
+
+func TestSaveLeavesAnUneditedRequest(t *testing.T) {
+	request := sampleRequest()
+	encoded, err := json.Marshal(request)
+	require.NoError(t, err)
+	document := loadDocument(request)
+	document.save()
+	after, err := json.Marshal(request)
+	require.NoError(t, err)
+	assert.Equal(t, string(encoded), string(after))
+}

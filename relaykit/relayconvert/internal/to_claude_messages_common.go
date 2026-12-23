@@ -15,11 +15,14 @@ import (
 // step: the edits remove tool pairs as a unit, and the tool pairing that
 // follows must see the history the upstream will read. The member is then
 // dropped so the converted request does not carry an edit already applied here.
-func ApplyConvertedContextManagement(request *dto.ClaudeRequest) error {
+func ApplyConvertedContextManagement(ctx context.Context, request *dto.ClaudeRequest) error {
 	if request == nil || len(request.ContextManagement) == 0 {
 		return nil
 	}
-	if _, err := contextmgmt.Apply(context.Background(), request, estimateConvertedTokens, 0); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := contextmgmt.Apply(ctx, request, estimateConvertedTokens, 0); err != nil {
 		return err
 	}
 	request.ContextManagement = nil

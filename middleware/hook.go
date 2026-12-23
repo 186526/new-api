@@ -63,18 +63,22 @@ func GatewayHook() gin.HandlerFunc {
 			return
 		}
 		c.Set(hookRunningKey, true)
-		ctx, cancel := context.WithTimeout(c.Request.Context(), hookCallTimeout)
-		defer cancel()
-
-		if rejection := applyRequestHook(c, ctx, key, model, group); rejection != nil {
+		// The two calls get a deadline each: one context shared across the
+		// whole upstream call would be expired before a slow model answers,
+		// and the response hook would then never run.
+		requestCtx, cancelRequest := context.WithTimeout(c.Request.Context(), hookCallTimeout)
+		rejection := applyRequestHook(c, requestCtx, key, model, group)
+		cancelRequest()
+		if rejection != nil {
 			answerHookRejection(c, rejection)
 			return
 		}
+		model = c.GetString("original_model")
 
-		writer := &hookResponseWriter{ResponseWriter: c.Writer, ctx: ctx, key: key, model: model, group: group}
+		writer := &hookResponseWriter{ResponseWriter: c.Writer, key: key, model: model, group: group}
 		c.Writer = writer
 		c.Next()
-		writer.finish()
+		writer.finish(c.Request.Context())
 	}
 }
 
@@ -83,7 +87,6 @@ func GatewayHook() gin.HandlerFunc {
 // through.
 type hookResponseWriter struct {
 	gin.ResponseWriter
-	ctx      context.Context
 	key      string
 	model    string
 	group    string
@@ -142,12 +145,14 @@ func (writer *hookResponseWriter) statusOrOK() int {
 
 // finish delivers the buffered answer, rewritten by the response hook when one
 // applies.
-func (writer *hookResponseWriter) finish() {
+func (writer *hookResponseWriter) finish(client context.Context) {
 	if writer.streamed || writer.overflow {
 		return
 	}
 	body := writer.buffer.Bytes()
-	rewritten := applyResponseHook(writer.ctx, writer.key, writer.model, writer.group, writer.statusOrOK(), body, writer.Header())
+	ctx, cancel := context.WithTimeout(client, hookCallTimeout)
+	defer cancel()
+	rewritten := applyResponseHook(ctx, writer.key, writer.model, writer.group, writer.statusOrOK(), body, writer.Header())
 	if rewritten != nil {
 		body = rewritten
 		writer.Header().Set("Content-Length", jsonNumber(len(body)))
@@ -237,9 +242,20 @@ func applyRequestRewrite(c *gin.Context, original []byte, result hookjs.RequestH
 			body = rewritten
 		}
 	}
+	if result.Model != "" {
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, result.Model)
+		c.Set("original_model", result.Model)
+	}
 	if !bytes.Equal(body, original) {
 		if storage, err := common.CreateBodyStorage(body); err == nil {
 			c.Set(common.KeyBodyStorage, storage)
+			c.Set(common.KeyRawBodyStorage, storage)
+			c.Set(common.KeyRequestBody, nil)
+			if reader, readErr := storage.NewReader(); readErr == nil {
+				c.Request.Body = reader
+				c.Request.ContentLength = storage.Size()
+				c.Request.GetBody = storage.NewReader
+			}
 		}
 	}
 	for name, values := range result.Headers {

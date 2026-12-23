@@ -72,6 +72,10 @@ func ProxyResponsesObject(c *gin.Context) {
 		writeResponseObjectMissing(c)
 		return
 	}
+	if !servesStoredResponses(channel) {
+		writeResponseObjectMissing(c)
+		return
+	}
 	upstreamResp, apiErr := sendUpstreamProxy(c, channel, c.Request.Method, upstreamPath, nil, "application/json")
 	if apiErr != nil {
 		writeAPIError(c, apiErr)
@@ -83,6 +87,12 @@ func ProxyResponsesObject(c *gin.Context) {
 		return
 	}
 	copyUpstreamAnswer(c, upstreamResp, 0)
+}
+
+// servesStoredResponses reports whether the channel keeps Responses state a
+// later GET or DELETE can read: only an OpenAI-family upstream does.
+func servesStoredResponses(channel *appmodel.Channel) bool {
+	return channel != nil && (channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeAzure)
 }
 
 func writeResponseObjectMissing(c *gin.Context) {
@@ -236,7 +246,10 @@ func readProxyBody(c *gin.Context) ([]byte, error) {
 func copyUpstreamAnswer(c *gin.Context, upstream *http.Response, channelID int) []byte {
 	for name, values := range upstream.Header {
 		switch strings.ToLower(name) {
-		case "content-length", "transfer-encoding", "connection":
+		case "content-length", "transfer-encoding", "connection", "content-encoding":
+			// The body is read and parsed to rewrite object ids, so a
+			// compressed answer would be forwarded with an encoding header
+			// that no longer matches the bytes. The plain body is sent as it is.
 			continue
 		}
 		for _, value := range values {

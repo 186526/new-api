@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 const (
@@ -77,9 +79,12 @@ func ParseScripts(raw string) (map[string]string, error) {
 
 	sources := make(map[string]string, len(config.Fields))
 	for index, field := range config.Fields {
+		// An empty key is the fallback script Select answers with when no
+		// key or model matches, so it is kept as it is; a key of only
+		// whitespace names nothing and is refused.
 		key := strings.TrimSpace(field.Key)
-		if key == "" {
-			return nil, errors.New("hookjs script key is empty")
+		if key == "" && field.Key != "" {
+			return nil, errors.New("hookjs script key must not contain only whitespace")
 		}
 		if _, exists := sources[key]; exists {
 			return nil, fmt.Errorf("hookjs script key %q is duplicated", key)
@@ -171,7 +176,11 @@ func RunRequest(ctx context.Context, key string, input RequestHookInput) (Reques
 	if errors.Is(err, ErrRuntimeNotBundled) {
 		return RequestHookResult{}, false
 	}
-	return result, err == nil
+	if err != nil {
+		common.SysError(fmt.Sprintf("hookjs request hook %q failed: %s", key, err.Error()))
+		return RequestHookResult{}, false
+	}
+	return result, true
 }
 
 // RunResponse executes the selected response Hook. false means no script was
@@ -186,7 +195,11 @@ func RunResponse(ctx context.Context, key string, input ResponseHookInput) (Resp
 	if errors.Is(err, ErrRuntimeNotBundled) {
 		return ResponseHookResult{}, false
 	}
-	return result, err == nil
+	if err != nil {
+		common.SysError(fmt.Sprintf("hookjs response hook %q failed: %s", key, err.Error()))
+		return ResponseHookResult{}, false
+	}
+	return result, true
 }
 
 func compileScripts(sources map[string]string) (*scriptSet, error) {

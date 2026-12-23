@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/upstreamobject"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -60,6 +61,12 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func writeResponsesJSON(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, responsesResponse *dto.OpenAIResponsesResponse, responseBody []byte) *dto.Usage {
+	// A stored response is read back by GET or DELETE /v1/responses/{id}, so the
+	// id this answer publishes names the channel that keeps the state. The
+	// wrapper records the mapping for the same channel routing.
+	if channelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId); channelID > 0 {
+		responseBody = upstreamobject.RewriteResponses(responseBody, channelID)
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	// compute usage

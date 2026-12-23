@@ -242,8 +242,9 @@ func CarrierOfClaudeRedactedInOrder(messages []dto.ClaudeMessage) (string, bool)
 // reasoning_details entry of type reasoning.encrypted. The newest entry wins,
 // because a repeated carrier names the most recent reasoning state.
 func CarrierOfChatDetails(details json.RawMessage) (string, bool) {
-	for index := len(detailList(details)) - 1; index >= 0; index-- {
-		detail := detailList(details)[index]
+	detailsList := detailList(details)
+	for index := len(detailsList) - 1; index >= 0; index-- {
+		detail := detailsList[index]
 		if detail.Type != reasoningEncryptedType || !IsCarrier(detail.Data) {
 			continue
 		}
