@@ -10,10 +10,13 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/cache_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/geminicache_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"gorm.io/gorm"
@@ -239,6 +242,9 @@ func loadOptionsFromDatabase() {
 	if err := applyWebSearchOptions(webSearchOptions); err != nil {
 		common.SysLog(common.LogText("failed to apply websearch options: %s", err.Error()))
 	}
+	safeguard_setting.UpdateAndSync()
+	cache_setting.UpdateAndSync()
+	geminicache_setting.UpdateAndSync()
 	if err := refreshRequestPolicySnapshot(preprocessingOptions); err != nil {
 		common.SysError(common.LogText("invalid request policy: %s", err.Error()))
 	}
@@ -817,6 +823,12 @@ func handleConfigUpdate(key, value string) bool {
 	// 特定配置的后处理
 	if configName == "performance_setting" {
 		performance_setting.UpdateAndSync()
+	} else if configName == "safeguard_setting" {
+		safeguard_setting.UpdateAndSync()
+	} else if configName == "cache_setting" {
+		cache_setting.UpdateAndSync()
+	} else if configName == "gemini_cache_setting" {
+		geminicache_setting.UpdateAndSync()
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()

@@ -59,6 +59,12 @@ type ClaudeMediaMessage struct {
 	Input     any    `json:"input,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	ToolUseId string `json:"tool_use_id,omitempty"`
+
+	// SafeguardResults carries the per-target verdicts an upstream returns for
+	// a safeguards request or a tool result. It is raw because Anthropic has
+	// not published a schema for it; a native lane forwards the bytes, and a
+	// converted lane must not silently drop them.
+	SafeguardResults json.RawMessage `json:"safeguard_results,omitempty"`
 }
 
 func (c *ClaudeMediaMessage) SetText(s string) {
@@ -270,6 +276,23 @@ type ClaudeRequest struct {
 	// ServiceTier specifies upstream service level and may affect billing.
 	// This field is filtered by default and can be enabled via channel setting allow_service_tier.
 	ServiceTier string `json:"service_tier,omitempty"`
+
+	// Extra keeps top-level members this struct does not model, so a native
+	// Claude lane forwards them instead of dropping them. MarshalJSON writes
+	// back only the keys that are not a modelled member, so a member
+	// RemoveDisabledFields deleted is never resurrected from Extra; that
+	// deletion also removes the key from Extra.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// claudeRequestMembers names every member ClaudeRequest models. UnmarshalJSON
+// takes the rest into Extra and MarshalJSON never writes those keys from it.
+var claudeRequestMembers = []string{
+	"model", "prompt", "system", "messages", "cache_control", "inference_geo",
+	"max_tokens", "max_tokens_to_sample", "stop_sequences", "temperature", "top_p",
+	"top_k", "stream", "tools", "safeguards", "context_management", "output_config",
+	"output_format", "container", "tool_choice", "thinking", "mcp_servers",
+	"metadata", "chat_template_kwargs", "speed", "service_tier",
 }
 
 // UnmarshalJSON keeps client tools as raw JSON: Claude keeps schema property
@@ -288,7 +311,53 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	if len(fields.Tools) > 0 && kitutil.GetJsonType(fields.Tools) != "null" {
 		c.Tools = fields.Tools
 	}
+	var all map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	for _, known := range claudeRequestMembers {
+		delete(all, known)
+	}
+	if len(all) > 0 {
+		c.Extra = all
+	}
 	return nil
+}
+
+// MarshalJSON writes Extra after the modelled members, never over one of them.
+func (c ClaudeRequest) MarshalJSON() ([]byte, error) {
+	type requestFields ClaudeRequest
+	data, err := kitutil.Marshal(requestFields(c))
+	if err != nil || len(c.Extra) == 0 {
+		return data, err
+	}
+	merged := make(map[string]json.RawMessage, len(c.Extra)+len(claudeRequestMembers))
+	maps.Copy(merged, c.Extra)
+	if err := kitutil.Unmarshal(data, &merged); err != nil {
+		return nil, err
+	}
+	return kitutil.Marshal(merged)
+}
+
+// DropMember removes a modelled top-level member and its Extra copy, so a
+// native lane that deletes a disabled field does not write it back.
+func (c *ClaudeRequest) DropMember(name string) {
+	if c == nil {
+		return
+	}
+	if c.Extra != nil {
+		delete(c.Extra, name)
+	}
+	switch name {
+	case "service_tier":
+		c.ServiceTier = ""
+	case "inference_geo":
+		c.InferenceGeo = ""
+	case "safeguards":
+		c.Safeguards = nil
+	case "speed":
+		c.Speed = nil
+	}
 }
 
 // OutputConfigForEffort just for extract effort
@@ -646,6 +715,9 @@ type ClaudeResponse struct {
 	ContentBlock *ClaudeMediaMessage  `json:"content_block,omitempty"`
 	Delta        *ClaudeMediaMessage  `json:"delta,omitempty"`
 	Message      *ClaudeMediaMessage  `json:"message,omitempty"`
+	// SafeguardResults is present on a response to a safeguards request and on
+	// a streamed message_delta frame. See ClaudeMediaMessage.SafeguardResults.
+	SafeguardResults json.RawMessage `json:"safeguard_results,omitempty"`
 }
 
 // set index

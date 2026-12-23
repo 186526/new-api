@@ -2,6 +2,7 @@ package oairesponses
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -130,6 +131,7 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 			out.PromptCacheKey = promptCacheKey
 		}
 	}
+	out.PromptCacheOptions = append(json.RawMessage(nil), req.PromptCacheOptions...)
 
 	return out, nil
 }

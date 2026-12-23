@@ -153,3 +153,9 @@ The retry loop is stopped for the whole request: `service.MarkServerSearchExecut
 ## Configuration
 
 Nothing needs to be enabled. The channel that runs the searches is chosen by the ordinary tools-search routing (group policy, provider preferences, `selectChannelForRequest` on `tools-search`), exactly as `/v1/tools/search` chooses it. A group whose tools policy is `disabled` refuses the search, which surfaces as the abort case above.
+
+## 服务端分类检查（safeguards）
+
+Anthropic 的 `safeguards` 和 `safeguard_results` 表示 Anthropic 上游对请求作出的分类结果。网关不会生成这两个成员，也不会把网关自己的判定写入其中，因为转发到 OpenAI、Gemini 或其他渠道时，上游无法兑现 Anthropic 的分类语义（`setting/safeguard_setting/config.go:1-8`）。网关自己的判定写在 `newapi_safeguard_classifier` 成员里，与 Claude 请求的 `safeguards` 无关，转换到 Chat 与 Responses 时连同 `safeguards` 一起丢弃（`relaykit/relayconvert/internal/claude_messages/safeguards_omit_test.go:15-45`）。网关保留 Claude 请求里未建模的顶层成员，未知成员随请求原样转发到同一个通道（`relaykit/dto/claude.go:245-350`）；`safeguard_results` 只出现在上游的响应里，网关不解析也不重写。
+
+网关使用独立成员 `newapi_safeguard_classifier` 发布自己的工具调用检查结果。该成员记录判定来源、后端、模型、状态、动作、是否标记和逐项解释（`relay/safeguard_autoinject.go:119-135`）。管理员可以通过 MCP 工具 `safeguard_classifier` 或 `POST /v1/tools/safeguard` 手动检查待执行的工具调用；启用自动判定后，网关也在原请求首次发送前检查一次，并把结果用于响应注记或本地拒绝（`service/mcp/wire_tools.go:25-105`，`router/relay-router.go:143`，`controller/relay.go:200-208`）。计费、两种后端和动作的完整说明见 [safeguard-classifier.md](safeguard-classifier.md)。

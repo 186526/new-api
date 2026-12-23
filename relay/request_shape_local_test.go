@@ -26,7 +26,7 @@ func legacyResponsesBody(convertedRequest any, info *relaycommon.RelayInfo) ([]b
 			return nil, err
 		}
 	}
-	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 }
 
 // sameJSONDocument reports whether two encodings carry the same members with

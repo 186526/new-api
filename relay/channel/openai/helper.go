@@ -80,6 +80,23 @@ func hasOpenAIStreamOutput(data string) bool {
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	return handleStreamFormat(c, info, data, forceFormat, thinkToContent, nil)
+}
+
+// handleStreamFormat sends one chat chunk, first handing its text to the
+// answer's call recovery when one is given: the recovered calls travel as a
+// native tool_calls delta in the same frame.
+func handleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool, recovery *streamToolRecovery) error {
+	if recovery != nil && info != nil && enabled(info) && info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+		rewritten, err := recovery.recoverStreamToolDelta(data)
+		if err != nil {
+			return err
+		}
+		if rewritten == "" {
+			return nil
+		}
+		data = rewritten
+	}
 	// This function forwards a chat chunk, so OpenAI is the only client format
 	// whose conclusion is in data. An adaptor that builds its own concluding chat
 	// chunk and sends it through this path — the Gemini adaptor serving an OpenAI

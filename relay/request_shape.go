@@ -157,7 +157,7 @@ func stripDisabledResponsesFields(convertedRequest any, info *relaycommon.RelayI
 			return nil, err
 		}
 	}
-	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	return relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 }
 
 // stripResponsesFields clears the members the channel disables. It mirrors
@@ -176,7 +176,7 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	// include_obfuscation left it empty. Capture that condition before the
 	// members below are cleared so the typed rewrite keeps an empty object
 	// exactly when the byte filter would have.
-	filterFires := responsesRequestHasDisabledField(typed, settings)
+	filterFires := responsesRequestHasDisabledField(typed, settings) || responsesRequestHasTargetDisabledField(typed, info)
 	if !settings.AllowServiceTier {
 		typed.ServiceTier = ""
 	}
@@ -200,6 +200,33 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 	}
 	// inference_geo and speed are Claude-only members; a Responses request has
 	// no field for either, so a body serialized from one cannot carry them.
+	target := relaycommon.TargetRequestFieldsFor(info)
+	if !target.ResponsesStateful {
+		typed.PreviousResponseID = ""
+		typed.Conversation = nil
+	}
+	if target.DropsPromptCache {
+		typed.PromptCacheKey = nil
+		typed.PromptCacheOptions = nil
+		typed.PromptCacheRetention = nil
+	}
+}
+
+// responsesRequestHasTargetDisabledField reports whether the typed request
+// carries a member the selected upstream cannot read, which is what makes
+// RemoveDisabledFields rewrite the body.
+func responsesRequestHasTargetDisabledField(request *dto.OpenAIResponsesRequest, info *relaycommon.RelayInfo) bool {
+	if request == nil {
+		return false
+	}
+	target := relaycommon.TargetRequestFieldsFor(info)
+	if !target.ResponsesStateful && (strings.TrimSpace(request.PreviousResponseID) != "" || len(request.Conversation) > 0) {
+		return true
+	}
+	if target.DropsPromptCache && (len(request.PromptCacheKey) > 0 || len(request.PromptCacheOptions) > 0 || len(request.PromptCacheRetention) > 0) {
+		return true
+	}
+	return false
 }
 
 // responsesHostedToolsFor is the tool types each channel's own Responses

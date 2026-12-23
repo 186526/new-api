@@ -197,6 +197,16 @@ relayAttempts:
 		}
 		service.AppendUsedChannel(c, channel.Id)
 		retryParam.AttemptedChannelIDs = append(retryParam.AttemptedChannelIDs, channel.Id)
+		// The classifier judges the tool calls once, before the first attempt
+		// converts the body; a retry must not judge the same calls again or
+		// charge the caller twice.
+		if attemptIndex == 1 {
+			relay.AutoJudgeRequest(c, relayInfo)
+			if refusal := relay.AutoJudgeRefusal(c); refusal != nil {
+				newAPIError = refusal
+				break
+			}
+		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break
@@ -255,6 +265,12 @@ relayAttempts:
 			relayInfo.LastError = nil
 			return
 		}
+		// The attempt that ended in this error published the gateway judgment, if
+		// any, on its own stream; the attempt after a retry judges the rebuilt
+		// request and publishes again.
+		if relayInfo.IsStream {
+			relay.ClearAutoVerdict(c)
+		}
 
 		// The upstream answered, so the attempt above is counted whatever comes
 		// next; the client reads an image ceiling as a context overflow instead
@@ -262,8 +278,26 @@ relayAttempts:
 		newAPIError = relay.TranslateUpstreamImageLimitError(newAPIError)
 		relay.RecordUpstreamImageCeiling(channel.Id, relayInfo.OriginModelName, newAPIError)
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
+		relay.LearnUpstreamParamRefusal(channel.Id, relayInfo.OriginModelName, newAPIError)
 		relayInfo.LastError = newAPIError
 
+		// A refusal caused by a carrier the gateway wrote is retried once on the
+		// same channel without carriers, so a signature sealed for another
+		// protocol never fails the client's turn. The attempt carries no
+		// request-level skip flag: it skips only when its own repeated attempt
+		// is also refused.
+		if relay.IsCarrierRefusal(c, newAPIError) {
+			// The retry reads the stored body again, so the carrier has to leave
+			// the storage now; a body still carrying one would only be refused
+			// again, and the marker above answers that second refusal instead of
+			// retrying it. A body that cannot be rewritten is passed through
+			// unchanged, so the retry would repeat the refused bytes: the
+			// refusal then reaches the client instead.
+			if relay.StripCarrierFromRequest(c) && !service.DownstreamCommitted(c) {
+				service.RecordPolicyFailure(c, channel.Id, newAPIError, service.PolicyDecision{Action: "retry", Reason: "gateway_carrier_retried", Source: "system"})
+				continue
+			}
+		}
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)

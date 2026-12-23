@@ -14,11 +14,28 @@ import (
 const (
 	channelAffinityCacheNamespace           = "new-api:channel_affinity:v1"
 	channelAffinityUsageCacheStatsNamespace = "new-api:channel_affinity_usage_cache_stats:v1"
+	channelAffinityKeyCacheNamespace        = "new-api:channel_affinity_key:v1"
+	channelAffinityUsageCacheNamespace      = "new-api:channel_affinity_usage:v1"
+	// affinityColdTTLSeconds replaces the rule's TTL once an upstream reported
+	// that the cached prefix is gone; the next successful turn writes it back.
+	affinityColdTTLSeconds = 300
 )
 
+// channelAffinityKeyBinding names the upstream key a session is bound to. The
+// key is stored as a short hash of its value, never its index, so a key list
+// edit renames no surviving key.
+type channelAffinityKeyBinding struct {
+	ChannelID int    `json:"channel_id"`
+	KeyID     string `json:"key_id"`
+}
+
 var (
-	channelAffinityCacheOnce sync.Once
-	channelAffinityCache     *cachex.HybridCache[int]
+	channelAffinityCacheOnce      sync.Once
+	channelAffinityCache          *cachex.HybridCache[int]
+	channelAffinityKeyCacheOnce   sync.Once
+	channelAffinityKeyCache       *cachex.HybridCache[channelAffinityKeyBinding]
+	channelAffinityUsageCacheOnce sync.Once
+	channelAffinityUsageCache     *cachex.HybridCache[int64]
 )
 
 type ChannelAffinityCacheStats struct {

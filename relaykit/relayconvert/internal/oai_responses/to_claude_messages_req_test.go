@@ -227,3 +227,68 @@ func TestOpenAIResponsesRequestToClaudeMessagesClassifiesMediaFailureBySource(t 
 		assert.False(t, reasoning.IsClientError(err))
 	})
 }
+
+// A Responses reasoning summary has no signature, and a Claude thinking block
+// without one is rejected by a native upstream. The summary is reported as
+// unsent rather than replayed as an unsigned block.
+func TestReasoningSummaryIsNotReplayedAsUnsignedThinking(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	maxTokens := uint(64)
+	request := &dto.OpenAIResponsesRequest{
+		Model:           "claude-test",
+		MaxOutputTokens: &maxTokens,
+		Input: json.RawMessage(`[
+			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thought"}]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}
+		]`),
+	}
+	converted, err := OpenAIResponsesRequestToClaudeMessages(ctx, &convmeta.Values{}, request)
+	require.NoError(t, err)
+	for _, message := range converted.Messages {
+		for _, block := range claudeTestBlocks(t, message) {
+			assert.NotEqual(t, "thinking", block.Type, "an unsigned thinking block would be rejected by a native upstream")
+		}
+	}
+	var codes []string
+	for _, diagnostic := range collector.Diagnostics() {
+		codes = append(codes, diagnostic.Code)
+	}
+	assert.Contains(t, codes, "reasoning_summary_unsent")
+}
+
+// An encrypted reasoning item is never written into the Claude history as a
+// thinking block either; it waits for the carry sidecar.
+func TestEncryptedReasoningIsNotWrittenAsUnsignedThinking(t *testing.T) {
+	ctx, collector := convdiag.WithCollector(context.Background())
+	maxTokens := uint(64)
+	request := &dto.OpenAIResponsesRequest{
+		Model:           "claude-test",
+		MaxOutputTokens: &maxTokens,
+		Input: json.RawMessage(`[
+			{"type":"reasoning","id":"rs_1","encrypted_content":"opaque"},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}
+		]`),
+	}
+	converted, err := OpenAIResponsesRequestToClaudeMessages(ctx, &convmeta.Values{}, request)
+	require.NoError(t, err)
+	for _, message := range converted.Messages {
+		for _, block := range claudeTestBlocks(t, message) {
+			assert.NotEqual(t, "thinking", block.Type)
+		}
+	}
+	var codes []string
+	for _, diagnostic := range collector.Diagnostics() {
+		codes = append(codes, diagnostic.Code)
+	}
+	assert.Contains(t, codes, "continuation_state_unsent")
+}
+
+func claudeTestBlocks(t *testing.T, message dto.ClaudeMessage) []dto.ClaudeMediaMessage {
+	t.Helper()
+	if message.IsStringContent() {
+		return nil
+	}
+	blocks, err := message.ParseContent()
+	require.NoError(t, err)
+	return blocks
+}

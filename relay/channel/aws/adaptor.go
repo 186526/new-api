@@ -1,13 +1,18 @@
 package aws
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -16,6 +21,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const converseAwsApiType = dto.AwsApiTypeConverse
 
 type Adaptor struct {
 	AwsClient  *bedrockruntime.Client
@@ -65,6 +72,14 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		if updated {
 			request.Messages[i] = message
 		}
+	}
+	if info.ChannelOtherSettings.AwsApiType == converseAwsApiType {
+		converted, diagnostics, err := ConvertClaudeRequestToConverse(request)
+		if err != nil {
+			return nil, err
+		}
+		info.RecordConversionDiagnostics(c.Request.Context(), diagnostics)
+		return converted, nil
 	}
 	return request, nil
 }
@@ -133,6 +148,8 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	switch info.ChannelOtherSettings.AwsApiType {
+	case converseAwsApiType:
+		return doAwsConverseRequest(c, info, a, requestBody)
 	case dto.AwsApiTypeMantle:
 		req, err := a.newMantleRequest(c, info, requestBody)
 		if err != nil {
@@ -152,6 +169,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.ChannelOtherSettings.AwsApiType == converseAwsApiType {
+		return handleAwsConverseResponse(c, info, a)
+	}
 	if info.ChannelOtherSettings.AwsApiType == dto.AwsApiTypeMantle {
 		claudeAdaptor := claude.Adaptor{}
 		usage, err = claudeAdaptor.DoResponse(c, resp, info)
@@ -179,4 +199,153 @@ func (a *Adaptor) GetModelList() (models []string) {
 
 func (a *Adaptor) GetChannelName() string {
 	return ChannelName
+}
+
+func doAwsConverseRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor, requestBody io.Reader) (any, error) {
+	awsCli, err := newAwsClient(c, info)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeChannelAwsClientError)
+	}
+	a.AwsClient = awsCli
+
+	modelID := converseModelID(info.UpstreamModelName, awsCli.Options().Region)
+	converted := &ConverseRequest{}
+	if err := common.DecodeJson(requestBody, converted); err != nil {
+		return nil, types.NewError(errors.Wrap(err, "decode Converse request"), types.ErrorCodeBadRequestBody)
+	}
+
+	if info.IsStream {
+		input, err := BuildConverseStreamInput(converted, modelID)
+		if err != nil {
+			return nil, types.NewError(errors.Wrap(err, "build Converse stream input"), types.ErrorCodeConvertRequestFailed)
+		}
+		a.AwsReq = input
+		return nil, nil
+	}
+	input, err := BuildConverseInput(converted, modelID)
+	if err != nil {
+		return nil, types.NewError(errors.Wrap(err, "build Converse input"), types.ErrorCodeConvertRequestFailed)
+	}
+	a.AwsReq = input
+	return nil, nil
+}
+
+func converseModelID(requestModel, region string) string {
+	modelID := getAwsModelID(requestModel)
+	regionPrefix := getAwsRegionPrefix(region)
+	if awsModelCanCrossRegion(modelID, regionPrefix) {
+		return awsModelCrossRegion(modelID, regionPrefix)
+	}
+	return modelID
+}
+
+func handleAwsConverseResponse(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (any, *types.NewAPIError) {
+	info.FinalRequestRelayFormat = types.RelayFormatClaude
+	requestContext := c.Request.Context()
+	ctx, cancel := newAwsInvokeContext(requestContext)
+	defer cancel()
+
+	if info.IsStream {
+		return handleConverseStreamResponse(c, info, a, ctx)
+	}
+	input, ok := a.AwsReq.(*bedrockruntime.ConverseInput)
+	if !ok {
+		return nil, types.NewError(fmt.Errorf("unexpected Converse input %T", a.AwsReq), types.ErrorCodeInvalidRequest)
+	}
+	response, err := a.AwsClient.Converse(ctx, input)
+	if err != nil {
+		return nil, NewConverseErrorFromAWSError(err)
+	}
+	converted, err := ConvertConverseResponseToClaude(response, info.UpstreamModelName)
+	if err != nil {
+		return nil, types.NewError(errors.Wrap(err, "convert Converse response"), types.ErrorCodeBadResponseBody)
+	}
+	body, err := common.Marshal(converted)
+	if err != nil {
+		return nil, types.NewError(errors.Wrap(err, "marshal Converse response"), types.ErrorCodeJsonMarshalFailed)
+	}
+	claudeInfo := newAwsClaudeResponseInfo(c, info)
+	if handlerErr := claude.HandleClaudeResponseData(c, info, claudeInfo, nil, body); handlerErr != nil {
+		return nil, handlerErr
+	}
+	info.ObserveResponseModel(converted.Model)
+	return claudeInfo.Usage, nil
+}
+
+func handleConverseStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor, ctx context.Context) (any, *types.NewAPIError) {
+	input, ok := a.AwsReq.(*bedrockruntime.ConverseStreamInput)
+	if !ok {
+		return nil, types.NewError(fmt.Errorf("unexpected Converse stream input %T", a.AwsReq), types.ErrorCodeInvalidRequest)
+	}
+	streamContext := c.Copy()
+	streamContext.Writer = &converseStreamWriter{ResponseWriter: c.Writer}
+	response, err := a.AwsClient.ConverseStream(ctx, input)
+	if err != nil {
+		return nil, NewConverseErrorFromAWSError(err)
+	}
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.RequireProtocolTerminal()
+	common.SetContextKey(streamContext, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	info.FinalRequestRelayFormat = types.RelayFormatClaude
+	claudeInfo := newAwsClaudeResponseInfo(streamContext, info)
+	firstFrame := true
+	_, bridgeErr := BridgeConverseStream(response.GetStream(), claudeInfo.ResponseId, info.UpstreamModelName, func(event string, payload any) error {
+		data, err := common.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if firstFrame {
+			info.SetFirstResponseTime()
+			firstFrame = false
+		}
+		info.StreamStatus.ObserveFrame(string(data))
+		handlerErr := claude.HandleStreamResponseData(streamContext, info, claudeInfo, string(data), nil)
+		if handlerErr != nil {
+			return handlerErr
+		}
+		return nil
+	})
+	if bridgeErr != nil {
+		if requestContextErr := c.Request.Context().Err(); requestContextErr != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContextErr)
+			info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceClientContext)
+			return nil, nil
+		}
+		if ctx.Err() != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
+			info.StreamStatus.SetCancelSource(relaycommon.StreamCancelSourceServerTimeout)
+			return nil, nil
+		}
+		var apiErr *types.NewAPIError
+		if errors.As(bridgeErr, &apiErr) {
+			return nil, apiErr
+		}
+		info.StreamStatus.MarkHandlingFailed()
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, bridgeErr)
+		return nil, NewConverseErrorFromAWSError(bridgeErr)
+	}
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	if finalErr := claude.HandleStreamFinalResponse(streamContext, info, claudeInfo); finalErr != nil {
+		return nil, finalErr
+	}
+	info.SetUpstreamReasoningContent(claudeInfo.ReasoningContent.String())
+	return claudeInfo.Usage, nil
+}
+
+type converseStreamWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *converseStreamWriter) Flush() {
+	w.ResponseWriter.Flush()
+}
+
+func newAwsClaudeResponseInfo(c *gin.Context, info *relaycommon.RelayInfo) *claude.ClaudeResponseInfo {
+	return &claude.ClaudeResponseInfo{
+		ResponseId:   helper.GetResponseID(c),
+		Created:      common.GetTimestamp(),
+		Model:        info.UpstreamModelName,
+		ResponseText: strings.Builder{},
+		Usage:        &dto.Usage{},
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/jsonutil"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -164,7 +165,15 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		}
 	}
 
-	openaiRequest.Messages = messages
+	// A function call Gemini never received a response for reaches Chat as an
+	// assistant tool_calls entry with no tool message behind it, which a strict
+	// upstream answers with 400. The shared repair writes the missing result;
+	// an unmatched response was already turned into user text above.
+	pairedMessages, err := sanitize.ChatMessages(ctx, messages)
+	if err != nil {
+		return nil, err
+	}
+	openaiRequest.Messages = pairedMessages
 
 	if geminiRequest.GenerationConfig.Temperature != nil {
 		openaiRequest.Temperature = geminiRequest.GenerationConfig.Temperature

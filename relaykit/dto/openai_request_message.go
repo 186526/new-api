@@ -21,8 +21,12 @@ type Message struct {
 	Tools json.RawMessage `json:"tools,omitempty"`
 	// Annotations is an official Chat response field. Keeping it on the shared
 	// message type also preserves annotations when clients replay assistant output.
-	Annotations   json.RawMessage `json:"annotations,omitempty"`
-	parsedContent []MediaContent
+	Annotations json.RawMessage `json:"annotations,omitempty"`
+	// ReasoningDetails carries structured reasoning a compatible upstream
+	// returned, such as {"type":"reasoning.encrypted","data":...}. A Chat→Chat
+	// hop forwards it verbatim; a hop into another protocol decodes it.
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	parsedContent    []MediaContent
 	//parsedStringContent *string
 }
 

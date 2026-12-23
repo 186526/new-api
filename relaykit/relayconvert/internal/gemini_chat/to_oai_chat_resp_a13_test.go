@@ -461,10 +461,16 @@ func TestGeminiChatRequestRejectsFunctionResponseBeforeItsCall(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 
-	require.Len(t, request.Messages, 2)
+	// The dangling call keeps its placeholder tool message so the upstream
+	// does not reject the history; the early response stays user text.
+	require.Len(t, request.Messages, 3)
 	assert.Equal(t, "user", request.Messages[0].Role)
 	assert.Empty(t, request.Messages[0].ToolCallId)
 	assert.Equal(t, "assistant", request.Messages[1].Role)
-	require.Len(t, collector.Diagnostics(), 1)
+	require.NotEmpty(t, request.Messages[1].ParseToolCalls())
+	assert.Equal(t, "call_later", request.Messages[1].ParseToolCalls()[0].ID)
+	assert.Equal(t, "tool", request.Messages[2].Role)
+	assert.Equal(t, "call_later", request.Messages[2].ToolCallId)
+	require.NotEmpty(t, collector.Diagnostics())
 	assert.Equal(t, "function_response_without_call", collector.Diagnostics()[0].Code)
 }

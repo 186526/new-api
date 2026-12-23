@@ -2283,7 +2283,7 @@ func TestRemoveDisabledFieldsSkipWhenChannelPassThroughEnabled(t *testing.T) {
 	}`
 	settings := dto.ChannelOtherSettings{}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, true)
+	out, err := RemoveDisabledFields([]byte(input), settings, true, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
@@ -2304,7 +2304,7 @@ func TestRemoveDisabledFieldsSkipWhenGlobalPassThroughEnabled(t *testing.T) {
 	}`
 	settings := dto.ChannelOtherSettings{}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, false)
+	out, err := RemoveDisabledFields([]byte(input), settings, false, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
@@ -2323,7 +2323,7 @@ func TestRemoveDisabledFieldsDefaultFiltering(t *testing.T) {
 	}`
 	settings := dto.ChannelOtherSettings{}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, false)
+	out, err := RemoveDisabledFields([]byte(input), settings, false, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
@@ -2335,7 +2335,7 @@ func TestRemoveDisabledFieldsDefaultFiltering(t *testing.T) {
 func TestRemoveDisabledFieldsKeepsNestedKeyOrder(t *testing.T) {
 	input := `{"service_tier":"flex","response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object","properties":{"reasoning":{"type":"string"},"answer":{"type":"string"}}}}},"stream_options":{"include_usage":true,"include_obfuscation":false}}`
 
-	out, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false)
+	out, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{})
 
 	require.NoError(t, err)
 	assert.Equal(t, `{"response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object","properties":{"reasoning":{"type":"string"},"answer":{"type":"string"}}}}},"stream_options":{"include_usage":true}}`, string(out))
@@ -2345,7 +2345,7 @@ func TestRemoveDisabledFieldsNoControlledFieldsKeepsBody(t *testing.T) {
 	input := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`
 	settings := dto.ChannelOtherSettings{}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, false)
+	out, err := RemoveDisabledFields([]byte(input), settings, false, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
@@ -2361,7 +2361,7 @@ func TestRemoveDisabledFieldsAllowInferenceGeo(t *testing.T) {
 		AllowInferenceGeo: true,
 	}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, false)
+	out, err := RemoveDisabledFields([]byte(input), settings, false, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
@@ -2377,11 +2377,41 @@ func TestRemoveDisabledFieldsAllowSpeed(t *testing.T) {
 		AllowSpeed: true,
 	}
 
-	out, err := RemoveDisabledFields([]byte(input), settings, false)
+	out, err := RemoveDisabledFields([]byte(input), settings, false, dto.TargetRequestFields{})
 	if err != nil {
 		t.Fatalf("RemoveDisabledFields returned error: %v", err)
 	}
 	assertJSONEqual(t, `{"speed":"fast","store":true}`, string(out))
+}
+
+func TestRemoveDisabledFieldsDropsStatefulAndCacheHintsPerTarget(t *testing.T) {
+	input := `{
+		"model":"gpt-4o",
+		"previous_response_id":"resp_1",
+		"conversation":{"id":"conv_1"},
+		"prompt_cache_key":"sess-1",
+		"prompt_cache_options":{"mode":"explicit"},
+		"prompt_cache_retention":"24h"
+	}`
+
+	// The zero value keeps the prompt cache hints of a member outside the
+	// two groups, because every member a group does not name is left alone;
+	// only the stateful pair is removed.
+	stateless, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{})
+	require.NoError(t, err)
+	assertJSONEqual(t, `{"model":"gpt-4o","prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(stateless))
+
+	stateful, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ResponsesStateful: true})
+	require.NoError(t, err)
+	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"},"prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(stateful))
+
+	claude, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ResponsesStateful: true, DropsPromptCache: true})
+	require.NoError(t, err)
+	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"}}`, string(claude))
+
+	keep, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, true, dto.TargetRequestFields{DropsPromptCache: true})
+	require.NoError(t, err)
+	require.Equal(t, input, string(keep))
 }
 
 func TestApplyParamOverrideWithRelayInfoRecordsOperationAuditInDebugMode(t *testing.T) {

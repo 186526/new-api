@@ -116,6 +116,60 @@ func TestCacheControlReachesOnlyOpenRouterClaude(t *testing.T) {
 	assert.Empty(t, otherModel.Messages[0].ParseContent()[0].CacheControl)
 }
 
+// Claude Code writes its session id into metadata.user_id; without the
+// derivation the second turn of a conversation never hits the upstream cache.
+func TestPromptCacheKeyDerivedFromMetadataSession(t *testing.T) {
+	converted, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Metadata:  json.RawMessage(`{"user_id":"{\"device_id\":\"dev\",\"session_id\":\"sess-123\"}"}`),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	assert.Equal(t, "sess-123", converted.PromptCacheKey)
+
+	// A plain user id names a user, not a conversation.
+	plain, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Metadata:  json.RawMessage(`{"user_id":"user-9"}`),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	assert.Empty(t, plain.PromptCacheKey)
+
+	long, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Metadata:  json.RawMessage(`{"user_id":"{\"session_id\":\"` + strings.Repeat("s", 80) + `\"}"}`),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	assert.Len(t, long.PromptCacheKey, 64)
+}
+
+// A channel whose upstream accepts the breakpoint turns the marker on for any
+// model name; leaving it off keeps the marker local to OpenRouter's Claude.
+func TestCacheControlPassthroughChannelSetting(t *testing.T) {
+	textBlock := dto.ClaudeMediaMessage{
+		Type:         "text",
+		Text:         lo.ToPtr("be terse"),
+		CacheControl: []byte(`{"type":"ephemeral"}`),
+	}
+	converted, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: []dto.ClaudeMediaMessage{textBlock}}},
+	}, &convmeta.Values{
+		ChannelMetaAttached: true,
+		UpstreamModelName:   "claude-test",
+		Options:             &convmeta.Options{CacheControlPassthrough: true},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, converted.Messages)
+	assert.JSONEq(t, `{"type":"ephemeral"}`, string(converted.Messages[0].ParseContent()[0].CacheControl))
+}
+
 // Reverting the mapping leaves response_format empty, so the upstream drops the
 // schema constraint and returns free text.
 func TestOutputFormatBecomesChatResponseFormat(t *testing.T) {

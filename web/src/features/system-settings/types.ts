@@ -431,6 +431,20 @@ export type SecuritySettings = {
   'fetch_setting.allowed_ports': number[]
   'fetch_setting.apply_ip_filter_for_domain': boolean
   'token_setting.max_user_tokens': number
+  'safeguard_setting.enabled': boolean
+  'safeguard_setting.backend': string
+  'safeguard_setting.fallback_to_llm': boolean
+  'safeguard_setting.model': string
+  'safeguard_setting.group': string
+  'safeguard_setting.timeout_seconds': number
+  'safeguard_setting.auto_timeout_seconds': number
+  'safeguard_setting.auto_rate_per_min': number
+  'safeguard_setting.max_tokens': number
+  'safeguard_setting.prompt': string
+  'safeguard_setting.transcript_chars': number
+  'safeguard_setting.entry_chars': number
+  'safeguard_setting.tool_result_chars': number
+  'safeguard_setting.flagged_action': string
 }
 
 export type UpstreamChannel = {

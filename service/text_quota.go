@@ -427,6 +427,7 @@ func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *
 	billingUsage := effectiveBillingUsage(usage)
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
+		MarkAffinityCacheOutcome(ctx, billingUsage)
 	}
 
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
@@ -460,6 +461,32 @@ func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *
 	}
 
 	return textCharge{summary: summary, originUsage: originUsage, billingUsage: billingUsage, tieredResult: tieredResult, tieredApplied: tieredBillingApplied}
+}
+
+// MarkAffinityCacheOutcome shortens a session's affinity TTL after the
+// upstream reported its usage and reported both a zero cache read and a zero
+// cache write: the prefix the binding exists for is gone. A provider that
+// reports no usage fields at all is not evidence either way, and neither is an
+// OpenAI-family usage object, which omits the cache fields when nothing was
+// cached.
+func MarkAffinityCacheOutcome(c *gin.Context, usage *dto.Usage) {
+	if usage == nil || !reportsCacheUsageFields(usage) {
+		return
+	}
+	cached := usage.PromptTokensDetails
+	if cached.CachedTokens > 0 || cached.CachedCreationTokens > 0 || cached.CacheWriteTokens > 0 ||
+		cached.CacheCreationInputTokens > 0 || usage.PromptCacheHitTokens > 0 {
+		MarkAffinityCacheHit(c)
+		return
+	}
+	MarkAffinityCacheMiss(c)
+}
+
+// reportsCacheUsageFields answers whether the usage object names cache counts
+// at all. Anthropic always names them; an OpenAI-family usage names them only
+// when it counts something, and one that names none says nothing either way.
+func reportsCacheUsageFields(usage *dto.Usage) bool {
+	return UsageNamesCacheFields(usage)
 }
 
 func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {

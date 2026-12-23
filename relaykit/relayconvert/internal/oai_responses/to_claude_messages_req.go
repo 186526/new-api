@@ -8,8 +8,10 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
@@ -97,6 +99,15 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	for _, item := range inputItems {
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		switch itemType {
+		case responsesInputTypeReasoning:
+			appendClaudeReasoningItem(c, claudeRequest, item)
+		case responsesInputTypeItemReference:
+			convdiag.Add(c, types.ConversionDiagnostic{
+				Code:     "item_reference_skipped",
+				Path:     "input",
+				Message:  fmt.Sprintf("item_reference %q names an item the upstream does not hold; it was skipped", kitutil.Interface2String(item["id"])),
+				Severity: types.ConversionDiagnosticWarning,
+			})
 		case ResponsesInputTypeFunctionCall:
 			if responsesCallName(item) == "" {
 				return nil, reasoning.AsClientError(fmt.Errorf("function_call item is missing name"))
@@ -165,6 +176,14 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if len(claudeRequest.Messages) > 0 || len(systemMessages) > 0 {
 		claudeRequest.Messages = ensureClaudeMessagesStartWithUser(claudeRequest.Messages)
 	}
+	if err := internal.ApplyConvertedContextManagement(c, claudeRequest); err != nil {
+		return nil, err
+	}
+	sanitized, err := sanitize.ClaudeMessages(c, claudeRequest.Messages)
+	if err != nil {
+		return nil, err
+	}
+	claudeRequest.Messages = sanitized
 	// Checked last so every injection path has had its chance to satisfy the
 	// required field.
 	if claudeRequest.MaxTokens == nil {
@@ -233,6 +252,82 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 		}
 	}
 	return parts, nil
+}
+
+const (
+	responsesInputTypeReasoning     = "reasoning"
+	responsesInputTypeItemReference = "item_reference"
+)
+
+// appendClaudeReasoningItem decides what a replayed Responses reasoning item
+// does on the way to a Claude upstream.
+//
+// Nothing from the item is written as a thinking block. A Claude thinking
+// block is signed state: Anthropic verifies the signature against the
+// conversation, and a block this gateway builds from a Responses summary has
+// none, so a native upstream rejects the turn with 400. The summary is
+// therefore reported as unsent, and an encrypted payload waits for the carry
+// sidecar that seals it into a block the next hop can read. An item holding
+// neither is skipped instead of becoming an empty user turn.
+func appendClaudeReasoningItem(c context.Context, _ *dto.ClaudeRequest, item map[string]any) {
+	if encrypted := strings.TrimSpace(kitutil.Interface2String(item["encrypted_content"])); encrypted != "" {
+		convdiag.Add(c, types.ConversionDiagnostic{
+			Code:     "continuation_state_unsent",
+			Path:     "input",
+			Message:  "encrypted reasoning content has no Claude field; the upstream continues from its own state",
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return
+	}
+	if summary := responsesReasoningSummaryText(item["summary"]); summary != "" {
+		convdiag.Add(c, types.ConversionDiagnostic{
+			Code:     "reasoning_summary_unsent",
+			Path:     "input",
+			Message:  "a reasoning summary cannot become a Claude thinking block without the signature the upstream issued; it was omitted",
+			Severity: types.ConversionDiagnosticWarning,
+		})
+		return
+	}
+	convdiag.Add(c, types.ConversionDiagnostic{
+		Code:     "reasoning_item_skipped",
+		Path:     "input",
+		Message:  "a reasoning item carried neither encrypted content nor summary text; it was skipped",
+		Severity: types.ConversionDiagnosticWarning,
+	})
+}
+
+// responsesReasoningSummaryText joins the summary parts of a reasoning item.
+// It accepts both a summary part array and the raw text a provider may write.
+func responsesReasoningSummaryText(value any) string {
+	switch summary := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return summary
+	case []any:
+		texts := make([]string, 0, len(summary))
+		for _, part := range summary {
+			switch typed := part.(type) {
+			case string:
+				texts = append(texts, typed)
+			case map[string]any:
+				if text := kitutil.Interface2String(typed["text"]); text != "" {
+					texts = append(texts, text)
+				}
+			}
+		}
+		return strings.Join(texts, "\n")
+	case []dto.ResponsesReasoningSummaryPart:
+		texts := make([]string, 0, len(summary))
+		for _, part := range summary {
+			if part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		}
+		return strings.Join(texts, "\n")
+	default:
+		return ""
+	}
 }
 
 func responsesFunctionCallItemToClaudeToolUse(item map[string]any) dto.ClaudeMediaMessage {

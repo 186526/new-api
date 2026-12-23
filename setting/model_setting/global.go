@@ -1,6 +1,7 @@
 package model_setting
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,6 +47,15 @@ type GlobalSettings struct {
 	ProtocolBridgeEnabled            bool                             `json:"protocol_bridge_enabled"`
 	EffortTailModelIDs               []string                         `json:"effort_tail_model_ids"`
 	ChatCompletionsToResponsesPolicy ChatCompletionsToResponsesPolicy `json:"chat_completions_to_responses_policy"`
+	// TextToolCallRecovery recovers tool calls a model wrote into its answer
+	// text (Hermes/Qwen, DeepSeek DSML, GLM) as native ones, for the channels
+	// it matches. It is off by default; an answer that already carries a native
+	// call is never rewritten.
+	TextToolCallRecovery ChatCompletionsToResponsesPolicy `json:"text_tool_call_recovery"`
+	// HookJS holds the administrator's named JavaScript hooks, keyed by the
+	// model or group they are meant for. An empty key is the fallback a request
+	// without a match uses.
+	HookJS json.RawMessage `json:"hookjs"`
 }
 
 // 默认配置
@@ -67,6 +77,11 @@ var defaultOpenaiSettings = GlobalSettings{
 		Enabled:     false,
 		AllChannels: true,
 	},
+	TextToolCallRecovery: ChatCompletionsToResponsesPolicy{
+		Enabled:     false,
+		AllChannels: true,
+	},
+	HookJS: json.RawMessage(`{"fields":[]}`),
 }
 
 // 全局实例

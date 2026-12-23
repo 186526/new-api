@@ -65,6 +65,10 @@ export function AwsFields(props: AwsFieldsProps) {
                   value: 'mantle',
                   label: t('Mantle (Messages API)'),
                 },
+                {
+                  value: 'converse',
+                  label: t('Converse (cachePoint)'),
+                },
               ]}
               onValueChange={field.onChange}
               value={field.value ?? 'invoke_model'}
@@ -81,6 +85,9 @@ export function AwsFields(props: AwsFieldsProps) {
                   </SelectItem>
                   <SelectItem value='mantle'>
                     {t('Mantle (Messages API)')}
+                  </SelectItem>
+                  <SelectItem value='converse'>
+                    {t('Converse (cachePoint)')}
                   </SelectItem>
                 </SelectGroup>
               </SelectContent>

@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,20 @@ func CountClaudeTokens(c *gin.Context) {
 		return
 	}
 
+	// The count must size what the relay would send: context_management edits
+	// and tool pairing run before the request leaves the gateway.
+	if _, err := relayconvert.ApplyContextManagement(c.Request.Context(), request, 0); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"type": "error",
+			"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
+			},
+		})
+		return
+	}
+	relayconvert.SanitizeClaudeHistory(c.Request.Context(), request)
+	relayconvert.ClearContextManagementMember(request)
 	info := relaycommon.GenRelayInfoClaude(c, request)
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {

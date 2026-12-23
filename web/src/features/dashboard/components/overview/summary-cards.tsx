@@ -28,6 +28,7 @@ import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useStatus } from '@/hooks/use-status'
+import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyLabel, isCurrencyDisplayEnabled } from '@/lib/currency'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -138,7 +139,8 @@ const HEALTH_CONFIG: Record<
 }
 
 export function SummaryCards() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
 
@@ -169,9 +171,9 @@ export function SummaryCards() {
   const summaryValues = useMemo(() => {
     return {
       usedDisplay: formatQuota(usedQuota),
-      requestCountDisplay: formatNumber(requestCount),
+      requestCountDisplay: formatNumber(requestCount, locale),
     }
-  }, [requestCount, usedQuota])
+  }, [locale, requestCount, usedQuota])
 
   const currencyEnabledFromStore = isCurrencyDisplayEnabled()
   const statusCurrencyFlag =
@@ -221,7 +223,7 @@ export function SummaryCards() {
     } else if (runwayDays > 999) {
       runwayDisplay = `999+ ${t('days')}`
     } else {
-      runwayDisplay = `~${formatNumber(Math.floor(runwayDays))} ${t('days')}`
+      runwayDisplay = `~${formatNumber(Math.floor(runwayDays), locale)} ${t('days')}`
     }
   } else if (remainQuota <= 0) {
     runwayDisplay = t('Balance depleted')

@@ -13,8 +13,10 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
@@ -86,6 +88,10 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
 		return newConvertRequestFailedError(c, info, err)
 	}
+	// A client that spells an integer argument as a float (2500.0) is refused
+	// by a strict upstream parser, so the arguments are rewritten to their
+	// integer form before the channel sees them.
+	relayconvert.NormalizeChatToolArguments(request)
 
 	includeUsage, streamOptionsRewritten := resolveStreamOptions(request, info)
 	info.ShouldIncludeUsage = includeUsage
@@ -113,6 +119,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	usage, apiErr := round.run(c, info, request)
 	if apiErr != nil {
 		return apiErr
+	}
+	if safeguard.NoBilling(c.Request.Context()) {
+		return nil
 	}
 	containsAudioTokens := usage.CompletionTokenDetails.AudioTokens > 0 || usage.PromptTokensDetails.AudioTokens > 0
 	containsAudioRatios := ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
@@ -224,6 +233,14 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 		convertedRequest = nativeRequest
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
+	// A request converted into the Claude dialect ends at an Anthropic-dialect
+	// upstream. Strip a carrier an earlier hop parked in the history and manage
+	// the breakpoints the upstream charges for; a marker is only written when the
+	// prefix is long enough to be cached.
+	if claudeRequest, ok := convertedRequest.(*dto.ClaudeRequest); ok {
+		relayconvert.StripGatewayCarriers(claudeRequest)
+		relayconvert.ApplyPromptCachePolicy(claudeRequest, promptCachePolicy(), info.GetEstimatePromptTokens())
+	}
 	systemPromptRewritten := false
 	if req, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
 		before := len(req.Messages)
@@ -241,9 +258,12 @@ func (round textRound) body(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
-	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	jsonData, err := relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	if !c.GetBool(ginKeyServerSearchRound) {
+		jsonData = PrepareOutboundBody(jsonData, info.ChannelId, info.OriginModelName)
 	}
 	if len(info.ParamOverride) > 0 {
 		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)

@@ -92,6 +92,15 @@ type UpstreamWireTrace struct {
 	Proto           string
 }
 
+// ContextCompaction is one gateway-run summarization of a compact_20260112
+// edit: the earliest turns it replaced and the tokens its summary round spent.
+// Those tokens are billed inside the inbound request's own settlement.
+type ContextCompaction struct {
+	ReplacedTurns    int `json:"replaced_turns"`
+	PromptTokens     int `json:"prompt_tokens,omitempty"`
+	CompletionTokens int `json:"completion_tokens,omitempty"`
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -136,18 +145,28 @@ type RelayInfo struct {
 	// aliases never participate in channel selection or upstream routing.
 	BillingModelName string
 
-	RequestURLPath     string
-	RequestHeaders     map[string]string
-	ShouldIncludeUsage bool
-	DisablePing        bool // 是否禁止向下游发送自定义 Ping
-	ClientWs           *websocket.Conn
-	TargetWs           *websocket.Conn
-	InputAudioFormat   string
-	OutputAudioFormat  string
-	RealtimeTools      []dto.RealTimeTool
-	IsFirstRequest     bool
-	AudioUsage         bool
-	ReasoningEffort    string
+	RequestURLPath string
+	RequestHeaders map[string]string
+	// ContextCompaction records a compact_20260112 edit the gateway answered
+	// itself: how many turns a summary replaced and what the summary round
+	// spent. The spend is part of this request's settlement, so the consume log
+	// shows it under other.compaction instead of writing a second charge.
+	ContextCompaction *ContextCompaction
+	// ContextCompactionUsage is the usage the summary round of a
+	// compact_20260112 edit reported. The Claude helper adds it to the answer's
+	// usage before it settles, so the round is part of this request's charge and
+	// never a settlement of its own.
+	ContextCompactionUsage *dto.Usage
+	ShouldIncludeUsage     bool
+	DisablePing            bool // 是否禁止向下游发送自定义 Ping
+	ClientWs               *websocket.Conn
+	TargetWs               *websocket.Conn
+	InputAudioFormat       string
+	OutputAudioFormat      string
+	RealtimeTools          []dto.RealTimeTool
+	IsFirstRequest         bool
+	AudioUsage             bool
+	ReasoningEffort        string
 	// ReasoningConversion is the suffix-derived reasoning intent attached
 	// after model mapping. Converters read it via ReasoningState().
 	ReasoningConversion *dto.ReasoningConversionState

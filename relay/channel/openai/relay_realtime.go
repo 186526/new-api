@@ -3,6 +3,8 @@ package openai
 import (
 	"fmt"
 
+	"encoding/base64"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -17,6 +19,26 @@ import (
 )
 
 func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
+	return OpenaiRealtimeHandlerAt(c, info)
+}
+
+// OpenaiRealtimeHandlerAt relays one realtime session: a conversation on
+// /realtime, or a translation session whose WebSocket was upgraded by the
+// relay before the upstream dial, so both surfaces share one session loop.
+func OpenaiRealtimeHandlerAt(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
+	return openaiRealtimeSession(c, info, false)
+}
+
+// OpenaiRealtimeTranslationHandler relays a translation session. Its stream
+// carries audio in and transcript events out, so every audio byte the client
+// appends is counted into the reported usage: a translation session may end
+// without either side naming a token count, and the audio it received is what
+// it spent.
+func OpenaiRealtimeTranslationHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
+	return openaiRealtimeSession(c, info, true)
+}
+
+func openaiRealtimeSession(c *gin.Context, info *relaycommon.RelayInfo, translation bool) (*types.NewAPIError, *dto.RealtimeUsage) {
 	if info == nil || info.ClientWs == nil || info.TargetWs == nil {
 		return types.NewError(fmt.Errorf("invalid websocket connection"), types.ErrorCodeBadResponse), nil
 	}
@@ -34,6 +56,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	usage := &dto.RealtimeUsage{}
 	localUsage := &dto.RealtimeUsage{}
 	sumUsage := &dto.RealtimeUsage{}
+	audioInputTokens := 0
 
 	gopool.Go(func() {
 		defer func() {
@@ -57,6 +80,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
+				if err == nil && translation {
+					audioInputTokens += countTranslationAudio(realtimeEvent)
+				}
 				if err != nil {
 					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
@@ -218,6 +244,13 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		_ = preConsumeUsage(c, info, localUsage, sumUsage)
 	}
 
+	if translation && audioInputTokens > 0 {
+		// The audio a translation session received is billed as input; it
+		// arrives outside any response, so no upstream usage event reports it.
+		sumUsage.InputTokens += audioInputTokens
+		sumUsage.InputTokenDetails.AudioTokens += audioInputTokens
+	}
+
 	// check usage total tokens, if 0, use local usage
 
 	return nil, sumUsage
@@ -239,4 +272,20 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 	// clear usage
 	err := service.PreWssConsumeQuota(ctx, info, usage)
 	return err
+}
+
+// countTranslationAudio answers how many input audio tokens one client event
+// carries. A translation session streams its audio as base64
+// input_audio_buffer.append payloads; 48 000 bytes is one second of 24 kHz
+// PCM, and the realtime audio pricing counts 24 tokens per second, so one
+// token is 2 000 bytes.
+func countTranslationAudio(event *dto.RealtimeEvent) int {
+	if event.Type != "input_audio_buffer.append" || event.Audio == "" {
+		return 0
+	}
+	bytes, err := base64.StdEncoding.DecodeString(event.Audio)
+	if err != nil {
+		return 0
+	}
+	return len(bytes) / 2000
 }

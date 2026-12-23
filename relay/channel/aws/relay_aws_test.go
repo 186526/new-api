@@ -1002,3 +1002,24 @@ func TestMantleCanceledRequestSkipsRetry(t *testing.T) {
 	require.ErrorAs(t, err, &apiError)
 	assert.True(t, relaytypes.IsSkipRetryError(apiError))
 }
+
+// A caller that copies a top-level member into Extra by hand must not defeat
+// the Bedrock boundary: InvokeModel rejects cache_control, and model and stream
+// belong to the caller rather than to the body.
+func TestAwsClaudeRequestDropsForbiddenExtraMembers(t *testing.T) {
+	request := AwsClaudeRequest{}
+	request.Extra = map[string]json.RawMessage{
+		"cache_control": json.RawMessage(`{"type":"ephemeral"}`),
+		"model":         json.RawMessage(`"client-alias"`),
+		"stream":        json.RawMessage(`true`),
+		"future_option": json.RawMessage(`{"enabled":false}`),
+	}
+	encoded, err := common.Marshal(request)
+	require.NoError(t, err)
+	var data map[string]json.RawMessage
+	require.NoError(t, common.Unmarshal(encoded, &data))
+	for _, forbidden := range []string{"cache_control", "model", "stream"} {
+		assert.NotContains(t, data, forbidden)
+	}
+	assert.JSONEq(t, `{"enabled":false}`, string(data["future_option"]))
+}

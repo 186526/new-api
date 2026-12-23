@@ -164,6 +164,11 @@ func (round claudeRound) send(c *gin.Context, info *relaycommon.RelayInfo, build
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return nil, newAPIError
 	}
+	if info.IsStream {
+		// The gateway judgment precedes the answer whichever lane writes it;
+		// the native Claude writer runs this before message_start.
+		InstallClaudeStreamPrelude(c)
+	}
 	reported, responseErr := round.adaptor.DoResponse(c, httpResp, info)
 	if responseErr != nil {
 		service.ResetStatusCode(responseErr, statusCodeMappingStr)

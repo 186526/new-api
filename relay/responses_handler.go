@@ -51,6 +51,18 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
+	// background asks for an asynchronous response the client polls by id.
+	// Only a stateful Responses upstream keeps that state; any other channel is
+	// told so before it silently answers in the foreground.
+	if backgroundRequested(c) && !relaycommon.TargetRequestFieldsFor(info).ResponsesStateful {
+		return types.NewErrorWithStatusCode(
+			fmt.Errorf("background is not available on this channel: the answer is returned in the foreground; retry without background"),
+			types.ErrorCodeInvalidRequest,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+
 	// A channel without a compact endpoint can still answer one by summarizing the
 	// conversation with a Chat completion. The setting is off by default, so a
 	// channel keeps the native endpoint (and its 400) unless an administrator

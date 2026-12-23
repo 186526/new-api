@@ -30,6 +30,57 @@ type openRouterRequestReasoning struct {
 // claudeCacheControlOrNil reports the cache_control marker to copy onto the Chat
 // part built from a Claude block. Only OpenRouter's Claude surface accepts it;
 // every other upstream rejects or ignores unknown content-part fields.
+// claudePromptCacheKeyOf derives the cache key a Chat or Responses upstream
+// reads from the session id Claude Code writes into metadata.user_id, a JSON
+// object such as {"device_id":"...","session_id":"..."}. A plain user_id names
+// a user, not one conversation, so it is not a cache key; a missing or
+// unreadable session id leaves the key empty.
+func claudePromptCacheKeyOf(metadata json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if len(metadata) == 0 || kitutil.Unmarshal(metadata, &fields) != nil {
+		return ""
+	}
+	userId := fields["user_id"]
+	if len(userId) == 0 {
+		return ""
+	}
+	var sessionId string
+	if kitutil.GetJsonType(userId) == "string" {
+		// Claude Code writes the object as a JSON string; older clients may
+		// send the object itself, which the same decode below reads.
+		if kitutil.Unmarshal(userId, &sessionId) != nil || kitutil.Unmarshal([]byte(sessionId), &fields) != nil {
+			return ""
+		}
+	} else if kitutil.Unmarshal(userId, &fields) != nil {
+		return ""
+	}
+	rawSessionId := fields["session_id"]
+	if len(rawSessionId) == 0 || kitutil.Unmarshal(rawSessionId, &sessionId) != nil {
+		return ""
+	}
+	sessionId = strings.TrimSpace(sessionId)
+	// The cache key is capped in bytes, but the cut lands on a character
+	// boundary so a multi-byte session id never becomes invalid UTF-8.
+	if len(sessionId) > 64 {
+		sessionId = strings.ToValidUTF8(sessionId[:64], "")
+	}
+	return sessionId
+}
+
+// claudePromptCacheKeyRaw is claudePromptCacheKeyOf in the raw form a Responses
+// request carries; an absent key stays absent instead of becoming null.
+func claudePromptCacheKeyRaw(metadata json.RawMessage) json.RawMessage {
+	key := claudePromptCacheKeyOf(metadata)
+	if key == "" {
+		return nil
+	}
+	encoded, err := kitutil.Marshal(key)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
 func claudeCacheControlOrNil(openRouterClaude bool, cacheControl json.RawMessage) json.RawMessage {
 	if !openRouterClaude || len(cacheControl) == 0 {
 		return nil
@@ -39,8 +90,9 @@ func claudeCacheControlOrNil(openRouterClaude bool, cacheControl json.RawMessage
 
 func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
 	openAIRequest := dto.GeneralOpenAIRequest{
-		Model:       claudeRequest.Model,
-		Temperature: claudeRequest.Temperature,
+		Model:          claudeRequest.Model,
+		Temperature:    claudeRequest.Temperature,
+		PromptCacheKey: claudePromptCacheKeyOf(claudeRequest.Metadata),
 	}
 	if claudeRequest.MaxTokens != nil {
 		openAIRequest.MaxTokens = kitutil.GetPointer(*claudeRequest.MaxTokens)
@@ -117,9 +169,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		info.EnsureClaudeConvertInfo().RequestStopSequences = claudeRequest.StopSequences
 	}
 
-	// OpenRouter's Claude surface is the only Chat upstream that accepts
-	// cache_control on content parts; every other one rejects unknown fields.
-	isOpenRouterClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
+	// Most Chat upstreams reject cache_control on content parts as an unknown
+	// field, so it crosses only for OpenRouter's Claude surface or a channel
+	// whose operator turned cache_control_passthrough on.
+	cacheControlPassthrough := (isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")) ||
+		convmeta.CacheControlPassthroughOf(info)
 	openAIRequest.ResponseFormat = claudeOutputFormatToChatResponseFormat(ctx, claudeRequest.OutputFormat)
 
 	tools, _ := kitutil.Any2Type[[]dto.Tool](claudeRequest.Tools)
@@ -151,13 +205,13 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				openAIMessage := dto.Message{
 					Role: "system",
 				}
-				if isOpenRouterClaude {
+				if cacheControlPassthrough {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						message := dto.MediaContent{
 							Type:         "text",
 							Text:         system.GetText(),
-							CacheControl: claudeCacheControlOrNil(isOpenRouterClaude, system.CacheControl),
+							CacheControl: claudeCacheControlOrNil(cacheControlPassthrough, system.CacheControl),
 						}
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
@@ -208,7 +262,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					message := dto.MediaContent{
 						Type:         "text",
 						Text:         mediaMsg.GetText(),
-						CacheControl: claudeCacheControlOrNil(isOpenRouterClaude, mediaMsg.CacheControl),
+						CacheControl: claudeCacheControlOrNil(cacheControlPassthrough, mediaMsg.CacheControl),
 					}
 					mediaMessages = append(mediaMessages, message)
 				case "image":

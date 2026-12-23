@@ -18,6 +18,13 @@ func SetTaskPluginProtocolRouter(router *gin.Engine) {
 				if err != nil {
 					panic(err)
 				}
+				// Retrieving a stored response is served by the relay group,
+				// which registers the path before this router and hands a
+				// channel-prefixed id to its upstream and every other id to
+				// the task plugin store (router/relay-router.go).
+				if protocol.Name == "openai_responses" && operation.Name == "retrieve" {
+					continue
+				}
 				router.Handle(method, operation.Path, handlers...)
 				// Some Responses clients are given a base URL without the
 				// version segment, so the same contract answers at /responses.
@@ -34,7 +41,8 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 	case "openai_responses.create":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
-			middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
+			middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(),
+			middleware.GatewayHook(), middleware.Distribute(),
 			func(c *gin.Context) {
 				controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIResponses) })
 			},

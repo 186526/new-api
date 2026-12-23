@@ -21,6 +21,8 @@ import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
 import type { SecuritySettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import type { SafeguardClassifierDefaults } from './safeguard-classifier-defaults'
+import { SafeguardClassifierSection } from './safeguard-classifier-section'
 
 const SECURITY_SECTIONS = [
   {
@@ -66,6 +68,13 @@ const SECURITY_SECTIONS = [
     ),
   },
   {
+    id: 'safeguard-classifier',
+    titleKey: 'Safeguard classifier',
+    build: (settings: SecuritySettings) => (
+      <SafeguardClassifierSection defaultValues={safeguardDefaults(settings)} />
+    ),
+  },
+  {
     id: 'token-limits',
     titleKey: 'Token Limits',
     build: (settings: SecuritySettings) => (
@@ -78,6 +87,34 @@ const SECURITY_SECTIONS = [
     ),
   },
 ] as const
+
+function safeguardDefaults(
+  settings: SecuritySettings
+): SafeguardClassifierDefaults {
+  return {
+    'safeguard_setting.enabled': settings['safeguard_setting.enabled'],
+    'safeguard_setting.backend': settings['safeguard_setting.backend'],
+    'safeguard_setting.fallback_to_llm':
+      settings['safeguard_setting.fallback_to_llm'],
+    'safeguard_setting.model': settings['safeguard_setting.model'],
+    'safeguard_setting.group': settings['safeguard_setting.group'],
+    'safeguard_setting.timeout_seconds':
+      settings['safeguard_setting.timeout_seconds'],
+    'safeguard_setting.auto_timeout_seconds':
+      settings['safeguard_setting.auto_timeout_seconds'],
+    'safeguard_setting.auto_rate_per_min':
+      settings['safeguard_setting.auto_rate_per_min'],
+    'safeguard_setting.max_tokens': settings['safeguard_setting.max_tokens'],
+    'safeguard_setting.prompt': settings['safeguard_setting.prompt'],
+    'safeguard_setting.transcript_chars':
+      settings['safeguard_setting.transcript_chars'],
+    'safeguard_setting.entry_chars': settings['safeguard_setting.entry_chars'],
+    'safeguard_setting.tool_result_chars':
+      settings['safeguard_setting.tool_result_chars'],
+    'safeguard_setting.flagged_action':
+      settings['safeguard_setting.flagged_action'],
+  }
+}
 
 export type SecuritySectionId = (typeof SECURITY_SECTIONS)[number]['id']
 

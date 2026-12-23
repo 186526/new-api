@@ -20,6 +20,10 @@ type ChannelSettings struct {
 	ResponsesWebSocketEnabled bool   `json:"responses_websocket_enabled,omitempty"`
 	SystemPrompt              string `json:"system_prompt,omitempty"`
 	SystemPromptOverride      bool   `json:"system_prompt_override,omitempty"`
+	// GeminiExplicitCache lets the gateway keep one Gemini cachedContents
+	// resource per conversation prefix on this channel. The global switch is
+	// gemini_cache_setting; both must be on.
+	GeminiExplicitCache bool `json:"gemini_explicit_cache,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins
@@ -118,6 +122,18 @@ type ChannelSettings struct {
 	// "native" keep the native endpoint; "chat" summarizes the conversation
 	// through one Chat completion instead.
 	ResponsesCompaction string `json:"responses_compaction,omitempty"`
+	// CacheControlPassthrough sends a Claude cache_control breakpoint on the
+	// content parts of a Chat request. Most OpenAI-compatible upstreams reject
+	// the member as an unknown field, so it is off unless the channel's
+	// operator turns it on; OpenRouter's Claude surface accepts it regardless.
+	CacheControlPassthrough bool `json:"cache_control_passthrough,omitempty"`
+	// DeepSeekReasoningHistory makes the DeepSeek adaptor store each reply's
+	// reasoning under the conversation key and write it back into replayed
+	// assistant turns. The DeepSeek channel type always does so; a clone that
+	// speaks the same protocol and rejects a continuation without
+	// reasoning_content turns this on for itself, because a channel that does
+	// not use the field would only be sent one it ignores.
+	DeepSeekReasoningHistory bool `json:"deepseek_reasoning_history,omitempty"`
 }
 
 const (
@@ -383,6 +399,10 @@ type AwsApiType string
 const (
 	AwsApiTypeInvokeModel AwsApiType = "invoke_model"
 	AwsApiTypeMantle      AwsApiType = "mantle"
+	// AwsApiTypeConverse is Bedrock's structured Converse API. It carries
+	// cachePoint markers and the multi-turn tool loop through SDK types
+	// instead of a serialized InvokeModel body.
+	AwsApiTypeConverse AwsApiType = "converse"
 )
 
 type ChannelOtherSettings struct {
@@ -983,4 +1003,19 @@ func validateAdvancedCustomRouteAuth(index int, auth *AdvancedCustomRouteAuth) e
 	default:
 		return fmt.Errorf("advanced_custom.advanced_routes[%d].auth.type is invalid: %s", index, auth.Type)
 	}
+}
+
+// TargetRequestFields names, for the upstream one request attempt targets, the
+// members that upstream cannot read. The host fills it from the selected
+// channel; the zero value means "every member that is not universally
+// understood is removed", which strips previous_response_id, conversation and
+// the prompt_cache_* hints.
+type TargetRequestFields struct {
+	// ResponsesStateful reports an upstream that holds Responses state, so
+	// previous_response_id and conversation reach it.
+	ResponsesStateful bool
+	// DropsPromptCache reports an upstream outside the OpenAI family, and any
+	// Claude or Gemini target, so the prompt_cache_* hints are removed before
+	// sending.
+	DropsPromptCache bool
 }

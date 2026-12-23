@@ -161,10 +161,13 @@ func TestClaudeToolResultStaysPartsWhenEveryBlockMaps(t *testing.T) {
 
 // An encrypted thinking block has no Responses input form and drops
 // continuation state, which the caller must see rather than discover later.
+// The data is exactly what Claude Code sends an assistant turn back as that
+// turn's visible reasoning state.
 func TestClaudeRedactedThinkingIsReportedAsContinuationLoss(t *testing.T) {
 	request := dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
 		{Role: "user", Content: "hi"},
 		{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+			{Type: "thinking", Thinking: lo.ToPtr("checking the file")},
 			{Type: "redacted_thinking", Data: "opaque"},
 			{Type: "text", Text: lo.ToPtr("answer")},
 		}},
@@ -175,7 +178,7 @@ func TestClaudeRedactedThinkingIsReportedAsContinuationLoss(t *testing.T) {
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Code == "continuation_state_lost" {
 			assert.Equal(t, types.ConversionDiagnosticError, diagnostic.Severity)
-			assert.Contains(t, diagnostic.Path, "messages[1].content[0]")
+			assert.Contains(t, diagnostic.Path, "messages[1].content[1]")
 		}
 	}
 }

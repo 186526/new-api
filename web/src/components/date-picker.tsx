@@ -27,17 +27,22 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 
-const calendarLocales = {
-  en: enUS,
-  zhCN,
-  zhTW,
+const calendarLocales: Record<string, typeof enUS> = {
+  'zh-CN': zhCN,
+  'zh-TW': zhTW,
   fr,
   ru,
   ja,
   vi,
-} as const
+}
+
+function getCalendarLocale(language: string): typeof enUS {
+  const locale = toIntlLocale(language)
+  return (locale && calendarLocales[locale]) || enUS
+}
 
 type DatePickerProps = {
   selected: Date | undefined
@@ -52,8 +57,9 @@ export function DatePicker({
 }: DatePickerProps) {
   const { t, i18n } = useTranslation()
   const placeholderText = placeholder ?? t('Pick a date')
-  const calendarLocale =
-    calendarLocales[i18n.language as keyof typeof calendarLocales] ?? enUS
+  const calendarLocale = getCalendarLocale(
+    i18n.resolvedLanguage || i18n.language
+  )
   return (
     <Popover>
       <PopoverTrigger
