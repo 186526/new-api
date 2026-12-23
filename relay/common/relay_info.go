@@ -151,17 +151,22 @@ type RelayInfo struct {
 	// itself: how many turns a summary replaced and what the summary round
 	// spent. The spend is part of this request's settlement, so the consume log
 	// shows it under other.compaction instead of writing a second charge.
-	ContextCompaction  *ContextCompaction
-	ShouldIncludeUsage bool
-	DisablePing        bool // 是否禁止向下游发送自定义 Ping
-	ClientWs           *websocket.Conn
-	TargetWs           *websocket.Conn
-	InputAudioFormat   string
-	OutputAudioFormat  string
-	RealtimeTools      []dto.RealTimeTool
-	IsFirstRequest     bool
-	AudioUsage         bool
-	ReasoningEffort    string
+	ContextCompaction *ContextCompaction
+	// ContextCompactionUsage is the usage the summary round of a
+	// compact_20260112 edit reported. The Claude helper adds it to the answer's
+	// usage before it settles, so the round is part of this request's charge and
+	// never a settlement of its own.
+	ContextCompactionUsage *dto.Usage
+	ShouldIncludeUsage     bool
+	DisablePing            bool // 是否禁止向下游发送自定义 Ping
+	ClientWs               *websocket.Conn
+	TargetWs               *websocket.Conn
+	InputAudioFormat       string
+	OutputAudioFormat      string
+	RealtimeTools          []dto.RealTimeTool
+	IsFirstRequest         bool
+	AudioUsage             bool
+	ReasoningEffort        string
 	// ReasoningConversion is the suffix-derived reasoning intent attached
 	// after model mapping. Converters read it via ReasoningState().
 	ReasoningConversion *dto.ReasoningConversionState

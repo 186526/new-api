@@ -287,6 +287,11 @@ relayAttempts:
 		// request-level skip flag: it skips only when its own repeated attempt
 		// is also refused.
 		if relay.IsCarrierRefusal(c, newAPIError) {
+			// The retry reads the stored body again, so the carrier has to leave
+			// the storage now; a body still carrying one would only be refused
+			// again, and the marker above answers that second refusal instead of
+			// retrying it.
+			relay.StripCarrierFromRequest(c)
 			service.RecordPolicyFailure(c, channel.Id, newAPIError, service.PolicyDecision{Action: "retry", Reason: "gateway_carrier_retried", Source: "system"})
 			continue
 		}

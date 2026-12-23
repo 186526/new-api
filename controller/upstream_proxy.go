@@ -253,9 +253,27 @@ func copyUpstreamAnswer(c *gin.Context, upstream *http.Response, channelID int) 
 		writeUpstreamProxyError(c, http.StatusBadGateway, "upstream_read_failed", "the upstream answer could not be read")
 		return nil
 	}
-	answer := upstreamobject.Rewrite(body, channelID)
+	answer := rewriteUpstreamAnswer(c.Request.URL.Path, body, channelID)
 	_, _ = c.Writer.Write(answer)
 	return answer
+}
+
+// rewriteUpstreamAnswer wraps the object ids a forwarded answer names. A
+// response created by POST /v1/responses is rewritten under the response kind,
+// because a Responses object names itself with the object member "response";
+// every other surface uses the file and batch members it names.
+func rewriteUpstreamAnswer(path string, body []byte, channelID int) []byte {
+	if isResponsesCreate(path) {
+		return upstreamobject.RewriteResponses(body, channelID)
+	}
+	return upstreamobject.Rewrite(body, channelID)
+}
+
+// isResponsesCreate reports whether the forwarded call creates a stored
+// response. Only POST /v1/responses leaves an object the client later reads by
+// the id it answered with.
+func isResponsesCreate(path string) bool {
+	return strings.TrimSuffix(path, "/") == "/v1/responses"
 }
 
 func isJSONAnswer(contentType string) bool {

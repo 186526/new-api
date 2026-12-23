@@ -35,27 +35,34 @@ func contextCompactionRequested(request *dto.ClaudeRequest) bool {
 }
 
 // applyContextCompaction answers a compact_20260112 edit on a channel that
-// cannot run it: the older turns are summarized by one Chat completion on the
-// same channel, the summary takes their place, and the edit is removed so the
-// upstream never sees a strategy it cannot apply.
+// cannot run it: the clear edits run first on the history they were written for,
+// then the older turns are summarized by one round on the same channel, the
+// summary takes their place, and the edit is removed so the upstream never sees
+// a strategy it cannot apply.
 //
-// The summarization round bills through the Claude request's own billing
-// session: it was pre-charged by PrepareRequestBilling with the Claude request,
-// and settling it separately would write a second consume log for one inbound
-// request.
+// The summarization round bills as part of the Claude request: its usage is
+// folded into the usage the Claude helper settles with the request's own
+// billing session, so one inbound request writes one consume log. A round that
+// settled on its own would also settle the pre-charge before the answer it was
+// summarizing for had run.
 func applyContextCompaction(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) *types.NewAPIError {
 	if !contextCompactionRequested(request) || len(request.Messages) <= compactEditSummaries {
+		relayconvert.ClearContextManagementMember(request)
+		return nil
+	}
+	// The clear edit runs before the summary: the summary has to describe the
+	// history the edit leaves, and running it afterwards would summarize tool
+	// results the clear strategy meant to drop.
+	if _, err := relayconvert.ApplyContextManagement(context.Background(), request, 0); err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if len(request.Messages) <= compactEditSummaries {
+		relayconvert.ClearContextManagementMember(request)
 		return nil
 	}
 	summarized, apiErr := compactClaudeHistory(c, info, request)
 	if apiErr != nil {
 		return apiErr
-	}
-	// The clear edit runs after the summary: the summary itself is a turn the
-	// clear strategy may keep, and running it first would leave the old tool
-	// results it meant to drop in the summarized history.
-	if _, err := relayconvert.ApplyContextManagement(context.Background(), request, 0); err != nil {
-		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	replaced := len(request.Messages) - compactEditSummaries - 1
 	request.Messages = summarized.messages
@@ -161,8 +168,27 @@ func RecordContextCompaction(info *relaycommon.RelayInfo, replaced int, usage *d
 		return
 	}
 	info.ContextCompaction = &relaycommon.ContextCompaction{ReplacedTurns: replaced}
+	info.ContextCompactionUsage = usage
 	if usage != nil {
 		info.ContextCompaction.PromptTokens = usage.PromptTokens
 		info.ContextCompaction.CompletionTokens = usage.CompletionTokens
 	}
+}
+
+// settleContextCompactionUsage folds the summary round's usage into the usage
+// the answer is settled with, so the round and the answer are one charge. The
+// summary round runs inside this request and leaves no settlement of its own.
+func settleContextCompactionUsage(info *relaycommon.RelayInfo, usage *dto.Usage) *dto.Usage {
+	if info == nil || info.ContextCompactionUsage == nil {
+		return usage
+	}
+	extra := info.ContextCompactionUsage
+	info.ContextCompactionUsage = nil
+	if usage == nil {
+		usage = &dto.Usage{}
+	}
+	usage.PromptTokens += extra.PromptTokens
+	usage.CompletionTokens += extra.CompletionTokens
+	usage.TotalTokens += extra.TotalTokens
+	return usage
 }

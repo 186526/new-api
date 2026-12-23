@@ -216,6 +216,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if apiErr != nil {
 		return apiErr
 	}
+	usage = settleContextCompactionUsage(info, usage)
 
 	if info.IsStream {
 		installClaudeAutoVerdictPrelude(c)
