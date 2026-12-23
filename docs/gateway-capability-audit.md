@@ -34,9 +34,9 @@
 | 无主 `tool_result` 改为用户文本 | ✅ | `relaykit/relayconvert/internal/sanitize/tool_calls.go:101-123` | 第一批，提交 `c1ddaf5d4`。保留结果文字并移除没有对应调用的工具结构。 |
 | `clear_tool_uses_20250919` | ✅ | `relaykit/relayconvert/internal/contextmgmt/clear.go:25-70`、`:127-166`、`:228-252` | 第三批。支持触发器、保留轮次、`clear_at_least`、排除工具和输入清理。 |
 | `clear_tool_inputs` 保留 schema 必填项 | ✅ | `relaykit/relayconvert/internal/contextmgmt/clear.go:228-252`、`relaykit/relayconvert/internal/contextmgmt/clear_test.go:328-384` | 第三批。输入不是对象或缺少 schema 时不清空该调用。 |
-| `compact_20260112` 上下文管理 | 🟡 | `relay/claude_context_compaction.go:1-80`、`relay/claude_handler.go:178-181`、`relaykit/relayconvert/internal/contextmgmt/clear.go:25-70` | 第三批。Claude 原生 handler 有压缩入口，`contextmgmt` 只处理 clear 编辑，尚无统一的 compact 分支。 |
+| `compact_20260112` 上下文管理 | 🟡 | `relay/claude_context_compaction.go:1-140`、`relay/claude_handler.go:178-181`、`relaykit/relayconvert/internal/contextmgmt/clear.go:25-70` | 第三批。转换到 Claude 的 Chat 与 Responses 请求会执行 clear 编辑；compact 编辑由 `applyContextCompaction` 在 Claude 原生 handler 中通过一次 Chat 摘要完成。该路径先摘要后执行 clear，摘要轮次经 `ClaudeHelper` 自行结算，两条都待合并。 |
 | 原生 Claude 路径清理上下文并剥离载体 | ✅ | `relay/claude_handler.go:183-199` | 第三批。发送前执行上下文管理、载体剥离和缓存断点策略。 |
-| 转换到 Claude 的 Chat/Responses 请求修复 | ✅ | `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go:20-30`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:178-192`、`relaykit/relayconvert/internal/to_claude_messages_common.go:12-28` | 第一、三批。两个主要入口在返回前执行工具配对；Responses 入口还会执行 `context_management` 并清空已经处理的成员。 |
+| 转换到 Claude 的 Chat/Responses 请求修复 | ✅ | `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go:20-30`、`relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go:178-192`、`relaykit/relayconvert/internal/to_claude_messages_common.go:12-28` | 第一、三批。两个主要入口在返回前执行工具配对；两个入口都会执行 `context_management` 并删除已经处理的成员。 |
 | carry 信封、AES-GCM 与 32 KiB 上限 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:31-80`、`:109-175` | 第二批。前缀为 `newapi:v2:`，随机 nonce 与密文合计最多 32 KiB。 |
 | carry 最近两轮与工具摘要 | ✅ | `relaykit/relayconvert/internal/carry/carry.go:182-193`、`:354-374` | 第二批。裁剪函数只保留最近两轮；轮次摘要只读取 `tool_use` 的 ID、名称和参数。 |
 | 生产路径创建和解封 carry 信封 | 🟡 | `relaykit/relayconvert/reasoning_carry.go:10-35`、`relaykit/relayconvert/internal/carry/carry.go:109-175` | 第二批。读写载体与密码学原语已有，生产代码尚未构造 `Keyring`，也没有调用 `Seal` 或 `TrimReasoning`。 |
