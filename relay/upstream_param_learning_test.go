@@ -32,6 +32,21 @@ func TestLearnUpstreamParamRefusalOnlyForNamedUnsupportedMembers(t *testing.T) {
 	assert.Empty(t, refusedParamsFor(channelID+1, "model-a"), "learning is per channel")
 }
 
+func TestLearnUpstreamParamRefusalReadsBothSentenceShapes(t *testing.T) {
+	channelID := 9_000_004
+	learned := LearnUpstreamParamRefusalFor(channelID, "model-e", http.StatusBadRequest,
+		[]byte(`parameter top_p is not supported by this model`))
+	assert.Equal(t, []string{"top_p"}, learned, "a bare member name after the member word is read")
+
+	learned = LearnUpstreamParamRefusalFor(channelID, "model-e", http.StatusBadRequest,
+		[]byte(`reasoning.effort is not supported`))
+	assert.Equal(t, []string{"reasoning.effort"}, learned, "a dotted name without the member word is read")
+
+	learned = LearnUpstreamParamRefusalFor(channelID, "model-e", http.StatusBadRequest,
+		[]byte(`the temperature is not supported outside the afternoon`))
+	assert.Empty(t, learned, "prose around an undotted name is not a refused parameter")
+}
+
 func TestStripLearnedParamsRemovesOnlyTheRefusedMembers(t *testing.T) {
 	channelID := 9_000_002
 	LearnUpstreamParamRefusalFor(channelID, "model-c", http.StatusBadRequest, []byte(`unknown parameter "reasoning.effort"`))

@@ -251,7 +251,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if err != nil {
 			streamWriteErr = helper.WriteError(err)
 			downstreamGone = true
-		} else if rewritten != "" {
+		} else {
 			lastStreamData = rewritten
 		}
 	}

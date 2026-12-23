@@ -46,7 +46,11 @@ var paramRefusalPattern = regexp.MustCompile(`(?i)(?:` +
 	`(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?(?P<after>[a-z_.\[\]]+)` +
 	`|` +
 	// "reasoning.effort is not supported"
-	`(?:parameter|argument|field|property\s+)?[` + "`" + `"']?(?P<before>[a-z_][a-z_.\[\]]*(?:\.[a-z_][a-z_.\[\]]*)+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`(?:parameter|argument|field|property)\s+[` + "`" + `"']?(?P<before>[a-z_.\[\]]+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`|` +
+	// A bare "reasoning.effort is not supported" names no member word, so the
+	// name must be dotted to read as a parameter rather than prose.
+	`[` + "`" + `"']?(?P<before_dotted>[a-z_][a-z_.\[\]]*(?:\.[a-z_][a-z_.\[\]]*)+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
 	`)`)
 
 var (
@@ -109,10 +113,14 @@ func LearnUpstreamParamRefusalFor(channelID int, modelName string, statusCode in
 	learned := make([]string, 0)
 	after := paramRefusalPattern.SubexpIndex("after")
 	before := paramRefusalPattern.SubexpIndex("before")
+	beforeDotted := paramRefusalPattern.SubexpIndex("before_dotted")
 	for _, match := range paramRefusalPattern.FindAllStringSubmatch(string(body), -1) {
 		name := canonicalLearnableParam(match[after])
 		if name == "" {
 			name = canonicalLearnableParam(match[before])
+		}
+		if name == "" {
+			name = canonicalLearnableParam(match[beforeDotted])
 		}
 		if name == "" {
 			continue
