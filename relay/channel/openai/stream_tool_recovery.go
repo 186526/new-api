@@ -202,8 +202,9 @@ func (state *streamToolRecovery) appendCalls(choice, delta map[string]interface{
 }
 
 // takeFlush answers the text still held for an unterminated tag in each choice
-// and stops every choice. It runs once, though the lane may offer a flush on
-// every closing frame.
+// and stops the choices that held text. The parser flushes once, so a second
+// call answers nothing even though the lane may offer a flush on every closing
+// frame.
 func (state *streamToolRecovery) takeFlush() map[int]string {
 	if state == nil || state.recovery == nil {
 		return nil
