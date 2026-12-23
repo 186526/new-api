@@ -82,17 +82,28 @@ func forwardedContent(t *testing.T, frame string) string {
 
 func forwardedCalls(t *testing.T, frame string) []dto.ToolCallResponse {
 	t.Helper()
+	return forwardedCallsOfChoice(t, frame, 0)
+}
+
+// forwardedCallsOfChoice answers the calls one choice of the frame carries.
+func forwardedCallsOfChoice(t *testing.T, frame string, choice int) []dto.ToolCallResponse {
+	t.Helper()
 	require.NotEmpty(t, frame)
 	var forwarded struct {
 		Choices []struct {
+			Index int `json:"index"`
 			Delta struct {
 				ToolCalls []dto.ToolCallResponse `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
 	}
 	require.NoError(t, common.UnmarshalJsonStr(frame, &forwarded))
-	require.NotEmpty(t, forwarded.Choices)
-	return forwarded.Choices[0].Delta.ToolCalls
+	for index := range forwarded.Choices {
+		if forwarded.Choices[index].Index == choice {
+			return forwarded.Choices[index].Delta.ToolCalls
+		}
+	}
+	return nil
 }
 
 func TestStreamToolRecoveryHoldsATagSplitAcrossDeltas(t *testing.T) {
@@ -147,6 +158,62 @@ func TestStreamToolRecoveryStopsAtANativeCall(t *testing.T) {
 	assert.JSONEq(t, native, forwarded)
 	after := chunkFrame(t, "<tool_call>"+`{"name":"Read","arguments":{}}`+"</tool_call>")
 	assert.Equal(t, after, mustRecover(t, recovery, after))
+}
+
+func TestStreamToolRecoveryKeepsEachChoiceSeparate(t *testing.T) {
+	recovery := &streamToolRecovery{}
+	native := `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"{}"}}]}}]}`
+	_, err := recovery.recoverStreamToolDelta(native)
+	require.NoError(t, err)
+
+	encoded, err := common.Marshal(map[string]interface{}{
+		"choices": []interface{}{
+			map[string]interface{}{"index": 0, "delta": map[string]interface{}{"content": "<tool_call>" + `{"name":"Read","arguments":{}}` + "</tool_call>"}},
+			map[string]interface{}{"index": 1, "delta": map[string]interface{}{"content": newline + "<tool_call>" + `{"name":"Bash","arguments":{}}` + "</tool_call>"}},
+		},
+	})
+	require.NoError(t, err)
+	forwarded := mustRecover(t, recovery, string(encoded))
+	assert.Equal(t, forwardedContent(t, forwarded), contentOf(t, string(encoded), 0), "the choice that saw a native call keeps its text")
+
+	calls := forwardedCallsOfChoice(t, forwarded, 1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "Bash", calls[0].Function.Name, "the other choice still recovers its call")
+}
+
+func TestStreamToolRecoveryKeepsTheFinishReasonOfADroppedChoice(t *testing.T) {
+	recovery := &streamToolRecovery{}
+	closing := `{"choices":[{"index":0,"finish_reason":"stop","delta":{"content":"<tool_call>"}}]}`
+	forwarded := mustRecover(t, recovery, closing)
+	var kept struct {
+		Choices []struct {
+			Finish string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(forwarded, &kept))
+	require.Len(t, kept.Choices, 1, "the choice is kept for its finish reason")
+	assert.Equal(t, "stop", kept.Choices[0].Finish)
+	assert.Equal(t, map[int]string{0: "<tool_call>"}, recovery.takeFlush(), "the held text is still released before the answer ends")
+}
+
+// contentOf answers the text one choice of a Chat chunk carries.
+func contentOf(t *testing.T, frame string, choice int) string {
+	t.Helper()
+	var chunk struct {
+		Choices []struct {
+			Index int `json:"index"`
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(frame, &chunk))
+	for index := range chunk.Choices {
+		if chunk.Choices[index].Index == choice {
+			return chunk.Choices[index].Delta.Content
+		}
+	}
+	return ""
 }
 
 func TestStreamToolRecoveryFlushesHeldText(t *testing.T) {

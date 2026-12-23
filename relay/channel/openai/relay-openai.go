@@ -246,12 +246,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// The frame that ends the answer is still held back, and the recovery runs
 	// on the way out: a call closed inside it, or the text it held, would
 	// otherwise reach the client unread or be dropped.
-	if !downstreamGone && isJSONObject(lastStreamData) {
+	if !downstreamGone && recoverableStreamFrame(info, lastStreamData, toolRecovery) {
 		rewritten, err := toolRecovery.recoverStreamToolDelta(lastStreamData)
 		if err != nil {
 			streamWriteErr = helper.WriteError(err)
 			downstreamGone = true
-		} else {
+		} else if rewritten != "" {
 			lastStreamData = rewritten
 		}
 	}

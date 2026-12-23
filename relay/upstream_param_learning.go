@@ -46,7 +46,7 @@ var paramRefusalPattern = regexp.MustCompile(`(?i)(?:` +
 	`(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?(?P<after>[a-z_.\[\]]+)` +
 	`|` +
 	// "reasoning.effort is not supported"
-	`(?:parameter|argument|field|property)\s+[` + "`" + `"']?(?P<before>[a-z_.\[\]]+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`(?:parameter|argument|field|property\s+)?[` + "`" + `"']?(?P<before>[a-z_][a-z_.\[\]]*(?:\.[a-z_][a-z_.\[\]]*)+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
 	`)`)
 
 var (

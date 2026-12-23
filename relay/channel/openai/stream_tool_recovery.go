@@ -5,8 +5,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
@@ -42,6 +44,17 @@ func enabled(info *relaycommon.RelayInfo) bool {
 // choiceDisabled reports whether a choice stopped recovering.
 func (state *streamToolRecovery) choiceDisabled(index int) bool {
 	return state.disabled[index]
+}
+
+// recoverableStreamFrame reports whether the frame that ends an answer still
+// belongs to a lane the recovery serves. It repeats the guard handleStreamFormat
+// applies to the frames before it: the channel switch is on, and the client
+// reads a Chat answer rather than a Claude or Gemini one.
+func recoverableStreamFrame(info *relaycommon.RelayInfo, data string, recovery *streamToolRecovery) bool {
+	return recovery != nil && enabled(info) &&
+		info.RelayFormat == types.RelayFormatOpenAI &&
+		info.RelayMode == relayconstant.RelayModeChatCompletions &&
+		isJSONObject(data)
 }
 
 // stopChoice makes one choice stop recovering: later deltas of that choice are
@@ -104,7 +117,7 @@ func (state *streamToolRecovery) recoverStreamToolDelta(data string) (string, er
 		if len(calls) > 0 {
 			state.appendCalls(choice, delta, index, calls)
 		}
-		if _, hasContent := delta["content"]; !hasContent && !hasNativeToolCalls(delta) && len(delta) == 0 {
+		if _, hasContent := delta["content"]; !hasContent && !hasNativeToolCalls(delta) && len(delta) == 0 && choice["finish_reason"] == nil {
 			// The whole delta was the start of a call that has not closed yet:
 			// the choice is dropped, and so is the frame when no choice is left.
 			choicesChanged = true
@@ -121,7 +134,7 @@ func (state *streamToolRecovery) recoverStreamToolDelta(data string) (string, er
 				kept = append(kept, rawChoice)
 				continue
 			}
-			if delta, _ := choice["delta"].(map[string]interface{}); len(delta) == 0 {
+			if delta, _ := choice["delta"].(map[string]interface{}); len(delta) == 0 && choice["finish_reason"] == nil {
 				continue
 			}
 			kept = append(kept, choice)

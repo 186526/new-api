@@ -46,7 +46,7 @@ MCP 工具名为 `safeguard_classifier`，输入包含 `tool_uses`、`transcript
 
 ## 自动判定
 
-自动判定只在首个重试尝试运行一次。重试会复用第一次的结论，避免同一工具调用被检查并计费两次（`controller/relay.go:200-208`）。入口跳过 playground、渠道测试以及不携带工具调用的请求（`relay/safeguard_autoinject.go:24-54`）。令牌对象通过 `model/token.go:35` 的 `SafeguardClassifier` 字段保存逐令牌开关，令牌缓存也读写该字段（`model/token_cache.go:220-238`，`model/token_cache.go:278-292`）。当前认证中间件没有把该字段写入 Gin context（`middleware/auth.go:684-733`），自动入口也只检查全局 `safeguard_setting.enabled`（`relay/safeguard_autoinject.go:30-34`）。令牌对象与缓存字段已经完成持久化，令牌级关闭还没有作用于自动判定。
+自动判定只在首个重试尝试运行一次。重试会复用第一次的结论，避免同一工具调用被检查并计费两次（`controller/relay.go:200-208`）。入口跳过 playground、渠道测试以及不携带工具调用的请求（`relay/safeguard_autoinject.go:24-54`）。令牌对象通过 `model/token.go:35` 的 `SafeguardClassifier` 字段保存逐令牌开关，令牌缓存也读写该字段（`model/token_cache.go:220-238`，`model/token_cache.go:278-292`）。认证中间件把该字段写进 Gin context 的 `token_safeguard_classifier`（`middleware/auth.go:530`，`:692`），自动入口同时要求全局 `safeguard_setting.enabled` 与该令牌开关为真（`relay/safeguard_autoinject.go:24-38`），任一为假即跳过判定。
 
 自动判定使用 `context.WithTimeout` 限制整次调用。默认超时为 5 秒，配置值允许 1 到 60 秒，手工写入零值时仍按 5 秒处理（`setting/safeguard_setting/config.go:36-42`，`relay/safeguard_autoinject.go:108-117`）。频率限制按 `TokenId` 在进程内计数，默认每分钟 20 次，零表示不限制。限流用尽时跳过判定并记录诊断，不拒绝业务请求（`relay/safeguard_autoinject.go:56-75`）。这个计数器用于限制判定成本，因此使用单进程内存状态。
 

@@ -65,7 +65,8 @@ func (log *streamDeliveryLog) writeChunk(data string) {
 	}
 }
 
-// answers answers the text each choice delivered, in order.
+// answers answers the text each choice delivered. The repeat check only asks
+// whether some answer got stuck, so the order of the choices does not matter.
 func (log *streamDeliveryLog) answers() []string {
 	log.mu.Lock()
 	defer log.mu.Unlock()
