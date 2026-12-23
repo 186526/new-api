@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	convinternal "github.com/QuantumNous/new-api/relaykit/relayconvert/internal"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/carry"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
@@ -170,6 +171,9 @@ func chatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequ
 		// loop below puts the carrier block on the assistant turn it belongs to.
 		fmtMessage.ReasoningDetails = message.ReasoningDetails
 		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
+			if len(lastMessage.ReasoningDetails) > 0 && len(fmtMessage.ReasoningDetails) == 0 {
+				fmtMessage.ReasoningDetails = lastMessage.ReasoningDetails
+			}
 			if lastMessage.IsStringContent() && message.IsStringContent() {
 				previousToolCalls := lastMessage.ParseToolCalls()
 				currentToolCalls := fmtMessage.ParseToolCalls()
@@ -357,6 +361,9 @@ func chatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequ
 
 	claudeRequest.Prompt = ""
 	claudeRequest.Messages = claudeMessages
+	if err := convinternal.ApplyConvertedContextManagement(&claudeRequest); err != nil {
+		return nil, err
+	}
 	// Checked last so every injection path (default hook, thinking adapter
 	// floor) has had its chance to satisfy the required field.
 	if claudeRequest.MaxTokens == nil {

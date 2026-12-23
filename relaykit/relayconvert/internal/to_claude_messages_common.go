@@ -2,7 +2,6 @@ package internal
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/contextmgmt"
@@ -14,8 +13,8 @@ import (
 //
 // Both Claude-bound converters (from Chat and from Responses) end with this
 // step: the edits remove tool pairs as a unit, and the tool pairing that
-// follows must see the history the upstream will read. The member is then set
-// to null so the converted request does not carry an edit already applied here.
+// follows must see the history the upstream will read. The member is then
+// dropped so the converted request does not carry an edit already applied here.
 func ApplyConvertedContextManagement(request *dto.ClaudeRequest) error {
 	if request == nil || len(request.ContextManagement) == 0 {
 		return nil
@@ -23,7 +22,7 @@ func ApplyConvertedContextManagement(request *dto.ClaudeRequest) error {
 	if _, err := contextmgmt.Apply(context.Background(), request, estimateConvertedTokens, 0); err != nil {
 		return err
 	}
-	request.ContextManagement = json.RawMessage("null")
+	request.ContextManagement = nil
 	return nil
 }
 

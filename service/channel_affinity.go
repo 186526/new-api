@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/hot"
@@ -307,6 +308,24 @@ func channelAffinityKeyCacheKey(cacheKey string) string {
 func channelAffinityKeyID(key string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(key)))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// UsageNamesCacheFields reports whether a usage object names cache counts at
+// all. Anthropic always does; an OpenAI-family usage names only the ones it
+// counted, so a usage that names none is not evidence that the cache was cold.
+func UsageNamesCacheFields(usage *dto.Usage) bool {
+	if usage == nil {
+		return false
+	}
+	if usage.UsageSemantic == "anthropic" ||
+		usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0 {
+		return true
+	}
+	return usage.PromptTokensDetails.CachedTokens > 0 ||
+		usage.PromptTokensDetails.CachedCreationTokens > 0 ||
+		usage.PromptTokensDetails.CacheWriteTokens > 0 ||
+		usage.PromptTokensDetails.CacheCreationInputTokens > 0 ||
+		usage.PromptCacheHitTokens > 0
 }
 
 // MarkAffinityCacheMiss records that the turn this binding answered reported

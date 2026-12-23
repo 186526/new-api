@@ -21,6 +21,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// autoJudgeSwitchKey is the token column that enables the automatic judgment.
+// A token without it is never judged, so the per-call cost stays with the
+// callers that asked for it.
+const autoJudgeSwitchKey = "token_safeguard_classifier"
+
 // AutoJudgeRequest judges the tool calls a converted request carries once, at
 // the retry loop's first attempt, and parks the verdicts in the package's own
 // member so the handlers can publish them beside the answer. It answers nil
@@ -32,6 +37,9 @@ func AutoJudgeRequest(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 	if !policy.Enabled || relayInfo == nil || relayInfo.IsPlayground || relayInfo.IsChannelTest || relayInfo.Request == nil {
 		return
 	}
+	if !c.GetBool(autoJudgeSwitchKey) || relayInfo.TokenId <= 0 {
+		return
+	}
 	toolUses := ToolUsesOfRequest(relayInfo.Request)
 	if len(toolUses) == 0 {
 		return
@@ -40,16 +48,18 @@ func AutoJudgeRequest(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 		logger.LogDebug(c, "safeguard classifier skipped: the token's automatic judgement rate is spent")
 		return
 	}
-	context, cancel := context.WithTimeout(c.Request.Context(), autoJudgeTimeout(policy))
+	// The timeout covers the judgment only. c.Request keeps the client's own
+	// context: replacing it would hand the cancelled context to the upstream
+	// request that follows in the same handler.
+	judgeContext, cancel := context.WithTimeout(c.Request.Context(), autoJudgeTimeout(policy))
 	defer cancel()
-	c.Request = c.Request.WithContext(context)
 	request := safeguard.ClassifyRequest{
 		ToolCalls:  toolUses,
 		Transcript: TranscriptFromRequest(relayInfo.Request, policy.TranscriptChars),
 		Auto:       true,
 		GinContext: c,
 	}
-	result, err := safeguard.ClassifyWithPolicy(context, policy, request)
+	result, err := safeguard.ClassifyWithPolicy(judgeContext, policy, request)
 	storeAutoVerdict(c, policy, result, err)
 }
 

@@ -4,7 +4,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
+	appmodel "github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/service/batchusage"
 	"github.com/stretchr/testify/assert"
 
@@ -47,4 +50,16 @@ func TestBatchReservationFallsBackToTheDefaultCharge(t *testing.T) {
 	assert.GreaterOrEqual(t, batchReservationQuota(info, upstreamBatchHeader()), 0)
 	assert.Equal(t, "gpt-4o", firstModel(upstreamBatchHeader("gpt-4o", "gpt-4o-mini")))
 	assert.Equal(t, "", firstModel(upstreamBatchHeader()))
+}
+
+func TestUpstreamProxyInfoNamesTheObjectChannel(t *testing.T) {
+	channel := &appmodel.Channel{Id: 7, Type: constant.ChannelTypeOpenAI, Key: "sk-upstream"}
+	channel.BaseURL = kitutil.GetPointer("https://upstream.example")
+	info := upstreamProxyInfo(upstreamBatchTestContext("GET", "/v1/files/file-7-a"), channel, "/v1/files/a")
+	assert.Equal(t, 7, info.ChannelId)
+	assert.Equal(t, constant.ChannelTypeOpenAI, info.ChannelType)
+	assert.Equal(t, "sk-upstream", info.ApiKey)
+	assert.Equal(t, "https://upstream.example", info.ChannelBaseUrl)
+	assert.Equal(t, constant.APITypeOpenAI, info.ApiType)
+	assert.Equal(t, "/v1/files/a", info.RequestURLPath)
 }

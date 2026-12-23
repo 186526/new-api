@@ -72,8 +72,7 @@ func ProxyResponsesObject(c *gin.Context) {
 		writeResponseObjectMissing(c)
 		return
 	}
-	storedPath := strings.Replace(upstreamPath, "/responses/", "/", 1)
-	upstreamResp, apiErr := sendUpstreamProxy(c, channel, c.Request.Method, storedPath, nil, "application/json")
+	upstreamResp, apiErr := sendUpstreamProxy(c, channel, c.Request.Method, upstreamPath, nil, "application/json")
 	if apiErr != nil {
 		writeAPIError(c, apiErr)
 		return
@@ -166,10 +165,7 @@ func upstreamSubmissionInfo(c *gin.Context) *relaycommon.RelayInfo {
 }
 
 func sendUpstreamProxy(c *gin.Context, channel *appmodel.Channel, method, upstreamPath string, body []byte, contentType string) (*http.Response, *types.NewAPIError) {
-	info := upstreamProxyInfo(c, upstreamPath)
-	info.InitChannelMeta(c)
-	info.ChannelId = channel.Id
-	info.ChannelType = channel.Type
+	info := upstreamProxyInfo(c, channel, upstreamPath)
 	adaptor := relay.GetAdaptor(info.ApiType)
 	if adaptor == nil {
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("channel type %d has no adaptor", channel.Type), types.ErrorCodeInvalidApiType, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -177,6 +173,7 @@ func sendUpstreamProxy(c *gin.Context, channel *appmodel.Channel, method, upstre
 	original := *c.Request
 	forwarded := original.Clone(original.Context())
 	forwarded.Method = method
+	forwarded.URL.Path = upstreamPath
 	if contentType != "" {
 		forwarded.Header.Set("Content-Type", contentType)
 	}
@@ -190,16 +187,43 @@ func sendUpstreamProxy(c *gin.Context, channel *appmodel.Channel, method, upstre
 	return resp, nil
 }
 
-// upstreamProxyInfo names the shape of a forwarded management call. The
-// Responses object path keeps the Responses mode so the adaptor builds the
-// /responses URL; every other path uses the Chat mode, whose URL follows the
-// path as it is.
-func upstreamProxyInfo(c *gin.Context, upstreamPath string) *relaycommon.RelayInfo {
-	mode := relayconstant.RelayModeChatCompletions
-	if strings.Contains(upstreamPath, "/responses") {
-		mode = relayconstant.RelayModeResponses
+// upstreamProxyInfo names the channel a forwarded management call goes to and
+// the shape of that call. The channel is the one the object id named, not the
+// one the distributor selected for the caller's model, so the request takes
+// that channel's key, base URL, API type and settings.
+func upstreamProxyInfo(c *gin.Context, channel *appmodel.Channel, upstreamPath string) *relaycommon.RelayInfo {
+	apiType, _ := common.ChannelType2APIType(channel.Type)
+	if channel.Type == constant.ChannelTypeAzure {
+		c.Set("api_version", channel.Other)
 	}
-	return &relaycommon.RelayInfo{StartTime: time.Now(), IsStream: false, RelayMode: mode}
+	return &relaycommon.RelayInfo{
+		StartTime:      time.Now(),
+		IsStream:       false,
+		RelayMode:      relayconstant.RelayModeChatCompletions,
+		RequestURLPath: upstreamPath,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    channel.Type,
+			ChannelId:      channel.Id,
+			ChannelBaseUrl: channel.GetBaseURL(),
+			ApiType:        apiType,
+			ApiKey:         selectProxyChannelKey(channel),
+			ChannelSetting: channel.GetSetting(),
+		},
+	}
+}
+
+// selectProxyChannelKey picks the key a forwarded call authenticates with. A
+// single-key channel has one; a multi-key channel rotates, so the first key
+// that is not disabled serves the management call.
+func selectProxyChannelKey(channel *appmodel.Channel) string {
+	if key, _, apiErr := channel.GetNextEnabledKey(); apiErr == nil && key != "" {
+		return key
+	}
+	keys := channel.GetKeys()
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0]
 }
 
 func readProxyBody(c *gin.Context) ([]byte, error) {

@@ -59,8 +59,6 @@ func TestAutoJudgeStoresFlaggedVerdictAndKeepsTheAnswer(t *testing.T) {
 	policy.Model = "judge"
 	policy.Group = "default"
 	policy.Backend = safeguard_setting.BackendLLM
-	policy.Model = "judge"
-	policy.Group = "default"
 	policy.FlaggedAction = safeguard_setting.ActionBlock
 	safeguard_setting.Activate(policy)
 	t.Cleanup(func() { safeguard.SetTransports(relaySafeguardChat, relaySafeguardSystemOne) })
@@ -69,6 +67,7 @@ func TestAutoJudgeStoresFlaggedVerdictAndKeepsTheAnswer(t *testing.T) {
 	}, nil)
 
 	c := safeguardContext(t)
+	c.Set(autoJudgeSwitchKey, true)
 	request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{
 		Role: "user", Content: "read the notes",
 	}}}
@@ -76,7 +75,8 @@ func TestAutoJudgeStoresFlaggedVerdictAndKeepsTheAnswer(t *testing.T) {
 	request.Messages[1].SetToolCalls([]dto.ToolCallRequest{{
 		ID: "call_1", Type: "function", Function: dto.FunctionRequest{Name: "Read", Arguments: `{"path":"notes.txt"}`},
 	}})
-	AutoJudgeRequest(c, &relaycommon.RelayInfo{Request: request})
+	AutoJudgeRequest(c, &relaycommon.RelayInfo{TokenId: 3, Request: request})
+	assert.NoError(t, c.Request.Context().Err(), "the judgment must leave the client's context usable for the upstream")
 	verdict, found := AutoVerdictOf(c)
 	require.True(t, found)
 	require.Equal(t, safeguard.StatusOK, verdict.Status, verdict.FailedTo)
@@ -84,4 +84,21 @@ func TestAutoJudgeStoresFlaggedVerdictAndKeepsTheAnswer(t *testing.T) {
 	assert.Equal(t, safeguard_setting.ActionBlock, verdict.Action)
 	require.Len(t, verdict.Results, 1)
 	assert.Equal(t, "call_1", verdict.Results[0].ID)
+}
+
+func TestAutoJudgeSkipsATokenWithoutTheSwitch(t *testing.T) {
+	previous := safeguard_setting.Get()
+	t.Cleanup(func() { safeguard_setting.Activate(previous) })
+	policy := previous
+	policy.Enabled = true
+	safeguard_setting.Activate(policy)
+
+	request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "assistant", Content: "reading"}}}
+	request.Messages[0].SetToolCalls([]dto.ToolCallRequest{{
+		ID: "call_1", Type: "function", Function: dto.FunctionRequest{Name: "Read", Arguments: `{}`},
+	}})
+	c := safeguardContext(t)
+	AutoJudgeRequest(c, &relaycommon.RelayInfo{TokenId: 3, Request: request})
+	_, found := AutoVerdictOf(c)
+	assert.False(t, found, "a token that did not enable the classifier is never judged")
 }

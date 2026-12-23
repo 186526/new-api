@@ -59,13 +59,17 @@ func ApplyPromptCachePolicy(request *dto.ClaudeRequest, policy CachePolicy, esti
 	if request == nil {
 		return nil
 	}
-	TrimPromptCacheBreakpoints(request)
+	limit := policy.Limit
+	if limit <= 0 {
+		limit = cachebreak.DefaultLimit
+	}
+	cachebreak.Trim(request, limit)
 	if !policy.Inject {
 		return nil
 	}
 	return ApplyPromptCacheBreakpointsWith(request,
 		cachebreak.Positions{System: policy.System, Tools: policy.Tools, Turn: policy.Turn},
-		estimatedTokens, policy.MinimumToken, policy.Limit)
+		estimatedTokens, policy.MinimumToken, limit)
 }
 
 // TrimPromptCacheBreakpoints keeps a client request with too many breakpoints
