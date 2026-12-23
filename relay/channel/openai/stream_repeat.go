@@ -21,31 +21,36 @@ const (
 	streamRepeatMinCount = 4
 )
 
-// streamDeliveryLog keeps the answer text an answer delivered, bounded to the
+// streamDeliveryLog keeps the tail of each answer's text, bounded to the
 // window the repeat check reads. Only delta content is kept: the SSE framing
-// around it repeats by itself and would read as a cycle.
+// around it repeats by itself and would read as a cycle. A stuck model repeats
+// at the end of its answer, so the window slides forward and the beginning is
+// dropped once it is full.
 type streamDeliveryLog struct {
-	mu     sync.Mutex
-	buffer strings.Builder
+	mu      sync.Mutex
+	choices map[int]*strings.Builder
 }
 
-func (log *streamDeliveryLog) write(data string) {
-	log.mu.Lock()
-	defer log.mu.Unlock()
-	remaining := streamRepeatWindow - log.buffer.Len()
-	if remaining <= 0 {
+func (log *streamDeliveryLog) writeChoice(index int, text string) {
+	if text == "" {
 		return
 	}
-	if len(data) > remaining {
-		data = data[:remaining]
-	}
-	log.buffer.WriteString(data)
-}
-
-func (log *streamDeliveryLog) bytes() string {
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	return log.buffer.String()
+	if log.choices == nil {
+		log.choices = make(map[int]*strings.Builder)
+	}
+	buffer, found := log.choices[index]
+	if !found {
+		buffer = &strings.Builder{}
+		log.choices[index] = buffer
+	}
+	buffer.WriteString(text)
+	if excess := buffer.Len() - streamRepeatWindow; excess > 0 {
+		kept := buffer.String()[excess:]
+		buffer.Reset()
+		buffer.WriteString(kept)
+	}
 }
 
 // writeChunk records the delta content of one Chat chunk; a frame that carries
@@ -56,23 +61,37 @@ func (log *streamDeliveryLog) writeChunk(data string) {
 		return
 	}
 	for index := range chunk.Choices {
-		log.write(chunk.Choices[index].Delta.GetContentString())
+		log.writeChoice(chunk.Choices[index].Index, chunk.Choices[index].Delta.GetContentString())
 	}
+}
+
+// answers answers the text each choice delivered, in order.
+func (log *streamDeliveryLog) answers() []string {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	answers := make([]string, 0, len(log.choices))
+	for _, buffer := range log.choices {
+		answers = append(answers, buffer.String())
+	}
+	return answers
 }
 
 // observeStreamRepeat reports a text cycle repeated far more often than prose
 // does. It only marks the stream: the answer is already delivered, so the
 // report goes to the stream status and the log, never to the client.
-func observeStreamRepeat(info *relaycommon.RelayInfo, delivered string) {
-	if info == nil || delivered == "" || !operation_setting.GetGeneralSetting().StreamRepeatDetection {
+func observeStreamRepeat(info *relaycommon.RelayInfo, delivered []string) {
+	if info == nil || !operation_setting.GetGeneralSetting().StreamRepeatDetection {
 		return
 	}
-	reason := repeatedCycle(delivered)
-	if reason == "" {
+	for _, answer := range delivered {
+		reason := repeatedCycle(answer)
+		if reason == "" {
+			continue
+		}
+		if info.StreamStatus == nil {
+			info.StreamStatus = relaycommon.NewStreamStatus()
+		}
+		info.StreamStatus.MarkIncomplete(reason)
 		return
 	}
-	if info.StreamStatus == nil {
-		info.StreamStatus = relaycommon.NewStreamStatus()
-	}
-	info.StreamStatus.MarkIncomplete(reason)
 }

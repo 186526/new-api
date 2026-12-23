@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
@@ -207,7 +208,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if newApiErr != nil {
 			return newApiErr
 		}
-
+		if safeguard.NoBilling(c.Request.Context()) {
+			return nil
+		}
 		service.PostTextConsumeQuota(c, info, usage, nil)
 		return nil
 	}
@@ -217,6 +220,12 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return apiErr
 	}
 	usage = settleContextCompactionUsage(info, usage)
+	// The compaction summary round runs through this helper with NoBilling set:
+	// its usage is folded into this request, so the round writes no log of its
+	// own and only the outer request settles once.
+	if safeguard.NoBilling(c.Request.Context()) {
+		return nil
+	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
 }

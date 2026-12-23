@@ -18,12 +18,15 @@ import (
 // a check never hand-writes the escaping of its JSON.
 func chunkFrame(t *testing.T, content string) string {
 	t.Helper()
-	var frame streamFramePatcher
-	frame.Choices = []streamFrameChoice{{
-		Index: 0,
-		Delta: streamFrameDelta{Content: &content},
-	}}
-	encoded, err := common.Marshal(frame)
+	encoded, err := common.Marshal(map[string]interface{}{
+		"id":     "chunk-1",
+		"object": "chat.completion.chunk",
+		"model":  "gpt-test",
+		"choices": []interface{}{map[string]interface{}{
+			"index": 0,
+			"delta": map[string]interface{}{"content": content},
+		}},
+	})
 	require.NoError(t, err)
 	return string(encoded)
 }
@@ -56,14 +59,40 @@ func mustRecover(t *testing.T, recovery *streamToolRecovery, data string) string
 }
 
 // forwardedContent answers the content of the first choice, the text the
-// client reads for that answer.
+// client reads for that answer. A frame whose first choice was dropped
+// because it held only the start of a call answers an empty string.
 func forwardedContent(t *testing.T, frame string) string {
 	t.Helper()
-	var forwarded streamFramePatcher
+	if frame == "" {
+		return ""
+	}
+	var forwarded struct {
+		Choices []struct {
+			Delta struct {
+				Content *string `json:"content"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(frame, &forwarded))
+	if len(forwarded.Choices) == 0 || forwarded.Choices[0].Delta.Content == nil {
+		return ""
+	}
+	return *forwarded.Choices[0].Delta.Content
+}
+
+func forwardedCalls(t *testing.T, frame string) []dto.ToolCallResponse {
+	t.Helper()
+	require.NotEmpty(t, frame)
+	var forwarded struct {
+		Choices []struct {
+			Delta struct {
+				ToolCalls []dto.ToolCallResponse `json:"tool_calls"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
 	require.NoError(t, common.UnmarshalJsonStr(frame, &forwarded))
 	require.NotEmpty(t, forwarded.Choices)
-	require.NotNil(t, forwarded.Choices[0].Delta.Content)
-	return *forwarded.Choices[0].Delta.Content
+	return forwarded.Choices[0].Delta.ToolCalls
 }
 
 func TestStreamToolRecoveryHoldsATagSplitAcrossDeltas(t *testing.T) {
@@ -76,15 +105,30 @@ func TestStreamToolRecoveryHoldsATagSplitAcrossDeltas(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.Equal(t, "Read", calls[0].Function.Name)
 	assert.Equal(t, `{"path":"a"}`, calls[0].Function.Arguments)
+	require.NotNil(t, calls[0].Index)
+	assert.Equal(t, 0, *calls[0].Index)
 	assert.NotContains(t, second, "tool_call>")
+	assert.NotContains(t, second, "finish_reason", "a recovered call does not close the answer")
 }
 
-func forwardedCalls(t *testing.T, frame string) []dto.ToolCallResponse {
-	t.Helper()
-	var forwarded streamFramePatcher
-	require.NoError(t, common.UnmarshalJsonStr(frame, &forwarded))
-	require.NotEmpty(t, forwarded.Choices)
-	return forwarded.Choices[0].Delta.ToolCalls
+func TestStreamToolRecoveryKeepsTheChunkMembersItDidNotChange(t *testing.T) {
+	recovery := &streamToolRecovery{}
+	forwarded := mustRecover(t, recovery, chunkFrame(t, "hello"))
+	assert.Contains(t, forwarded, `"id":"chunk-1"`)
+	assert.Contains(t, forwarded, `"model":"gpt-test"`)
+	assert.Equal(t, "hello", forwardedContent(t, forwarded))
+}
+
+func TestStreamToolRecoveryNumbersCallsAfterTheOnesItSent(t *testing.T) {
+	recovery := &streamToolRecovery{}
+	first := mustRecover(t, recovery, chunkFrame(t, newline+"<tool_call>"+`{"name":"Read","arguments":{}}`+"</tool_call>"))
+	second := mustRecover(t, recovery, chunkFrame(t, newline+"<tool_call>"+`{"name":"Bash","arguments":{}}`+"</tool_call>"))
+	firstCalls := forwardedCalls(t, first)
+	secondCalls := forwardedCalls(t, second)
+	require.Len(t, firstCalls, 1)
+	require.Len(t, secondCalls, 1)
+	require.NotNil(t, secondCalls[0].Index)
+	assert.Equal(t, 1, *secondCalls[0].Index, "a later batch must not reuse the index the client already saw")
 }
 
 func TestStreamToolRecoveryLeavesFencedExamplesAlone(t *testing.T) {
@@ -129,8 +173,8 @@ func TestStreamTextToolRecoveryFollowsTheChannelSwitch(t *testing.T) {
 }
 
 func TestRepeatedCycleNamesAStuckAnswer(t *testing.T) {
-	delivered := strings.Repeat(`"message":"hello world",`, 6)
-	assert.NotEmpty(t, repeatedCycle(delivered))
+	stuck := "a long answer before the loop," + strings.Repeat(`"message":"hello world",`, 6)
+	assert.NotEmpty(t, repeatedCycle(stuck), "a loop at the end of a delivered answer is reported")
 	assert.Empty(t, repeatedCycle("a short answer that does not repeat"))
 	assert.Empty(t, repeatedCycle(strings.Repeat("ab", 5)))
 }

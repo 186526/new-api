@@ -243,9 +243,22 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// above, before the first frame, because the scanner replaces the status
 	// and writes its own end log from it.
 
+	// The frame that ends the answer is still held back, and the recovery runs
+	// on the way out: a call closed inside it, or the text it held, would
+	// otherwise reach the client unread or be dropped.
+	if !downstreamGone && isJSONObject(lastStreamData) {
+		rewritten, err := toolRecovery.recoverStreamToolDelta(lastStreamData)
+		if err != nil {
+			streamWriteErr = helper.WriteError(err)
+			downstreamGone = true
+		} else {
+			lastStreamData = rewritten
+		}
+	}
+
 	// The answer ended, so the text still held for an unterminated tag is sent
 	// as prose: dropping it would silently cut the answer the client reads.
-	if !downstreamGone && !toolRecovery.disabled && !formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
+	if !downstreamGone && !formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
 		if err := writeHeldStreamText(c, info, toolRecovery, lastStreamData); err != nil {
 			streamWriteErr = helper.WriteError(err)
 			downstreamGone = true
@@ -344,7 +357,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	// A repeat detector reads the answer as it was delivered, byte for byte,
 	// and only reports; it never cuts a stream or changes its bytes.
-	observeStreamRepeat(info, deliveryLog.bytes())
+	observeStreamRepeat(info, deliveryLog.answers())
 
 	// The frames still owed to a client that is gone are skipped; the answer it
 	// already read is settled from the usage above.
@@ -591,7 +604,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 // releaseStreamToolFlush gives the recovery the frame that closes the answer:
 // the text it still holds is sent as prose before that frame, never after it.
 func releaseStreamToolFlush(c *gin.Context, info *relaycommon.RelayInfo, lastStreamData *string, data string, recovery *streamToolRecovery) {
-	if !formatCarriesFinishReason(info.RelayFormat, data) || recovery.disabled {
+	if !formatCarriesFinishReason(info.RelayFormat, data) {
 		return
 	}
 	if err := writeHeldStreamText(c, info, recovery, *lastStreamData); err != nil {
@@ -606,35 +619,52 @@ func writeHeldStreamText(c *gin.Context, info *relaycommon.RelayInfo, recovery *
 	if len(held) == 0 {
 		return nil
 	}
-	var closing streamFramePatcher
+	var closing map[string]interface{}
 	if common.UnmarshalJsonStr(closingFrame, &closing) != nil {
 		return nil
 	}
-	for index := range closing.Choices {
-		text, found := held[closing.Choices[index].Index]
+	choices, _ := closing["choices"].([]interface{})
+	for index := range choices {
+		choice, ok := choices[index].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		choiceIndex := choiceIndex(choice)
+		text, found := held[choiceIndex]
 		if !found {
 			continue
 		}
-		delete(held, closing.Choices[index].Index)
-		closing.Choices[index].Delta.Content = &text
-		closing.Choices[index].Finish = nil
+		delete(held, choiceIndex)
+		// The frame now carries text instead of its finish reason: the held
+		// text belongs to the answer, and a finish reason ahead of its own
+		// frame would end the client's read before it arrives.
+		delta, _ := choice["delta"].(map[string]interface{})
+		if delta == nil {
+			delta = make(map[string]interface{})
+		}
+		delta["content"] = text
+		choice["delta"] = delta
+		delete(choice, "finish_reason")
 	}
 	// A choice the closing frame did not mention still owes its text; it goes
 	// out as its own frame.
-	leftovers := make([]streamFrameChoice, 0, len(held))
-	for choiceIndex, text := range held {
-		leftovers = append(leftovers, streamFrameChoice{Index: choiceIndex, Delta: streamFrameDelta{Content: &text}})
-	}
 	frames := make([]string, 0, 2)
-	if len(closing.Choices) > 0 {
+	if len(choices) > 0 {
 		encoded, err := common.Marshal(closing)
 		if err != nil {
 			return nil
 		}
 		frames = append(frames, string(encoded))
 	}
+	leftovers := make([]interface{}, 0, len(held))
+	for choiceIndex, text := range held {
+		leftovers = append(leftovers, map[string]interface{}{
+			"index": choiceIndex,
+			"delta": map[string]interface{}{"content": text},
+		})
+	}
 	if len(leftovers) > 0 {
-		encoded, err := common.Marshal(streamFramePatcher{Choices: leftovers})
+		encoded, err := common.Marshal(map[string]interface{}{"choices": leftovers})
 		if err != nil {
 			return nil
 		}

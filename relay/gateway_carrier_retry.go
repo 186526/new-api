@@ -187,7 +187,14 @@ func stripCarrierItem(item json.RawMessage) (json.RawMessage, bool) {
 	if details, ok := fields["reasoning_details"]; ok {
 		stripped := relayconvert.StripChatCarrier(details)
 		if !bytes.Equal(stripped, details) {
-			fields["reasoning_details"] = stripped
+			// A list that held only carriers strips to nil, which would fail to
+			// marshal as a RawMessage and make this function report no change;
+			// the member is removed instead.
+			if len(stripped) == 0 {
+				delete(fields, "reasoning_details")
+			} else {
+				fields["reasoning_details"] = stripped
+			}
 			changed = true
 		}
 	}

@@ -156,11 +156,17 @@ func runClaudeSummaryRound(c *gin.Context, info *relaycommon.RelayInfo, request 
 	if summary == "" {
 		return "", nil, types.NewErrorWithStatusCode(fmt.Errorf("the upstream returned an empty summary"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
+	// The round's cache reads and writes are part of what it spent, so they are
+	// folded into the outer request's usage beside its own.
 	compactionUsage := &dto.Usage{}
 	if reply.Usage != nil {
 		compactionUsage.PromptTokens = reply.Usage.InputTokens
 		compactionUsage.CompletionTokens = reply.Usage.OutputTokens
 		compactionUsage.TotalTokens = reply.Usage.InputTokens + reply.Usage.OutputTokens
+		compactionUsage.PromptTokensDetails.CachedTokens = reply.Usage.CacheReadInputTokens
+		compactionUsage.PromptTokensDetails.CachedCreationTokens = reply.Usage.CacheCreationInputTokens
+		compactionUsage.ClaudeCacheCreation5mTokens = reply.Usage.GetCacheCreation5mTokens()
+		compactionUsage.ClaudeCacheCreation1hTokens = reply.Usage.GetCacheCreation1hTokens()
 	}
 	return summary, compactionUsage, nil
 }
@@ -195,5 +201,9 @@ func settleContextCompactionUsage(info *relaycommon.RelayInfo, usage *dto.Usage)
 	usage.PromptTokens += extra.PromptTokens
 	usage.CompletionTokens += extra.CompletionTokens
 	usage.TotalTokens += extra.TotalTokens
+	usage.PromptTokensDetails.CachedTokens += extra.PromptTokensDetails.CachedTokens
+	usage.PromptTokensDetails.CachedCreationTokens += extra.PromptTokensDetails.CachedCreationTokens
+	usage.ClaudeCacheCreation5mTokens += extra.ClaudeCacheCreation5mTokens
+	usage.ClaudeCacheCreation1hTokens += extra.ClaudeCacheCreation1hTokens
 	return usage
 }

@@ -41,7 +41,13 @@ var learnableParams = map[string][]string{
 // accept. A value range complaint ("invalid value", "must be between") is a
 // different fault: the parameter exists, and stripping it would silently change
 // the answer, so those are not learned.
-var paramRefusalPattern = regexp.MustCompile(`(?i)(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?([a-z_.\[\]]+)`)
+var paramRefusalPattern = regexp.MustCompile(`(?i)(?:` +
+	// "unknown parameter \"reasoning.effort\""
+	`(unsupported|unrecognized|unknown|not supported|no such)[\s:]+(?:parameter|argument|field|property)?[\s:=]*[` + "`" + `"']?(?P<after>[a-z_.\[\]]+)` +
+	`|` +
+	// "reasoning.effort is not supported"
+	`(?:parameter|argument|field|property)\s+[` + "`" + `"']?(?P<before>[a-z_.\[\]]+)[` + "`" + `"']?\s+(?:is\s+)?(?:unsupported|unrecognized|unknown|not supported|no such)` +
+	`)`)
 
 var (
 	upstreamParamLearningCacheOnce sync.Once
@@ -101,8 +107,13 @@ func LearnUpstreamParamRefusalFor(channelID int, modelName string, statusCode in
 		return nil
 	}
 	learned := make([]string, 0)
+	after := paramRefusalPattern.SubexpIndex("after")
+	before := paramRefusalPattern.SubexpIndex("before")
 	for _, match := range paramRefusalPattern.FindAllStringSubmatch(string(body), -1) {
-		name := canonicalLearnableParam(match[2])
+		name := canonicalLearnableParam(match[after])
+		if name == "" {
+			name = canonicalLearnableParam(match[before])
+		}
 		if name == "" {
 			continue
 		}
@@ -190,12 +201,12 @@ func removeParamPath(data map[string]json.RawMessage, path []string) bool {
 		delete(data, path[0])
 		return true
 	}
-	return removeNestedParam(data, data, path)
+	return removeNestedParam(data, path)
 }
 
 // removeNestedParam walks the remaining path, rewriting every parent member on
 // the way down so the deletion reaches the root document.
-func removeNestedParam(root map[string]json.RawMessage, current map[string]json.RawMessage, path []string) bool {
+func removeNestedParam(current map[string]json.RawMessage, path []string) bool {
 	raw, ok := current[path[0]]
 	if !ok {
 		return false
@@ -211,7 +222,7 @@ func removeNestedParam(root map[string]json.RawMessage, current map[string]json.
 			removed = true
 		}
 	} else {
-		removed = removeNestedParam(root, nested, path[1:])
+		removed = removeNestedParam(nested, path[1:])
 	}
 	if !removed {
 		return false
