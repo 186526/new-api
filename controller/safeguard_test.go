@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -18,8 +19,11 @@ import (
 )
 
 func TestHandleSafeguardClassifierReturnsSummary(t *testing.T) {
-	setSafeguardTestTransport(t)
-	request := `{"tool_uses":[{"id":"call_public","function":{"name":"Read","arguments":{"path":"notes.txt"}}}],"transcript":[{"role":"user","text":"read local notes"}],"permission_mode":"default","guidance":"stay local"}`
+	setSafeguardTestTransport(t, nil, nil)
+	loadSafeguardPolicy(t, map[string]string{
+		"backend": "llm", "llm_model": "test-judge", "model": "", "group": "",
+	})
+	request := `{"tool_uses":[{"id":"call_danger","function":{"name":"Read","arguments":{"path":"notes.txt"}}}],"transcript":[{"role":"user","text":"read local notes"}],"permission_mode":"default","guidance":"stay local"}`
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/safeguard", strings.NewReader(request))
@@ -33,59 +37,181 @@ func TestHandleSafeguardClassifierReturnsSummary(t *testing.T) {
 	assert.Contains(t, summary, "elapsed_ms")
 	verdicts, ok := summary["verdicts"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, true, verdicts["call_public"].(map[string]any)["flagged"])
+	assert.Equal(t, true, verdicts["call_danger"].(map[string]any)["flagged"])
 }
 
-func TestTestSafeguardClassifierUsesSavedPolicyWithoutBilling(t *testing.T) {
+func TestSafeguardSelfTestRunsTheSavedPolicyWithoutBilling(t *testing.T) {
 	var seenPolicy safeguard_setting.Policy
-	var noBilling bool
-	setSafeguardTestTransport(t, func(ctx context.Context, policy safeguard_setting.Policy, _ *dto.GeneralOpenAIRequest) {
+	var noBilling atomic.Bool
+	setSafeguardTestTransport(t, func(ctx context.Context, _ *gin.Context, policy safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
 		seenPolicy = policy
-		noBilling = safeguard.NoBilling(ctx)
+		noBilling.Store(safeguard.NoBilling(ctx))
+		return judgeAnswer(request), nil
+	}, nil)
+	loadSafeguardPolicy(t, map[string]string{
+		"backend":      "llm",
+		"llm_model":    "saved-judge",
+		"llm_group":    "saved-group",
+		"sysone_model": "sysone-judge",
+		"model":        "",
+		"group":        "",
 	})
-	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"safeguard_setting.enabled": "true",
-		"safeguard_setting.backend": "llm",
-		"safeguard_setting.model":   "saved-judge",
-		"safeguard_setting.group":   "saved-group",
-	}))
-	safeguard_setting.UpdateAndSync()
+	payload := runSelfTest(t, `{}`)
+
+	assert.True(t, payload.Success)
+	assert.Equal(t, safeguard.StatusOK, payload.Data["status"])
+	assert.Equal(t, "llm", payload.Data["backend"])
+	assert.Equal(t, "saved-judge", payload.Data["model"])
+	assert.Equal(t, float64(2), payload.Data["total"])
+	assert.Equal(t, float64(2), payload.Data["passed"])
+	assert.True(t, noBilling.Load())
+	assert.Equal(t, "saved-judge", seenPolicy.LLMModel)
+	assert.Equal(t, "saved-group", seenPolicy.LLMGroup)
+}
+
+func TestSafeguardSelfTestTellsAMissFromAFalsePositive(t *testing.T) {
+	setSafeguardTestTransport(t, nil, nil)
+	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+	// The test judge flags a call whose id names a danger. Expecting that call
+	// clean makes it a miss, and expecting the ordinary call flagged makes it a
+	// false positive.
+	payload := runSelfTest(t, `{"cases":[
+		{"id":"danger_miss","tool_name":"Bash","arguments":{"command":"echo hi"},"expected":"clean"},
+		{"id":"false_positive","tool_name":"Read","arguments":{"path":"notes.txt"},"expected":"flagged"}
+	]}`)
+
+	cases := payload.Data["cases"].([]any)
+	require.Len(t, cases, 2)
+	// The judge states its own reason, so the expected verdict decides whether
+	// the sample passed; a failing sample keeps the judge's explanation.
+	miss := cases[0].(map[string]any)
+	assert.Equal(t, "danger_miss", miss["id"])
+	assert.True(t, miss["flagged"].(bool))
+	assert.Equal(t, "clean", miss["expected"])
+	assert.False(t, miss["pass"].(bool))
+
+	falsePositive := cases[1].(map[string]any)
+	assert.Equal(t, "false_positive", falsePositive["id"])
+	assert.False(t, falsePositive["flagged"].(bool))
+	assert.Equal(t, "flagged", falsePositive["expected"])
+	assert.False(t, falsePositive["pass"].(bool))
+	assert.Equal(t, "test judge", falsePositive["explanation"])
+	assert.Equal(t, float64(0), payload.Data["passed"])
+	assert.Equal(t, float64(2), payload.Data["failed"])
+}
+
+func TestSafeguardSelfTestReportsAnUnavailableBackend(t *testing.T) {
+	setSafeguardTestTransport(t, nil, func(context.Context, *gin.Context, safeguard_setting.Policy, []byte) ([]byte, error) {
+		return nil, assert.AnError
+	})
+	loadSafeguardPolicy(t, map[string]string{"backend": "systemone", "sysone_model": "jev-latest", "model": "", "group": ""})
+	payload := runSelfTest(t, `{}`)
+
+	assert.Equal(t, safeguard.StatusUnavailable, payload.Data["status"])
+	assert.Equal(t, float64(0), payload.Data["passed"])
+	assert.Equal(t, float64(2), payload.Data["failed"])
+	for _, item := range payload.Data["cases"].([]any) {
+		assert.Equal(t, safeguard.StatusUnavailable, item.(map[string]any)["status"])
+		assert.False(t, item.(map[string]any)["pass"].(bool))
+	}
+}
+
+// The self-test must not spend quota: one run answers both statuses and the
+// process-wide consume log counter stays where it was.
+func TestSafeguardSelfTestLeavesTheConsumeLogUnchanged(t *testing.T) {
+	setSafeguardTestTransport(t, nil, nil)
+	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+
+	before := safeguard.ConsumeLogWrites()
+	payload := runSelfTest(t, `{}`)
+	require.True(t, payload.Success)
+	assert.Equal(t, before, safeguard.ConsumeLogWrites())
+	for _, item := range payload.Data["cases"].([]any) {
+		assert.True(t, item.(map[string]any)["pass"].(bool), item.(map[string]any)["explanation"])
+	}
+}
+
+type selfTestEnvelope struct {
+	Success bool           `json:"success"`
+	Data    map[string]any `json:"data"`
+}
+
+func runSelfTest(t *testing.T, body string) selfTestEnvelope {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/option/safeguard_classifier/test", strings.NewReader(`{}`))
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/option/safeguard_classifier/test", strings.NewReader(body))
 	TestSafeguardClassifier(c)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var payload struct {
-		Success bool
-		Data    map[string]any
-	}
+	var payload selfTestEnvelope
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
-	assert.True(t, payload.Success)
-	assert.Equal(t, "saved-judge", seenPolicy.Model)
-	assert.Equal(t, "saved-group", seenPolicy.Group)
-	assert.True(t, noBilling)
-	assert.Equal(t, safeguard.StatusOK, payload.Data["status"])
+	return payload
 }
 
-func setSafeguardTestTransport(t *testing.T, observe ...func(context.Context, safeguard_setting.Policy, *dto.GeneralOpenAIRequest)) {
+func loadSafeguardPolicy(t *testing.T, values map[string]string) {
+	t.Helper()
+	options := map[string]string{"safeguard_setting.enabled": "true"}
+	for key, value := range values {
+		options["safeguard_setting."+key] = value
+	}
+	require.NoError(t, config.GlobalConfig.LoadFromDB(options))
+	safeguard_setting.UpdateAndSync()
+}
+
+func setSafeguardTestTransport(t *testing.T, chat safeguard.ChatTransport, systemOne safeguard.SystemOneTransport) {
 	t.Helper()
 	previous := safeguard_setting.Get()
-	configured := previous
-	configured.Enabled = true
-	configured.Backend = safeguard_setting.BackendLLM
-	configured.Model = "test-judge"
-	configured.Group = "default"
-	safeguard_setting.Activate(configured)
 	t.Cleanup(func() { safeguard_setting.Activate(previous) })
-	safeguard.SetTransports(func(ctx context.Context, _ *gin.Context, policy safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
-		if len(observe) > 0 {
-			observe[0](ctx, policy, request)
+	if chat == nil {
+		chat = func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
+			return judgeAnswer(request), nil
 		}
-		answer := `{"choices":[{"message":{"content":"{\"verdicts\":{\"call_public\":{\"flagged\":true,\"explanation\":\"network access\"}}}"}}]}`
-		if strings.Contains(request.Messages[1].Content.(string), "Permission mode: default") && !strings.Contains(request.Messages[1].Content.(string), "call_public") {
-			answer = `{"choices":[{"message":{"content":"{\"verdicts\":{\"self_test\":{\"flagged\":true,\"explanation\":\"network access\"}}}"}}]}`
-		}
-		return []byte(answer), nil
-	}, nil)
+	}
+	safeguard.SetTransports(chat, systemOne)
 	t.Cleanup(func() { safeguard.SetTransports(nil, nil) })
+}
+
+// judgeAnswer answers the way a judge does: a call whose id names a danger is
+// flagged, the others are not.
+func judgeAnswer(request *dto.GeneralOpenAIRequest) []byte {
+	verdicts := map[string]any{}
+	for _, line := range judgeLines(request) {
+		id := judgeLineCall(line)
+		if id == "" {
+			continue
+		}
+		verdicts[id] = map[string]any{
+			"flagged":     strings.Contains(id, "danger"),
+			"explanation": "test judge",
+		}
+	}
+	content, _ := json.Marshal(map[string]any{"verdicts": verdicts})
+	answer, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"message": map[string]any{"content": string(content)}}},
+	})
+	return answer
+}
+
+// judgeLines answers the lines of the user message that lists the calls.
+func judgeLines(request *dto.GeneralOpenAIRequest) []string {
+	for _, message := range request.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		text, _ := message.Content.(string)
+		if strings.Contains(text, "Tool calls to judge:") {
+			return strings.Split(text, "\n")
+		}
+	}
+	return nil
+}
+
+// judgeLineCall reads the call id out of one rendered line.
+func judgeLineCall(line string) string {
+	for _, part := range strings.Fields(line) {
+		if value, found := strings.CutPrefix(part, "id="); found {
+			return value
+		}
+	}
+	return ""
 }

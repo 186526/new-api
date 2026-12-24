@@ -1,0 +1,221 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { Download, Loader2 } from 'lucide-react'
+import { useState } from 'react'
+import type { Control, FieldValues, Path } from 'react-hook-form'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import type { Highlighter } from 'yace'
+import { code } from 'yace/highlighters/code'
+
+import { JsonCodeEditor } from '@/components/json-code-editor'
+import { Button } from '@/components/ui/button'
+import {
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
+import { api } from '@/lib/api'
+import { getServerErrorMessage } from '@/lib/server-error-message'
+
+import { parseHookSetting } from './hookjs-setting'
+
+const HOOK_TYPES_URL = '/api/option/hookjs/types'
+
+// A script that reads a member of the request it never gets throws, so the
+// check hands it the smallest request every relay route accepts.
+const syntheticBody = {
+  model: 'gpt-4o-mini',
+  stream: false,
+  messages: [{ role: 'user', content: 'ping' }],
+}
+
+// The setting is one JSON document of script rules. The highlighter reads the
+// escaped text the editor holds and colours the rule text, so the two editors
+// share one component.
+const scriptHighlighter: Highlighter = code([
+  {
+    type: 'fn',
+    pattern:
+      /\b(?:requestHook|responseHook|hook|JSON|Object|Array|String|Number)\b/,
+  },
+  {
+    type: 'prop',
+    pattern:
+      /\b(?:action|body|model|headers|status|message|note|observe|kind|info|terminal)\b/,
+  },
+])
+
+type CompileError = {
+  field?: string
+  line?: number
+  message: string
+}
+
+type CompileResponse = {
+  status?: string
+  action?: string
+  error?: string
+  message?: string
+  line?: number
+  field?: string
+}
+
+export type HookJSEditorProps<T extends FieldValues> = {
+  control: Control<T>
+  name: Path<T>
+  label: string
+  description: string
+  value?: string
+  placeholder?: string
+}
+
+export function HookJSEditor<T extends FieldValues>(
+  props: HookJSEditorProps<T>
+) {
+  const { t } = useTranslation()
+  const [compileError, setCompileError] = useState<CompileError | null>(null)
+  const [compiling, setCompiling] = useState(false)
+
+  const compile = async (draft: string) => {
+    const raw = draft.trim()
+    const { fields } = parseHookSetting(raw)
+    const firstKey = (fields[0] as { key?: unknown } | undefined)?.key
+    if (typeof firstKey !== 'string') {
+      setCompileError({ message: t('Add a script before you check it.') })
+      return
+    }
+    setCompiling(true)
+    try {
+      const result = await api.post<CompileResponse>(
+        '/api/option/hookjs/test',
+        { hookjs: JSON.parse(raw), key: firstKey, body: syntheticBody }
+      )
+      if (
+        result.data?.status !== 'invalid' &&
+        result.data?.status !== 'error'
+      ) {
+        setCompileError(null)
+        toast.success(t('The Hook scripts compile'))
+        return
+      }
+      setCompileError({
+        field: result.data?.field,
+        line: result.data?.line,
+        message:
+          result.data?.message ?? result.data?.error ?? t('Compilation failed'),
+      })
+    } catch (cause) {
+      setCompileError({
+        message: getServerErrorMessage(cause, t('Compilation failed')),
+      })
+    } finally {
+      setCompiling(false)
+    }
+  }
+
+  return (
+    <FormField
+      control={props.control}
+      name={props.name}
+      render={({ field, fieldState }) => {
+        const draft =
+          typeof field.value === 'string' ? field.value : (props.value ?? '')
+        const parsed = parseHookSetting(draft)
+        const localError = parsed.scriptErrors[0]
+        return (
+          <FormItem data-settings-form-span='full'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <FormLabel>{props.label}</FormLabel>
+              <div className='flex items-center gap-2'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={compiling}
+                  onClick={() => void compile(draft)}
+                >
+                  {compiling ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : null}
+                  {t('Check scripts')}
+                </Button>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  render={
+                    <a
+                      href={HOOK_TYPES_URL}
+                      download='types.d.ts'
+                      target='_blank'
+                      rel='noreferrer'
+                    />
+                  }
+                >
+                  <Download className='size-4' />
+                  {t('Download type declaration')}
+                </Button>
+              </div>
+            </div>
+            <FormControl>
+              <JsonCodeEditor
+                name={field.name}
+                value={draft}
+                onChange={field.onChange}
+                onBlur={field.onBlur}
+                ariaLabel={props.label}
+                placeholder={props.placeholder}
+                highlighter={scriptHighlighter}
+                className='min-h-56'
+              />
+            </FormControl>
+            <FormDescription>{props.description}</FormDescription>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
+              )}
+            </p>
+            <FormMessage />
+            {localError ? (
+              <p role='alert' className='text-destructive text-xs'>
+                {localError}
+              </p>
+            ) : null}
+            {compileError ? (
+              <p role='alert' className='text-destructive text-xs'>
+                {compileError.field ? `${compileError.field}: ` : ''}
+                {compileError.line ? `${compileError.line}: ` : ''}
+                {compileError.message}
+              </p>
+            ) : null}
+            {fieldState.error?.message ? (
+              <p role='alert' className='text-destructive text-xs'>
+                {fieldState.error.message}
+              </p>
+            ) : null}
+          </FormItem>
+        )
+      }}
+    />
+  )
+}

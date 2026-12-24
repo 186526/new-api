@@ -11,13 +11,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -243,6 +246,33 @@ func validateOptionUpdate(c *gin.Context, key string, value string, pending map[
 	if key == "TaskPublicAddress" && value != "" {
 		if err := service.ValidateTaskArtifactBaseURL(value); err != nil {
 			common.ApiError(c, err)
+			return false
+		}
+	}
+	if strings.HasPrefix(key, "safeguard_setting.") {
+		// The policy is checked as one set, with the pending value in place, so
+		// switching to the LLM backend and naming its model can be saved either
+		// in one batch or one key after another.
+		candidate, err := safeguardCandidate(key, value, pending)
+		if err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
+			return false
+		}
+		if problem := safeguard_setting.Validate(candidate); problem != "" {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(problem))
+			return false
+		}
+	}
+	if key == "global.hookjs" {
+		// The Hook setting is compiled before it is stored, so a syntax error
+		// names the script and the author's line instead of reaching a request.
+		sources, err := hookjs.ParseScripts(value)
+		if err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
+			return false
+		}
+		if err := hookjs.Compile(sources); err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
 			return false
 		}
 	}
@@ -540,4 +570,19 @@ func UpdateOptions(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
+}
+
+// safeguardCandidate builds the policy a save would leave active: the stored
+// one with the pending batch values, then this key's value, applied on top.
+func safeguardCandidate(key, value string, pending map[string]string) (safeguard_setting.Policy, error) {
+	candidate := safeguard_setting.Get()
+	fields := make(map[string]string, len(pending)+1)
+	for name, pendingValue := range pending {
+		fields[strings.TrimPrefix(name, "safeguard_setting.")] = pendingValue
+	}
+	fields[strings.TrimPrefix(key, "safeguard_setting.")] = value
+	if err := config.UpdateConfigFromMap(&candidate, fields); err != nil {
+		return candidate, err
+	}
+	return candidate, nil
 }

@@ -103,6 +103,13 @@ export const apiKeySchema = z.object({
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
+  safeguard_classifier: z
+    .preprocess((v) => {
+      if (v === 1) return true
+      if (v === 0) return false
+      return v
+    }, z.boolean())
+    .optional(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -154,6 +161,7 @@ export interface ApiKeyFormData {
   model_limits: string
   allow_ips: string
   allow_user_quota_query: boolean
+  safeguard_classifier?: boolean
   group: string
   auto_groups: string[]
   cross_group_retry: boolean

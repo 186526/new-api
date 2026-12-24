@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -35,6 +36,22 @@ func attachSafeguardVerdict(ctx *gin.Context, other *model.LogOther) {
 		return
 	}
 	other.SetPublic("newapi_safeguard_classifier", stored)
+}
+
+// attachHookObservation copies the note a stream observation wrote onto the
+// request's context into the consume log. A Hook that only observed writes
+// nothing, so the member only appears when a script asked for it.
+func attachHookObservation(ctx *gin.Context, other *model.LogOther) {
+	if ctx == nil || other == nil {
+		return
+	}
+	note, found := ctx.Get(hookjs.ContextKeyObservation)
+	if !found {
+		return
+	}
+	if text, ok := note.(string); ok && text != "" {
+		other.SetPublic("newapi_hook_observation", text)
+	}
 }
 
 // attachQuotaSaturationToOther nests a quota saturation marker under
@@ -213,6 +230,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	attachSafeguardVerdict(ctx, other)
+	attachHookObservation(ctx, other)
 	if !relayInfo.UpstreamHeaderTime.IsZero() {
 		other.SetPublic("upstream_header_ms", float64(relayInfo.UpstreamHeaderTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 		if relayInfo.FirstResponseTime.After(relayInfo.UpstreamHeaderTime) {

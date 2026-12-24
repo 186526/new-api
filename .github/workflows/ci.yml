@@ -68,6 +68,9 @@ jobs:
       - name: Test root, relaykit, and tokenkit modules
         run: make test
 
+      - name: Test the bundled QuickJS Hook runtime
+        run: go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/...
+
   frontend:
     name: Frontend typecheck and test
     if: github.event.action != 'closed' || github.event.pull_request.merged == true

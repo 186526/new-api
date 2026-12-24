@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/cache_setting"
@@ -465,6 +466,10 @@ func updateOptionMap(key string, value string) (err error) {
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {
+		if key == "global.hookjs" {
+			// Saved Hook scripts skip the reload interval on the next request.
+			hookjs.BumpEpoch()
+		}
 		return nil // 已由配置系统处理
 	}
 

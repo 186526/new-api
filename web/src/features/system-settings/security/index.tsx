@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { SettingsPage } from '../components/settings-page'
-import type { SecuritySettings } from '../types'
+import type { GatewayHookSettings, SecuritySettings } from '../types'
 import { safeguardClassifierDefaults } from './safeguard-classifier-defaults'
 import {
   SECURITY_DEFAULT_SECTION,
@@ -25,7 +25,15 @@ import {
   getSecuritySectionMeta,
 } from './section-registry.tsx'
 
-const defaultSecuritySettings: SecuritySettings = {
+const defaultGatewayHookSettings: GatewayHookSettings = {
+  'global.effort_tail_model_ids': '[]',
+  'global.text_tool_call_recovery': '{"enabled":false,"all_channels":true}',
+  'global.hookjs': '{"fields":[]}',
+  'general_setting.stream_repeat_detection': false,
+  'websearch_setting.local_fetch_user_agent': '',
+}
+
+const defaultSecuritySettings: SecuritySettings & GatewayHookSettings = {
   ModelRequestRateLimitEnabled: false,
   ModelRequestRateLimitCount: 0,
   ModelRequestRateLimitSuccessCount: 1000,
@@ -44,6 +52,7 @@ const defaultSecuritySettings: SecuritySettings = {
   'fetch_setting.apply_ip_filter_for_domain': false,
   'token_setting.max_user_tokens': 1000,
   ...safeguardClassifierDefaults(),
+  ...defaultGatewayHookSettings,
 }
 
 export function SecuritySettings() {

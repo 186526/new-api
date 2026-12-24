@@ -96,6 +96,12 @@ function safeguardDefaults(
     'safeguard_setting.backend': settings['safeguard_setting.backend'],
     'safeguard_setting.fallback_to_llm':
       settings['safeguard_setting.fallback_to_llm'],
+    'safeguard_setting.sysone_model':
+      settings['safeguard_setting.sysone_model'],
+    'safeguard_setting.sysone_group':
+      settings['safeguard_setting.sysone_group'],
+    'safeguard_setting.llm_model': settings['safeguard_setting.llm_model'],
+    'safeguard_setting.llm_group': settings['safeguard_setting.llm_group'],
     'safeguard_setting.model': settings['safeguard_setting.model'],
     'safeguard_setting.group': settings['safeguard_setting.group'],
     'safeguard_setting.timeout_seconds':

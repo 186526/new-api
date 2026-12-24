@@ -42,6 +42,10 @@ type tokenRequest struct {
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	// SafeguardClassifier turns the automatic safeguard judgement on for this
+	// token. A new token has it on unless the caller says otherwise; an update
+	// that omits it keeps the stored value.
+	SafeguardClassifier *bool `json:"safeguard_classifier"`
 	tokenRedactionInput
 }
 
@@ -398,6 +402,7 @@ func AddToken(c *gin.Context) {
 		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
+	cleanToken.SafeguardClassifier = request.SafeguardClassifier == nil || *request.SafeguardClassifier
 	if _, err := applyTokenRedaction(&cleanToken, request.tokenRedactionInput); err != nil {
 		rejectTokenRedaction(c, err)
 		return
@@ -562,6 +567,9 @@ func UpdateToken(c *gin.Context) {
 		if request.AllowUserQuotaQuery != nil {
 			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
 		}
+		if request.SafeguardClassifier != nil {
+			cleanToken.SafeguardClassifier = *request.SafeguardClassifier
+		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		if token.Group != "auto" {
@@ -619,6 +627,7 @@ func UpdateToken(c *gin.Context) {
 			{"allow_ips", (previous.AllowIps == nil) != (cleanToken.AllowIps == nil) ||
 				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
 			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
+			{"safeguard_classifier", previous.SafeguardClassifier != cleanToken.SafeguardClassifier},
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},

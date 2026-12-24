@@ -25,6 +25,7 @@ import { PaymentSettingsSection } from '../integrations/payment-settings-section
 import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { GatewayCacheSection } from './gateway-cache-section'
 
 const getModelDefaults = (settings: BillingSettings) => ({
   ModelPrice: settings.ModelPrice,
@@ -125,6 +126,41 @@ const BILLING_SECTIONS = [
         groupDefaults={getGroupDefaults(settings)}
         toolPricesDefault={settings['tool_price_setting.prices']}
         visibleTabs={['groups']}
+      />
+    ),
+  },
+  {
+    id: 'gateway-cache',
+    titleKey: 'Caching and batch settlement',
+    build: (settings: BillingSettings) => (
+      <GatewayCacheSection
+        defaultValues={{
+          'cache_setting.auto_inject': settings['cache_setting.auto_inject'],
+          'cache_setting.inject_tools': settings['cache_setting.inject_tools'],
+          'cache_setting.inject_system':
+            settings['cache_setting.inject_system'],
+          'cache_setting.inject_turn': settings['cache_setting.inject_turn'],
+          'cache_setting.minimum_tokens':
+            settings['cache_setting.minimum_tokens'],
+          'cache_setting.max_breakpoints':
+            settings['cache_setting.max_breakpoints'],
+          'gemini_cache_setting.enabled':
+            settings['gemini_cache_setting.enabled'],
+          'gemini_cache_setting.ttl_seconds':
+            settings['gemini_cache_setting.ttl_seconds'],
+          'gemini_cache_setting.renew_interval_minutes':
+            settings['gemini_cache_setting.renew_interval_minutes'],
+          'gemini_cache_setting.minimum_tokens':
+            settings['gemini_cache_setting.minimum_tokens'],
+          'batch_settlement_setting.batch_settle_enabled':
+            settings['batch_settlement_setting.batch_settle_enabled'],
+          'batch_settlement_setting.poll_interval_seconds':
+            settings['batch_settlement_setting.poll_interval_seconds'],
+          'batch_settlement_setting.max_track_seconds':
+            settings['batch_settlement_setting.max_track_seconds'],
+          'batch_settlement_setting.precharge_per_request':
+            settings['batch_settlement_setting.precharge_per_request'],
+        }}
       />
     ),
   },

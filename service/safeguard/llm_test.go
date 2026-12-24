@@ -13,8 +13,8 @@ import (
 )
 
 func TestClassifyLLMParsesAFencedAnswer(t *testing.T) {
-	transportsBefore := transports
-	t.Cleanup(func() { transports = transportsBefore })
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	var seen *dto.GeneralOpenAIRequest
 	SetTransports(func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
 		seen = request

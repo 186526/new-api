@@ -58,8 +58,9 @@ func relaySafeguardSystemOne(ctx context.Context, ginCtx *gin.Context, policy sa
 	if problems := ValidateSystemOneBody(body, false, false); len(problems) > 0 {
 		return nil, fmt.Errorf("safeguard: systemone body rejected: %s", systemOneValidationSummary(problems))
 	}
-	request := &dto.SystemOneRequest{Model: policy.Model, RawBody: json.RawMessage(body)}
-	callCtx, restore, err := enterSafeguardUpstream(ctx, ginCtx, policy, policy.Model, int(relayconstant.RelayModeSystemOne))
+	model, _ := policy.Selected()
+	request := &dto.SystemOneRequest{Model: model, RawBody: json.RawMessage(body)}
+	callCtx, restore, err := enterSafeguardUpstream(ctx, ginCtx, policy, model, int(relayconstant.RelayModeSystemOne))
 	if err != nil {
 		return nil, err
 	}
@@ -144,8 +145,8 @@ var safeguardInheritedKeys = []string{
 // safeguardSelectGroup answers the group a judgement selects in: the token's
 // own group unless an administrator pinned one for the judge.
 func safeguardSelectGroup(ginCtx *gin.Context, policy safeguard_setting.Policy) string {
-	if policy.Group != "" {
-		return policy.Group
+	if _, group := policy.Selected(); group != "" {
+		return group
 	}
 	if group := common.GetContextKeyString(ginCtx, constant.ContextKeyTokenGroup); group != "" {
 		return group

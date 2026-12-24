@@ -309,6 +309,7 @@ func Register(c *gin.Context) {
 			ModelLimitsEnabled: false,
 		}
 		token.AllowUserQuotaQuery = true
+		token.SafeguardClassifier = true
 		if setting.DefaultUseAutoGroup {
 			token.Group = "auto"
 		}

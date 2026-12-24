@@ -26,7 +26,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Yace, type Plugin } from 'yace'
+import { Yace, type Highlighter, type Plugin } from 'yace'
 import { code } from 'yace/highlighters/code'
 import { autoClose, history, tab } from 'yace/plugins'
 
@@ -55,6 +55,12 @@ export type JsonCodeEditorProps = Omit<
   heightClassName?: string
   placeholder?: string
   ariaLabel?: string
+  /**
+   * Replaces the JSON highlighter, so a draft held in a JSON document can be
+   * shown in its own language (the Hook editor shows each script as
+   * JavaScript). The document still has to parse as JSON.
+   */
+  highlighter?: Highlighter
   'data-form-root'?: string
 }
 
@@ -68,6 +74,7 @@ export function JsonCodeEditor({
   heightClassName = 'h-56 min-h-56 max-h-56',
   placeholder,
   ariaLabel,
+  highlighter,
   className,
   id,
   'aria-describedby': ariaDescribedBy,
@@ -100,6 +107,9 @@ export function JsonCodeEditor({
   latestOnChangeRef.current = onChange
   latestOnBlurRef.current = onBlur
 
+  const highlighterRef = useRef(highlighter ?? code())
+  highlighterRef.current = highlighter ?? highlighterRef.current
+
   useEffect(() => {
     const mountNode = mountRef.current
     if (!mountNode) {
@@ -109,7 +119,7 @@ export function JsonCodeEditor({
     const editor = new Yace(mountNode, {
       value: latestValueRef.current,
       lineNumbers: true,
-      highlighters: [code()],
+      highlighters: [highlighterRef.current],
       plugins: editorPlugins,
       styles: {
         color: 'inherit',

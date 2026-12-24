@@ -486,6 +486,27 @@ describe('API keys mutate drawer user quota query switch', () => {
   })
 })
 
+describe('API keys mutate drawer safeguard classifier switch', () => {
+  test('starts on and sends false after it is turned off', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderKeyDrawer()
+
+    fireEvent.click(findButton('Advanced Settings', true))
+    const classifierSwitch = await screen.findByRole('switch', {
+      name: 'Automatic safety judgement',
+    })
+    expect(classifierSwitch).toBeChecked()
+    fireEvent.click(classifierSwitch)
+    expect(classifierSwitch).not.toBeChecked()
+
+    changeInput(getControlByLabel('Name'), 'no-safeguard')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.safeguard_classifier).toBe(false)
+  })
+})
+
 describe('API key tool permissions', () => {
   test('creates a key with tool permissions when no models are available', async () => {
     const user = userEvent.setup()

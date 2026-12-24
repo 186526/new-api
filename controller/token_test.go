@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -641,6 +642,70 @@ func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTokenSafeguardClassifierDefaultAndUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stored  *bool // nil creates the token through the API
+		field   any   // nil omits safeguard_classifier from the request
+		privacy bool
+		want    bool
+	}{
+		{name: "new token turns it on", want: true},
+		{name: "new token keeps it off when told", field: false},
+		{name: "update without the field keeps it on", stored: common.GetPointer(true), want: true, privacy: true},
+		{name: "update without the field keeps it off", stored: common.GetPointer(false), privacy: true},
+		{name: "update turns it off", stored: common.GetPointer(true), field: false, privacy: true},
+		{name: "update turns it on while request redaction changes", stored: common.GetPointer(false), field: true, want: true, privacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			body := map[string]any{"name": "classifier", "expired_time": -1, "unlimited_quota": true, "status": common.TokenStatusEnabled}
+			if tc.field != nil {
+				body["safeguard_classifier"] = tc.field
+			}
+			if tc.privacy {
+				body["request_redaction"] = map[string]any{"enabled": false}
+			}
+			var recorder *httptest.ResponseRecorder
+			if tc.stored == nil {
+				var ctx *gin.Context
+				ctx, recorder = newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 1)
+				AddToken(ctx)
+			} else {
+				token := seedToken(t, db, 1, "classifier", "classifier-key")
+				require.NoError(t, db.Model(token).Update("safeguard_classifier", *tc.stored).Error)
+				body["id"] = token.Id
+				var ctx *gin.Context
+				ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, 1)
+				UpdateToken(ctx)
+			}
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+
+			var saved model.Token
+			require.NoError(t, db.Where("name = ?", "classifier").First(&saved).Error)
+			assert.Equal(t, tc.want, saved.SafeguardClassifier)
+		})
+	}
+}
+
+func TestTokenSafeguardClassifierIsAudited(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	token := seedToken(t, db, 1, "audited-classifier", "audited-classifier-key")
+	require.NoError(t, db.Model(token).Update("safeguard_classifier", false).Error)
+	body := map[string]any{
+		"id": token.Id, "name": token.Name, "expired_time": -1, "unlimited_quota": true,
+		"status": common.TokenStatusEnabled, "safeguard_classifier": true,
+	}
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, 1)
+	UpdateToken(ctx)
+	response := decodeAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	recorded, ok := ctx.Get(string(constant.ContextKeyTokenAuditParams))
+	require.True(t, ok, "the update must record its audit parameters")
+	assert.Contains(t, recorded.(model.AuditFields)["changed_fields"], "safeguard_classifier")
 }
 
 // forceRedactionUnavailableState points REDACTION_READINESS_FILE at an expired

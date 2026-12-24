@@ -42,6 +42,7 @@ func (token *Token) updateRedactionPolicy(includeTokenFields bool) error {
 		fields["allow_ips"], fields["group"] = token.AllowIps, token.Group
 		fields["cross_group_retry"], fields["auto_groups"] = token.CrossGroupRetry, token.AutoGroups
 		fields["allow_user_quota_query"] = token.AllowUserQuotaQuery
+		fields["safeguard_classifier"] = token.SafeguardClassifier
 	}
 	result := DB.Model(&Token{}).Where("id = ? AND user_id = ? AND redaction_revision = ?",
 		token.Id, token.UserId, token.RedactionRevision).Updates(fields)

@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	jsTagException = 6
-	jsEvalGlobal   = 0
-	jsEvalStrict   = 1 << 3
+	jsTagException    = 6
+	jsEvalGlobal      = 0
+	jsEvalStrict      = 1 << 3
+	jsEvalCompileOnly = 1 << 5
 )
 
 //go:embed quickjs.wasm
@@ -30,6 +31,8 @@ type wasiRuntimeFactory struct {
 	runtime          wazero.Runtime
 	compiled         wazero.CompiledModule
 	compilationCache wazero.CompilationCache
+	compileOnly      bool
+	scriptName       string
 }
 
 type wasiRuntimeLoader struct {
@@ -93,6 +96,31 @@ func newWASIRuntimeFactory(ctx context.Context) (*wasiRuntimeFactory, error) {
 	return &wasiRuntimeFactory{runtime: runtime, compiled: compiled, compilationCache: cache}, nil
 }
 
+func (f *wasiRuntimeFactory) withCompileOnly(compileOnly bool) runnerFactory {
+	copied := *f
+	copied.compileOnly = compileOnly
+	return &copied
+}
+
+func (f *wasiRuntimeFactory) withScriptName(name string) runnerFactory {
+	copied := *f
+	copied.scriptName = name
+	return &copied
+}
+
+// checkScript compiles source and discards the instance, so a save reports a
+// syntax error without holding a QuickJS instantiation in the pool.
+func (f *wasiRuntimeFactory) checkScript(ctx context.Context, source string) error {
+	checker := *f
+	checker.compileOnly = true
+	runtime, err := checker.newRunner(ctx, source)
+	if err != nil {
+		return err
+	}
+	return runtime.close(ctx)
+}
+
+// newRunner instantiates one QuickJS module for source.
 func (f *wasiRuntimeFactory) newRunner(ctx context.Context, source string) (runner, error) {
 	input, output, stdout := newMemoryPipe(), newMemoryPipe(), newMemoryPipe()
 	module, err := f.runtime.InstantiateModule(ctx, f.compiled, wazero.NewModuleConfig().
@@ -121,17 +149,44 @@ func (f *wasiRuntimeFactory) newRunner(ctx context.Context, source string) (runn
 		toStringFn:   module.ExportedFunction("JS_ToCStringLen2"),
 		freeStringFn: module.ExportedFunction("JS_FreeCString"),
 	}
+	if f.scriptName != "" {
+		runner.filename = f.scriptName
+	}
 	if err := runner.initializeRuntime(ctx); err != nil {
+		_ = module.Close(context.Background())
+		return nil, err
+	}
+	// Compile the source once now, so a syntax error is reported when the
+	// script is saved instead of on its first request.
+	if err := runner.compileSource(ctx); err != nil {
 		_ = module.Close(context.Background())
 		return nil, err
 	}
 	return runner, nil
 }
 
+// compileSource parses the source with JS_EVAL_FLAG_COMPILE_ONLY, so every
+// statement is checked and a syntax error names the author's line. A
+// reference that only fails at run time stays for the first call.
+func (r *wasiRuntime) compileSource(ctx context.Context) error {
+	program := CompileOnlyGlobals + compileOnlyPrefix + r.source + "\n}).call(globalThis);"
+	values, err := r.evalProgram(ctx, program, jsEvalGlobal|jsEvalStrict|jsEvalCompileOnly)
+	if err != nil {
+		return err
+	}
+	value := values[0]
+	if uint32(value>>32) == jsTagException {
+		return fmt.Errorf("quickjs compile failed: %s", r.exceptionText(ctx))
+	}
+	r.releaseValue(ctx, value)
+	return nil
+}
+
 func (f *wasiRuntimeFactory) close(context.Context) error { return nil }
 
 type wasiRuntime struct {
 	module       api.Module
+	filename     string
 	input        *memoryPipe
 	output       *memoryPipe
 	stdout       *memoryPipe
@@ -189,54 +244,101 @@ func (r *wasiRuntime) initializeRuntime(ctx context.Context) error {
 	return nil
 }
 
+// Run evaluates the author's script, the input and the call as three separate
+// programs. The embedded QuickJS silently answers undefined for later
+// statements of some long multi-line programs, which is why the entry point is
+// resolved in its own small program and the input is rebuilt in another one.
 func (r *wasiRuntime) Run(ctx context.Context, encodedCall []byte) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	program, err := buildHookProgram(r.source, encodedCall)
+	literal, err := encodeHookInputLiteral(encodedCall)
 	if err != nil {
 		return nil, err
 	}
 	r.output.Reset()
 	r.stdout.Reset()
-	if _, err := r.evalScript(ctx, program); err != nil {
+	if err := r.evalDiscarding(ctx, r.source); err != nil {
 		return nil, err
 	}
-	return r.evalScript(ctx, "String(globalThis.__hookResult)")
+	if err := r.evalDiscarding(ctx, "globalThis.__hookInput="+literal+"\n"); err != nil {
+		return nil, err
+	}
+	return r.evalString(ctx, hookCallProgram(literal))
 }
 
-func (r *wasiRuntime) evalScript(ctx context.Context, source string) ([]byte, error) {
-	inputPointer, err := r.allocString(ctx, source)
-	if err != nil {
-		return nil, err
-	}
-	defer r.free.Call(ctx, uint64(inputPointer))
-	filenamePointer, err := r.allocString(ctx, "<hook>")
-	if err != nil {
-		return nil, err
-	}
-	defer r.free.Call(ctx, uint64(filenamePointer))
-	values, err := r.eval.Call(ctx, uint64(r.ctxPtr), uint64(inputPointer), uint64(len(source)), uint64(filenamePointer), jsEvalGlobal|jsEvalStrict)
+// evalString evaluates source and answers the text its value reads as.
+func (r *wasiRuntime) evalString(ctx context.Context, source string) ([]byte, error) {
+	values, err := r.evalProgram(ctx, source, jsEvalGlobal|jsEvalStrict)
 	if err != nil {
 		return nil, err
 	}
 	value := values[0]
 	if uint32(value>>32) == jsTagException {
-		if r.dump != nil {
-			_, _ = r.dump.Call(ctx, uint64(r.ctxPtr))
-		}
-		message := bytes.TrimSpace(r.output.Bytes())
-		if len(message) == 0 {
-			message = []byte("JavaScript exception")
-		}
-		if len(message) > 512 {
-			message = message[:512]
-		}
-		return nil, fmt.Errorf("quickjs evaluation failed: %s", message)
+		return nil, fmt.Errorf("quickjs evaluation failed: %s", r.exceptionText(ctx))
 	}
-	defer r.freeJS.Call(ctx, uint64(r.ctxPtr), value)
+	defer r.releaseValue(ctx, value)
+	return r.readString(ctx, value)
+}
+
+// evalDiscarding runs source for its effect and drops the value it answers.
+// The value is not converted to a string, because the last statement of a
+// program may well answer an object and the conversion would fail.
+func (r *wasiRuntime) evalDiscarding(ctx context.Context, source string) error {
+	values, err := r.evalProgram(ctx, source, jsEvalGlobal|jsEvalStrict)
+	if err != nil {
+		return err
+	}
+	value := values[0]
+	defer r.releaseValue(ctx, value)
+	if uint32(value>>32) == jsTagException {
+		return fmt.Errorf("quickjs evaluation failed: %s", r.exceptionText(ctx))
+	}
+	return nil
+}
+
+// evalProgram hands source to the reactor with the given evaluation flags.
+func (r *wasiRuntime) evalProgram(ctx context.Context, source string, flags uint64) ([]uint64, error) {
+	inputPointer, err := r.allocString(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	defer r.free.Call(ctx, uint64(inputPointer))
+	filenamePointer, err := r.allocString(ctx, r.filename)
+	if err != nil {
+		return nil, err
+	}
+	defer r.free.Call(ctx, uint64(filenamePointer))
+	return r.eval.Call(ctx, uint64(r.ctxPtr), uint64(inputPointer), uint64(len(source)), uint64(filenamePointer), flags)
+}
+
+// exceptionText answers the message the reactor printed for the exception it
+// just returned, bounded so one deep stack cannot fill the error.
+func (r *wasiRuntime) exceptionText(ctx context.Context) []byte {
+	if r.dump != nil {
+		_, _ = r.dump.Call(ctx, uint64(r.ctxPtr))
+	}
+	message := bytes.TrimSpace(r.output.Bytes())
+	if len(message) == 0 {
+		message = []byte("JavaScript exception")
+	}
+	if len(message) > 512 {
+		message = message[:512]
+	}
+	return message
+}
+
+// releaseValue frees a value the reactor returned.
+func (r *wasiRuntime) releaseValue(ctx context.Context, value uint64) {
+	if r.freeJS != nil {
+		_, _ = r.freeJS.Call(ctx, uint64(r.ctxPtr), value)
+	}
+}
+
+// readString copies a value out as the C string it reads as.
+func (r *wasiRuntime) readString(ctx context.Context, value uint64) ([]byte, error) {
 	stringPointer, err := r.toString(ctx, value)
 	if err != nil {
 		return nil, err

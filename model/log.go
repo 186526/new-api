@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -337,7 +338,12 @@ type RecordConsumeLogParams struct {
 	Other            *LogOther         `json:"other"`
 }
 
+// ConsumeLogsRecorded counts the consume logs of this process. It only exists
+// so a test can check that a path wrote none.
+var ConsumeLogsRecorded atomic.Int64
+
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
+	ConsumeLogsRecorded.Add(1)
 	username := c.GetString("username")
 	channelName := ""
 	if appmetrics.Enabled() {

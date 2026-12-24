@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -97,6 +98,7 @@ type ResponseHookResult struct {
 	Headers map[string][]string `json:"headers,omitempty"`
 	Status  int                 `json:"status,omitempty"`
 	Message string              `json:"message,omitempty"`
+	Note    string              `json:"note,omitempty"`
 }
 
 // ResponseAction is the response-side script decision.
@@ -106,7 +108,34 @@ const (
 	ResponseActionPass    ResponseAction = "pass"
 	ResponseActionRewrite ResponseAction = "rewrite"
 	ResponseActionReject  ResponseAction = "reject"
+	// ResponseActionAnnotate is the stream observation's only outcome besides
+	// pass: it carries a note for the consume log and rewrites nothing.
+	ResponseActionAnnotate ResponseAction = "annotate"
 )
+
+// ObserveInput is what a stream's terminal event is handed to the response
+// Hook as, once the relay has parsed it. The observation is read-only: its
+// answer can only pass or annotate, never rewrite the bytes already sent.
+type ObserveInput struct {
+	Terminal ObserveTerminal
+	Info     HookInfo
+}
+
+// ObserveTerminal summarizes the end of a stream.
+type ObserveTerminal struct {
+	Format       string `json:"format,omitempty"`
+	Status       int    `json:"status,omitempty"`
+	FinishReason string `json:"finish_reason,omitempty"`
+	Usage        any    `json:"usage,omitempty"`
+	Truncated    bool   `json:"truncated"`
+	Error        string `json:"error,omitempty"`
+}
+
+// ObserveResult is the answer to an observation: pass, or annotate with a note.
+type ObserveResult struct {
+	Action ResponseAction `json:"action,omitempty"`
+	Note   string         `json:"note,omitempty"`
+}
 
 // ScriptCall is the complete JSON object exposed as globalThis.__hookInput.
 // The kind field selects request or response. The side field repeats the
@@ -120,11 +149,14 @@ type ScriptCall struct {
 	Status   int                 `json:"status_code,omitempty"`
 	Stream   bool                `json:"stream"`
 	Terminal string              `json:"terminal,omitempty"`
+	// Observe carries the parsed end of a stream for a kind=="observe" call.
+	Observe *ObserveTerminal `json:"observe,omitempty"`
 }
 
 // ScriptResult is the single output object read from globalThis.__hookResult.
-// Action accepts pass, rewrite, or reject. Body must be JSON. Headers replace
-// the corresponding map when present. Status and message describe a rejection.
+// Action accepts pass, rewrite, or reject, plus annotate for a stream
+// observation. Body must be JSON. Headers replace the corresponding map when
+// present. Status and message describe a rejection; note accompanies annotate.
 type ScriptResult struct {
 	Action  string              `json:"action,omitempty"`
 	Body    json.RawMessage     `json:"body,omitempty"`
@@ -132,6 +164,7 @@ type ScriptResult struct {
 	Headers map[string][]string `json:"headers,omitempty"`
 	Status  int                 `json:"status,omitempty"`
 	Message string              `json:"message,omitempty"`
+	Note    string              `json:"note,omitempty"`
 }
 
 func requestScriptCall(input RequestHookInput) ScriptCall {
@@ -157,6 +190,23 @@ func responseScriptCall(input ResponseHookInput) ScriptCall {
 		Status:   input.StatusCode,
 		Stream:   input.Stream,
 		Terminal: input.Terminal,
+	}
+}
+
+func observeScriptCall(input ObserveInput) ScriptCall {
+	info := input.Info
+	info.Stream = true
+	terminal := input.Terminal
+	return ScriptCall{
+		Kind:     "observe",
+		Side:     "response",
+		Headers:  map[string][]string{},
+		Body:     json.RawMessage(`null`),
+		Info:     info,
+		Status:   terminal.Status,
+		Stream:   true,
+		Terminal: terminal.Format,
+		Observe:  &terminal,
 	}
 }
 
@@ -231,17 +281,42 @@ func decodeScriptResult(encoded []byte) (ScriptResult, error) {
 		result.Action = "pass"
 	}
 	switch result.Action {
-	case "pass", "rewrite", "reject":
+	case "pass", "rewrite", "reject", "annotate":
 	default:
 		return ScriptResult{}, fmt.Errorf("%w: unknown action %q", ErrInvalidResult, result.Action)
 	}
 	if result.Action == "reject" && (result.Status < 0 || result.Status > 599) {
 		return ScriptResult{}, fmt.Errorf("%w: invalid rejection status %d", ErrInvalidResult, result.Status)
 	}
+	if len(result.Body) > 0 {
+		result.Body = repairWTF8Surrogates(result.Body)
+	}
 	if err := validateJSONValue(result.Body); err != nil {
 		return ScriptResult{}, fmt.Errorf("%w: result body: %v", ErrInvalidResult, err)
 	}
 	return result, nil
+}
+
+// decodeObserveResult reads an observation's answer. Only pass and annotate are
+// accepted: the bytes have already reached the client, so a rewrite or a
+// rejection cannot be honoured and is refused rather than silently ignored.
+func decodeObserveResult(encoded []byte) (ObserveResult, error) {
+	result, err := decodeScriptResult(encoded)
+	if err != nil {
+		return ObserveResult{}, err
+	}
+	switch result.Action {
+	case "pass":
+		return ObserveResult{Action: ResponseActionPass}, nil
+	case "annotate":
+		carriesBody := len(result.Body) > 0 && string(bytes.TrimSpace(result.Body)) != "null"
+		if carriesBody || result.Model != "" || len(result.Headers) > 0 || result.Status != 0 {
+			return ObserveResult{}, fmt.Errorf("%w: annotate carries no rewrite", ErrInvalidResult)
+		}
+		return ObserveResult{Action: ResponseActionAnnotate, Note: strings.TrimSpace(result.Note)}, nil
+	default:
+		return ObserveResult{}, fmt.Errorf("%w: an observation may only pass or annotate, got %q", ErrInvalidResult, result.Action)
+	}
 }
 
 func validateJSONValue(value json.RawMessage) error {

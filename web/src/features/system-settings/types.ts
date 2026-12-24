@@ -308,6 +308,20 @@ export type BillingSettings = {
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
   'group_ratio_setting.group_special_usable_group': string
+  'cache_setting.auto_inject': boolean
+  'cache_setting.inject_tools': boolean
+  'cache_setting.inject_system': boolean
+  'cache_setting.inject_turn': boolean
+  'cache_setting.minimum_tokens': number
+  'cache_setting.max_breakpoints': number
+  'gemini_cache_setting.enabled': boolean
+  'gemini_cache_setting.ttl_seconds': number
+  'gemini_cache_setting.renew_interval_minutes': number
+  'gemini_cache_setting.minimum_tokens': number
+  'batch_settlement_setting.batch_settle_enabled': boolean
+  'batch_settlement_setting.poll_interval_seconds': number
+  'batch_settlement_setting.max_track_seconds': number
+  'batch_settlement_setting.precharge_per_request': number
   PayAddress: string
   EpayId: string
   EpayKey: string
@@ -413,6 +427,14 @@ export type OperationsSettings = {
   ExaKeyConfigured?: boolean
 }
 
+export type GatewayHookSettings = {
+  'global.effort_tail_model_ids': string
+  'global.text_tool_call_recovery': string
+  'global.hookjs': string
+  'general_setting.stream_repeat_detection': boolean
+  'websearch_setting.local_fetch_user_agent': string
+}
+
 export type SecuritySettings = {
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
@@ -434,6 +456,10 @@ export type SecuritySettings = {
   'safeguard_setting.enabled': boolean
   'safeguard_setting.backend': string
   'safeguard_setting.fallback_to_llm': boolean
+  'safeguard_setting.sysone_model': string
+  'safeguard_setting.sysone_group': string
+  'safeguard_setting.llm_model': string
+  'safeguard_setting.llm_group': string
   'safeguard_setting.model': string
   'safeguard_setting.group': string
   'safeguard_setting.timeout_seconds': number

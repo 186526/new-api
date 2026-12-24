@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,36 @@ func TestParseScriptsKeepsTheFallbackScript(t *testing.T) {
 	}`)
 	require.NoError(t, err)
 	assert.Equal(t, "function requestHook(){return {action: 'pass'}}", sources[""])
+}
+
+func TestEncodeHookInputCarriesChineseEmojiAndLineSeparators(t *testing.T) {
+	body := json.RawMessage("{\"text\":\"中文 🙂 \\u2028 \\u2029 \\\"quote\\\" \\\\backslash\"}")
+	call := ScriptCall{Kind: "request", Side: "request", Body: body, Info: HookInfo{Path: "/v1/chat/completions"}}
+	encoded, err := encodeScriptCall(call)
+	require.NoError(t, err)
+	program, err := encodeHookInputLiteral(encoded)
+	require.NoError(t, err)
+	assert.True(t, utf8.ValidString(program))
+	assert.NotContains(t, program, "\u2028")
+	// Every byte of the call travels as a number, so the parser never reads the
+	// text and a separator cannot end a line early.
+	assert.NotContains(t, program, "\"kind\"")
+
+	read, err := encodedCallBytes(program)
+	require.NoError(t, err)
+	assert.Equal(t, encoded, read)
+	var decoded struct {
+		Body map[string]any `json:"body"`
+	}
+	require.NoError(t, json.Unmarshal(read, &decoded))
+	assert.Equal(t, "中文 🙂 \u2028 \u2029 \"quote\" \\backslash", decoded.Body["text"])
+}
+
+func TestEncodeHookInputRefusesMoreThanOneMiB(t *testing.T) {
+	encoded := make([]byte, hookjsInputLimit+1)
+	for index := range encoded {
+		encoded[index] = 'a'
+	}
+	_, err := encodeHookInputLiteral(encoded)
+	require.Error(t, err)
 }

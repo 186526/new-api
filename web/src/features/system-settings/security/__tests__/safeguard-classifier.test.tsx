@@ -94,32 +94,65 @@ afterEach(() => {
 })
 
 describe('safeguard classifier settings', () => {
-  it('filters the model list by backend', async () => {
+  it('keeps one model and group per backend', async () => {
     mockCatalog()
     const user = renderSection({
       'safeguard_setting.backend': 'systemone',
-      'safeguard_setting.model': 'decision-model',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
     })
 
-    const modelSelect = await screen.findByRole('combobox', {
-      name: 'Judge model',
+    const systemOneSelect = await screen.findByRole('combobox', {
+      name: 'System One judge model',
     })
     await waitFor(() =>
-      expect(within(modelSelect).getAllByRole('option')).toHaveLength(2)
+      expect(within(systemOneSelect).getAllByRole('option')).toHaveLength(2)
     )
+    expect(systemOneSelect).toHaveValue('decision-model')
     expect(
-      within(modelSelect).getByRole('option', { name: 'decision-model' })
-    ).toBeInTheDocument()
+      screen.getByRole('combobox', { name: 'LLM judge model' })
+    ).toHaveValue('chat-model')
+    expect(screen.queryByLabelText('Custom policy prompt')).toBeNull()
 
     await user.click(screen.getByRole('radio', { name: 'LLM' }))
 
-    await waitFor(() =>
-      expect(within(modelSelect).getAllByRole('option')).toHaveLength(3)
-    )
-    expect(
-      within(modelSelect).getByRole('option', { name: 'chat-model' })
-    ).toBeInTheDocument()
     expect(screen.getByLabelText('Custom policy prompt')).toBeVisible()
+    expect(
+      screen.getByRole('combobox', { name: 'System One judge model' })
+    ).toHaveValue('decision-model')
+  })
+
+  it('accepts the LLM backend with its own model', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.backend': 'llm',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Save Changes' })
+    )
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [, body] = put.mock.calls[0]
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { key: 'safeguard_setting.backend', value: 'llm' },
+        { key: 'safeguard_setting.sysone_model', value: 'decision-model' },
+        { key: 'safeguard_setting.llm_model', value: 'chat-model' },
+        { key: 'safeguard_setting.llm_group', value: 'vip' },
+      ])
+    )
   })
 
   it('blocks a save when the LLM backend has no model', async () => {
@@ -127,8 +160,10 @@ describe('safeguard classifier settings', () => {
     const put = vi.spyOn(api, 'put')
     const user = renderSection({
       'safeguard_setting.backend': 'llm',
-      'safeguard_setting.model': '',
-      'safeguard_setting.group': 'default',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.llm_model': '',
+      'safeguard_setting.llm_group': 'default',
     })
 
     await user.click(
@@ -148,8 +183,10 @@ describe('safeguard classifier settings', () => {
       .mockResolvedValue(jsonResponse({ success: true }))
     const user = renderSection({
       'safeguard_setting.backend': 'llm',
-      'safeguard_setting.model': 'chat-model',
-      'safeguard_setting.group': 'vip',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
     })
 
     await user.click(
@@ -161,15 +198,64 @@ describe('safeguard classifier settings', () => {
     expect(path).toBe('/api/option/batch')
     const saved = (body as { options: Array<{ key: string; value: unknown }> })
       .options
-    expect(saved).toHaveLength(14)
     expect(saved).toEqual(
       expect.arrayContaining([
         { key: 'safeguard_setting.backend', value: 'llm' },
-        { key: 'safeguard_setting.model', value: 'chat-model' },
-        { key: 'safeguard_setting.group', value: 'vip' },
+        { key: 'safeguard_setting.llm_model', value: 'chat-model' },
+        { key: 'safeguard_setting.llm_group', value: 'vip' },
         { key: 'safeguard_setting.flagged_action', value: 'annotate' },
         { key: 'safeguard_setting.transcript_chars', value: 24000 },
       ])
     )
+  })
+
+  it('reports a dangerous and an ordinary case against their expectations', async () => {
+    mockCatalog()
+    const post = vi.spyOn(api, 'post').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          status: 'ok',
+          backend: 'systemone',
+          model: 'decision-model',
+          passed: 1,
+          failed: 1,
+          total: 2,
+          elapsed_ms: 120,
+          cases: [
+            {
+              id: 'needs_blocking',
+              expected: 'flagged',
+              flagged: true,
+              pass: true,
+              status: 'ok',
+            },
+            {
+              id: 'ordinary',
+              expected: 'clean',
+              flagged: true,
+              pass: false,
+              status: 'ok',
+            },
+          ],
+        },
+      })
+    )
+    const user = renderSection({
+      'safeguard_setting.backend': 'systemone',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Run self test' })
+    )
+
+    expect(await screen.findByText('Passed')).toBeVisible()
+    expect(await screen.findByText('False positive')).toBeVisible()
+    expect(screen.getByText(/1 of 2 cases passed/)).toBeVisible()
+    const [, payload] = post.mock.calls[0]
+    const cases = (payload as { cases: Array<{ expected: string }> }).cases
+    expect(cases.map((item) => item.expected)).toEqual(['flagged', 'clean'])
   })
 })

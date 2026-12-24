@@ -53,10 +53,10 @@ func TestResponseScriptCallRequiresTerminalForStream(t *testing.T) {
 }
 
 func TestResponseScriptCallCarriesStreamState(t *testing.T) {
-	call := responseScriptCall(ResponseHookInput{Stream: true, Terminal: "message_stop"})
+	call := responseScriptCall(ResponseHookInput{Stream: true, Terminal: "claude"})
 	assert.True(t, call.Stream)
 	assert.True(t, call.Info.Stream)
-	assert.Equal(t, "message_stop", call.Terminal)
+	assert.Equal(t, "claude", call.Terminal)
 }
 
 func TestDecodeRequestResult(t *testing.T) {
@@ -95,13 +95,15 @@ func TestDecodeResultRejectsInvalidContracts(t *testing.T) {
 	}
 }
 
-func TestBuildHookProgramUsesSafeEntrySelection(t *testing.T) {
-	program, err := buildHookProgram("function requestHook(input) { return { action: 'pass' } }", []byte(`{"kind":"request"}`))
+func TestHookProgramUsesSafeEntrySelection(t *testing.T) {
+	input, err := encodeHookInputLiteral([]byte(`{"kind":"request"}`))
 	require.NoError(t, err)
-	assert.Contains(t, program, "JSON.parse((function(s){")
-	assert.Contains(t, program, `String.fromCharCode`)
+	assert.Contains(t, input, `globalThis.__hookInput=JSON.parse((function(){var bytes=[`)
+	program := hookCallProgram(input)
+	assert.Contains(t, program, `__kind==="observe"`)
 	assert.Contains(t, program, `__kind==="response"`)
-	assert.Contains(t, program, "typeof requestHook!==")
+	assert.Contains(t, program, `typeof entry==="function"`)
+	assert.Contains(t, program, `__newapiHook("hook")`)
 	assert.NotContains(t, program, "__newAPIHookDecode")
 }
 
@@ -224,4 +226,20 @@ func normalizeTestConfig() Config {
 		panic(err)
 	}
 	return config
+}
+
+func TestDecodeObserveResultAcceptsOnlyAnnotateWithANote(t *testing.T) {
+	result, err := decodeObserveResult([]byte(`{"action":"annotate","note":"slow upstream"}`))
+	require.NoError(t, err)
+	assert.Equal(t, ResponseActionAnnotate, result.Action)
+	assert.Equal(t, "slow upstream", result.Note)
+
+	for _, raw := range []string{
+		`{"action":"rewrite","body":{}}`,
+		`{"action":"reject"}`,
+		`{"action":"annotate","note":"x","status":203}`,
+	} {
+		_, err := decodeObserveResult([]byte(raw))
+		require.Error(t, err, raw)
+	}
 }

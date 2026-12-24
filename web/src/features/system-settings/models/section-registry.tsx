@@ -20,6 +20,10 @@ import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import { ClaudeSettingsCard } from './claude-settings-card'
+import {
+  GatewayHookSection,
+  type GatewayHookDefaults,
+} from './gateway-hook-section'
 import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
@@ -131,6 +135,30 @@ const MODELS_SECTIONS = [
         value={settings['reasoning_setting.auto_effort_policy']}
       />
     ),
+  },
+  {
+    id: 'hooks',
+    titleKey: 'Gateway hooks',
+    build: (settings: ModelSettings) => {
+      const hookSettings = settings as ModelSettings &
+        Partial<GatewayHookDefaults>
+      return (
+        <GatewayHookSection
+          defaultValues={{
+            'global.effort_tail_model_ids':
+              hookSettings['global.effort_tail_model_ids'] ?? '[]',
+            'global.text_tool_call_recovery':
+              hookSettings['global.text_tool_call_recovery'] ??
+              '{"enabled":false,"all_channels":true}',
+            'general_setting.stream_repeat_detection':
+              hookSettings['general_setting.stream_repeat_detection'] ?? false,
+            'websearch_setting.local_fetch_user_agent':
+              hookSettings['websearch_setting.local_fetch_user_agent'] ?? '',
+            'global.hookjs': hookSettings['global.hookjs'] ?? '{"fields":[]}',
+          }}
+        />
+      )
+    },
   },
   {
     id: 'model-deployment',

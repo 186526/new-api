@@ -40,6 +40,7 @@ var (
 	hookLoadMu   sync.Mutex
 	hookLoadedAt time.Time
 	hookLoaded   string
+	hookEpoch    uint64
 )
 
 // GatewayHook runs the administrator's JavaScript hooks against the relay
@@ -55,7 +56,13 @@ func GatewayHook() gin.HandlerFunc {
 			return
 		}
 		refreshHookScripts()
+		// The key names a group, then a model, then the empty fallback; the
+		// request's model is what the setting matches before the distributor
+		// starts.
 		model := c.GetString("original_model")
+		if model == "" {
+			model = c.GetString("model")
+		}
 		group := c.GetString(string(constant.ContextKeyUserGroup))
 		key := hookjs.Select(model, group)
 		if key == "" && !hookjs.Loaded(key) {
@@ -63,6 +70,7 @@ func GatewayHook() gin.HandlerFunc {
 			return
 		}
 		c.Set(hookRunningKey, true)
+		c.Set(hookjs.ContextKeyHookKey, key)
 		// The two calls get a deadline each: one context shared across the
 		// whole upstream call would be expired before a slow model answers,
 		// and the response hook would then never run.
@@ -166,16 +174,20 @@ func (writer *hookResponseWriter) finish(client context.Context) {
 }
 
 // refreshHookScripts re-reads the script setting when it changed and enough time
-// has passed since the last load.
+// has passed since the last load. A saved setting bumps the scripts epoch, which
+// skips the interval so the next request already runs the new script.
 func refreshHookScripts() {
 	hookLoadMu.Lock()
 	defer hookLoadMu.Unlock()
-	if time.Since(hookLoadedAt) < hookLoadInterval {
+	epoch := hookjs.Epoch()
+	if epoch == hookEpoch && time.Since(hookLoadedAt) < hookLoadInterval {
 		return
 	}
+	hookEpoch = epoch
 	hookLoadedAt = time.Now()
 	raw := string(model_setting.GetGlobalSettings().HookJS)
 	if raw == hookLoaded {
+		// A save of the same text still leaves the published set in place.
 		return
 	}
 	sources, err := hookjs.ParseScripts(raw)

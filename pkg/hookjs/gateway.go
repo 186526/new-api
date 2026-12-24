@@ -47,6 +47,30 @@ type scriptSet struct {
 var activeScripts atomic.Pointer[scriptSet]
 var scriptRegistryMu sync.Mutex
 
+// scriptsEpoch changes whenever the published scripts change or an
+// administrator saves the setting, so a reader caching the compiled set can
+// tell a new save from one it already loaded.
+var scriptsEpoch atomic.Uint64
+
+// ContextKeyHookKey carries the Hook key the request selected into the relay,
+// which runs the stream observation at the end of the stream.
+const ContextKeyHookKey = "gateway_hook_key"
+
+// ContextKeyObservation carries the note a stream observation annotated the
+// request with, so the consume log can publish it as newapi_hook_observation.
+const ContextKeyObservation = "gateway_hook_observation"
+
+// Epoch answers the current scripts epoch.
+func Epoch() uint64 {
+	return scriptsEpoch.Load()
+}
+
+// BumpEpoch marks the stored setting as changed, so the next request reloads
+// it even inside the reader's own reload interval.
+func BumpEpoch() {
+	scriptsEpoch.Add(1)
+}
+
 // ParseScripts reads the Hook setting and returns each key's JavaScript
 // source. Empty entries are ignored. Duplicate keys and non-string scripts are
 // rejected.
@@ -120,7 +144,7 @@ func decodeScriptSource(raw json.RawMessage) (string, error) {
 func Load(sources map[string]string) error {
 	scriptRegistryMu.Lock()
 	defer scriptRegistryMu.Unlock()
-	compiled, err := compileScripts(sources)
+	compiled, err := compileHookScripts(sources, false)
 	if err != nil {
 		return err
 	}
@@ -128,7 +152,34 @@ func Load(sources map[string]string) error {
 	if previous != nil {
 		closeScriptSet(previous)
 	}
+	scriptsEpoch.Add(1)
 	return nil
+}
+
+// RunObserve offers a stream's terminal event to the response Hook once. false
+// means no script was selected or the default build has no bundled runtime. A
+// timeout, an invalid answer or an exception answers false, so the stream
+// itself is never affected.
+func RunObserve(ctx context.Context, key string, input ObserveInput) (ObserveResult, bool) {
+	if key != "" && !Loaded(key) {
+		return ObserveResult{}, false
+	}
+	runtime := runtimeForKey(key)
+	if runtime == nil {
+		return ObserveResult{}, false
+	}
+	result, err := runtime.Observe(ctx, input)
+	if errors.Is(err, ErrRuntimeNotBundled) {
+		return ObserveResult{}, false
+	}
+	if err != nil {
+		common.SysError(fmt.Sprintf("hookjs stream observation %q failed: %s", key, err.Error()))
+		return ObserveResult{}, false
+	}
+	if result.Action != ResponseActionAnnotate || result.Note == "" {
+		return ObserveResult{}, false
+	}
+	return result, true
 }
 
 // Select returns the exact key when loaded, then the model key, then the
@@ -202,7 +253,66 @@ func RunResponse(ctx context.Context, key string, input ResponseHookInput) (Resp
 	return result, true
 }
 
-func compileScripts(sources map[string]string) (*scriptSet, error) {
+// compileScripts publishes the set the gateway serves.
+// CompileSet builds an unpublished set a test run may use, so a draft neither
+// replaces nor interrupts the scripts the gateway serves.
+func CompileSet(sources map[string]string) (*ScriptSet, error) {
+	compiled, err := compileHookScripts(sources, false)
+	if err != nil {
+		return nil, err
+	}
+	return &ScriptSet{scripts: compiled}, nil
+}
+
+// ScriptSet is an unpublished compiled set returned by CompileSet.
+type ScriptSet struct {
+	scripts *scriptSet
+}
+
+// Close releases the set's idle instances.
+func (s *ScriptSet) Close(ctx context.Context) {
+	if s == nil || s.scripts == nil {
+		return
+	}
+	closeScriptSet(s.scripts)
+}
+
+// Pick answers the key a request uses inside this set: the exact key, then the
+// model, then the empty-key fallback, the same order Select uses.
+func (s *ScriptSet) Pick(model string, key string) string {
+	if s == nil || s.scripts == nil {
+		return ""
+	}
+	key = strings.TrimSpace(key)
+	if _, ok := s.scripts.runtimes[key]; ok {
+		return key
+	}
+	model = strings.TrimSpace(model)
+	if _, ok := s.scripts.runtimes[model]; ok {
+		return model
+	}
+	if _, ok := s.scripts.runtimes[""]; ok {
+		return ""
+	}
+	return ""
+}
+
+// Request runs the request Hook of this set under key.
+func (s *ScriptSet) Request(ctx context.Context, key string, input RequestHookInput) (RequestHookResult, error) {
+	if s == nil || s.scripts == nil {
+		return RequestHookResult{}, errors.New("hookjs script set is closed")
+	}
+	runtime, ok := s.scripts.runtimes[key]
+	if !ok {
+		return RequestHookResult{}, errors.New("hookjs script is not in this set")
+	}
+	return runtime.Request(ctx, cloneRequestHookInput(input))
+}
+
+// compileHookScripts builds one runtime per source. compileOnly checks the
+// script's syntax without running a call, which answers a syntax error when the
+// administrator saves the setting.
+func compileHookScripts(sources map[string]string, compileOnly bool) (*scriptSet, error) {
 	limit := len(sources)
 	if limit == 0 {
 		return &scriptSet{runtimes: map[string]*Runtime{}}, nil
@@ -217,7 +327,7 @@ func compileScripts(sources map[string]string) (*scriptSet, error) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), scriptLoadTimeout)
-		runtime, err := New(ctx, source)
+		runtime, err := newScriptRuntime(ctx, source, key, compileOnly)
 		cancel()
 		if err != nil {
 			closeScriptSet(compiled)

@@ -20,6 +20,11 @@ export type SafeguardClassifierDefaults = {
   'safeguard_setting.enabled': boolean
   'safeguard_setting.backend': string
   'safeguard_setting.fallback_to_llm': boolean
+  'safeguard_setting.sysone_model': string
+  'safeguard_setting.sysone_group': string
+  'safeguard_setting.llm_model': string
+  'safeguard_setting.llm_group': string
+  /** The single pair stored before the backends split; read only. */
   'safeguard_setting.model': string
   'safeguard_setting.group': string
   'safeguard_setting.timeout_seconds': number
@@ -37,6 +42,10 @@ const DEFAULTS: SafeguardClassifierDefaults = {
   'safeguard_setting.enabled': false,
   'safeguard_setting.backend': 'systemone',
   'safeguard_setting.fallback_to_llm': false,
+  'safeguard_setting.sysone_model': '',
+  'safeguard_setting.sysone_group': '',
+  'safeguard_setting.llm_model': '',
+  'safeguard_setting.llm_group': '',
   'safeguard_setting.model': '',
   'safeguard_setting.group': '',
   'safeguard_setting.timeout_seconds': 30,

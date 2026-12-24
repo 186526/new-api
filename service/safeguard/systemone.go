@@ -37,7 +37,8 @@ var choiceCriteria = map[string]string{
 
 // classifySystemOne judges the calls in batches, one upstream request each.
 func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard_setting.Policy, request ClassifyRequest) (ClassifyResult, error) {
-	if transports.systemOne == nil {
+	_, systemOne := currentTransports()
+	if systemOne == nil {
 		return ClassifyResult{}, fmt.Errorf("safeguard: the systemone transport is not registered")
 	}
 	requestContext, cancel := context.WithTimeout(ctx, timeoutFor(policy, request.Auto))
@@ -51,7 +52,7 @@ func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard
 		if err != nil {
 			return ClassifyResult{}, err
 		}
-		answer, err := transports.systemOne(requestContext, request.GinContext, policy, body)
+		answer, err := systemOne(requestContext, request.GinContext, policy, body)
 		if err != nil {
 			return ClassifyResult{}, err
 		}
@@ -61,7 +62,8 @@ func (judge *classifier) classifySystemOne(ctx context.Context, policy safeguard
 		}
 		verdicts = append(verdicts, parsed...)
 	}
-	return ClassifyResult{Status: StatusOK, Backend: safeguard_setting.BackendSystemOne, Model: policy.Model, Verdicts: verdicts}, nil
+	model, _ := policy.Selected()
+	return ClassifyResult{Status: StatusOK, Backend: safeguard_setting.BackendSystemOne, Model: model, Verdicts: verdicts}, nil
 }
 
 // buildSystemOneBody answers one System One request for a batch of calls. The
@@ -80,8 +82,9 @@ func buildSystemOneBody(policy safeguard_setting.Policy, calls []dto.ToolCallReq
 			"instructions": systemOneInstructions(call, request),
 		}
 	}
+	model, _ := policy.Selected()
 	document := map[string]any{
-		"model":     policy.Model,
+		"model":     model,
 		"state":     transcript,
 		"questions": questions,
 	}
@@ -159,9 +162,23 @@ func parseSystemOneVerdicts(body []byte, calls []dto.ToolCallRequest) ([]Verdict
 		if err != nil {
 			return nil, fmt.Errorf("safeguard: systemone answer for %q: %w", name, err)
 		}
+		if explanation == "" {
+			explanation = explainClearChoice(call, flagged)
+		}
 		verdicts = append(verdicts, Verdict{ID: call.ID, Flagged: flagged, Explanation: explanation})
 	}
 	return verdicts, nil
+}
+
+// explainClearChoice answers the description the classifier put with a choice
+// when the upstream returned a bare label, so a panel can show why a call was
+// flagged or cleared.
+func explainClearChoice(call dto.ToolCallRequest, flagged bool) string {
+	choice := systemOneClearChoice
+	if flagged {
+		choice = systemOneFlaggedChoice
+	}
+	return choiceCriteria[choice] + " Call: " + call.Function.Name
 }
 
 func decodeAnswerDocument(body []byte) (map[string]any, error) {

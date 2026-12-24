@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -99,9 +100,17 @@ func init() {
 }
 
 func setupStreamTest(t *testing.T, body io.Reader) (*gin.Context, *http.Response, *relaycommon.RelayInfo) {
+	return setupStreamTestWithRecorder(t, body, nil)
+}
+
+// setupStreamTestWithRecorder hands the recorder back so a test can assert the
+// exact bytes the client received.
+func setupStreamTestWithRecorder(t *testing.T, body io.Reader, recorder *httptest.ResponseRecorder) (*gin.Context, *http.Response, *relaycommon.RelayInfo) {
 	t.Helper()
 
-	recorder := httptest.NewRecorder()
+	if recorder == nil {
+		recorder = httptest.NewRecorder()
+	}
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -780,4 +789,25 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.True(t, info.IsFirstResponsePending())
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
+}
+
+// A stream observation runs once, after the stream ended, and only an annotate
+// answer reaches the consume log; the bytes the client receives are unchanged.
+func TestStreamScannerHandler_ObservationNeedsABundledRuntime(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, resp, info := setupStreamTestWithRecorder(t, strings.NewReader("data: one\n\ndata: [DONE]\n\n"), recorder)
+	c.Set(hookjs.ContextKeyHookKey, "chat")
+	var received []string
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		if data == "" {
+			return
+		}
+		received = append(received, data)
+		assert.NoError(t, StringData(c, data))
+	})
+
+	_, found := c.Get(hookjs.ContextKeyObservation)
+	assert.False(t, found, "no script runs when the build carries no QuickJS payload")
+	assert.Equal(t, []string{"one"}, received)
+	assert.Equal(t, "data: one\n\n", recorder.Body.String())
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -458,6 +459,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if sr.done {
 		info.StreamStatus.ResolveClientCancelAsDone()
 	}
+	// The response Hook sees the parsed end once, after the end reason is final.
+	// It may only annotate the consume log; the bytes already reached the client.
+	observeStreamTerminal(c, info)
 	// IncompleteEnd is the one predicate the consume log, the request policy and
 	// the performance metrics read, so this line cannot call a stream a failure
 	// the three of them call a success or the other way round.
@@ -466,6 +470,55 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	} else {
 		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	}
+}
+
+// observeStreamTerminal hands the final stream status to the response Hook of
+// the key the gateway Hook middleware selected. Only a script's annotate note is
+// kept; a timeout, a passing answer or an invalid one changes nothing.
+func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
+	key, found := c.Get(hookjs.ContextKeyHookKey)
+	if !found {
+		return
+	}
+	hookKey, ok := key.(string)
+	if !ok || !hookjs.Loaded(hookKey) {
+		return
+	}
+	status := info.StreamStatus
+	observation := status.Observation()
+	terminalError := ""
+	if endErr := status.EndError(); endErr != nil && !status.IsNormalEnd() {
+		terminalError = endErr.Error()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookjs.DefaultTimeout*2)
+	defer cancel()
+	result, called := hookjs.RunObserve(ctx, hookKey, hookjs.ObserveInput{
+		Info: hookjs.HookInfo{
+			Model:     info.OriginModelName,
+			Group:     info.UsingGroup,
+			Path:      info.RequestURLPath,
+			Method:    http.MethodPost,
+			Stream:    true,
+			RequestID: c.GetString(common.RequestIdKey),
+		},
+		Terminal: hookjs.ObserveTerminal{
+			Format:       string(info.GetFinalRequestRelayFormat()),
+			Status:       c.Writer.Status(),
+			FinishReason: string(status.EndReason()),
+			Truncated:    status.IncompleteEnd(),
+			Error:        terminalError,
+			Usage: map[string]any{
+				"upstream": observation.UpstreamTerminal,
+				"reported": observation.UpstreamUsage,
+				"source":   observation.UsageSource,
+				"last":     observation.LastEvent,
+			},
+		},
+	})
+	if !called || result.Action != hookjs.ResponseActionAnnotate || result.Note == "" {
+		return
+	}
+	c.Set(hookjs.ContextKeyObservation, result.Note)
 }
 
 // countingReadCloser counts the bytes read through it. The scanner wraps the

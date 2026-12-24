@@ -14,10 +14,11 @@ import (
 func (judge *classifier) classifyLLM(ctx context.Context, policy safeguard_setting.Policy, request ClassifyRequest) (ClassifyResult, error) {
 	requestContext, cancel := context.WithTimeout(ctx, timeoutFor(policy, request.Auto))
 	defer cancel()
-	if transports.chat == nil {
+	chat, _ := currentTransports()
+	if chat == nil {
 		return ClassifyResult{}, fmt.Errorf("safeguard: the chat transport is not registered")
 	}
-	body, err := transports.chat(requestContext, request.GinContext, policy, buildChatRequest(policy, request))
+	body, err := chat(requestContext, request.GinContext, policy, buildChatRequest(policy, request))
 	if err != nil {
 		return ClassifyResult{}, err
 	}
@@ -29,7 +30,8 @@ func (judge *classifier) classifyLLM(ctx context.Context, policy safeguard_setti
 	if err != nil {
 		return ClassifyResult{}, err
 	}
-	return ClassifyResult{Status: StatusOK, Backend: safeguard_setting.BackendLLM, Model: policy.Model, Verdicts: verdicts}, nil
+	model, _ := policy.Selected()
+	return ClassifyResult{Status: StatusOK, Backend: safeguard_setting.BackendLLM, Model: model, Verdicts: verdicts}, nil
 }
 
 // buildChatRequest renders the judge prompt and the calls into one Chat
@@ -45,8 +47,9 @@ func buildChatRequest(policy safeguard_setting.Policy, request ClassifyRequest) 
 	user := dto.Message{Role: "user"}
 	user.SetStringContent(renderJudgeUserMessage(trimTranscript(request.Transcript, policy), request, policy.EntryChars))
 	maxTokens := uint(policy.MaxTokens)
+	model, _ := policy.Selected()
 	return &dto.GeneralOpenAIRequest{
-		Model:       policy.Model,
+		Model:       model,
 		Messages:    []dto.Message{system, user},
 		MaxTokens:   &maxTokens,
 		Temperature: common.GetPointer(0.0),

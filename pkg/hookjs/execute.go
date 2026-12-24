@@ -1,41 +1,116 @@
 package hookjs
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 )
+
+// hookjsInputLimit bounds the JSON a script is handed. The QuickJS instance
+// has 64 MiB of linear memory (DefaultMemoryLimitPages), so a larger payload
+// would risk running out while JSON.parse builds the object tree. The call
+// travels as a quoted UTF-8 string, because the embedded QuickJS runtime
+// carries neither atob nor TextDecoder; the two JavaScript line separators are
+// escaped so they cannot end a line early.
+const hookjsInputLimit = 1 << 20
+
+// encodeHookInputLiteral answers a single JavaScript statement that stores the
+// input object in globalThis.__hookInput.
+func encodeHookInputLiteral(encodedCall []byte) (string, error) {
+	if len(encodedCall) > hookjsInputLimit {
+		return "", errors.New("hook input exceeds 1 MiB")
+	}
+	if !utf8.Valid(encodedCall) {
+		return "", errors.New("hook input is not valid UTF-8")
+	}
+	return "globalThis.__hookInput=" + encodedCallLiteral(encodedCall) + hookInputLiteralMarker, nil
+}
+
+// hookCallProgram answers the program that resolves the entry point for
+// __hookInput.kind, calls it and stores the JSON text of its answer in
+// globalThis.__hookResult.
+func hookCallProgram(inputStatement string) string {
+	return inputStatement +
+		"function __newapiHook(name){var entry=globalThis[name];return typeof entry===\"function\"?entry:undefined;}\n" +
+		"var __kind=globalThis.__hookInput.kind;\n" +
+		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__newapiHook(\"requestHook\");\n" +
+		"__entry=__entry||__newapiHook(\"hook\");\n" +
+		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, or hook\");}\n" +
+		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput))\n"
+}
+
+// hookInputLiteralPrefix, the byte list and hookInputLiteralSuffix form the
+// JavaScript that rebuilds the JSON text of the input. The bytes are numbers
+// joined with commas, read one at a time so a multi-byte character reads back
+// byte by byte, and the marker ends the statement on a line of its own: the
+// embedded QuickJS answers an empty string for a JSON.parse call that starts a
+// longer, multi-line program.
+const hookInputLiteralPrefix = "JSON.parse((function(){var bytes=["
+const hookInputLiteralSuffix = "],text='',index=0;while(index<bytes.length){text+=String.fromCharCode(bytes[index]);index=index+1;}return text;})())"
+const hookInputLiteralMarker = "\n"
+
+// encodedCallLiteral answers the JavaScript expression the input object is
+// parsed from.
+//
+// The embedded QuickJS does not read literal UTF-8 in a source string, and an
+// escape such as \\u4e2d survives parsing as those six characters, so the
+// bytes travel as numbers instead.
+func encodedCallLiteral(encodedCall []byte) string {
+	var values strings.Builder
+	for index, value := range encodedCall {
+		if index > 0 {
+			values.WriteByte(',')
+		}
+		values.WriteString(strconv.Itoa(int(value)))
+	}
+	return hookInputLiteralPrefix + values.String() + hookInputLiteralSuffix
+}
+
+// encodedCallBytes answers the bytes a program carries, so a test reads the
+// input without a JavaScript engine.
+func encodedCallBytes(program string) ([]byte, error) {
+	start := strings.Index(program, hookInputLiteralPrefix)
+	end := strings.Index(program, hookInputLiteralSuffix)
+	if start < 0 || end < start {
+		return nil, errors.New("the program carries no input bytes")
+	}
+	encoded := make([]byte, 0)
+	for _, field := range strings.Split(program[start+len(hookInputLiteralPrefix):end], ",") {
+		value, err := strconv.Atoi(strings.TrimSpace(field))
+		if err != nil || value < 0 || value > 0xFF {
+			return nil, errors.New("the program carries a byte outside 0..255")
+		}
+		encoded = append(encoded, byte(value))
+	}
+	return encoded, nil
+}
+
+// isLoneSurrogate reports whether data starts with the WTF-8 form of a
+// surrogate half, which UTF-8 readers reject.
+func isLoneSurrogate(data []byte) bool {
+	return len(data) >= 3 && data[0] == 0xED && data[1] >= 0xA0 && data[1] <= 0xBF
+}
+
+// readLoneSurrogate answers the surrogate half a WTF-8 encoding spells, or
+// U+FFFD when the bytes encode a different replacement character.
+func readLoneSurrogate(data []byte) rune {
+	if len(data) < 3 || data[0] != 0xED {
+		return utf8.RuneError
+	}
+	return rune(data[1]&0x3F)<<6 | rune(data[2]&0x3F)
+}
 
 // runner executes one pre-encoded ScriptCall. A production runner owns the
 // QuickJS module. Tests can replace it without the wasm payload.
 type runner interface {
 	Run(ctx context.Context, encodedCall []byte) ([]byte, error)
 	close(ctx context.Context) error
-}
-
-// buildHookProgram creates one self-contained script. JSON is base64 decoded
-// with a decoder written into the script itself, because the embedded QuickJS
-// runtime carries no atob. No quote, backslash or line break can appear in the
-// alphabet, so the literal cannot alter the wrapper.
-func buildHookProgram(userSource string, encodedCall []byte) (string, error) {
-	if len(encodedCall) > 1<<20 {
-		return "", errors.New("hook input exceeds 1 MiB")
-	}
-	input := base64.StdEncoding.EncodeToString(encodedCall)
-	program := "globalThis.__hookInput=JSON.parse((function(s){var a=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\",o=[],i=0,b=0,n=0;" +
-		"for(;i<s.length;i++){var c=s.charAt(i);if(c===\"=\")break;var v=a.indexOf(c);if(v<0)continue;b=(b<<6)|v;n+=6;if(n>=8){n-=8;o.push(String.fromCharCode((b>>n)&255));}}" +
-		"var out=\"\";for(var j=0;j<o.length;j++)out+=o[j];return out;})(" + strconv.Quote(input) + "));\n" +
-		"(function(){\"use strict\";\n" + userSource + "\n" +
-		"var __kind=globalThis.__hookInput.kind;\n" +
-		"var __entry=(__kind===\"response\"?(typeof responseHook!==\"undefined\"?responseHook:undefined):(typeof requestHook!==\"undefined\"?requestHook:undefined))||(typeof hook!==\"undefined\"?hook:undefined);\n" +
-		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, or hook\");}\n" +
-		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput));\n" +
-		"}).call(globalThis);\n"
-	return program, nil
 }
 
 type runnerFactory interface {
@@ -71,6 +146,16 @@ func New(ctx context.Context, source string) (*Runtime, error) {
 
 // NewWithConfig creates a Hook runtime with explicit resource limits.
 func NewWithConfig(ctx context.Context, source string, config Config) (*Runtime, error) {
+	return newRuntime(ctx, source, config, false)
+}
+
+// newWithMode answers NewWithConfig, optionally building a runtime that
+// compiles the script without running it.
+func newWithMode(ctx context.Context, source string, compileOnly bool) (*Runtime, error) {
+	return newRuntime(ctx, source, Config{}, compileOnly)
+}
+
+func newRuntime(ctx context.Context, source string, config Config, compileOnly bool) (*Runtime, error) {
 	if strings.TrimSpace(source) == "" {
 		return nil, errors.New("hookjs source is empty")
 	}
@@ -85,6 +170,13 @@ func NewWithConfig(ctx context.Context, source string, config Config) (*Runtime,
 	factory, err := bundle.factory()
 	if err != nil {
 		return nil, err
+	}
+	if compileOnly {
+		if asCompileOnly, ok := factory.(interface {
+			withCompileOnly(bool) runnerFactory
+		}); ok {
+			factory = asCompileOnly.withCompileOnly(true)
+		}
 	}
 	return newRuntimeWithFactory(source, normalized, factory), nil
 }
@@ -105,6 +197,54 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return nil
 	}
 	return r.pool.close(ctx)
+}
+
+// repairWTF8Surrogates turns the halves this QuickJS build writes for a
+// surrogate pair back into one character. The embedded runtime reaches UTF-8
+// through a narrow code-unit path: JS_ToCStringLen2 and its JSON writer emit a
+// high half as ED A0.. and a low half as ED B0.. plus six bits, which no UTF-8
+// reader accepts, so an emoji arrives as bytes ED A0.. ED B9... The wasm is
+// fixed, so the host repairs every answer: a high half followed by a low half
+// becomes the character, a half without its partner becomes U+FFFD, and text
+// that is already valid UTF-8 passes through untouched. The C0.. form denotes
+// a 12-bit unit of the same kind.
+func repairWTF8Surrogates(data []byte) []byte {
+	if !bytes.Contains(data, []byte("\xed")) {
+		return data
+	}
+	repaired := make([]byte, 0, len(data))
+	for index := 0; index < len(data); {
+		surrogate, width := readWTF8CodeUnit(data[index:])
+		if width == 0 {
+			code, size := utf8.DecodeRune(data[index:])
+			repaired = utf8.AppendRune(repaired, code)
+			index += size
+			continue
+		}
+		if surrogate < 0xDC00 {
+			low, lowWidth := readWTF8CodeUnit(data[index+width:])
+			if low >= 0xDC00 && low <= 0xDFFF && lowWidth > 0 {
+				repaired = utf8.AppendRune(repaired, utf16.DecodeRune(surrogate, low))
+				index += width + lowWidth
+				continue
+			}
+		}
+		repaired = utf8.AppendRune(repaired, utf8.RuneError)
+		index += width
+	}
+	return repaired
+}
+
+// readWTF8CodeUnit reads one surrogate half: the ED A0.. / ED B0.. three-byte
+// form, or the C0.. / D8.. DB.. two-byte form the runtime writes elsewhere.
+func readWTF8CodeUnit(data []byte) (rune, int) {
+	if len(data) >= 3 && data[0] == 0xED && data[1] >= 0xA0 && data[1] <= 0xBF && data[2] >= 0x80 && data[2] <= 0xBF {
+		return rune(data[1]&0x0F)<<6 | rune(data[2]&0x3F), 3
+	}
+	if len(data) >= 2 && (data[0] == 0xC0 || data[0] >= 0xD8 && data[0] <= 0xDB) && data[1] >= 0x80 && data[1] <= 0xBF {
+		return rune(data[0]&0x1F)<<6 | rune(data[1]&0x3F), 2
+	}
+	return 0, 0
 }
 
 // Request evaluates the installed script against one request.
@@ -147,6 +287,27 @@ func (r *Runtime) Response(ctx context.Context, input ResponseHookInput) (Respon
 		return ResponseHookResult{}, err
 	}
 	return decodeResponseResult(result)
+}
+
+// Observe offers the parsed end of a stream to the response Hook. The stream
+// has already been written to the client, so the only outcomes are pass and
+// annotate with a note for the consume log.
+func (r *Runtime) Observe(ctx context.Context, input ObserveInput) (ObserveResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ObserveResult{}, err
+	}
+	encoded, err := encodeScriptCall(observeScriptCall(input))
+	if err != nil {
+		return ObserveResult{}, err
+	}
+	result, err := r.run(ctx, encoded)
+	if err != nil {
+		return ObserveResult{}, err
+	}
+	return decodeObserveResult(result)
 }
 
 func (r *Runtime) run(ctx context.Context, encodedCall []byte) ([]byte, error) {

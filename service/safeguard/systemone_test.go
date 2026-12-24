@@ -52,8 +52,8 @@ func systemOneCallBatch(count int) []dto.ToolCallRequest {
 
 func TestClassifySystemOneSplitsBatchesOfEight(t *testing.T) {
 	batches := 0
-	transportsBefore := transports
-	t.Cleanup(func() { transports = transportsBefore })
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	SetTransports(nil, func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, body []byte) ([]byte, error) {
 		batches++
 		var document map[string]any

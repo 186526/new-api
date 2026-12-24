@@ -164,7 +164,7 @@ const autoVerdictKey = "newapi_safeguard_classifier_verdict"
 func storeAutoVerdict(c *gin.Context, policy safeguard_setting.Policy, result safeguard.ClassifyResult, err error) {
 
 	verdict := &AutoVerdict{
-		Source: "gateway", Model: policy.Model, Backend: result.Backend,
+		Source: "gateway", Model: result.Model, Backend: result.Backend,
 		Status: result.Status, Action: policy.FlaggedAction,
 		Flagged: result.Flagged(), Results: result.Verdicts,
 	}

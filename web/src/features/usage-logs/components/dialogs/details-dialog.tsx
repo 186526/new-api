@@ -43,6 +43,7 @@ import { RejectReasonPanel } from './details/reject-reason-panel'
 import { RequestConversionPanel } from './details/request-conversion-panel'
 import { RequestFlagsPanel } from './details/request-flags-panel'
 import { ResponseModelPanel } from './details/response-model-panel'
+import { SafeguardVerdictPanel } from './details/safeguard-verdict-panel'
 import { StreamStatusPanel } from './details/stream-status-panel'
 import { SubscriptionPanel } from './details/subscription-panel'
 import { TaskPluginPanel } from './details/task-plugin-panel'
@@ -124,6 +125,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         <RequestObservationDetails other={other} isAdmin={props.isAdmin} />
         <RequestShapeDetails other={other} isAdmin={props.isAdmin} />
 
+        <SafeguardVerdictPanel other={other} />
         <PolicyPanel other={other} isAdmin={props.isAdmin} />
         <RejectReasonPanel other={other} isAdmin={props.isAdmin} />
 

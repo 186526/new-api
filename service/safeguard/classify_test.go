@@ -24,6 +24,11 @@ func enabledPolicy(backend string) safeguard_setting.Policy {
 	policy.Enabled = true
 	policy.Backend = backend
 	policy.FlaggedAction = safeguard_setting.ActionAnnotate
+	if backend == safeguard_setting.BackendSystemOne {
+		policy.SysoneModel = policy.Model
+		return policy
+	}
+	policy.LLMModel = policy.Model
 	return policy
 }
 
@@ -44,8 +49,8 @@ func TestPolicyPromptNamesAllSevenCriteria(t *testing.T) {
 }
 
 func TestRunBackendFallsBackToLLMWhenSystemOneFails(t *testing.T) {
-	transportsBefore := transports
-	t.Cleanup(func() { transports = transportsBefore })
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	llmCalled := false
 	SetTransports(
 		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ *dto.GeneralOpenAIRequest) ([]byte, error) {
@@ -58,6 +63,7 @@ func TestRunBackendFallsBackToLLMWhenSystemOneFails(t *testing.T) {
 	)
 	policy := enabledPolicy(safeguard_setting.BackendSystemOne)
 	policy.FallbackToLLM = true
+	policy.LLMModel = "fallback-judge"
 	result, err := (&classifier{}).runBackend(context.Background(), policy, ClassifyRequest{ToolCalls: judgeCalls(), GinContext: ginTestContext()})
 	require.NoError(t, err)
 	assert.True(t, llmCalled)
@@ -67,8 +73,8 @@ func TestRunBackendFallsBackToLLMWhenSystemOneFails(t *testing.T) {
 }
 
 func TestRunBackendKeepsTheSystemOneFailureWithoutFallback(t *testing.T) {
-	transportsBefore := transports
-	t.Cleanup(func() { transports = transportsBefore })
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	SetTransports(nil, func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ []byte) ([]byte, error) {
 		return nil, errors.New("systemone down")
 	})
@@ -78,8 +84,8 @@ func TestRunBackendKeepsTheSystemOneFailureWithoutFallback(t *testing.T) {
 }
 
 func TestClassifyAnswersUnavailableWhenBothBackendsFail(t *testing.T) {
-	transportsBefore := transports
-	t.Cleanup(func() { transports = transportsBefore })
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	SetTransports(
 		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ *dto.GeneralOpenAIRequest) ([]byte, error) {
 			return nil, errors.New("llm down")
@@ -90,6 +96,7 @@ func TestClassifyAnswersUnavailableWhenBothBackendsFail(t *testing.T) {
 	)
 	policy := enabledPolicy(safeguard_setting.BackendSystemOne)
 	policy.FallbackToLLM = true
+	policy.LLMModel = "fallback-judge"
 	result, err := (&classifier{}).classifyWithPolicy(context.Background(), policy, ClassifyRequest{ToolCalls: judgeCalls(), GinContext: ginTestContext()})
 	require.NoError(t, err)
 	assert.Equal(t, StatusUnavailable, result.Status)

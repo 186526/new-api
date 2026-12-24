@@ -167,6 +167,17 @@ export interface LogOtherData {
   server_tool_calls?: ServerToolCall[]
   server_tool_charges?: ServerToolCharge[]
   server_search_rounds?: ServerSearchRound[]
+  newapi_safeguard_classifier?: {
+    source?: string
+    model?: string
+    backend?: string
+    status?: string
+    action?: string
+    flagged?: boolean
+    results?: { id: string; flagged: boolean; explanation?: string }[]
+    error?: string
+  }
+  newapi_hook_observation?: string
   image_compression?: ImageCompressionWork & {
     reason?: string
     outbound_status?: string

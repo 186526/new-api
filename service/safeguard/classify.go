@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
@@ -91,6 +93,20 @@ var ErrNoGinContext = errors.New("safeguard: a gin context is required to select
 // still runs but whose transport must not reserve, settle, or refund quota.
 type noBillingContextKey struct{}
 
+// consumeLogWrites counts the consume logs every safeguard round wrote, in the
+// process. It only exists so a test can check that a self-test wrote none.
+var consumeLogWrites atomic.Int64
+
+// RecordConsumeLogWrites counts the consume logs one round wrote.
+func RecordConsumeLogWrites(count int) {
+	consumeLogWrites.Add(int64(count))
+}
+
+// ConsumeLogWrites answers how many consume logs safeguard rounds wrote.
+func ConsumeLogWrites() int64 {
+	return consumeLogWrites.Load()
+}
+
 // WithNoBilling marks ctx as an administrator self-test.
 func WithNoBilling(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noBillingContextKey{}, true)
@@ -119,15 +135,27 @@ type ChatTransport func(ctx context.Context, ginCtx *gin.Context, policy safegua
 // this package cannot import relay without closing an import cycle.
 type SystemOneTransport func(ctx context.Context, ginCtx *gin.Context, policy safeguard_setting.Policy, body []byte) ([]byte, error)
 
+// The transports belong to the process, so a test that swaps them and the
+// backend calls reading them are ordered through this lock.
 var transports struct {
+	mu        sync.RWMutex
 	chat      ChatTransport
 	systemOne SystemOneTransport
 }
 
 // SetTransports registers the request senders. relay calls it once at init.
 func SetTransports(chat ChatTransport, systemOne SystemOneTransport) {
+	transports.mu.Lock()
+	defer transports.mu.Unlock()
 	transports.chat = chat
 	transports.systemOne = systemOne
+}
+
+// currentTransports answers the two senders registered for this process.
+func currentTransports() (ChatTransport, SystemOneTransport) {
+	transports.mu.RLock()
+	defer transports.mu.RUnlock()
+	return transports.chat, transports.systemOne
 }
 
 // NewClassifier answers the classifier the relay uses. The policy is read on
@@ -149,7 +177,8 @@ func (judge *classifier) Classify(ctx context.Context, request ClassifyRequest) 
 // classifyWithPolicy is Classify with the policy passed in, so a test can pin a
 // policy without writing the process-wide option group.
 func (judge *classifier) classifyWithPolicy(ctx context.Context, policy safeguard_setting.Policy, request ClassifyRequest) (ClassifyResult, error) {
-	unavailable := ClassifyResult{Status: StatusUnavailable, Backend: policy.Backend, Model: policy.Model}
+	model, _ := policy.Selected()
+	unavailable := ClassifyResult{Status: StatusUnavailable, Backend: policy.Backend, Model: model}
 	if !policy.Enabled {
 		// Disabled is not a failure of the judge: a caller that reaches this
 		// package anyway gets the same unjudged answer a failed backend gives.
@@ -159,11 +188,13 @@ func (judge *classifier) classifyWithPolicy(ctx context.Context, policy safeguar
 		return ClassifyResult{}, fmt.Errorf("safeguard: %s", problem)
 	}
 	if len(request.ToolCalls) == 0 {
-		return ClassifyResult{Status: StatusOK, Backend: policy.Backend, Model: policy.Model}, nil
+		return ClassifyResult{Status: StatusOK, Backend: policy.Backend, Model: model}, nil
 	}
 	if request.GinContext == nil {
 		return ClassifyResult{}, ErrNoGinContext
 	}
+	logsBefore := ConsumeLogWrites()
+	defer func() { RecordConsumeLogWrites(int(ConsumeLogWrites() - logsBefore)) }()
 	result, err := judge.runBackend(ctx, policy, request)
 	if err != nil {
 		return unavailable, nil

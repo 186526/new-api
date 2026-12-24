@@ -29,10 +29,19 @@ type Policy struct {
 	Enabled       bool   `json:"enabled"`
 	Backend       string `json:"backend"`
 	FallbackToLLM bool   `json:"fallback_to_llm"`
-	// Model and Group select the upstream that judges a request. The System One
-	// backend requires a model registered with the systemone endpoint type.
-	Model string `json:"model"`
-	Group string `json:"group"`
+	// SysoneModel, SysoneGroup, LLMModel and LLMGroup select the upstream that
+	// judges a request, one pair per backend, so configuring the LLM judge never
+	// overwrites the System One one. The System One backend requires a model
+	// registered with the systemone endpoint type.
+	SysoneModel string `json:"sysone_model"`
+	SysoneGroup string `json:"sysone_group"`
+	LLMModel    string `json:"llm_model"`
+	LLMGroup    string `json:"llm_group"`
+	// Model and Group are the single pair the policy used before the split.
+	// They stay readable as the fallback of the backend they were configured
+	// for, so an upgrade needs no migration, and are cleared on the next save.
+	Model string `json:"model,omitempty"`
+	Group string `json:"group,omitempty"`
 	// Timeout bounds one manual call (the MCP tool and /v1/tools/safeguard).
 	Timeout int `json:"timeout_seconds"`
 	// AutoTimeout bounds each judgement injected into a relay request; a slow
@@ -95,8 +104,19 @@ func Validate(candidate Policy) string {
 	default:
 		return "flagged_action must be annotate or block"
 	}
-	if candidate.Backend == BackendLLM && strings.TrimSpace(candidate.Model) == "" {
-		return "model is required for the llm backend"
+	model, _ := candidate.selected()
+	switch candidate.Backend {
+	case BackendLLM:
+		if strings.TrimSpace(model) == "" {
+			return "llm_model is required for the llm backend"
+		}
+	default:
+		if strings.TrimSpace(model) == "" {
+			return "sysone_model is required for the systemone backend"
+		}
+	}
+	if candidate.FallbackToLLM && candidate.Backend != BackendLLM && strings.TrimSpace(candidate.LLMModel) == "" {
+		return "llm_model is required when fallback_to_llm is on"
 	}
 	if candidate.Backend == BackendSystemOne && strings.TrimSpace(candidate.Prompt) != "" {
 		return "a custom prompt applies only to the llm backend"
@@ -111,6 +131,31 @@ func Validate(candidate Policy) string {
 		return "auto_rate_per_min must not be negative"
 	}
 	return ""
+}
+
+// selected answers the model and group the current backend judges in. A pair
+// left empty falls back to the single Model/Group pair configured before the
+// backend split, so a stored option group needs no migration.
+func (p Policy) selected() (string, string) {
+	if strings.TrimSpace(p.Backend) == BackendLLM {
+		return fallbackPair(p.LLMModel, p.LLMGroup, p)
+	}
+	return fallbackPair(p.SysoneModel, p.SysoneGroup, p)
+}
+
+// Selected answers the model and group the policy judges in, as selected.
+func (p Policy) Selected() (string, string) {
+	return p.selected()
+}
+
+func fallbackPair(model, group string, p Policy) (string, string) {
+	if strings.TrimSpace(model) == "" {
+		model = strings.TrimSpace(p.Model)
+	}
+	if strings.TrimSpace(group) == "" {
+		group = strings.TrimSpace(p.Group)
+	}
+	return strings.TrimSpace(model), strings.TrimSpace(group)
 }
 
 // UpdateAndSync runs under the option/config update lock after validation.

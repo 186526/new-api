@@ -894,6 +894,31 @@ export function ApiKeysMutateDrawer({
 
                     <FormField
                       control={form.control}
+                      name='safeguard_classifier'
+                      render={({ field }) => (
+                        <FormItem className={sideDrawerSwitchItemClassName()}>
+                          <div className='flex flex-col gap-0.5'>
+                            <FormLabel className='text-sm'>
+                              {t('Automatic safety judgement')}
+                            </FormLabel>
+                            <FormDescription className='text-xs'>
+                              {t(
+                                "Judges this key's tool calls with the safeguard classifier. Request redaction keeps its own switch."
+                              )}
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
                       name='allow_user_quota_query'
                       render={({ field }) => (
                         <FormItem className={sideDrawerSwitchItemClassName()}>
