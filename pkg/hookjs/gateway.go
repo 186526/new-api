@@ -52,6 +52,10 @@ var scriptRegistryMu sync.Mutex
 // tell a new save from one it already loaded.
 var scriptsEpoch atomic.Uint64
 
+// publishedRaw records the setting text the published set was compiled from, so
+// a reader re-reading the option right after a save skips the second compile.
+var publishedRaw atomic.Pointer[string]
+
 // ContextKeyHookKey carries the Hook key the request selected into the relay,
 // which runs the stream observation at the end of the stream.
 const ContextKeyHookKey = "gateway_hook_key"
@@ -144,6 +148,33 @@ func decodeScriptSource(raw json.RawMessage) (string, error) {
 func Load(sources map[string]string) error {
 	scriptRegistryMu.Lock()
 	defer scriptRegistryMu.Unlock()
+	return publishHookScripts(sources, "")
+}
+
+// LoadSetting compiles sources read from raw and remembers the text, so the
+// middleware re-reading the saved option right after a save finds the set it
+// already published instead of compiling it a second time.
+func LoadSetting(raw string, sources map[string]string) error {
+	scriptRegistryMu.Lock()
+	defer scriptRegistryMu.Unlock()
+	if current := publishedRaw.Load(); current != nil && *current == raw {
+		return nil
+	}
+	return publishHookScripts(sources, raw)
+}
+
+// LoadedSetting answers the setting text the published set was compiled from.
+func LoadedSetting() (string, bool) {
+	current := publishedRaw.Load()
+	if current == nil {
+		return "", false
+	}
+	return *current, true
+}
+
+// publishHookScripts replaces the served set with compiled and records the text
+// it came from. The caller holds scriptRegistryMu.
+func publishHookScripts(sources map[string]string, raw string) error {
 	compiled, err := compileHookScripts(sources, false)
 	if err != nil {
 		return err
@@ -152,6 +183,7 @@ func Load(sources map[string]string) error {
 	if previous != nil {
 		closeScriptSet(previous)
 	}
+	publishedRaw.Store(&raw)
 	scriptsEpoch.Add(1)
 	return nil
 }

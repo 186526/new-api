@@ -159,6 +159,7 @@ describe('safeguard classifier settings', () => {
     mockCatalog()
     const put = vi.spyOn(api, 'put')
     const user = renderSection({
+      'safeguard_setting.enabled': true,
       'safeguard_setting.backend': 'llm',
       'safeguard_setting.sysone_model': 'decision-model',
       'safeguard_setting.sysone_group': 'default',
@@ -174,6 +175,37 @@ describe('safeguard classifier settings', () => {
       await screen.findByText('Enter a model for the LLM backend.')
     ).toBeVisible()
     expect(put).not.toHaveBeenCalled()
+  })
+
+  it('saves a disabled policy without any model', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.enabled': false,
+      'safeguard_setting.backend': 'llm',
+      'safeguard_setting.sysone_model': '',
+      'safeguard_setting.sysone_group': '',
+      'safeguard_setting.llm_model': '',
+      'safeguard_setting.llm_group': '',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Save Changes' })
+    )
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [path, body] = put.mock.calls[0]
+    expect(path).toBe('/api/option/batch')
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { key: 'safeguard_setting.enabled', value: false },
+        { key: 'safeguard_setting.llm_model', value: '' },
+      ])
+    )
   })
 
   it('saves the whole policy once', async () => {

@@ -208,39 +208,35 @@ function createSchema(t: TFunction, systemOneModels: readonly string[]) {
       flaggedAction: z.enum(['annotate', 'block']),
     })
     .superRefine((values, context) => {
-      const sysoneModel =
-        values.sysoneModel === '' ? values.model : values.sysoneModel
-      if (sysoneModel === '') {
-        context.addIssue({
-          code: 'custom',
-          path: ['sysoneModel'],
-          message: t('Enter the System One judge model.'),
-        })
-      } else if (!systemOneModels.includes(sysoneModel)) {
-        context.addIssue({
-          code: 'custom',
-          path: ['sysoneModel'],
-          message: t(
-            'The selected model does not expose the System One endpoint.'
-          ),
-        })
+      // A disabled policy judges nothing, so its models may stay empty while
+      // an administrator prepares or retires them.
+      if (!values.enabled) {
+        return
+      }
+      if (values.backend === 'systemone') {
+        const sysoneModel =
+          values.sysoneModel === '' ? values.model : values.sysoneModel
+        if (sysoneModel === '') {
+          context.addIssue({
+            code: 'custom',
+            path: ['sysoneModel'],
+            message: t('Enter the System One judge model.'),
+          })
+        } else if (!systemOneModels.includes(sysoneModel)) {
+          context.addIssue({
+            code: 'custom',
+            path: ['sysoneModel'],
+            message: t(
+              'The selected model does not expose the System One endpoint.'
+            ),
+          })
+        }
       }
       if (values.backend === 'llm' && values.llmModel.trim() === '') {
         context.addIssue({
           code: 'custom',
           path: ['llmModel'],
           message: t('Enter a model for the LLM backend.'),
-        })
-      }
-      if (
-        values.backend === 'llm' &&
-        values.llmGroup.trim() === '' &&
-        values.group.trim() === ''
-      ) {
-        context.addIssue({
-          code: 'custom',
-          path: ['llmGroup'],
-          message: t('Enter a group for the LLM backend.'),
         })
       }
       if (values.fallbackToLlm && values.llmModel.trim() === '') {
@@ -284,6 +280,16 @@ function toOptionUpdates(values: SafeguardFormValues): UpdateOptionRequest[] {
     key,
     value: values[FIELD_BY_OPTION[key]],
   }))
+}
+
+// The prompt applies to the LLM backend only, and the server refuses a
+// non-empty one on System One. Switching back therefore saves an empty prompt
+// rather than a value the panel no longer shows.
+function toValidatedValues(values: SafeguardFormValues): SafeguardFormValues {
+  if (values.backend === 'llm') {
+    return values
+  }
+  return { ...values, prompt: '' }
 }
 
 type ModelCatalog = {
@@ -504,12 +510,14 @@ function SelfTestPanel(props: SelfTestPanelProps) {
       const response = await api.post<SelfTestResponse>(
         '/api/option/safeguard_classifier/test',
         {
-          sysone_model: props.sysoneModel,
-          sysone_group: props.sysoneGroup,
-          llm_model: props.llmModel,
-          llm_group: props.llmGroup,
-          backend: props.backend,
-          prompt: props.prompt,
+          draft: {
+            sysone_model: props.sysoneModel,
+            sysone_group: props.sysoneGroup,
+            llm_model: props.llmModel,
+            llm_group: props.llmGroup,
+            backend: props.backend,
+            prompt: props.prompt,
+          },
           cases: cases.map((item) => ({
             id: item.id,
             tool_name: item.toolName,
@@ -750,7 +758,8 @@ export function SafeguardClassifierSection(
     },
   })
 
-  const submit = form.handleSubmit(async (values) => {
+  const submit = form.handleSubmit(async (formValues) => {
+    const values = toValidatedValues(formValues)
     try {
       await save.mutateAsync(values)
     } catch {

@@ -104,6 +104,11 @@ func Validate(candidate Policy) string {
 	default:
 		return "flagged_action must be annotate or block"
 	}
+	if !candidate.Enabled {
+		// A disabled policy judges nothing, so its models may be empty while an
+		// administrator prepares or retires them.
+		return ""
+	}
 	model, _ := candidate.selected()
 	switch candidate.Backend {
 	case BackendLLM:
@@ -149,16 +154,19 @@ func (p Policy) Selected() (string, string) {
 }
 
 func fallbackPair(model, group string, p Policy) (string, string) {
-	if strings.TrimSpace(model) == "" {
-		model = strings.TrimSpace(p.Model)
+	model, group = strings.TrimSpace(model), strings.TrimSpace(group)
+	if model != "" {
+		// The split keys name a model, so the group is what the administrator
+		// wrote beside it; an empty group means the token's own group, never the
+		// group of the pair another backend used.
+		return model, group
 	}
-	if strings.TrimSpace(group) == "" {
-		group = strings.TrimSpace(p.Group)
-	}
-	return strings.TrimSpace(model), strings.TrimSpace(group)
+	return strings.TrimSpace(p.Model), strings.TrimSpace(p.Group)
 }
 
-// UpdateAndSync runs under the option/config update lock after validation.
+// UpdateAndSync runs under the option/config update lock after validation. It
+// bounds the registered policy, which LoadFromDB writes in place, and publishes
+// it as the active one.
 func UpdateAndSync() {
 	next := policy
 	if next.Backend == "" {
@@ -169,7 +177,7 @@ func UpdateAndSync() {
 	}
 	next.TranscriptChars = clamp(next.TranscriptChars, 1000, 200000, defaultPolicy.TranscriptChars)
 	next.EntryChars = clamp(next.EntryChars, 100, 20000, defaultPolicy.EntryChars)
-	next.ToolResultChars = clamp(next.ToolResultChars, 0, 20000, defaultPolicy.ToolResultChars)
+	next.ToolResultChars = min(max(next.ToolResultChars, 0), 20000)
 	next.MaxTokens = clamp(next.MaxTokens, 64, 32768, defaultPolicy.MaxTokens)
 	Activate(next)
 }

@@ -340,10 +340,14 @@ type RecordConsumeLogParams struct {
 
 // ConsumeLogsRecorded counts the consume logs of this process. It only exists
 // so a test can check that a path wrote none.
-var ConsumeLogsRecorded atomic.Int64
+func ConsumeLogsRecorded() int64 {
+	return consumeLogsRecorded.Load()
+}
+
+var consumeLogsRecorded atomic.Int64
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
-	ConsumeLogsRecorded.Add(1)
+	consumeLogsRecorded.Add(1)
 	username := c.GetString("username")
 	channelName := ""
 	if appmetrics.Enabled() {

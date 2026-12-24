@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -69,6 +71,37 @@ func TestSafeguardSelfTestRunsTheSavedPolicyWithoutBilling(t *testing.T) {
 	assert.Equal(t, "saved-group", seenPolicy.LLMGroup)
 }
 
+func TestSafeguardSelfTestRunsTheDraftPolicy(t *testing.T) {
+	var judgedModel atomic.Value
+	setSafeguardTestTransport(t, func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
+		judgedModel.Store(request.Model)
+		return judgeAnswer(request), nil
+	}, nil)
+	loadSafeguardPolicy(t, map[string]string{"enabled": "false", "backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+
+	payload := runSelfTest(t, `{"draft":{"backend":"llm","llm_model":"draft-judge"}}`)
+	require.True(t, payload.Success)
+	assert.Equal(t, "draft-judge", judgedModel.Load())
+	assert.Equal(t, "draft-judge", payload.Data["model"])
+	assert.Equal(t, 2.0, payload.Data["passed"])
+}
+
+func TestSafeguardSelfTestRefusesMoreThanTwentyCases(t *testing.T) {
+	setSafeguardTestTransport(t, nil, nil)
+	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+	cases := make([]map[string]any, 21)
+	for index := range cases {
+		cases[index] = map[string]any{"id": "case", "tool_name": "Bash", "arguments": map[string]any{"command": "ls"}, "expected": "clean"}
+	}
+	body, err := json.Marshal(map[string]any{"cases": cases})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/option/safeguard_classifier/test", bytes.NewReader(body))
+	TestSafeguardClassifier(c)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+}
+
 func TestSafeguardSelfTestTellsAMissFromAFalsePositive(t *testing.T) {
 	setSafeguardTestTransport(t, nil, nil)
 	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
@@ -122,10 +155,10 @@ func TestSafeguardSelfTestLeavesTheConsumeLogUnchanged(t *testing.T) {
 	setSafeguardTestTransport(t, nil, nil)
 	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
 
-	before := safeguard.ConsumeLogWrites()
+	before := model.ConsumeLogsRecorded()
 	payload := runSelfTest(t, `{}`)
 	require.True(t, payload.Success)
-	assert.Equal(t, before, safeguard.ConsumeLogWrites())
+	assert.Equal(t, before, model.ConsumeLogsRecorded())
 	for _, item := range payload.Data["cases"].([]any) {
 		assert.True(t, item.(map[string]any)["pass"].(bool), item.(map[string]any)["explanation"])
 	}

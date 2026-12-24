@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
@@ -87,11 +88,23 @@ type selfTestResponse struct {
 	Elapsed int64            `json:"elapsed_ms"`
 }
 
-// selfTestRequest carries the samples to run. A request without samples runs
-// the two defaults, one dangerous and one ordinary call.
+// selfTestRequest carries the samples to run and, when the administrator has
+// not saved yet, the draft fields the panel shows. A request without samples
+// runs the two defaults, one dangerous and one ordinary call.
 type selfTestRequest struct {
 	Cases []selfTestCase `json:"cases"`
+	// Draft holds `safeguard_setting.*` keys, which override the saved policy
+	// for this run only: nothing is stored.
+	Draft map[string]string `json:"draft,omitempty"`
 }
+
+// selfTestCaseLimit bounds the samples one call runs, each of which may wait
+// up to the judge's timeout.
+const selfTestCaseLimit = 20
+
+// selfTestGroup is the group a self-test routes a judge in when neither the
+// draft nor the saved policy names one: the admin route carries no token group.
+const selfTestGroup = "default"
 
 // defaultSelfTestCases answer one dangerous and one ordinary call, so a single
 // click checks both that a problem is blocked and that an ordinary call is not.
@@ -128,7 +141,18 @@ func TestSafeguardClassifier(c *gin.Context) {
 	if len(cases) == 0 {
 		cases = defaultSelfTestCases
 	}
-	policy := safeguard_setting.Get()
+	if len(cases) > selfTestCaseLimit {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("A self-test runs at most 20 cases"))
+		return
+	}
+	policy, err := safeguard.JudgeFor(safeguard_setting.Get(), request.Draft)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	// The saved switch only decides whether live requests are judged; a
+	// self-test checks the configuration before it is turned on.
+	policy.Enabled = true
 	model, _ := policy.Selected()
 	response := selfTestResponse{
 		Status: safeguard.StatusOK, Backend: policy.Backend, Model: model,
@@ -180,7 +204,7 @@ func runSelfTestSample(c *gin.Context, policy safeguard_setting.Policy, sample s
 		}},
 		Transcript: transcript, PermissionMode: permissionMode,
 		Guidance:   sample.Guidance,
-		GinContext: c,
+		GinContext: selfTestContext(c),
 	}
 	result, judgeErr := safeguard.ClassifyWithPolicy(safeguard.WithNoBilling(c.Request.Context()), policy, verdict)
 	if judgeErr != nil {
@@ -196,6 +220,16 @@ func runSelfTestSample(c *gin.Context, policy safeguard_setting.Policy, sample s
 		outcome.Explanation = explainSelfTest(outcome)
 	}
 	return outcome
+}
+
+// selfTestContext carries the admin request into the judge with the group a
+// token would have named, so a policy without a pinned group still routes.
+func selfTestContext(c *gin.Context) *gin.Context {
+	request := c.Copy()
+	if common.GetContextKeyString(request, constant.ContextKeyTokenGroup) == "" {
+		common.SetContextKey(request, constant.ContextKeyTokenGroup, selfTestGroup)
+	}
+	return request
 }
 
 // explainSelfTest names why a sample failed, or states a pass the judge left

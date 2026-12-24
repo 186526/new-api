@@ -27,6 +27,10 @@ const (
 //go:embed quickjs.wasm
 var quickjsWASM []byte
 
+func init() {
+	bundled = len(quickjsWASM) > 0
+}
+
 type wasiRuntimeFactory struct {
 	runtime          wazero.Runtime
 	compiled         wazero.CompiledModule
@@ -169,8 +173,7 @@ func (f *wasiRuntimeFactory) newRunner(ctx context.Context, source string) (runn
 // statement is checked and a syntax error names the author's line. A
 // reference that only fails at run time stays for the first call.
 func (r *wasiRuntime) compileSource(ctx context.Context) error {
-	program := CompileOnlyGlobals + compileOnlyPrefix + r.source + "\n}).call(globalThis);"
-	values, err := r.evalProgram(ctx, program, jsEvalGlobal|jsEvalStrict|jsEvalCompileOnly)
+	values, err := r.evalProgram(ctx, r.source, jsEvalGlobal|jsEvalStrict|jsEvalCompileOnly)
 	if err != nil {
 		return err
 	}
@@ -202,6 +205,8 @@ type wasiRuntime struct {
 	toStringFn   api.Function
 	freeStringFn api.Function
 	ctxPtr       uint32
+	scriptRan    bool
+	scriptErr    error
 	mu           sync.Mutex
 }
 
@@ -244,29 +249,41 @@ func (r *wasiRuntime) initializeRuntime(ctx context.Context) error {
 	return nil
 }
 
-// Run evaluates the author's script, the input and the call as three separate
-// programs. The embedded QuickJS silently answers undefined for later
+// Run evaluates the author's script once, then the input and the call as two
+// separate programs. The embedded QuickJS silently answers undefined for later
 // statements of some long multi-line programs, which is why the entry point is
 // resolved in its own small program and the input is rebuilt in another one.
+// The script keeps running across calls, so a top-level const is declared once.
 func (r *wasiRuntime) Run(ctx context.Context, encodedCall []byte) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	literal, err := encodeHookInputLiteral(encodedCall)
+	literal, err := hookInputProgram(encodedCall)
 	if err != nil {
 		return nil, err
 	}
 	r.output.Reset()
 	r.stdout.Reset()
-	if err := r.evalDiscarding(ctx, r.source); err != nil {
+	if err := r.runScript(ctx); err != nil {
 		return nil, err
 	}
-	if err := r.evalDiscarding(ctx, "globalThis.__hookInput="+literal+"\n"); err != nil {
+	if err := r.evalDiscarding(ctx, literal); err != nil {
 		return nil, err
 	}
-	return r.evalString(ctx, hookCallProgram(literal))
+	return r.evalString(ctx, hookCallProgram())
+}
+
+// runScript evaluates the author's script in its own program the first time
+// this instance runs, and reports the error it threw since then. Re-evaluating
+// it would redeclare a top-level const on the second call.
+func (r *wasiRuntime) runScript(ctx context.Context) error {
+	if !r.scriptRan {
+		r.scriptRan = true
+		r.scriptErr = r.evalDiscarding(ctx, r.source)
+	}
+	return r.scriptErr
 }
 
 // evalString evaluates source and answers the text its value reads as.

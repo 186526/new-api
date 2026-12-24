@@ -54,6 +54,28 @@ function responseHook(input) {
 	assert.JSONEq(t, `{"done":true,"terminal":"claude"}`, string(responseResult.Body))
 }
 
+func TestBundledQuickJSHookRunsOnASecondCall(t *testing.T) {
+	if len(quickjsWASM) == 0 {
+		t.Skip("quickjs.wasm is not present")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	runtime, err := NewWithConfig(ctx, `
+const allowed = new Set(["gpt-test"]);
+function requestHook(input) {
+	return { action: "rewrite", body: { model: allowed.has(input.body.model) ? input.body.model : "other" } };
+}
+`, Config{Timeout: 2 * time.Second, PoolSize: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, runtime.Close(context.Background())) })
+
+	for _, model := range []string{"gpt-test", "gpt-test"} {
+		result, callErr := runtime.Request(ctx, RequestHookInput{Body: json.RawMessage(`{"model":"` + model + `"}`)})
+		require.NoError(t, callErr)
+		assert.JSONEq(t, `{"model":"gpt-test"}`, string(result.Body))
+	}
+}
+
 func TestBundledQuickJSReportsTheAuthorsLineOnASyntaxError(t *testing.T) {
 	if len(quickjsWASM) == 0 {
 		t.Skip("quickjs.wasm is not present")

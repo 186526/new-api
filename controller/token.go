@@ -567,6 +567,8 @@ func UpdateToken(c *gin.Context) {
 		if request.AllowUserQuotaQuery != nil {
 			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
 		}
+		// An update that omits the switch keeps the stored value; the form
+		// sends the one it shows.
 		if request.SafeguardClassifier != nil {
 			cleanToken.SafeguardClassifier = *request.SafeguardClassifier
 		}

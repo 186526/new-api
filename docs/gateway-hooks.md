@@ -10,7 +10,9 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 编译结果在进程内共享。每次调用从有界实例池取得实例，池的默认容量为 4，空闲实例在 60 秒后关闭。一次调用的默认超时为 200 ms；超时后实例被丢弃，不返回池中继续使用（`pkg/hookjs/execute.go`，`pkg/hookjs/pool.go`，`pkg/hookjs/runtime_config.go`）。
 
-脚本输入上限为 1 MiB。这个上限来自内存：每个实例 64 MiB 线性内存，`JSON.parse` 解析一份 4 MiB 的 JSON 时，字符串与对象树的峰值会撞穿该上限，1 MiB 的输入留有足够余量。输入以 `strconv.Quote` 生成的 JavaScript 字符串字面量交给 `JSON.parse`，因为内嵌的 QuickJS 没有 `TextDecoder`。Go 侧先校验输入是合法 UTF-8，再把 `U+2028`、`U+2029` 转义为 `\u2028`、`\u2029`，因此中文、Emoji、引号与反斜杠都能无损还原，脚本也无法用行分隔符提前结束字面量（`pkg/hookjs/execute.go`）。超过 1 MiB 的请求体原样透传，不进入 Hook。
+一次调用由三段独立的程序组成：作者脚本、输入、入口调用。作者脚本在实例第一次运行前求值一次，之后沿用同一上下文，因此顶层 `const`、`let` 与 `class` 不会重复声明；输入与调用各占一段小程序。内嵌的 QuickJS 对较长的多行程序会把后面的语句求值成 `undefined`，拆开之后每段都是单独、完整的程序（`pkg/hookjs/runtime_wasi.go`，`pkg/hookjs/execute.go`）。
+
+脚本输入上限为 1 MiB。这个上限来自内存：每个实例 64 MiB 线性内存，输入以逐字节的十进制数组交给脚本，1 MiB 的输入本身就要约 4 MiB 的字面量，加上 `JSON.parse` 建出的字符串与对象树，再大就会撞穿该上限。内嵌的 QuickJS 没有 `TextDecoder`，直接写进源码的 UTF-8 会按字节读、`\uXXXX` 会原样保留，所以字节逐位写成数字、再用 `String.fromCharCode` 拼回文本。Go 侧先校验输入是合法 UTF-8（`pkg/hookjs/execute.go`）。超过 1 MiB 的请求体原样透传，不进入 Hook。
 
 ## 请求侧接口
 
@@ -26,7 +28,7 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 ## 保存与热更新
 
-`PUT /api/option/hookjs` 在保存前解析并编译每一段脚本；语法错误回答 400，带 `field` 与扣除包装行偏移后的 `line`，当前正在运行的脚本不被替换。保存成功后写入 `global.hookjs`、重新发布编译结果并推进 `hookjs.Epoch()`。`middleware.GatewayHook` 发现 epoch 变化即跳过 30 秒节流，下一次请求已经运行新脚本。`POST /api/option/hookjs/test` 用草稿脚本对一个合成请求试跑并返回动作、改写后的模型与请求头、耗时；`GET /api/option/hookjs/types` 返回编辑器与外部 IDE 共用的 `types.d.ts`，源码在 `web/public/hookjs/types.d.ts`。
+`PUT /api/option/hookjs` 在保存前解析并编译每一段脚本；语法错误回答 400，带 `field` 与脚本作者写的 `line`，当前正在运行的脚本不被替换。保存成功后写入 `global.hookjs`，再由 `hookjs.LoadSetting` 发布编译结果、记下这段文本并推进 `hookjs.Epoch()`；`middleware.GatewayHook` 发现选项里的文本与已发布的文本相同，就不再编译第二次。`middleware.GatewayHook` 发现 epoch 变化即跳过 30 秒节流，下一次请求已经运行新脚本。`POST /api/option/hookjs/test` 用草稿脚本对一个合成请求试跑并返回动作、改写后的模型与请求头、耗时；`GET /api/option/hookjs/types` 返回编辑器与外部 IDE 共用的 `types.d.ts`，源码在 `web/public/hookjs/types.d.ts`。
 
 ## 匹配
 

@@ -35,7 +35,10 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { api } from '@/lib/api'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import { parseHookSetting } from './hookjs-setting'
 
@@ -74,10 +77,15 @@ type CompileError = {
 type CompileResponse = {
   status?: string
   action?: string
-  error?: string
   message?: string
   line?: number
   field?: string
+}
+
+type HookJSTestEnvelope = {
+  success: boolean
+  message?: string
+  data?: CompileResponse
 }
 
 export type HookJSEditorProps<T extends FieldValues> = {
@@ -106,23 +114,20 @@ export function HookJSEditor<T extends FieldValues>(
     }
     setCompiling(true)
     try {
-      const result = await api.post<CompileResponse>(
+      const response = await api.post<HookJSTestEnvelope>(
         '/api/option/hookjs/test',
         { hookjs: JSON.parse(raw), key: firstKey, body: syntheticBody }
       )
-      if (
-        result.data?.status !== 'invalid' &&
-        result.data?.status !== 'error'
-      ) {
+      const result = requireServerSuccess(response.data).data
+      if (result?.status !== 'invalid' && result?.status !== 'error') {
         setCompileError(null)
         toast.success(t('The Hook scripts compile'))
         return
       }
       setCompileError({
-        field: result.data?.field,
-        line: result.data?.line,
-        message:
-          result.data?.message ?? result.data?.error ?? t('Compilation failed'),
+        field: result?.field,
+        line: result?.line,
+        message: result?.message ?? t('Compilation failed'),
       })
     } catch (cause) {
       setCompileError({

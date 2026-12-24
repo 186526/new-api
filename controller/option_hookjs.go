@@ -25,6 +25,9 @@ import (
 // same 1 MiB a live request may carry into a Hook.
 const hookJSTestBodyLimit = 1 << 20
 
+// hookJSSaveBodyLimit bounds the whole {fields,size} value one save carries.
+const hookJSSaveBodyLimit = 1 << 20
+
 // GetHookJSScripts answers the stored `global.hookjs` value.
 func GetHookJSScripts(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"hookjs": json.RawMessage(model_setting.GetGlobalSettings().HookJS)})
@@ -41,7 +44,16 @@ type hookJSSaveRequest struct {
 // the running scripts stay as they were.
 func UpdateHookJSScripts(c *gin.Context) {
 	var request hookJSSaveRequest
-	if err := common.DecodeJson(c.Request.Body, &request); err != nil || len(bytes.TrimSpace(request.HookJS)) == 0 {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, hookJSSaveBodyLimit+1))
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if len(body) > hookJSSaveBodyLimit {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The Hook setting exceeds 1 MiB"))
+		return
+	}
+	if err := common.Unmarshal(body, &request); err != nil || len(bytes.TrimSpace(request.HookJS)) == 0 {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -67,19 +79,27 @@ func saveHookJSScripts(raw string) error {
 	if err := model.UpdateOption("global.hookjs", raw); err != nil {
 		return err
 	}
-	if err := hookjs.Load(sources); err != nil {
-		return err
-	}
-	hookjs.BumpEpoch()
-	return nil
+	// Publishing remembers the saved text, so the next request finds this set
+	// instead of compiling it a second time.
+	return hookjs.LoadSetting(raw, sources)
 }
 
-// quickjsError locates a compile failure the embedded QuickJS reports as
-// "quickjs compile failed: <file>:<line>: <message>".
-var quickjsError = regexp.MustCompile(`:\d+:\s`)
+// quickjsError reads the line a compile failure names, which the embedded
+// QuickJS reports as "quickjs compile failed: <file>:<line>[:<column>]: <text>".
+var quickjsError = regexp.MustCompile(`^.*?:(\d+)(?::\d+)?: `)
 
-// answerScriptProblem names the script a compile failure belongs to and the
-// line the author wrote, which is the QuickJS line less the wrapper's lines.
+func authorLine(err error) int {
+	match := quickjsError.FindStringSubmatch(err.Error())
+	if match == nil {
+		return 0
+	}
+	line, convErr := strconv.Atoi(match[1])
+	if convErr != nil {
+		return 0
+	}
+	return line
+}
+
 func answerScriptProblem(c *gin.Context, err error) {
 	message := err.Error()
 	scriptKey, line := locatingScriptFailure(message)
@@ -90,36 +110,13 @@ func answerScriptProblem(c *gin.Context, err error) {
 	c.JSON(http.StatusBadRequest, answer)
 }
 
-// hookWrapperLines is how many wrapper lines precede the author's first line,
-// taken from the package that writes the wrapper.
-const hookWrapperLines = hookjs.CompileOnlyPrefixLines
-
 // locatingScriptFailure finds the key by compiling each script on its own.
 func locatingScriptFailure(message string) (string, int) {
 	sources, err := hookjs.ParseScripts(string(model_setting.GetGlobalSettings().HookJS))
 	if err != nil {
 		return "", 0
 	}
-	key, line := locateDraftFailure(sources, errors.New(message))
-	return key, line
-}
-
-// authorLine reads the line QuickJS reported and removes the wrapper lines that
-// precede the author's first line.
-func authorLine(err error) int {
-	match := quickjsError.FindString(err.Error())
-	if match == "" {
-		return 0
-	}
-	lineText := match[1 : len(match)-2]
-	line, convErr := strconv.Atoi(lineText)
-	if convErr != nil {
-		return 0
-	}
-	if line > hookWrapperLines {
-		return line - hookWrapperLines
-	}
-	return line
+	return locateDraftFailure(sources, errors.New(message))
 }
 
 // TestHookJSScript answers one question: does the setting or a draft compile,

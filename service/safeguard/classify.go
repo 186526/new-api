@@ -19,9 +19,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -92,20 +92,6 @@ var ErrNoGinContext = errors.New("safeguard: a gin context is required to select
 // noBillingContextKey marks an administrator self-test, whose upstream request
 // still runs but whose transport must not reserve, settle, or refund quota.
 type noBillingContextKey struct{}
-
-// consumeLogWrites counts the consume logs every safeguard round wrote, in the
-// process. It only exists so a test can check that a self-test wrote none.
-var consumeLogWrites atomic.Int64
-
-// RecordConsumeLogWrites counts the consume logs one round wrote.
-func RecordConsumeLogWrites(count int) {
-	consumeLogWrites.Add(int64(count))
-}
-
-// ConsumeLogWrites answers how many consume logs safeguard rounds wrote.
-func ConsumeLogWrites() int64 {
-	return consumeLogWrites.Load()
-}
 
 // WithNoBilling marks ctx as an administrator self-test.
 func WithNoBilling(ctx context.Context) context.Context {
@@ -193,8 +179,6 @@ func (judge *classifier) classifyWithPolicy(ctx context.Context, policy safeguar
 	if request.GinContext == nil {
 		return ClassifyResult{}, ErrNoGinContext
 	}
-	logsBefore := ConsumeLogWrites()
-	defer func() { RecordConsumeLogWrites(int(ConsumeLogWrites() - logsBefore)) }()
 	result, err := judge.runBackend(ctx, policy, request)
 	if err != nil {
 		return unavailable, nil
@@ -214,7 +198,20 @@ func (judge *classifier) runBackend(ctx context.Context, policy safeguard_settin
 	if !policy.FallbackToLLM {
 		return ClassifyResult{}, err
 	}
+	// The LLM judge reads the pair of the backend in Backend, so the fallback
+	// switches backend before it renders the prompt or picks the model.
+	policy.Backend = safeguard_setting.BackendLLM
 	return judge.classifyLLM(ctx, policy, request)
+}
+
+// JudgeFor answers the policy a self-test compares before saving: the saved
+// one with the draft fields the administrator typed in the panel applied.
+func JudgeFor(saved safeguard_setting.Policy, fields map[string]string) (safeguard_setting.Policy, error) {
+	candidate := saved
+	if err := config.UpdateConfigFromMap(&candidate, fields); err != nil {
+		return candidate, err
+	}
+	return candidate, nil
 }
 
 // FlaggedAction answers which action a flagged verdict triggers: annotate or

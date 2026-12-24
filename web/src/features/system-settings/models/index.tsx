@@ -22,6 +22,7 @@ import {
   AUTO_EFFORT_KEY,
   defaultAutoReasoningPolicy,
 } from './auto-reasoning-policy'
+import { defaultGatewayHookSettings } from './gateway-hook-defaults'
 import {
   MODELS_DEFAULT_SECTION,
   getModelsSectionContent,
@@ -72,6 +73,7 @@ const defaultModelSettings: ModelSettings = {
   'group_ratio_setting.group_special_usable_group': '{}',
   'model_deployment.ionet.api_key': '',
   'model_deployment.ionet.enabled': false,
+  ...defaultGatewayHookSettings,
 }
 
 export function ModelSettings() {

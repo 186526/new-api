@@ -578,6 +578,9 @@ func safeguardCandidate(key, value string, pending map[string]string) (safeguard
 	candidate := safeguard_setting.Get()
 	fields := make(map[string]string, len(pending)+1)
 	for name, pendingValue := range pending {
+		if !strings.HasPrefix(name, "safeguard_setting.") {
+			continue
+		}
 		fields[strings.TrimPrefix(name, "safeguard_setting.")] = pendingValue
 	}
 	fields[strings.TrimPrefix(key, "safeguard_setting.")] = value

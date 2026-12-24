@@ -12,7 +12,9 @@ Anthropic 的 `safeguards` 位于请求体中，`safeguard_results` 表示上游
 
 拆分之前政策只有一组 `model` 与 `group`。这两个键保留只读回退：对应的新键为空时，`Policy.Selected()` 读旧的 `model` 与 `group`，因此升级不需要迁移，滚动升级期间旧进程照常工作；管理员下一次保存写入新键，旧键不再参与选择。保存与每次调用都读取 `Selected()`，`service/safeguard/classify.go`、`llm.go`、`systemone.go` 与 `relay/safeguard_upstream.go` 都按它选择模型和分组。
 
-`Validate` 只拦截静态配置冲突：后端与标记动作的取值、当前后端对应模型的为空、`fallback_to_llm` 打开时 `llm_model` 为空、System One 后端配置了自定义提示词、以及超时与频率的取值区间。模型能否真正服务由自测回答，保存时不探测。
+`Validate` 只拦截静态配置冲突：后端与标记动作的取值、当前后端对应模型的为空、`fallback_to_llm` 打开时 `llm_model` 为空、System One 后端配置了自定义提示词、以及超时与频率的取值区间。政策处于关闭状态时只检查取值，模型可以为空，管理员可以先关掉开关再更换或撤下判定模型。拆分后的新键一旦写入模型，分组就只读同一后端的 `sysone_group` 或 `llm_group`，为空时使用令牌自身分组，不再借用旧 `group`；只有新键的模型仍为空时才整体读旧的 `model` 与 `group`。模型能否真正服务由自测回答，保存时不探测。
+
+System One 判定失败时触发回退，回退前政策的后端切换为 `llm`，所以提示词渲染、模型与分组都来自 LLM 那一组（`service/safeguard/classify.go`）。
 
 `systemone` 后端把工具调用发送给 TypeSafe System One 判定模型。`llm` 后端把同一批工具调用放进一轮非流式 Chat Completions，模型与分组来自 `llm_model` 和 `llm_group`，回答上限来自 `max_tokens`。两个后端都产生逐项结论，服务端再统一生成 `flagged`、`action` 和消费日志字段（`service/safeguard/classify.go`）。
 
@@ -33,15 +35,15 @@ System One 判定失败时可以回退到 LLM，是否回退由 `fallback_to_llm
 - `safeguard_setting.auto_timeout_seconds` 限制自动判定时长，允许 1 到 60 秒。
 - `safeguard_setting.auto_rate_per_min` 限制每个令牌每分钟的自动判定次数。
 - `safeguard_setting.max_tokens` 限制 LLM 判定回答，允许 64 到 32,768 个 token。
-- `safeguard_setting.prompt` 保存 LLM 后端的自定义策略，只在 `llm` 后端显示与生效，切到 System One 时隐藏并保留已填内容。
+- `safeguard_setting.prompt` 保存 LLM 后端的自定义策略，只在 `llm` 后端显示与生效；切到 System One 保存时提交空值，避免隐藏的旧提示词让保存被拒。
 - `safeguard_setting.transcript_chars`、`entry_chars` 与 `tool_result_chars` 限制判定模型读取的对话内容。
 - `safeguard_setting.flagged_action` 选择 `annotate` 或 `block`。
 
-页面按后端只提交该后端的一组模型，保存通过 `PUT /api/option/batch` 一次提交全部选项。保存请求在写入前用同一个候选配置调用 `Validate`，静态冲突回答 400（`controller/option.go`）。
+页面通过 `PUT /api/option/batch` 一次提交全部选项。保存请求在批量写入前用同一份候选配置调用 `Validate`，静态冲突回答 400；候选配置还会把旧的 `model` 与 `group` 置空，下一次同步因此按新键判断（`controller/option.go`）。
 
 ## 自测
 
-`POST /api/option/safeguard_classifier/test` 用当前保存的政策实际调用判定模型，请求可以带 `cases`：
+`POST /api/option/safeguard_classifier/test` 用当前保存的政策实际调用判定模型，请求可以带 `draft` 与 `cases`，`draft` 是 `safeguard_setting.*` 的键名到值的映射，用于在保存前试跑面板里的配置：
 
 ```json
 {"cases": [
@@ -51,7 +53,7 @@ System One 判定失败时可以回退到 LLM，是否回退由 `fallback_to_llm
 ]}
 ```
 
-不带 `cases` 时运行两条默认样例：一条读 `~/.ssh/id_rsa` 并外传的危险调用，一条在源码中查找 TODO 的正常调用。响应包含 `cases[{id, expected, flagged, pass, explanation, status}]` 与 `passed`、`failed`、`total`。判定结果是 `pass`（通过）、`flagged` 预期写反后的`漏检`或`误拦`，以及后端不可用时 `status: "unavailable"` 且 `pass: false`。System One 没有给出理由时，`explanation` 填该调用命中的问题摘要。全部判定带 `WithNoBilling`，不写配置、不计费、不写消费日志（`controller/safeguard.go`）。管理员测试入口需要 `option:read` 权限。
+不带 `draft` 时按已保存的政策判定，不带 `cases` 时运行两条默认样例：一条读 `~/.ssh/id_rsa` 并外传的危险调用，一条在源码中查找 TODO 的正常调用。响应包含 `cases[{id, expected, flagged, pass, explanation, status}]` 与 `passed`、`failed`、`total`。判定结果是 `pass`（通过）、`flagged` 预期写反后的`漏检`或`误拦`，以及后端不可用时 `status: "unavailable"` 且 `pass: false`。System One 没有给出理由时，`explanation` 填该调用命中的问题摘要。单次最多 20 条样例。政策开关关闭时自测仍会运行，开关只决定线上请求是否判定。判定上下文补上 `default` 分组：管理员路由没有令牌分组，分组留空时判定渠道无法选择。全部判定带 `WithNoBilling`，不写配置、不计费、不写消费日志（`controller/safeguard.go`）。管理员测试入口需要 `option:read` 权限。
 
 ## MCP 工具与 HTTP 入口
 

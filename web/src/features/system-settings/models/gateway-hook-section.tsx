@@ -80,7 +80,7 @@ function parseStringList(raw: string): string {
 
 function stringListToJSON(text: string): string {
   const entries = text
-    .split(/['\n',]+/)
+    .split(/[\n,]+/)
     .map((entry) => entry.trim())
     .filter(Boolean)
   return JSON.stringify(entries)
@@ -191,7 +191,7 @@ export function GatewayHookSection(props: {
             name='hookjs'
             label={t('Hook scripts')}
             description={t(
-              'Each key matches a group, then a model, then the empty key as the fallback. Press Ctrl+Space for the contract.'
+              'Each key matches a group, then a model, then the empty key as the fallback.'
             )}
           />
 

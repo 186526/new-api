@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +51,11 @@ func TestHookJSTestAnswersInvalidWhenTheRuntimeIsNotBundled(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+	if hookjs.Bundled() {
+		// The hookjs_wasi build compiles and runs the draft.
+		assert.Equal(t, hookJSTestOK, payload.Data.Status)
+		return
+	}
 	assert.Equal(t, "invalid", payload.Data.Status)
 	assert.NotEmpty(t, payload.Data.Message)
 }
@@ -72,10 +78,10 @@ func TestGetHookJSTypesServesTheContract(t *testing.T) {
 
 func TestAuthorLineRemovesTheWrapperLines(t *testing.T) {
 	assert.Zero(t, authorLine(assert.AnError))
-	// The wrapper puts one line ahead of the author's first line.
-	assert.Equal(t, 1, authorLine(lineError(":2:")))
-	assert.Equal(t, 2, authorLine(lineError(":3:")))
-	assert.Equal(t, 5, authorLine(lineError(":6:")))
+	assert.Equal(t, 2, authorLine(lineError(":2:")))
+	assert.Equal(t, 3, authorLine(lineError(":3:")))
+	assert.Equal(t, 6, authorLine(lineError(":6:")))
+	assert.Equal(t, 7, authorLine(lineError(":7:12:")))
 }
 
 type lineError string

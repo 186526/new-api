@@ -19,6 +19,14 @@ func ginTestContext() *gin.Context {
 	return context
 }
 
+// fallbackTestContext carries the token group the judge routes in, which the
+// upstream picks up while it runs.
+func fallbackTestContext() *gin.Context {
+	context, _ := gin.CreateTestContext(nil)
+	context.Set("token_group", "fallback-token-group")
+	return context
+}
+
 func enabledPolicy(backend string) safeguard_setting.Policy {
 	policy := trimPolicy()
 	policy.Enabled = true
@@ -52,9 +60,11 @@ func TestRunBackendFallsBackToLLMWhenSystemOneFails(t *testing.T) {
 	chatBefore, systemOneBefore := currentTransports()
 	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
 	llmCalled := false
+	llmModel := ""
 	SetTransports(
-		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ *dto.GeneralOpenAIRequest) ([]byte, error) {
+		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
 			llmCalled = true
+			llmModel = request.Model
 			return []byte(`{"choices":[{"message":{"role":"assistant","content":"{\"verdicts\":{\"call_a\":{\"flagged\":false},\"call_b\":{\"flagged\":true}}}"}}]}`), nil
 		},
 		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ []byte) ([]byte, error) {
@@ -63,13 +73,48 @@ func TestRunBackendFallsBackToLLMWhenSystemOneFails(t *testing.T) {
 	)
 	policy := enabledPolicy(safeguard_setting.BackendSystemOne)
 	policy.FallbackToLLM = true
+	policy.SysoneModel = "jev-latest"
 	policy.LLMModel = "fallback-judge"
 	result, err := (&classifier{}).runBackend(context.Background(), policy, ClassifyRequest{ToolCalls: judgeCalls(), GinContext: ginTestContext()})
 	require.NoError(t, err)
 	assert.True(t, llmCalled)
+	assert.Equal(t, "fallback-judge", llmModel)
 	assert.Equal(t, safeguard_setting.BackendLLM, result.Backend)
+	assert.Equal(t, "fallback-judge", result.Model)
 	require.Len(t, result.Verdicts, 2)
 	assert.True(t, result.Verdicts[1].Flagged)
+}
+
+func TestRunBackendRoutesAnLLMFallbackInTheLLMPair(t *testing.T) {
+	chatBefore, systemOneBefore := currentTransports()
+	t.Cleanup(func() { SetTransports(chatBefore, systemOneBefore) })
+	routedModel, routedGroup := "", ""
+	SetTransports(
+		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
+			routedModel = request.Model
+			return []byte(`{"choices":[{"message":{"role":"assistant","content":"{\"verdicts\":{\"call_a\":{\"flagged\":false}}}"}}]}`), nil
+		},
+		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ []byte) ([]byte, error) {
+			return nil, errors.New("systemone down")
+		},
+	)
+	policy := enabledPolicy(safeguard_setting.BackendSystemOne)
+	policy.FallbackToLLM = true
+	policy.SysoneModel, policy.SysoneGroup = "jev-latest", "sysone-group"
+	policy.LLMModel, policy.LLMGroup = "gpt-judge", "llm-group"
+	routedPolicy := policy
+	routedPolicy.Backend = safeguard_setting.BackendLLM
+	selected, group := routedPolicy.Selected()
+	assert.Equal(t, "gpt-judge", selected)
+	routedGroup = group
+	result, err := (&classifier{}).runBackend(context.Background(), policy, ClassifyRequest{
+		ToolCalls:  []dto.ToolCallRequest{{ID: "call_a", Function: dto.FunctionRequest{Name: "Bash", Arguments: "{}"}}},
+		GinContext: fallbackTestContext(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-judge", result.Model)
+	assert.Equal(t, "gpt-judge", routedModel)
+	assert.Equal(t, "llm-group", routedGroup)
 }
 
 func TestRunBackendKeepsTheSystemOneFailureWithoutFallback(t *testing.T) {

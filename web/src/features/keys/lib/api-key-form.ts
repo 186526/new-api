@@ -239,7 +239,7 @@ export function transformApiKeyToFormDefaults(
       : [],
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
-    safeguard_classifier: !!apiKey.safeguard_classifier,
+    safeguard_classifier: apiKey.safeguard_classifier ?? true,
     group: apiKey.group || DEFAULT_GROUP,
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,

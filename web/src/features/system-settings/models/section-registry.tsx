@@ -20,6 +20,7 @@ import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import { ClaudeSettingsCard } from './claude-settings-card'
+import { defaultGatewayHookSettings } from './gateway-hook-defaults'
 import {
   GatewayHookSection,
   type GatewayHookDefaults,
@@ -140,21 +141,33 @@ const MODELS_SECTIONS = [
     id: 'hooks',
     titleKey: 'Gateway hooks',
     build: (settings: ModelSettings) => {
+      // defaultModelSettings lists every key this page reads, so the stored
+      // value is hydrated here; gateway-hook-defaults holds the shapes a fresh
+      // install gets before the options arrive.
       const hookSettings = settings as ModelSettings &
         Partial<GatewayHookDefaults>
       return (
         <GatewayHookSection
           defaultValues={{
             'global.effort_tail_model_ids':
-              hookSettings['global.effort_tail_model_ids'] ?? '[]',
+              hookSettings['global.effort_tail_model_ids'] ??
+              defaultGatewayHookSettings['global.effort_tail_model_ids'],
             'global.text_tool_call_recovery':
               hookSettings['global.text_tool_call_recovery'] ??
-              '{"enabled":false,"all_channels":true}',
+              defaultGatewayHookSettings['global.text_tool_call_recovery'],
             'general_setting.stream_repeat_detection':
-              hookSettings['general_setting.stream_repeat_detection'] ?? false,
+              hookSettings['general_setting.stream_repeat_detection'] ??
+              defaultGatewayHookSettings[
+                'general_setting.stream_repeat_detection'
+              ],
             'websearch_setting.local_fetch_user_agent':
-              hookSettings['websearch_setting.local_fetch_user_agent'] ?? '',
-            'global.hookjs': hookSettings['global.hookjs'] ?? '{"fields":[]}',
+              hookSettings['websearch_setting.local_fetch_user_agent'] ??
+              defaultGatewayHookSettings[
+                'websearch_setting.local_fetch_user_agent'
+              ],
+            'global.hookjs':
+              hookSettings['global.hookjs'] ??
+              defaultGatewayHookSettings['global.hookjs'],
           }}
         />
       )

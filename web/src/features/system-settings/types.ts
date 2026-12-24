@@ -228,6 +228,11 @@ export type ContentSettings = {
 
 export type ModelSettings = {
   'reasoning_setting.auto_effort_policy': string
+  'global.effort_tail_model_ids': string
+  'global.text_tool_call_recovery': string
+  'global.hookjs': string
+  'general_setting.stream_repeat_detection': boolean
+  'websearch_setting.local_fetch_user_agent': string
   'global.pass_through_request_enabled': boolean
   'global.protocol_bridge_enabled': boolean
   'global.thinking_model_blacklist': string
@@ -425,14 +430,6 @@ export type OperationsSettings = {
   // Reported by the option API in place of the stored Exa key, which is never
   // returned.
   ExaKeyConfigured?: boolean
-}
-
-export type GatewayHookSettings = {
-  'global.effort_tail_model_ids': string
-  'global.text_tool_call_recovery': string
-  'global.hookjs': string
-  'general_setting.stream_repeat_detection': boolean
-  'websearch_setting.local_fetch_user_agent': string
 }
 
 export type SecuritySettings = {

@@ -96,10 +96,11 @@ func TestDecodeResultRejectsInvalidContracts(t *testing.T) {
 }
 
 func TestHookProgramUsesSafeEntrySelection(t *testing.T) {
-	input, err := encodeHookInputLiteral([]byte(`{"kind":"request"}`))
+	input, err := hookInputProgram([]byte(`{"kind":"request"}`))
 	require.NoError(t, err)
 	assert.Contains(t, input, `globalThis.__hookInput=JSON.parse((function(){var bytes=[`)
-	program := hookCallProgram(input)
+	program := hookCallProgram()
+	assert.NotContains(t, program, "JSON.parse")
 	assert.Contains(t, program, `__kind==="observe"`)
 	assert.Contains(t, program, `__kind==="response"`)
 	assert.Contains(t, program, `typeof entry==="function"`)

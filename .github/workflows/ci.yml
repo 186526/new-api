@@ -69,7 +69,7 @@ jobs:
         run: make test
 
       - name: Test the bundled QuickJS Hook runtime
-        run: go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/...
+        run: go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/... ./relay/helper/... ./controller/...
 
   frontend:
     name: Frontend typecheck and test

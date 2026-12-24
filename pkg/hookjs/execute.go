@@ -13,16 +13,16 @@ import (
 )
 
 // hookjsInputLimit bounds the JSON a script is handed. The QuickJS instance
-// has 64 MiB of linear memory (DefaultMemoryLimitPages), so a larger payload
-// would risk running out while JSON.parse builds the object tree. The call
-// travels as a quoted UTF-8 string, because the embedded QuickJS runtime
-// carries neither atob nor TextDecoder; the two JavaScript line separators are
-// escaped so they cannot end a line early.
+// has 64 MiB of linear memory (DefaultMemoryLimitPages) and the input travels
+// as one byte per array element, so the number literal itself is about four
+// times the payload; a larger one would run out while the array is built. The
+// embedded QuickJS runtime carries neither atob nor TextDecoder, which is why
+// the bytes are read one at a time instead of passing the text itself.
 const hookjsInputLimit = 1 << 20
 
-// encodeHookInputLiteral answers a single JavaScript statement that stores the
-// input object in globalThis.__hookInput.
-func encodeHookInputLiteral(encodedCall []byte) (string, error) {
+// hookInputProgram answers the program that stores the input object in
+// globalThis.__hookInput.
+func hookInputProgram(encodedCall []byte) (string, error) {
 	if len(encodedCall) > hookjsInputLimit {
 		return "", errors.New("hook input exceeds 1 MiB")
 	}
@@ -32,12 +32,12 @@ func encodeHookInputLiteral(encodedCall []byte) (string, error) {
 	return "globalThis.__hookInput=" + encodedCallLiteral(encodedCall) + hookInputLiteralMarker, nil
 }
 
-// hookCallProgram answers the program that resolves the entry point for
-// __hookInput.kind, calls it and stores the JSON text of its answer in
-// globalThis.__hookResult.
-func hookCallProgram(inputStatement string) string {
-	return inputStatement +
-		"function __newapiHook(name){var entry=globalThis[name];return typeof entry===\"function\"?entry:undefined;}\n" +
+// hookCallProgram answers the program that resolves the entry point for the
+// kind of the input already in globalThis.__hookInput, calls it and stores the
+// JSON text of its answer in globalThis.__hookResult. It carries no input of
+// its own, so a call decodes the bytes once.
+func hookCallProgram() string {
+	return "function __newapiHook(name){var entry=globalThis[name];return typeof entry===\"function\"?entry:undefined;}\n" +
 		"var __kind=globalThis.__hookInput.kind;\n" +
 		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__newapiHook(\"requestHook\");\n" +
 		"__entry=__entry||__newapiHook(\"hook\");\n" +

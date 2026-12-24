@@ -1,9 +1,11 @@
 package safeguard_setting
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/stretchr/testify/require"
 )
 
 func validPolicy() Policy {
@@ -61,6 +63,27 @@ func TestSelectedFallsBackToTheLegacyPair(t *testing.T) {
 	}
 }
 
+func TestSelectedNeverBorrowsTheLegacyGroupForASavedModel(t *testing.T) {
+	policy := validPolicy()
+	policy.Model = "jev-latest"
+	policy.Group = "sysone-group"
+	policy.SysoneModel = "jev-v2"
+	policy.SysoneGroup = ""
+
+	model, group := policy.Selected()
+	if model != "jev-v2" || group != "" {
+		t.Fatalf("saved model answered %q/%q, want jev-v2 with the token's own group", model, group)
+	}
+
+	policy.Backend = BackendLLM
+	policy.LLMModel = "gpt-judge"
+	policy.LLMGroup = ""
+	model, group = policy.Selected()
+	if model != "gpt-judge" || group != "" {
+		t.Fatalf("llm backend answered %q/%q, want gpt-judge with the token's own group", model, group)
+	}
+}
+
 func TestSelectedPrefersTheNewPairOverTheLegacyOne(t *testing.T) {
 	policy := validPolicy()
 	policy.Model = "legacy"
@@ -83,6 +106,37 @@ func TestValidateRequiresTheSelectedModel(t *testing.T) {
 	policy.Backend = BackendLLM
 	if problem := Validate(policy); problem != "llm_model is required for the llm backend" {
 		t.Fatalf("llm without a model answered %q", problem)
+	}
+}
+
+func TestValidateAcceptsADisabledPolicyWithoutModels(t *testing.T) {
+	policy := validPolicy()
+	policy.Enabled = false
+	policy.SysoneModel = ""
+	policy.LLMModel = ""
+	policy.Model = ""
+	if problem := Validate(policy); problem != "" {
+		t.Fatalf("a disabled policy without a model answered %q", problem)
+	}
+}
+
+func TestToolResultCharsKeepsZero(t *testing.T) {
+	previous := Get()
+	t.Cleanup(func() {
+		Activate(previous)
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"safeguard_setting.tool_result_chars": strconv.Itoa(previous.ToolResultChars)}))
+		UpdateAndSync()
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"safeguard_setting.enabled":           "true",
+		"safeguard_setting.backend":           "systemone",
+		"safeguard_setting.sysone_model":      "jev-latest",
+		"safeguard_setting.sysone_group":      "default",
+		"safeguard_setting.tool_result_chars": "0",
+	}))
+	UpdateAndSync()
+	if kept := Get().ToolResultChars; kept != 0 {
+		t.Fatalf("tool_result_chars 0 came back as %d", kept)
 	}
 }
 

@@ -190,12 +190,17 @@ func refreshHookScripts() {
 		// A save of the same text still leaves the published set in place.
 		return
 	}
+	if published, ok := hookjs.LoadedSetting(); ok && published == raw {
+		// The save already compiled and published this text.
+		hookLoaded = raw
+		return
+	}
 	sources, err := hookjs.ParseScripts(raw)
 	if err != nil {
 		common.SysLog("gateway hook: invalid hookjs setting ignored: " + err.Error())
 		return
 	}
-	if err := hookjs.Load(sources); err != nil {
+	if err := hookjs.LoadSetting(raw, sources); err != nil {
 		common.SysLog("gateway hook: scripts not loaded: " + err.Error())
 		return
 	}

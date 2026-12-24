@@ -102,12 +102,12 @@ func TestParseScriptsKeepsTheFallbackScript(t *testing.T) {
 	assert.Equal(t, "function requestHook(){return {action: 'pass'}}", sources[""])
 }
 
-func TestEncodeHookInputCarriesChineseEmojiAndLineSeparators(t *testing.T) {
+func TestHookInputProgramCarriesChineseEmojiAndLineSeparators(t *testing.T) {
 	body := json.RawMessage("{\"text\":\"中文 🙂 \\u2028 \\u2029 \\\"quote\\\" \\\\backslash\"}")
 	call := ScriptCall{Kind: "request", Side: "request", Body: body, Info: HookInfo{Path: "/v1/chat/completions"}}
 	encoded, err := encodeScriptCall(call)
 	require.NoError(t, err)
-	program, err := encodeHookInputLiteral(encoded)
+	program, err := hookInputProgram(encoded)
 	require.NoError(t, err)
 	assert.True(t, utf8.ValidString(program))
 	assert.NotContains(t, program, "\u2028")
@@ -125,11 +125,11 @@ func TestEncodeHookInputCarriesChineseEmojiAndLineSeparators(t *testing.T) {
 	assert.Equal(t, "中文 🙂 \u2028 \u2029 \"quote\" \\backslash", decoded.Body["text"])
 }
 
-func TestEncodeHookInputRefusesMoreThanOneMiB(t *testing.T) {
+func TestHookInputProgramRefusesMoreThanOneMiB(t *testing.T) {
 	encoded := make([]byte, hookjsInputLimit+1)
 	for index := range encoded {
 		encoded[index] = 'a'
 	}
-	_, err := encodeHookInputLiteral(encoded)
+	_, err := hookInputProgram(encoded)
 	require.Error(t, err)
 }
