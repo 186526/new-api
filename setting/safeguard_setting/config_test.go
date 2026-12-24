@@ -63,6 +63,24 @@ func TestSelectedFallsBackToTheLegacyPair(t *testing.T) {
 	}
 }
 
+// A legacy pair belongs to the backend it judged before the split. Once the
+// other backend has its own model, the legacy one must not be lent to it.
+func TestSelectedNeverLendsTheLegacyPairToTheOtherBackend(t *testing.T) {
+	policy := validPolicy()
+	policy.Backend = BackendLLM
+	policy.SysoneModel = "jev-latest"
+	policy.SysoneGroup = "default"
+	policy.LLMModel = ""
+	policy.LLMGroup = ""
+	policy.Model = "jev-latest"
+	policy.Group = "default"
+
+	model, group := policy.Selected()
+	if model != "" || group != "" {
+		t.Fatalf("llm backend borrowed %q/%q from the systemone pair", model, group)
+	}
+}
+
 func TestSelectedNeverBorrowsTheLegacyGroupForASavedModel(t *testing.T) {
 	policy := validPolicy()
 	policy.Model = "jev-latest"

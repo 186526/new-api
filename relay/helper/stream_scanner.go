@@ -472,6 +472,11 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 }
 
+// streamObserveTimeout bounds the response Hook that runs after the last frame
+// reached the client. The bytes are already delivered, so a slow author script
+// may not hold the connection open; a timeout only loses the annotation.
+const streamObserveTimeout = 100 * time.Millisecond
+
 // observeStreamTerminal hands the final stream status to the response Hook of
 // the key the gateway Hook middleware selected. Only a script's annotate note is
 // kept; a timeout, a passing answer or an invalid one changes nothing.
@@ -490,7 +495,7 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 	if endErr := status.EndError(); endErr != nil && !status.IsNormalEnd() {
 		terminalError = endErr.Error()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookjs.DefaultTimeout*2)
+	ctx, cancel := context.WithTimeout(context.Background(), streamObserveTimeout)
 	defer cancel()
 	result, called := hookjs.RunObserve(ctx, hookKey, hookjs.ObserveInput{
 		Info: hookjs.HookInfo{

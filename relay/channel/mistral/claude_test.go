@@ -191,6 +191,53 @@ func TestConvertClaudeRequestWithoutChannelMetaConvertsUntagged(t *testing.T) {
 	}
 }
 
+// Claude Code may declare its session only in a header. The chat body has to
+// carry that id as prompt_cache_key, or Mistral keys the prompt cache by
+// nothing the gateway controls and every turn of the conversation misses.
+func TestConvertClaudeRequestBackfillsPromptCacheKeyFromTheSessionHeader(t *testing.T) {
+	c := claudeContextForTest(t)
+	c.Request.Header.Set("X-Claude-Code-Session-Id", "header-session")
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(c, claudeRelayInfoForTest("mstrl_plan_key"), claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`))
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	var body map[string]json.RawMessage
+	if err := common.Unmarshal(converted.([]byte), &body); err != nil {
+		t.Fatalf("read the chat body: %v", err)
+	}
+	if got := string(body["prompt_cache_key"]); got != `"header-session"` {
+		t.Errorf("prompt_cache_key = %s, want the declared session %q", got, "header-session")
+	}
+}
+
+// A token-affinity channel keys the cache route on the caller, so a declared
+// session id must not become the cache key.
+func TestConvertClaudeRequestLeavesPromptCacheKeyEmptyInTokenMode(t *testing.T) {
+	c := claudeContextForTest(t)
+	c.Request.Header.Set("X-Claude-Code-Session-Id", "header-session")
+	info := claudeRelayInfoForTest("mstrl_plan_key")
+	info.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(c, info, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`))
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	var body map[string]json.RawMessage
+	if err := common.Unmarshal(converted.([]byte), &body); err != nil {
+		t.Fatalf("read the chat body: %v", err)
+	}
+	if _, present := body["prompt_cache_key"]; present {
+		t.Errorf("prompt_cache_key = %s, want none in token mode", body["prompt_cache_key"])
+	}
+}
+
 // A client tool call id must read back as the nine alphanumerics Mistral
 // accepts, in the call and in the result that answers it.
 func TestConvertClaudeRequestRewritesToolCallIds(t *testing.T) {

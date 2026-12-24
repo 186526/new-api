@@ -13,15 +13,16 @@ import (
 )
 
 // hookjsInputLimit bounds the JSON a script is handed. The QuickJS instance
-// has 64 MiB of linear memory (DefaultMemoryLimitPages) and the input travels
-// as one byte per array element, so the number literal itself is about four
-// times the payload; a larger one would run out while the array is built. The
-// embedded QuickJS runtime carries neither atob nor TextDecoder, which is why
-// the bytes are read one at a time instead of passing the text itself.
+// has 64 MiB of linear memory (DefaultMemoryLimitPages), and the source string,
+// its parsed object and the author's copy of it all live there at once, so a
+// larger input would leave too little room for the call itself.
 const hookjsInputLimit = 1 << 20
 
 // hookInputProgram answers the program that stores the input object in
-// globalThis.__hookInput.
+// globalThis.__hookInput. The JSON text travels as one ASCII-only string
+// literal: the embedded QuickJS does not read a literal UTF-8 source string,
+// and a byte-per-number array would expand a 1 MiB body to several megabytes of
+// source for every request.
 func hookInputProgram(encodedCall []byte) (string, error) {
 	if len(encodedCall) > hookjsInputLimit {
 		return "", errors.New("hook input exceeds 1 MiB")
@@ -29,7 +30,7 @@ func hookInputProgram(encodedCall []byte) (string, error) {
 	if !utf8.Valid(encodedCall) {
 		return "", errors.New("hook input is not valid UTF-8")
 	}
-	return "globalThis.__hookInput=" + encodedCallLiteral(encodedCall) + hookInputLiteralMarker, nil
+	return hookInputLiteralPrefix + asciiJSONLiteral(encodedCall) + hookInputLiteralSuffix + hookInputLiteralMarker, nil
 }
 
 // hookCallProgram answers the program that resolves the entry point for the
@@ -45,52 +46,119 @@ func hookCallProgram() string {
 		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput))\n"
 }
 
-// hookInputLiteralPrefix, the byte list and hookInputLiteralSuffix form the
-// JavaScript that rebuilds the JSON text of the input. The bytes are numbers
-// joined with commas, read one at a time as a Latin-1 string, and decoded back
-// into UTF-8 by the runtime's own escape/decodeURIComponent pair: QuickJS has
-// no TextDecoder, and String.fromCharCode on a raw byte turns every non-ASCII
-// character into its Latin-1 spelling. The marker ends the statement on a line
-// of its own: the embedded QuickJS answers an empty string for a JSON.parse
-// call that starts a longer, multi-line program.
-const hookInputLiteralPrefix = "JSON.parse((function(){var bytes=["
-const hookInputLiteralSuffix = "],text='',index=0;while(index<bytes.length){text+=String.fromCharCode(bytes[index]);index=index+1;}return decodeURIComponent(escape(text));})())"
+// hookInputLiteralPrefix, the literal and hookInputLiteralSuffix form the
+// JavaScript that parses the input. The literal is pure ASCII: printable
+// characters travel unchanged, a quote or a backslash takes a backslash, and
+// everything else becomes one or two \\uXXXX escapes. The marker ends the
+// statement on a line of its own: the embedded QuickJS answers an empty string
+// for a JSON.parse call that starts a longer, multi-line program.
+const hookInputLiteralPrefix = "globalThis.__hookInput=JSON.parse("
+const hookInputLiteralSuffix = ")"
 const hookInputLiteralMarker = "\n"
 
-// encodedCallLiteral answers the JavaScript expression the input object is
-// parsed from.
-//
-// The embedded QuickJS does not read literal UTF-8 in a source string, and an
-// escape such as \\u4e2d survives parsing as those six characters, so the
-// bytes travel as numbers instead.
-func encodedCallLiteral(encodedCall []byte) string {
-	var values strings.Builder
-	for index, value := range encodedCall {
-		if index > 0 {
-			values.WriteByte(',')
+// asciiJSONLiteral spells the JSON text as an ASCII-only JavaScript string
+// literal. Escaping every non-ASCII rune keeps the source valid for the
+// embedded QuickJS, which reads a source string byte by byte, and avoids the
+// multi-megabyte byte array the previous encoding built for the same input.
+func asciiJSONLiteral(encodedCall []byte) string {
+	var literal strings.Builder
+	literal.Grow(len(encodedCall) + 2)
+	literal.WriteByte('"')
+	for _, char := range string(encodedCall) {
+		switch {
+		case char == '"':
+			literal.WriteString(`\"`)
+		case char == '\\':
+			literal.WriteString(`\\`)
+		case char >= 0x20 && char < 0x7F:
+			literal.WriteByte(byte(char))
+		case char <= 0xFFFF:
+			fmt.Fprintf(&literal, `\u%04x`, char)
+		default:
+			high, low := utf16.EncodeRune(char)
+			fmt.Fprintf(&literal, `\u%04x\u%04x`, high, low)
 		}
-		values.WriteString(strconv.Itoa(int(value)))
 	}
-	return hookInputLiteralPrefix + values.String() + hookInputLiteralSuffix
+	literal.WriteByte('"')
+	return literal.String()
 }
 
 // encodedCallBytes answers the bytes a program carries, so a test reads the
 // input without a JavaScript engine.
 func encodedCallBytes(program string) ([]byte, error) {
 	start := strings.Index(program, hookInputLiteralPrefix)
-	end := strings.Index(program, hookInputLiteralSuffix)
-	if start < 0 || end < start {
+	if start < 0 {
 		return nil, errors.New("the program carries no input bytes")
 	}
-	encoded := make([]byte, 0)
-	for _, field := range strings.Split(program[start+len(hookInputLiteralPrefix):end], ",") {
-		value, err := strconv.Atoi(strings.TrimSpace(field))
-		if err != nil || value < 0 || value > 0xFF {
-			return nil, errors.New("the program carries a byte outside 0..255")
-		}
-		encoded = append(encoded, byte(value))
+	encoded, _, err := parseASCIIJSONLiteral(program[start+len(hookInputLiteralPrefix):])
+	return encoded, err
+}
+
+// parseASCIIJSONLiteral reads one string literal as asciiJSONLiteral wrote it.
+// A surrogate pair is joined back into one character, so the bytes compare
+// equal to the JSON text the program carries. The second answer is the number
+// of bytes the literal occupies, quotes included.
+func parseASCIIJSONLiteral(literal string) ([]byte, int, error) {
+	if len(literal) == 0 || literal[0] != '"' {
+		return nil, 0, errors.New("the program carries no input literal")
 	}
-	return encoded, nil
+	encoded := make([]byte, 0, len(literal))
+	index := 1
+	for index < len(literal) {
+		char := literal[index]
+		if char == '"' {
+			return encoded, index + 1, nil
+		}
+		if char != '\\' {
+			encoded = append(encoded, char)
+			index++
+			continue
+		}
+		index++
+		if index >= len(literal) {
+			return nil, 0, errors.New("the literal ends with a backslash")
+		}
+		switch literal[index] {
+		case '"':
+			encoded = append(encoded, '"')
+			index++
+		case '\\':
+			encoded = append(encoded, '\\')
+			index++
+		case 'u':
+			char, width, err := readEscapedRune(literal[index+1:])
+			if err != nil {
+				return nil, 0, err
+			}
+			encoded = utf8.AppendRune(encoded, char)
+			index += 1 + width
+		default:
+			return nil, 0, fmt.Errorf("unsupported escape \\%c", literal[index])
+		}
+	}
+	return nil, 0, errors.New("the literal is not closed")
+}
+
+// readEscapedRune reads the four hex digits of one \\uXXXX escape, joining a
+// surrogate pair when the next escape is its low half. It answers the rune and
+// the number of bytes it consumed.
+func readEscapedRune(rest string) (rune, int, error) {
+	if len(rest) < 4 {
+		return 0, 0, errors.New("invalid \\u escape")
+	}
+	value, err := strconv.ParseUint(rest[:4], 16, 32)
+	if err != nil {
+		return 0, 0, errors.New("invalid \\u escape")
+	}
+	char := rune(value)
+	if char < 0xD800 || char > 0xDFFF || len(rest) < 10 || rest[4] != '\\' || rest[5] != 'u' {
+		return char, 4, nil
+	}
+	low, err := strconv.ParseUint(rest[6:10], 16, 32)
+	if err != nil {
+		return 0, 0, errors.New("invalid surrogate pair")
+	}
+	return utf16.DecodeRune(char, rune(low)), 10, nil
 }
 
 // runner executes one pre-encoded ScriptCall. A production runner owns the

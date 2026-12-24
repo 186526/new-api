@@ -173,8 +173,8 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 // Mistral spelling are renamed by rewriteOpenAIMembersMistralDoesNotDeclare;
 // the rest carry no meaning the upstream can read and are dropped.
 var openAIMembersMistralDoesNotDeclare = []string{
-	"stream_options", "reasoning", "verbosity", "logit_bias",
-	"modalities", "audio", "web_search_options",
+	"stream_options", "reasoning", "reasoning_effort", "verbosity", "logit_bias",
+	"modalities", "audio", "web_search_options", "functions", "function_call",
 }
 
 // rewriteOpenAIMembersMistralDoesNotDeclare keeps an OpenAI Chat body inside the

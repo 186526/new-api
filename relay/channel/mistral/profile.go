@@ -480,7 +480,7 @@ func compoundSessionID(raw json.RawMessage) string {
 		return ""
 	}
 	sessionID := strings.TrimSpace(value[index+len("_session_"):])
-	if sessionID == "" || strings.ContainsAny(sessionID, " _") {
+	if sessionID == "" || strings.ContainsAny(sessionID, " \t\r\n") {
 		return ""
 	}
 	return sessionID

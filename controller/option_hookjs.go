@@ -80,8 +80,9 @@ func saveHookJSScripts(raw string) error {
 		return err
 	}
 	// Publishing remembers the saved text, so the next request finds this set
-	// instead of compiling it a second time.
-	return hookjs.LoadSetting(raw, sources)
+	// instead of compiling it a second time. The draft was compiled above, so
+	// the publish path reuses that check.
+	return hookjs.LoadSettingChecked(raw, sources)
 }
 
 // quickjsError reads the line a compile failure names, which the embedded

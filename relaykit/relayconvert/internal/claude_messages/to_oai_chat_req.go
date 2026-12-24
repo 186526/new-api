@@ -95,7 +95,7 @@ func claudeCompoundSessionId(value string) string {
 		return ""
 	}
 	sessionId := strings.TrimSpace(value[index+len(marker):])
-	if sessionId == "" || strings.ContainsAny(sessionId, " _") {
+	if sessionId == "" || strings.ContainsAny(sessionId, " \t\r\n") {
 		return ""
 	}
 	return sessionId

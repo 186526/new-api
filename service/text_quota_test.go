@@ -1818,3 +1818,28 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+// A non-streaming answer that carried no upstream usage was counted locally,
+// so its cached-token count says nothing about the upstream cache.
+func TestMistralAffinitySourceOfDropsALocalCount(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:           &relaycommon.ChannelMeta{ApiType: constant.APITypeMistral},
+		MistralAffinitySource: "prompt_cache_key",
+	}
+
+	assert.Empty(t, mistralAffinitySourceOf(c, info))
+	assert.Equal(t, "prompt_cache_key", mistralAffinitySourceOf(nil, info))
+}
+
+// A request that settled on another channel after Mistral failed keeps the
+// source the failed attempt filled, and it must not reach the Mistral counter.
+func TestMistralAffinitySourceOfDropsAnotherChannel(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:           &relaycommon.ChannelMeta{ApiType: constant.APITypeOpenAI},
+		MistralAffinitySource: "prompt_cache_key",
+	}
+
+	assert.Empty(t, mistralAffinitySourceOf(nil, info))
+}

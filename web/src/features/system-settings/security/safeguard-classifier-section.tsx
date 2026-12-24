@@ -1112,7 +1112,7 @@ export function SafeguardClassifierSection(
             />
           </SettingsControlGroup>
 
-          {isLlm ? (
+          {isLlm || fallbackToLlm ? (
             <FormField
               control={form.control}
               name='prompt'
@@ -1128,7 +1128,7 @@ export function SafeguardClassifierSection(
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'Applies to the LLM backend only. A non-empty prompt is refused for the System One backend.'
+                      'Applies to the LLM backend and its fallback. System One reads it only when it falls back.'
                     )}
                   </FormDescription>
                   <FormMessage />

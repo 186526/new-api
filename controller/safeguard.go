@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -184,12 +185,11 @@ func TestSafeguardClassifier(c *gin.Context) {
 		}
 		response.Cases = append(response.Cases, result)
 	}
-	if len(response.Cases) > 0 && response.Cases[0].Backend != "" {
-		// Report the backend that answered, not the one the policy names, so a
-		// System One failure that fell back to the LLM is visible.
-		response.Backend = response.Cases[0].Backend
-		response.Model = response.Cases[0].Model
-	}
+	// Report the backends that answered, not the one the policy names, so a
+	// System One failure that fell back to the LLM is visible. A run whose
+	// cases disagree names every backend in order; one backend answers alone.
+	response.Backend, response.Model = answeredBackends(response.Cases)
+
 	response.Elapsed = time.Since(started).Milliseconds()
 	common.ApiSuccess(c, response)
 }
@@ -232,6 +232,10 @@ func runSelfTestSample(c *gin.Context, policy safeguard_setting.Policy, sample s
 		Backend: result.Backend, Model: result.Model,
 	}
 	if len(result.Verdicts) == 0 {
+		// parseVerdicts refuses an empty answer, so this state only follows a
+		// judge that answered for no call at all: nothing was judged, which is
+		// the same outcome as an unavailable backend.
+		outcome.Status = safeguard.StatusUnavailable
 		outcome.Explanation = "the judge answered no verdict"
 	} else {
 		outcome.Flagged = result.Verdicts[0].Flagged
@@ -330,4 +334,23 @@ func buildSafeguardSummary(result safeguard.ClassifyResult, elapsed time.Duratio
 		Status: result.Status, Backend: result.Backend, Model: result.Model,
 		Flagged: result.Flagged(), Verdicts: verdicts, Elapsed: elapsed.Milliseconds(),
 	}
+}
+
+// answeredBackends summarises the judges that answered the cases. A backend
+// that only some cases reached is still listed, because the policy names the
+// configured one and the fallback is what an administrator needs to see.
+func answeredBackends(cases []selfTestResult) (string, string) {
+	backends := make([]string, 0, 2)
+	models := make([]string, 0, 2)
+	for _, item := range cases {
+		if item.Backend == "" || slices.Contains(backends, item.Backend) {
+			continue
+		}
+		backends = append(backends, item.Backend)
+		models = append(models, item.Model)
+	}
+	if len(backends) == 0 {
+		return "", ""
+	}
+	return strings.Join(backends, "+"), strings.Join(models, "+")
 }

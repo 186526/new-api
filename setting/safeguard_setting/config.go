@@ -141,9 +141,11 @@ func Validate(candidate Policy) string {
 	return ""
 }
 
-// selected answers the model and group the current backend judges in. A pair
-// left empty falls back to the single Model/Group pair configured before the
-// backend split, so a stored option group needs no migration.
+// selected answers the model and group the current backend judges in. When
+// neither split pair names a model the policy still reads the single
+// Model/Group pair configured before the split, so a stored option group needs
+// no migration. A pair that only one backend filled is never lent to the other
+// backend: that would send a System One model to the LLM judge.
 func (p Policy) selected() (string, string) {
 	if strings.TrimSpace(p.Backend) == BackendLLM {
 		return fallbackPair(p.LLMModel, p.LLMGroup, p)
@@ -163,6 +165,9 @@ func fallbackPair(model, group string, p Policy) (string, string) {
 		// wrote beside it; an empty group means the token's own group, never the
 		// group of the pair another backend used.
 		return model, group
+	}
+	if strings.TrimSpace(p.SysoneModel) != "" || strings.TrimSpace(p.LLMModel) != "" {
+		return "", ""
 	}
 	return strings.TrimSpace(p.Model), strings.TrimSpace(p.Group)
 }

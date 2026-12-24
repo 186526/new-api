@@ -188,6 +188,7 @@ func TestSafeguardSelfTestRefusesAnEmptyVerdictSet(t *testing.T) {
 	cases := payload.Data["cases"].([]any)
 	require.Len(t, cases, 1)
 	assert.False(t, cases[0].(map[string]any)["pass"].(bool))
+	assert.Equal(t, safeguard.StatusUnavailable, cases[0].(map[string]any)["status"])
 	assert.Equal(t, float64(0), payload.Data["passed"])
 }
 
@@ -220,6 +221,27 @@ func TestSafeguardSelfTestLeavesTheConsumeLogUnchanged(t *testing.T) {
 	for _, item := range payload.Data["cases"].([]any) {
 		assert.True(t, item.(map[string]any)["pass"].(bool), item.(map[string]any)["explanation"])
 	}
+}
+
+// A fallback that reached the LLM only on some cases must still be named at
+// the top of the answer, not hidden behind the first case's backend.
+func TestAnsweredBackendsNamesAFallbackTheLaterCasesReached(t *testing.T) {
+	backend, model := answeredBackends([]selfTestResult{
+		{Backend: "systemone", Model: "jev-latest"},
+		{Backend: "llm", Model: "fallback-judge"},
+	})
+	assert.Equal(t, "systemone+llm", backend)
+	assert.Equal(t, "jev-latest+fallback-judge", model)
+}
+
+// Every case answered by the same judge leaves the summary as that one pair.
+func TestAnsweredBackendsCollapsesARepeatedBackend(t *testing.T) {
+	backend, model := answeredBackends([]selfTestResult{
+		{Backend: "llm", Model: "fallback-judge"},
+		{Backend: "llm", Model: "fallback-judge"},
+	})
+	assert.Equal(t, "llm", backend)
+	assert.Equal(t, "fallback-judge", model)
 }
 
 type selfTestEnvelope struct {

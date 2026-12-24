@@ -163,6 +163,18 @@ func LoadSetting(raw string, sources map[string]string) error {
 	return publishHookScripts(sources, raw)
 }
 
+// LoadSettingChecked publishes sources the caller already passed to Compile.
+// The save route checks a draft before it stores it, so the same scripts are not
+// compiled a second time under the registry lock.
+func LoadSettingChecked(raw string, sources map[string]string) error {
+	scriptRegistryMu.Lock()
+	defer scriptRegistryMu.Unlock()
+	if current := publishedRaw.Load(); current != nil && *current == raw {
+		return nil
+	}
+	return publishHookScriptsChecked(sources, raw)
+}
+
 // LoadedSetting answers the setting text the published set was compiled from.
 func LoadedSetting() (string, bool) {
 	current := publishedRaw.Load()
@@ -181,6 +193,13 @@ func publishHookScripts(sources map[string]string, raw string) error {
 	if err := Compile(sources); err != nil {
 		return err
 	}
+	return publishHookScriptsChecked(sources, raw)
+}
+
+// publishHookScriptsChecked swaps the served set for sources the caller has
+// already compiled. It is the second half of publishHookScripts and of
+// LoadSettingChecked.
+func publishHookScriptsChecked(sources map[string]string, raw string) error {
 	compiled, err := compileHookScripts(sources, false)
 	if err != nil {
 		return err

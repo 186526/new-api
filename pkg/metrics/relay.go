@@ -201,7 +201,9 @@ func ObserveMistralAffinitySource(source string) {
 // routing source keeps its traffic on one upstream cache; a request that
 // reported no prompt tokens is left out.
 func ObserveMistralAffinityCache(source string, promptTokens, cachedTokens int) {
-	if source == "" || promptTokens <= 0 {
+	// Mistral caches a prefix only from 64 tokens, so a shorter request can
+	// never hit and would only dilute the denominator.
+	if source == "" || promptTokens < 64 {
 		return
 	}
 	mistralAffinityPromptTokensTotal.WithLabelValues(source).Add(float64(promptTokens))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,7 +99,8 @@ func TestDecodeResultRejectsInvalidContracts(t *testing.T) {
 func TestHookProgramUsesSafeEntrySelection(t *testing.T) {
 	input, err := hookInputProgram([]byte(`{"kind":"request"}`))
 	require.NoError(t, err)
-	assert.Contains(t, input, `globalThis.__hookInput=JSON.parse((function(){var bytes=[`)
+	assert.Contains(t, input, `globalThis.__hookInput=JSON.parse("`)
+	assert.True(t, strings.HasPrefix(input, `globalThis.__hookInput=JSON.parse("`))
 	program := hookCallProgram()
 	assert.NotContains(t, program, "JSON.parse")
 	assert.Contains(t, program, `__kind==="observe"`)

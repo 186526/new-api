@@ -110,10 +110,15 @@ func TestHookInputProgramCarriesChineseEmojiAndLineSeparators(t *testing.T) {
 	program, err := hookInputProgram(encoded)
 	require.NoError(t, err)
 	assert.True(t, utf8.ValidString(program))
+	// The literal is pure ASCII, so a line separator cannot end the statement
+	// early and the source stays compact for a large input.
 	assert.NotContains(t, program, "\u2028")
-	// Every byte of the call travels as a number, so the parser never reads the
-	// text and a separator cannot end a line early.
 	assert.NotContains(t, program, "\"kind\"")
+	for _, char := range program {
+		if char > 0x7E {
+			t.Fatalf("program carries a non-ASCII character %q", char)
+		}
+	}
 
 	read, err := encodedCallBytes(program)
 	require.NoError(t, err)
@@ -125,10 +130,9 @@ func TestHookInputProgramCarriesChineseEmojiAndLineSeparators(t *testing.T) {
 	assert.Equal(t, "中文 🙂 \u2028 \u2029 \"quote\" \\backslash", decoded.Body["text"])
 }
 
-// The embedded runtime has no TextDecoder, so a byte list read with
-// String.fromCharCode is a Latin-1 string until it is decoded. Every non-ASCII
-// character must survive, and an Arabic run shares the 0xED lead byte with no
-// surrogate, so the repair must leave it alone.
+// The embedded runtime writes a surrogate pair as its two halves, so the host
+// rejoins a pair, replaces a half without its partner, and leaves the Arabic
+// run that also starts with 0xED untouched.
 func TestRepairWTF8SurrogatesRebuildsEmojiAndLeavesOtherText(t *testing.T) {
 	// CESU-8 of 🙂 is ED A0 BD ED B9 82.
 	repaired := repairWTF8Surrogates([]byte("\xed\xa0\xbd\xed\xb9\x82"))

@@ -271,6 +271,63 @@ describe('safeguard classifier settings', () => {
     )
   })
 
+  it('shows the prompt on System One when the LLM fallback may read it', async () => {
+    mockCatalog()
+    renderSection({
+      'safeguard_setting.backend': 'systemone',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.fallback_to_llm': true,
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
+      'safeguard_setting.prompt': 'judge carefully',
+    })
+
+    expect(await screen.findByLabelText('Custom policy prompt')).toHaveValue(
+      'judge carefully'
+    )
+  })
+
+  it('reports a case the backend answered without a verdict', async () => {
+    mockCatalog()
+    vi.spyOn(api, 'post').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          status: 'ok',
+          backend: 'llm',
+          model: 'chat-model',
+          passed: 0,
+          failed: 1,
+          total: 1,
+          elapsed_ms: 80,
+          cases: [
+            {
+              id: 'ordinary',
+              expected: 'clean',
+              flagged: false,
+              pass: false,
+              status: 'unavailable',
+              explanation: 'the judge answered no verdict',
+            },
+          ],
+        },
+      })
+    )
+    const user = renderSection({
+      'safeguard_setting.backend': 'llm',
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Run self test' })
+    )
+
+    expect(await screen.findByText('Backend unavailable')).toBeVisible()
+    expect(screen.queryByText('Missed')).toBeNull()
+  })
+
   it('adopts a pre-split pair and clears the legacy keys on save', async () => {
     mockCatalog()
     const put = vi

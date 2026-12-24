@@ -8389,7 +8389,8 @@
     "Total characters of the conversation sent to the judge.": "发送给判定模型的对话总字符数。",
     "Transcript characters": "转录字符数",
     "Use the configured LLM when a System One judgement fails.": "System One 判定失败时使用配置的 LLM。",
-    "Zero disables the per-token cap.": "设为 0 表示不限制每个令牌的次数。"
+    "Zero disables the per-token cap.": "设为 0 表示不限制每个令牌的次数。",
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "仅对 LLM 后端及其回退生效。System One 只在回退时读取。"
   },
   "Add a script before you check it.": "检查前请先添加脚本。",
   "Check scripts": "检查脚本",

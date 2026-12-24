@@ -38,3 +38,13 @@ func TestObserveMistralAffinityCacheIgnoresEmptyAndOverreportedCounts(t *testing
 		mistralAffinityCachedTokensTotal.WithLabelValues("test-affinity-cache-overreported"),
 	))
 }
+
+// Mistral caches a prefix only from 64 tokens, so a shorter request would
+// count in the denominator without ever being able to hit.
+func TestObserveMistralAffinityCacheIgnoresAPromptBelowTheCacheMinimum(t *testing.T) {
+	ObserveMistralAffinityCache("test-affinity-cache-short", 63, 0)
+
+	assert.Equal(t, 0.0, testutil.ToFloat64(
+		mistralAffinityPromptTokensTotal.WithLabelValues("test-affinity-cache-short"),
+	))
+}

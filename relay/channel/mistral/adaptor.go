@@ -44,6 +44,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
+	backfillPromptCacheKey(c, converted, info)
 	body, err := requestTypedOpenAI2Mistral(converted, requestBodyLedger(info))
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -191,4 +192,24 @@ func (a *Adaptor) GetModelList() []string {
 
 func (a *Adaptor) GetChannelName() string {
 	return ChannelName
+}
+
+// backfillPromptCacheKey gives the chat body the session id a Claude Code
+// client declares only in its headers. The Claude conversion reads
+// metadata.user_id or metadata.session_id, so a request that carries neither
+// reaches Mistral with no prompt_cache_key and its prompt cache is keyed by
+// nothing the gateway controls. Only a declared id is copied: the token
+// fallback already routes through x-affinity, and naming it here would put
+// every conversation of one token under the same cache key.
+func backfillPromptCacheKey(c *gin.Context, converted *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) {
+	if c == nil || converted == nil || converted.PromptCacheKey != "" || info == nil || info.ChannelMeta == nil {
+		return
+	}
+	if !info.ChannelSetting.UsesSessionAffinity() {
+		return
+	}
+	declared, _ := explicitVibeIdentity(collectVibeRequestHints(c, converted))
+	if declared != "" {
+		converted.PromptCacheKey = declared
+	}
 }

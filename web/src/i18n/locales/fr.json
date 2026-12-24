@@ -8468,6 +8468,7 @@
     "Puts a breakpoint on the last system block.": "在最后一个系统块上添加断点。",
     "Puts a breakpoint on the second-to-last assistant turn.": "在倒数第二轮助手回复上添加断点。",
     "Names a cachedContents prefix in later requests.": "在后续请求中引用 cachedContents 前缀。",
-    "Charges a batch once its output file is available.": "批量结果文件可用后再计费。"
+    "Charges a batch once its output file is available.": "批量结果文件可用后再计费。",
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "S'applique au backend LLM et à son repli. System One ne le lit qu'en cas de repli."
   }
 }

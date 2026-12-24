@@ -8393,7 +8393,8 @@
     "Total characters of the conversation sent to the judge.": "Total characters of the conversation sent to the judge.",
     "Transcript characters": "Transcript characters",
     "Use the configured LLM when a System One judgement fails.": "Use the configured LLM when a System One judgement fails.",
-    "Zero disables the per-token cap.": "Zero disables the per-token cap."
+    "Zero disables the per-token cap.": "Zero disables the per-token cap.",
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "Applies to the LLM backend and its fallback. System One reads it only when it falls back."
   },
   "Add a script before you check it.": "Add a script before you check it.",
   "Check scripts": "Check scripts",

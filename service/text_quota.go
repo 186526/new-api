@@ -427,8 +427,13 @@ func ClientSearchBackfill(ctx *gin.Context) *ServerSearchQuota {
 // the Mistral channel that filled it. A request that failed on Mistral and
 // settled on another channel keeps a stale source, and a local usage estimate
 // reports no cached tokens at all; either would skew the per-source hit rate.
-func mistralAffinitySourceOf(relayInfo *relaycommon.RelayInfo) string {
+// The local estimate is read from the context as well, because a non-streaming
+// answer that carried no upstream usage is counted locally too.
+func mistralAffinitySourceOf(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) string {
 	if relayInfo == nil || relayInfo.ApiType != constant.APITypeMistral {
+		return ""
+	}
+	if ctx != nil && common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
 		return ""
 	}
 	if relayInfo.StreamStatus != nil && relayInfo.StreamStatus.Observation().UsageSource == relaycommon.StreamUsageSourceLocal {
@@ -443,7 +448,7 @@ func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 		MarkAffinityCacheOutcome(ctx, billingUsage)
-		appmetrics.ObserveMistralAffinityCache(mistralAffinitySourceOf(relayInfo), usagePromptTokens(billingUsage), int(usageCachedPromptTokens(billingUsage)))
+		appmetrics.ObserveMistralAffinityCache(mistralAffinitySourceOf(ctx, relayInfo), usagePromptTokens(billingUsage), int(usageCachedPromptTokens(billingUsage)))
 	}
 
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)

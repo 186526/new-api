@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -87,7 +88,12 @@ func RecordRelayResult(ctx context.Context, info *relaycommon.RelayInfo, apiErr 
 			OutputTokens:      info.PerformanceOutputTokens,
 			RequestBodyBytes:  labels.RequestBodyBytes,
 		})
-		appmetrics.ObserveMistralAffinitySource(info.MistralAffinitySource)
+		// Only a Mistral attempt fills this source. A request that retried
+		// away from Mistral keeps the value, so the check keeps the request
+		// count on the same channel the cache counters use.
+		if info.ChannelMeta != nil && info.ApiType == constant.APITypeMistral {
+			appmetrics.ObserveMistralAffinitySource(info.MistralAffinitySource)
+		}
 	}
 	if !perf_metrics_setting.GetSetting().Enabled {
 		return
