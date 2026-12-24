@@ -362,6 +362,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// The heartbeat is a property of one attempt: an adaptor that withholds it
 	// for a look-ahead must not leave the next channel's attempt without one.
 	info.DisablePing = false
+	// The Mistral x-affinity is resolved again per channel: a retry onto another
+	// Mistral channel may sit in a different affinity mode, and the value of the
+	// channel that failed must not be reused as its route or cache key.
+	info.MistralAffinity = ""
+	info.MistralAffinitySource = ""
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)

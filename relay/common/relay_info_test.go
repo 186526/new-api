@@ -344,6 +344,8 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	require.NoError(t, err)
 
 	info.SendResponseCount = 3
+	info.MistralAffinity = "route-of-attempt-1"
+	info.MistralAffinitySource = "token_fallback"
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
@@ -366,6 +368,8 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Nil(t, info.ClaudeToChatStreamState)
 	assert.Nil(t, info.ChatToGeminiStreamState)
 	assert.False(t, info.DisablePing, "the heartbeat of the attempt that ended must not stay disabled")
+	assert.Empty(t, info.MistralAffinity, "a Mistral retry must resolve its route against the new channel")
+	assert.Empty(t, info.MistralAffinitySource)
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.HasErrors())
