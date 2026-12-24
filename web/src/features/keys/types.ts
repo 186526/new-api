@@ -58,6 +58,7 @@ export const redactionConfigSchema = z.object({
     )
     .max(10),
   restore_pii_in_response: z.boolean(),
+  hook_script_key: z.string().max(128).optional(),
 })
 
 export type RedactionConfig = z.output<typeof redactionConfigSchema>

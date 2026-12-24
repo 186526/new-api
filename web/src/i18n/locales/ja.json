@@ -1,5 +1,8 @@
 {
   "translation": {
+    "360": "360",
+    "1000": "1000",
+    "10000": "10000",
     "Quota reconciliation": "クォータの照合",
     "Review quota": "クォータを照合",
     "Quota review unavailable": "クォータを照合できません",
@@ -529,9 +532,6 @@
     "Runtime authorization was not verified.": "実行時の認可は確認していません。",
     "Sampled channel": "抽出されたチャネル",
     "Valid entries": "有効なエントリ",
-    "360": "360",
-    "1000": "1000",
-    "10000": "10000",
     "_copy": "_copy",
     "，": "、",
     ", and": "、および",
@@ -8463,6 +8463,23 @@
     "Puts a breakpoint on the second-to-last assistant turn.": "在倒数第二轮助手回复上添加断点。",
     "Names a cachedContents prefix in later requests.": "在后续请求中引用 cachedContents 前缀。",
     "Charges a batch once its output file is available.": "批量结果文件可用后再计费。",
-    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "LLM バックエンドとそのフォールバックに適用されます。System One はフォールバック時のみ読み取ります。"
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "LLM バックエンドとそのフォールバックに適用されます。System One はフォールバック時のみ読み取ります。",
+    "Converse (cachePoint)": "Converse（cachePoint）",
+    "Decrement": "減らす",
+    "Increment": "増やす",
+    "{{count}} rules": "{{count}} 件のルール",
+    "Read {{count}} pages": "{{count}} ページを読み取りました",
+    "Searched {{count}} pages": "{{count}} ページを検索しました",
+    "{{count}} announcements deleted. Click \"Save Settings\" to apply.": "お知らせを {{count}} 件削除しました。「設定を保存」をクリックすると反映されます。",
+    "{{count}} API entries deleted. Click \"Save Settings\" to apply.": "API 設定を {{count}} 件削除しました。「設定を保存」をクリックすると反映されます。",
+    "{{count}} FAQs deleted. Click \"Save Settings\" to apply.": "FAQ を {{count}} 件削除しました。「設定を保存」をクリックすると反映されます。",
+    "{{count}} groups deleted. Click \"Save Settings\" to apply.": "グループを {{count}} 件削除しました。「設定を保存」をクリックすると反映されます。",
+    "Field {{field}} has no script": "フィールド {{field}} にスクリプトがありません",
+    "Field {{field}}": "フィールド {{field}}",
+    "Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.": "types.d.ts をスクリプトと同じ場所にダウンロードすると、TypeScript で requestHook、responseHook、redactHook、hook、__hookInput を補完できます。保存時にはリクエストと同じ QuickJS ビルドでコンパイルされます。",
+    "Enter a model name": "モデル名を入力",
+    "Enter a group name": "グループ名を入力",
+    "Hook script for extra matches": "追加一致検出用の Hook スクリプト",
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "この Hook スクリプトが報告した一致はリクエストの残りの内容とまとめてマスクされます。スクリプトが失敗した場合、リクエストは拒否されます。"
   }
 }

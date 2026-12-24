@@ -1,5 +1,8 @@
 {
   "translation": {
+    "360": "360",
+    "1000": "1000",
+    "10000": "10000",
     "Quota reconciliation": "Đối soát hạn mức",
     "Review quota": "Đối soát hạn mức",
     "Quota review unavailable": "Không thể đối soát hạn mức",
@@ -529,9 +532,6 @@
     "Runtime authorization was not verified.": "Chưa xác minh quyền khi thực thi yêu cầu.",
     "Sampled channel": "Kênh được lấy mẫu",
     "Valid entries": "Mục hợp lệ",
-    "360": "360",
-    "1000": "1000",
-    "10000": "10000",
     "_copy": "_bản sao",
     "，": ", ",
     ", and": ", và",
@@ -8463,6 +8463,23 @@
     "Puts a breakpoint on the second-to-last assistant turn.": "在倒数第二轮助手回复上添加断点。",
     "Names a cachedContents prefix in later requests.": "在后续请求中引用 cachedContents 前缀。",
     "Charges a batch once its output file is available.": "批量结果文件可用后再计费。",
-    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "Áp dụng cho backend LLM và phương án dự phòng. System One chỉ đọc khi chuyển sang dự phòng."
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "Áp dụng cho backend LLM và phương án dự phòng. System One chỉ đọc khi chuyển sang dự phòng.",
+    "Converse (cachePoint)": "Converse (cachePoint)",
+    "Decrement": "Giảm",
+    "Increment": "Tăng",
+    "{{count}} rules": "{{count}} quy tắc",
+    "Read {{count}} pages": "Đã đọc {{count}} trang",
+    "Searched {{count}} pages": "Đã tìm kiếm {{count}} trang",
+    "{{count}} announcements deleted. Click \"Save Settings\" to apply.": "Đã xóa {{count}} thông báo. Nhấn \"Lưu cài đặt\" để áp dụng.",
+    "{{count}} API entries deleted. Click \"Save Settings\" to apply.": "Đã xóa {{count}} mục API. Nhấn \"Lưu cài đặt\" để áp dụng.",
+    "{{count}} FAQs deleted. Click \"Save Settings\" to apply.": "Đã xóa {{count}} câu hỏi FAQ. Nhấn \"Lưu cài đặt\" để áp dụng.",
+    "{{count}} groups deleted. Click \"Save Settings\" to apply.": "Đã xóa {{count}} nhóm. Nhấn \"Lưu cài đặt\" để áp dụng.",
+    "Field {{field}} has no script": "Trường {{field}} chưa có script",
+    "Field {{field}}": "Trường {{field}}",
+    "Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.": "Tải types.d.ts vào cùng thư mục với script để có gợi ý hoàn thành cho requestHook, responseHook, redactHook, hook và __hookInput trong TypeScript. Khi lưu, script được biên dịch bằng cùng bản QuickJS mà request sử dụng.",
+    "Enter a model name": "Nhập tên mô hình",
+    "Enter a group name": "Nhập tên nhóm",
+    "Hook script for extra matches": "Script Hook cho các kết quả khớp bổ sung",
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "Các kết quả khớp do script Hook này báo cáo được che giấu cùng phần còn lại của yêu cầu. Script chạy lỗi sẽ khiến yêu cầu bị từ chối."
   }
 }

@@ -40,9 +40,9 @@ func hookInputProgram(encodedCall []byte) (string, error) {
 func hookCallProgram() string {
 	return "function __newapiHook(name){var entry=globalThis[name];return typeof entry===\"function\"?entry:undefined;}\n" +
 		"var __kind=globalThis.__hookInput.kind;\n" +
-		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__newapiHook(\"requestHook\");\n" +
+		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__kind===\"redact\"?__newapiHook(\"redactHook\"):__newapiHook(\"requestHook\");\n" +
 		"__entry=__entry||__newapiHook(\"hook\");\n" +
-		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, or hook\");}\n" +
+		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, redactHook, or hook\");}\n" +
 		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput))\n"
 }
 
@@ -360,6 +360,26 @@ func (r *Runtime) Observe(ctx context.Context, input ObserveInput) (ObserveResul
 		return ObserveResult{}, err
 	}
 	return decodeObserveResult(result)
+}
+
+// Redact asks the installed script for extra spans over the request strings.
+// The script answers only spans; the host performs every replacement.
+func (r *Runtime) Redact(ctx context.Context, input RedactHookInput) ([]RedactMatch, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	encoded, err := encodeScriptCall(redactScriptCall(input))
+	if err != nil {
+		return nil, err
+	}
+	result, err := r.run(ctx, encoded)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRedactResult(result)
 }
 
 func (r *Runtime) run(ctx context.Context, encodedCall []byte) ([]byte, error) {

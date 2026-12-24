@@ -3,11 +3,14 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/redaction_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -32,6 +35,25 @@ func redactionRestorePolicyError() error {
 
 func GetTokenRedactionGuardrails(ctx *gin.Context) {
 	common.ApiSuccess(ctx, tokenRedactionGuardrails())
+}
+
+// GetTokenRedactionHookScripts answers the keys of the Hook scripts a token may
+// name as its redaction detector. Only keys travel here; the scripts stay admin
+// only.
+func GetTokenRedactionHookScripts(ctx *gin.Context) {
+	sources, err := hookjs.ParseScripts(string(model_setting.GetGlobalSettings().HookJS))
+	if err != nil {
+		common.ApiSuccess(ctx, gin.H{"scripts": []string{}})
+		return
+	}
+	scripts := make([]string, 0, len(sources))
+	for key := range sources {
+		if key != "" {
+			scripts = append(scripts, key)
+		}
+	}
+	sort.Strings(scripts)
+	common.ApiSuccess(ctx, gin.H{"scripts": scripts})
 }
 
 type tokenRedactionInput struct {

@@ -131,8 +131,16 @@ type hookJSTestRequest struct {
 	Model   string              `json:"model"`
 	Group   string              `json:"group"`
 	Headers map[string][]string `json:"headers"`
-	HookJS  json.RawMessage     `json:"hookjs"`
+	// Mode selects the sample: request (the default), response or redact.
+	Mode   string          `json:"mode"`
+	HookJS json.RawMessage `json:"hookjs"`
 }
+
+const (
+	hookJSTestModeRequest  = "request"
+	hookJSTestModeResponse = "response"
+	hookJSTestModeRedact   = "redact"
+)
 
 // hookJSTestResult is what a draft answered.
 type hookJSTestResult struct {
@@ -145,8 +153,22 @@ type hookJSTestResult struct {
 	Body    json.RawMessage     `json:"body,omitempty"`
 	Model   string              `json:"model,omitempty"`
 	Headers map[string][]string `json:"headers,omitempty"`
-	Elapsed int64               `json:"elapsed_ms"`
+	// Mode names the sample a test ran: request, response or redact.
+	Mode string `json:"mode,omitempty"`
+	// Matches is the answer of a redact sample.
+	Matches []hookjs.RedactMatch `json:"matches,omitempty"`
+	// ElapsedMs is how long the draft took; StartedAt says when it ran.
+	StartedAt string `json:"started_at,omitempty"`
+	ElapsedMs int64  `json:"elapsed_ms,omitempty"`
+	// Elapsed carries the same duration under the field name the editor read
+	// before the redact sample was added.
+	Elapsed int64 `json:"elapsed,omitempty"`
 }
+
+// hookJSTestRedactSample is the redact sample's text: Chinese, an emoji, an
+// email address and an API key, so a script's offsets can be read against
+// UTF-16 code units.
+const hookJSTestRedactSample = "你好🙂 联系 alice@example.invalid，密钥 sk-abcdefghijklmnopqrstuvwxyz0123"
 
 // The statuses a test run answers. An invalid draft names the script and the
 // line; an error is a script that compiled but threw; skipped means no script
@@ -168,7 +190,9 @@ func TestHookJSScript(c *gin.Context) {
 	}
 	started := time.Now()
 	result := runHookJSTest(request)
-	result.Elapsed = time.Since(started).Milliseconds()
+	result.StartedAt = started.Format(time.RFC3339Nano)
+	result.ElapsedMs = time.Since(started).Milliseconds()
+	result.Elapsed = result.ElapsedMs
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": result})
 }
 
@@ -192,6 +216,9 @@ func readHookJSTestRequest(c *gin.Context) (hookJSTestRequest, error) {
 	}
 	if len(bytes.TrimSpace(request.Body)) == 0 {
 		request.Body = json.RawMessage(`{}`)
+	}
+	if request.Mode == "" {
+		request.Mode = hookJSTestModeRequest
 	}
 	if request.Path == "" {
 		request.Path = "/v1/chat/completions"
@@ -222,6 +249,9 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 	if _, matched := sources[key]; !matched {
 		return hookJSTestResult{Status: hookJSTestSkipped, Message: "no script matches this key or model"}
 	}
+	if request.Mode == hookJSTestModeRedact {
+		return runHookJSRedactSample(ctx, scripts, key, request)
+	}
 	answer, err := scripts.Request(ctx, key, hookjs.RequestHookInput{
 		Headers: request.Headers,
 		Body:    request.Body,
@@ -242,8 +272,21 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 	}
 	return hookJSTestResult{
 		Status: hookJSTestOK, Key: key, Action: action, Message: answer.Message,
-		Body: answer.Body, Model: answer.Model, Headers: answer.Headers,
+		Body: answer.Body, Model: answer.Model, Headers: answer.Headers, Mode: request.Mode,
 	}
+}
+
+// runHookJSRedactSample offers one sample string to the draft's redactHook and
+// answers the spans it reported.
+func runHookJSRedactSample(ctx context.Context, scripts *hookjs.ScriptSet, key string, request hookJSTestRequest) hookJSTestResult {
+	matches, err := scripts.Redact(ctx, key, hookjs.RedactHookInput{
+		Items: []hookjs.RedactItem{{ID: 0, Scope: "user_messages", Path: "messages/0/content", Text: hookJSTestRedactSample}},
+		Info:  hookjs.HookInfo{Model: request.Model, Group: request.Group, Path: request.Path, Method: http.MethodPost},
+	})
+	if err != nil {
+		return hookJSTestResult{Status: hookJSTestError, Key: key, Mode: hookJSTestModeRedact, Message: err.Error()}
+	}
+	return hookJSTestResult{Status: hookJSTestOK, Key: key, Mode: hookJSTestModeRedact, Matches: matches}
 }
 
 // locateDraftFailure compiles each source on its own to name the one that does

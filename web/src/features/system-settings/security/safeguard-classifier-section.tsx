@@ -33,6 +33,7 @@ import { z } from 'zod'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -66,7 +67,6 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { GroupNameSelect } from '../models/group-ratio/group-name-select'
 import type { UpdateOptionRequest, UpdateOptionResponse } from '../types'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import type { SafeguardClassifierDefaults } from './safeguard-classifier-defaults'
@@ -155,7 +155,7 @@ const FIELD_BY_OPTION: Record<OptionKey, keyof SafeguardFormValues> = {
   'safeguard_setting.flagged_action': 'flaggedAction',
 }
 
-function createSchema(t: TFunction, systemOneModels: readonly string[]) {
+function createSchema(t: TFunction) {
   const rangeMessage = (min: number, max: number) =>
     t('Enter a value between {{min}} and {{max}}.', { min, max })
   return z
@@ -214,21 +214,11 @@ function createSchema(t: TFunction, systemOneModels: readonly string[]) {
         return
       }
       if (values.backend === 'systemone') {
-        const sysoneModel =
-          values.sysoneModel === '' ? values.model : values.sysoneModel
-        if (sysoneModel === '') {
+        if (values.sysoneModel === '') {
           context.addIssue({
             code: 'custom',
             path: ['sysoneModel'],
             message: t('Enter the System One judge model.'),
-          })
-        } else if (!systemOneModels.includes(sysoneModel)) {
-          context.addIssue({
-            code: 'custom',
-            path: ['sysoneModel'],
-            message: t(
-              'The selected model does not expose the System One endpoint.'
-            ),
           })
         }
       }
@@ -335,6 +325,127 @@ function adoptLegacyPair(values: SafeguardFormValues): SafeguardFormValues {
 type ModelCatalog = {
   names: string[]
   systemOneNames: string[]
+}
+
+const backendModelFields = {
+  systemone: {
+    model: 'sysoneModel',
+    group: 'sysoneGroup',
+    modelLabel: 'System One judge model',
+    groupDescription: 'The System One judge is selected from this group.',
+  },
+  llm: {
+    model: 'llmModel',
+    group: 'llmGroup',
+    modelLabel: 'LLM judge model',
+    groupDescription: 'The LLM judge is selected from this group.',
+  },
+} as const
+
+function BackendModelField(props: {
+  control: Control<SafeguardFormValues>
+  backend: Backend
+  names: string[]
+  systemOne: boolean
+  catalogPending: boolean
+}) {
+  const { t } = useTranslation()
+  const fields = backendModelFields[props.backend]
+  return (
+    <FormField
+      control={props.control}
+      name={fields.model}
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>{t(fields.modelLabel)}</FormLabel>
+          <FormControl>
+            <Combobox
+              id={field.name}
+              name={field.name}
+              options={props.names.map((name) => ({
+                value: name,
+                label: name,
+              }))}
+              value={field.value}
+              allowCustomValue
+              disabled={props.catalogPending}
+              placeholder={t('Select a model')}
+              searchPlaceholder={t('Enter a model name')}
+              onValueChange={field.onChange}
+              aria-label={t(fields.modelLabel)}
+            />
+          </FormControl>
+          <FormDescription>
+            {props.systemOne
+              ? t('Only models with the systemone endpoint type.')
+              : t('Any enabled model in the selected group.')}
+          </FormDescription>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
+}
+
+function BackendGroupField(props: {
+  control: Control<SafeguardFormValues>
+  backend: Backend
+  groups: string[]
+}) {
+  const { t } = useTranslation()
+  const fields = backendModelFields[props.backend]
+  return (
+    <FormField
+      control={props.control}
+      name={fields.group}
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>
+            {props.backend === 'systemone'
+              ? t('System One judge group')
+              : t('LLM judge group')}
+          </FormLabel>
+          <FormControl>
+            <Combobox
+              id={field.name}
+              name={field.name}
+              options={props.groups.map((group) => ({
+                value: group,
+                label: group,
+              }))}
+              value={field.value}
+              allowCustomValue
+              placeholder={t('Select a group')}
+              searchPlaceholder={t('Enter a group name')}
+              onValueChange={field.onChange}
+              className='w-full'
+              aria-label={
+                props.backend === 'systemone'
+                  ? t('System One judge group')
+                  : t('LLM judge group')
+              }
+            />
+          </FormControl>
+          <div className='text-muted-foreground flex flex-wrap gap-1 text-xs'>
+            {props.groups.slice(0, 6).map((group) => (
+              <Button
+                key={group}
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-6 px-2 text-xs'
+                onClick={() => field.onChange(group)}
+              >
+                {group}
+              </Button>
+            ))}
+          </div>
+          <FormDescription>{t(fields.groupDescription)}</FormDescription>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
 }
 
 function modelEndpoints(model: Model): string[] {
@@ -766,10 +877,7 @@ export function SafeguardClassifierSection(
     staleTime: 5 * 60 * 1000,
   })
 
-  const schema = useMemo(
-    () => createSchema(t, catalog.data?.systemOneNames ?? []),
-    [t, catalog.data]
-  )
+  const schema = useMemo(() => createSchema(t), [t])
   const form = useForm<SafeguardFormValues>({
     resolver: zodResolver(schema),
     mode: 'onChange',
@@ -902,110 +1010,29 @@ export function SafeguardClassifierSection(
             />
           </SettingsControlGroup>
 
-          <FormField
+          <BackendModelField
             control={form.control}
-            name='sysoneModel'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('System One judge model')}</FormLabel>
-                <FormControl>
-                  <NativeSelect
-                    {...field}
-                    disabled={catalog.isPending}
-                    aria-label={t('System One judge model')}
-                  >
-                    <NativeSelectOption value=''>
-                      {t('Select a model')}
-                    </NativeSelectOption>
-                    {(catalog.data?.systemOneNames ?? []).map((name) => (
-                      <NativeSelectOption key={name} value={name}>
-                        {name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </FormControl>
-                <FormDescription>
-                  {t('Only models with the systemone endpoint type.')}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
+            backend='systemone'
+            names={catalog.data?.systemOneNames ?? []}
+            systemOne
+            catalogPending={catalog.isPending}
           />
-
-          <FormField
+          <BackendGroupField
             control={form.control}
-            name='sysoneGroup'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('System One judge group')}</FormLabel>
-                <FormControl>
-                  <GroupNameSelect
-                    options={groups.data ?? []}
-                    value={field.value || null}
-                    placeholder={t('Select a group')}
-                    onValueChange={field.onChange}
-                    className='w-full'
-                  />
-                </FormControl>
-                <FormDescription>
-                  {t('The System One judge is selected from this group.')}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
+            backend='systemone'
+            groups={groups.data ?? []}
           />
-
-          <FormField
+          <BackendModelField
             control={form.control}
-            name='llmModel'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('LLM judge model')}</FormLabel>
-                <FormControl>
-                  <NativeSelect
-                    {...field}
-                    disabled={catalog.isPending}
-                    aria-label={t('LLM judge model')}
-                  >
-                    <NativeSelectOption value=''>
-                      {t('Select a model')}
-                    </NativeSelectOption>
-                    {(catalog.data?.names ?? []).map((name) => (
-                      <NativeSelectOption key={name} value={name}>
-                        {name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </FormControl>
-                <FormDescription>
-                  {t('Any enabled model in the selected group.')}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
+            backend='llm'
+            names={catalog.data?.names ?? []}
+            systemOne={false}
+            catalogPending={catalog.isPending}
           />
-
-          <FormField
+          <BackendGroupField
             control={form.control}
-            name='llmGroup'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('LLM judge group')}</FormLabel>
-                <FormControl>
-                  <GroupNameSelect
-                    options={groups.data ?? []}
-                    value={field.value || null}
-                    placeholder={t('Select a group')}
-                    onValueChange={field.onChange}
-                    className='w-full'
-                  />
-                </FormControl>
-                <FormDescription>
-                  {t('The LLM judge is selected from this group.')}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
+            backend='llm'
+            groups={groups.data ?? []}
           />
 
           <FormField

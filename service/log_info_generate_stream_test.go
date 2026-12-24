@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -229,4 +230,26 @@ func TestAppendStreamStatusSkipsALaneWithoutAStatus(t *testing.T) {
 	_, ok := other.Snapshot()["stream_status"]
 	assert.False(t, ok, "a lane that never built a status must publish no stream_status")
 	assert.Equal(t, 1.0, other.Snapshot()["model_ratio"], "the rest of the payload is untouched")
+}
+
+func TestAttachHookObservationPublishesTheNoteAndKeepsTagsAdminOnly(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(hookjs.ContextKeyObservation, "slow upstream")
+	c.Set(hookjs.ContextKeyObservationTags, map[string]string{"finish": "length"})
+
+	other := model.NewLogOther()
+	attachHookObservation(c, other)
+	logged := other.Snapshot()
+	assert.Equal(t, "slow upstream", logged["newapi_hook_observation"])
+	assert.NotContains(t, logged, "newapi_hook_observation_tags")
+	admin, ok := logged["admin_info"].(map[string]any)
+	require.True(t, ok, "the tags must live under admin_info")
+	assert.Equal(t, map[string]string{"finish": "length"}, admin["newapi_hook_observation_tags"])
+}
+
+func TestAttachHookObservationWritesNothingWithoutAnObservation(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	other := model.NewLogOther()
+	attachHookObservation(c, other)
+	assert.Empty(t, other.Snapshot())
 }

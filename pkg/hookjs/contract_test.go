@@ -36,14 +36,66 @@ func TestScriptCallContract(t *testing.T) {
 	assert.Equal(t, map[string]any{"X-Test": []any{"one", "two"}}, decoded["headers"])
 	assert.Equal(t, map[string]any{"model": "gpt-test", "messages": []any{}}, decoded["body"])
 	assert.Equal(t, map[string]any{
-		"request_id": "req_1",
-		"model":      "gpt-test",
-		"group":      "default",
-		"path":       "/v1/chat/completions",
-		"method":     "POST",
-		"stream":     false,
-		"hook":       "redact",
+		"request_id":    "req_1",
+		"model":         "gpt-test",
+		"group":         "default",
+		"path":          "/v1/chat/completions",
+		"method":        "POST",
+		"stream":        false,
+		"hook":          "redact",
+		"has_tools":     false,
+		"context_chars": float64(0),
 	}, decoded["info"])
+}
+
+func TestHookInfoCarriesTheReadOnlyRequestFacts(t *testing.T) {
+	encoded, err := encodeScriptCall(requestScriptCall(RequestHookInput{
+		Body: json.RawMessage(`{}`),
+		Info: HookInfo{TokenGroup: "vip", TokenID: 42, HasTools: true, ContextChars: 7},
+	}))
+	require.NoError(t, err)
+
+	var decoded struct {
+		Info map[string]any `json:"info"`
+	}
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	assert.Equal(t, map[string]any{
+		"stream":        false,
+		"token_group":   "vip",
+		"token_id":      float64(42),
+		"has_tools":     true,
+		"context_chars": float64(7),
+	}, decoded.Info)
+}
+
+func TestBodyFactsCountsTextAndFindsTools(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		hasTools   bool
+		contextRan int
+	}{
+		{name: "absent", body: `{"model":"m"}`},
+		{name: "not an object", body: `[]`},
+		{
+			name:     "chat tools and messages",
+			body:     `{"tools":[{"type":"function","function":{"name":"lookup"}}],"messages":[{"role":"user","content":"你好"},{"role":"assistant","content":[{"type":"text","text":"hi"}]}]}`,
+			hasTools: true, contextRan: 21,
+		},
+		{
+			name:     "responses functions and input",
+			body:     `{"functions":[],"input":[{"role":"user","content":[{"type":"input_text","text":"abc"}]}],"system":"sys"}`,
+			hasTools: true, contextRan: 20,
+		},
+		{name: "tools that are not an array", body: `{"tools":"lookup","messages":[]}`, contextRan: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			hasTools, chars := BodyFacts([]byte(test.body))
+			assert.Equal(t, test.hasTools, hasTools)
+			assert.Equal(t, test.contextRan, chars)
+		})
+	}
 }
 
 func TestResponseScriptCallRequiresTerminalForStream(t *testing.T) {
@@ -245,4 +297,59 @@ func TestDecodeObserveResultAcceptsOnlyAnnotateWithANote(t *testing.T) {
 		_, err := decodeObserveResult([]byte(raw))
 		require.Error(t, err, raw)
 	}
+}
+
+func TestDecodeObserveResultClampsTags(t *testing.T) {
+	longValue := strings.Repeat("界", 300)
+	longKey := strings.Repeat("k", 65)
+	body := map[string]any{"action": "annotate", "tags": map[string]string{
+		" keep.me ": " value ",
+		"Upper":     "dropped",
+		longKey:     "dropped",
+		"empty":     "   ",
+		"":          "dropped",
+		"cjk":       longValue,
+		"t_01":      "ok",
+		"t-02":      "ok",
+		"t.03":      "ok",
+		"t04":       "ok",
+		"t05":       "ok",
+		"t06":       "ok",
+		"t07":       "ok",
+		"t08":       "ok",
+		"t09":       "ok",
+		"t10":       "ok",
+		"t11":       "ok",
+		"t12":       "ok",
+		"t13":       "ok",
+		"t14":       "ok",
+		"t15":       "ok",
+		"t16":       "ok",
+		"t17":       "ok",
+	}}
+	encoded, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	result, err := decodeObserveResult(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, ResponseActionAnnotate, result.Action)
+	assert.Empty(t, result.Note)
+	require.Len(t, result.Tags, 16)
+	assert.Equal(t, "value", result.Tags["keep.me"])
+	// 256 bytes hold 85 three-byte characters, so the cut never splits one.
+	assert.Equal(t, strings.Repeat("界", 85), result.Tags["cjk"])
+	assert.NotContains(t, result.Tags, "Upper")
+	assert.NotContains(t, result.Tags, "empty")
+}
+
+func TestDecodeObserveResultAcceptsTagsWithoutANote(t *testing.T) {
+	result, err := decodeObserveResult([]byte(`{"action":"annotate","tags":{"finish":"stop"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, ResponseActionAnnotate, result.Action)
+	assert.Equal(t, map[string]string{"finish": "stop"}, result.Tags)
+
+	empty, err := decodeObserveResult([]byte(`{"action":"annotate","tags":{"BAD":"x"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, ResponseActionAnnotate, empty.Action)
+	assert.Nil(t, empty.Tags)
 }

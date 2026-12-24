@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -47,6 +50,12 @@ type HookInfo struct {
 	Method    string `json:"method,omitempty"`
 	Stream    bool   `json:"stream"`
 	HookName  string `json:"hook,omitempty"`
+	// Read-only request facts: the token that paid for the request and the
+	// size of the text it carried.
+	TokenGroup   string `json:"token_group,omitempty"`
+	TokenID      int    `json:"token_id,omitempty"`
+	HasTools     bool   `json:"has_tools"`
+	ContextChars int    `json:"context_chars"`
 }
 
 // RequestHookInput is the request-side contract. Headers use canonical
@@ -133,8 +142,9 @@ type ObserveTerminal struct {
 
 // ObserveResult is the answer to an observation: pass, or annotate with a note.
 type ObserveResult struct {
-	Action ResponseAction `json:"action,omitempty"`
-	Note   string         `json:"note,omitempty"`
+	Action ResponseAction    `json:"action,omitempty"`
+	Note   string            `json:"note,omitempty"`
+	Tags   map[string]string `json:"tags,omitempty"`
 }
 
 // ScriptCall is the complete JSON object exposed as globalThis.__hookInput.
@@ -151,6 +161,9 @@ type ScriptCall struct {
 	Terminal string              `json:"terminal,omitempty"`
 	// Observe carries the parsed end of a stream for a kind=="observe" call.
 	Observe *ObserveTerminal `json:"observe,omitempty"`
+	// Items carries the request strings a kind=="redact" call may locate spans
+	// in. The script answers only spans; the host replaces the text.
+	Items []RedactItem `json:"items,omitempty"`
 }
 
 // ScriptResult is the single output object read from globalThis.__hookResult.
@@ -165,6 +178,35 @@ type ScriptResult struct {
 	Status  int                 `json:"status,omitempty"`
 	Message string              `json:"message,omitempty"`
 	Note    string              `json:"note,omitempty"`
+	Tags    map[string]string   `json:"tags,omitempty"`
+	// Matches is the answer to a kind=="redact" call: spans in UTF-16 code
+	// units over the item the ID names.
+	Matches []RedactMatch `json:"matches,omitempty"`
+}
+
+// RedactItem is one request string a redaction script may locate spans in.
+// Offsets in the answer are UTF-16 code units, which is what JavaScript counts.
+type RedactItem struct {
+	ID    int    `json:"id"`
+	Scope string `json:"scope"`
+	Path  string `json:"path"`
+	Text  string `json:"text"`
+}
+
+// RedactMatch is one span a redaction script reports. Start is inclusive and
+// End exclusive.
+type RedactMatch struct {
+	ID         int    `json:"id"`
+	Start      int    `json:"start"`
+	End        int    `json:"end"`
+	Label      string `json:"label"`
+	Restorable bool   `json:"restorable,omitempty"`
+}
+
+// RedactHookInput is what one redaction call carries.
+type RedactHookInput struct {
+	Items []RedactItem
+	Info  HookInfo
 }
 
 func requestScriptCall(input RequestHookInput) ScriptCall {
@@ -207,6 +249,16 @@ func observeScriptCall(input ObserveInput) ScriptCall {
 		Stream:   true,
 		Terminal: terminal.Format,
 		Observe:  &terminal,
+	}
+}
+
+func redactScriptCall(input RedactHookInput) ScriptCall {
+	return ScriptCall{
+		Kind:  "redact",
+		Side:  "request",
+		Body:  json.RawMessage(`null`),
+		Info:  input.Info,
+		Items: input.Items,
 	}
 }
 
@@ -255,6 +307,40 @@ func decodeResponseResult(encoded []byte) (ResponseHookResult, error) {
 		Status:  result.Status,
 		Message: result.Message,
 	}, nil
+}
+
+// decodeRedactResult reads a redaction answer. The script may only report
+// spans: a rewrite, rejection, header or status is refused, so nothing a script
+// returns can change the text, the request body or the request headers.
+func decodeRedactResult(encoded []byte) ([]RedactMatch, error) {
+	trimmed := bytes.TrimSpace(repairWTF8Surrogates(encoded))
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("%w: empty output", ErrInvalidResult)
+	}
+	if !json.Valid(trimmed) {
+		return nil, fmt.Errorf("%w: output is not JSON", ErrInvalidResult)
+	}
+	var result ScriptResult
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err == nil {
+		return nil, fmt.Errorf("%w: multiple JSON values", ErrInvalidResult)
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
+	}
+	if result.Action != "" || carriesBody(result.Body) || result.Model != "" || len(result.Headers) > 0 || result.Status != 0 || result.Message != "" || result.Note != "" || len(result.Tags) > 0 {
+		return nil, fmt.Errorf("%w: a redaction script may only answer matches", ErrInvalidResult)
+	}
+	return result.Matches, nil
+}
+
+func carriesBody(body json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }
 
 func decodeScriptResult(encoded []byte) (ScriptResult, error) {
@@ -314,10 +400,141 @@ func decodeObserveResult(encoded []byte) (ObserveResult, error) {
 		if carriesBody || result.Model != "" || len(result.Headers) > 0 || result.Status != 0 {
 			return ObserveResult{}, fmt.Errorf("%w: annotate carries no rewrite", ErrInvalidResult)
 		}
-		return ObserveResult{Action: ResponseActionAnnotate, Note: strings.TrimSpace(result.Note)}, nil
+		return ObserveResult{
+			Action: ResponseActionAnnotate,
+			Note:   strings.TrimSpace(result.Note),
+			Tags:   decodeObserveTags(result.Tags),
+		}, nil
 	default:
 		return ObserveResult{}, fmt.Errorf("%w: an observation may only pass or annotate, got %q", ErrInvalidResult, result.Action)
 	}
+}
+
+// observe tag bounds. decodeObserveTags clamps instead of failing because an
+// observation runs after the answer was delivered: a malformed tag may only
+// be dropped, never turned into an error that loses the whole annotation.
+const (
+	observeTagLimit      = 16
+	observeTagKeyLimit   = 64
+	observeTagValueLimit = 256
+)
+
+var observeTagKeyPattern = regexp.MustCompile(`^[a-z0-9_.-]+$`)
+
+func decodeObserveTags(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	tags := make(map[string]string, min(len(keys), observeTagLimit))
+	for _, raw := range keys {
+		if len(tags) == observeTagLimit {
+			break
+		}
+		key := strings.TrimSpace(raw)
+		if !validObserveTagKey(key) {
+			continue
+		}
+		value := []rune(strings.TrimSpace(values[raw]))
+		if len(value) == 0 {
+			continue
+		}
+		tags[key] = clampTagValue(value, observeTagValueLimit)
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	return tags
+}
+
+// clampTagValue keeps at most limit UTF-8 bytes of value without splitting a
+// rune.
+func clampTagValue(value []rune, limit int) string {
+	size := 0
+	for index, char := range value {
+		size += utf8.RuneLen(char)
+		if size > limit {
+			return string(value[:index])
+		}
+	}
+	return string(value)
+}
+
+func validObserveTagKey(key string) bool {
+	if len(key) == 0 || len(key) > observeTagKeyLimit {
+		return false
+	}
+	return observeTagKeyPattern.MatchString(key)
+}
+
+// BodyFacts reads the read-only facts of a request body: HasTools reports a
+// declared top-level tools or functions array, ContextChars counts the
+// characters of every string under messages, input and system. A body that is
+// not a JSON object has neither.
+func BodyFacts(body []byte) (bool, int) {
+	var document map[string]json.RawMessage
+	if json.Unmarshal(body, &document) != nil {
+		return false, 0
+	}
+	hasTools := false
+	for _, member := range []string{"tools", "functions"} {
+		if raw, found := document[member]; found && isJSONArray(raw) {
+			hasTools = true
+			break
+		}
+	}
+	chars := 0
+	for _, member := range []string{"messages", "input", "system"} {
+		if raw, found := document[member]; found {
+			chars += stringRunes(raw)
+		}
+	}
+	return hasTools, chars
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
+}
+
+func stringRunes(raw json.RawMessage) int {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var walk func() int
+	walk = func() int {
+		token, err := decoder.Token()
+		if err != nil {
+			return 0
+		}
+		switch value := token.(type) {
+		case string:
+			return len([]rune(value))
+		case json.Delim:
+			if value != '[' && value != '{' {
+				return 0
+			}
+			total := 0
+			object := value == '{'
+			for decoder.More() {
+				if object {
+					if _, err := decoder.Token(); err != nil {
+						return total
+					}
+				}
+				total += walk()
+			}
+			if _, err := decoder.Token(); err != nil {
+				return total
+			}
+			return total
+		}
+		return 0
+	}
+	return walk()
 }
 
 func validateJSONValue(value json.RawMessage) error {

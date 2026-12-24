@@ -16,9 +16,46 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { expect, it } from 'vitest'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useForm } from 'react-hook-form'
+import { afterEach, expect, it } from 'vitest'
 
+import { Form } from '@/components/ui/form'
+
+import { HookJSEditor } from '../hookjs-editor'
 import { parseHookSetting } from '../hookjs-setting'
+import { appendSnippet, hookTemplates } from '../hookjs-templates'
+
+afterEach(() => {
+  cleanup()
+})
+
+type FormValues = { hookjs: string }
+
+function renderEditor(hookjs: string) {
+  let current = hookjs
+
+  function Harness() {
+    const form = useForm<FormValues>({ defaultValues: { hookjs } })
+    current = form.getValues('hookjs')
+    return (
+      <Form {...form}>
+        <HookJSEditor<FormValues>
+          control={form.control}
+          name='hookjs'
+          label='Hook scripts'
+          description='Rules'
+        />
+      </Form>
+    )
+  }
+
+  render(<Harness />)
+  return {
+    value: () => current,
+  }
+}
 
 it('reports a broken document before a save', () => {
   const parsed = parseHookSetting('{"fields": [')
@@ -53,5 +90,42 @@ it('names the rule whose script is missing', () => {
   )
 
   expect(parsed.valid).toBe(false)
-  expect(parsed.scriptErrors).toEqual(['Field 1 has no script.'])
+  expect(parsed.scriptErrors).toEqual(['Field 1 has no script'])
+})
+
+it('inserts the redactHook template into the rule the field is editing', async () => {
+  const user = userEvent.setup()
+  const original =
+    "function requestHook(input) {\n  return { action: 'pass' }\n}"
+  const redact = hookTemplates.find(
+    (template) => template.name === 'redactHook'
+  )
+  renderEditor(
+    JSON.stringify({
+      fields: [{ key: 'chat', path: '', mode: 'exact', script: original }],
+      size: 1,
+    })
+  )
+
+  const mount = screen.getByTestId('hook-script-editor')
+  const panel = mount.closest<HTMLElement>('[aria-label="chat"]')
+  const textarea = document.querySelector<HTMLTextAreaElement>(
+    '.json-code-editor-textarea'
+  )
+  if (!redact || !panel || !textarea) {
+    throw new Error(
+      'the rule panel, its JSON editor or the template is missing'
+    )
+  }
+  await act(async () => {
+    await user.click(within(panel).getByRole('button', { name: 'redactHook' }))
+  })
+
+  // The JSON editor holds the escaped script, so the escaped template is what
+  // the field value must now end with.
+  const expected = appendSnippet(original, redact.render())
+  expect(textarea.value).toContain(JSON.stringify(expected).slice(1, -1))
+  expect(parseHookSetting(textarea.value).valid).toBe(true)
+  expect(() => new Function(expected)).not.toThrow()
+  expect(expected).toContain('function redactHook(input)')
 })

@@ -34,7 +34,18 @@ const (
 	// hookResponseRewriteLimit is the largest non-streaming answer a Hook may
 	// rewrite. A larger answer is passed through as the upstream wrote it.
 	hookResponseRewriteLimit = 4 << 20
+	// hookFactsKey caches the read-only request facts on the gin context so the
+	// response hook and the stream observation reuse the request hook's view.
+	hookFactsKey = "gateway_hook_facts"
 )
+
+// hookFacts are the read-only request facts a script reads through HookInfo.
+type hookFacts struct {
+	tokenGroup   string
+	tokenID      int
+	hasTools     bool
+	contextChars int
+}
 
 var (
 	hookLoadMu   sync.Mutex
@@ -83,7 +94,8 @@ func GatewayHook() gin.HandlerFunc {
 		}
 		model = c.GetString("original_model")
 
-		writer := &hookResponseWriter{ResponseWriter: c.Writer, key: key, model: model, group: group}
+		facts, _ := readHookFacts(c)
+		writer := &hookResponseWriter{ResponseWriter: c.Writer, key: key, model: model, group: group, facts: facts}
 		c.Writer = writer
 		c.Next()
 		writer.finish(c.Request.Context())
@@ -98,6 +110,7 @@ type hookResponseWriter struct {
 	key      string
 	model    string
 	group    string
+	facts    hookFacts
 	overflow bool
 	streamed bool
 	buffer   bytes.Buffer
@@ -160,7 +173,7 @@ func (writer *hookResponseWriter) finish(client context.Context) {
 	body := writer.buffer.Bytes()
 	ctx, cancel := context.WithTimeout(client, hookCallTimeout)
 	defer cancel()
-	rewritten := applyResponseHook(ctx, writer.key, writer.model, writer.group, writer.statusOrOK(), body, writer.Header())
+	rewritten := applyResponseHook(ctx, writer.key, writer.model, writer.group, writer.facts, writer.statusOrOK(), body, writer.Header())
 	if rewritten != nil {
 		body = rewritten
 		writer.Header().Set("Content-Length", jsonNumber(len(body)))
@@ -221,14 +234,7 @@ func applyRequestHook(c *gin.Context, ctx context.Context, key, model, group str
 	input := hookjs.RequestHookInput{
 		Headers: c.Request.Header.Clone(),
 		Body:    body,
-		Info: hookjs.HookInfo{
-			Model:     model,
-			Group:     group,
-			Path:      c.Request.URL.Path,
-			Method:    c.Request.Method,
-			Stream:    requestStreams(body),
-			RequestID: c.GetString(common.RequestIdKey),
-		},
+		Info:    requestHookInfo(c, model, group, body),
 	}
 	result, called := hookjs.RunRequest(ctx, key, input)
 	if !called {
@@ -245,6 +251,53 @@ func applyRequestHook(c *gin.Context, ctx context.Context, key, model, group str
 		applyRequestRewrite(c, body, result)
 	}
 	return nil
+}
+
+func requestHookInfo(c *gin.Context, model, group string, body []byte) hookjs.HookInfo {
+	facts, _ := readHookFacts(c)
+	return facts.fill(hookjs.HookInfo{
+		Model:     model,
+		Group:     group,
+		Path:      c.Request.URL.Path,
+		Method:    c.Request.Method,
+		Stream:    requestStreams(body),
+		RequestID: c.GetString(common.RequestIdKey),
+	})
+}
+
+// readHookFacts computes the read-only request facts from the stored body once
+// and caches them on the context. An unreadable body is not cached, so a later
+// phase can still read it.
+func readHookFacts(c *gin.Context) (hookFacts, bool) {
+	if cached, found := c.Get(hookFactsKey); found {
+		if facts, ok := cached.(hookFacts); ok {
+			return facts, true
+		}
+	}
+	facts := hookFacts{
+		tokenGroup: c.GetString(string(constant.ContextKeyUserGroup)),
+		tokenID:    c.GetInt(string(constant.ContextKeyTokenId)),
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return facts, false
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return facts, false
+	}
+	facts.hasTools, facts.contextChars = hookjs.BodyFacts(body)
+	c.Set(hookFactsKey, facts)
+	return facts, true
+}
+
+// fill copies the facts into a HookInfo handed to a script.
+func (facts hookFacts) fill(info hookjs.HookInfo) hookjs.HookInfo {
+	info.TokenGroup = facts.tokenGroup
+	info.TokenID = facts.tokenID
+	info.HasTools = facts.hasTools
+	info.ContextChars = facts.contextChars
+	return info
 }
 
 // applyRequestRewrite stores the rewritten body and headers for the rest of
@@ -285,7 +338,7 @@ func applyRequestRewrite(c *gin.Context, original []byte, result hookjs.RequestH
 
 // applyResponseHook offers a complete answer to the response hook and answers
 // the bytes to deliver.
-func applyResponseHook(ctx context.Context, key, model, group string, status int, body []byte, header http.Header) []byte {
+func applyResponseHook(ctx context.Context, key, model, group string, facts hookFacts, status int, body []byte, header http.Header) []byte {
 	if len(body) == 0 || !jsonObject(body) {
 		return nil
 	}
@@ -293,7 +346,7 @@ func applyResponseHook(ctx context.Context, key, model, group string, status int
 		Headers:    cloneResponseHeaders(header),
 		Body:       body,
 		StatusCode: status,
-		Info:       hookjs.HookInfo{Model: model, Group: group},
+		Info:       facts.fill(hookjs.HookInfo{Model: model, Group: group}),
 	}
 	result, called := hookjs.RunResponse(ctx, key, input)
 	if !called || result.Action != hookjs.ResponseActionRewrite || len(result.Body) == 0 {

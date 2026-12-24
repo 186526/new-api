@@ -40,17 +40,24 @@ func attachSafeguardVerdict(ctx *gin.Context, other *model.LogOther) {
 
 // attachHookObservation copies the note a stream observation wrote onto the
 // request's context into the consume log. A Hook that only observed writes
-// nothing, so the member only appears when a script asked for it.
+// nothing, so the member only appears when a script asked for it. The tags
+// stay under admin_info so a non-admin log view never shows them.
 func attachHookObservation(ctx *gin.Context, other *model.LogOther) {
 	if ctx == nil || other == nil {
 		return
 	}
 	note, found := ctx.Get(hookjs.ContextKeyObservation)
+	if found {
+		if text, ok := note.(string); ok && text != "" {
+			other.SetPublic("newapi_hook_observation", text)
+		}
+	}
+	tags, found := ctx.Get(hookjs.ContextKeyObservationTags)
 	if !found {
 		return
 	}
-	if text, ok := note.(string); ok && text != "" {
-		other.SetPublic("newapi_hook_observation", text)
+	if values, ok := tags.(map[string]string); ok && len(values) > 0 {
+		other.SetAdmin("newapi_hook_observation_tags", values)
 	}
 }
 

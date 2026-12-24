@@ -41,6 +41,7 @@ import {
 } from '../types'
 
 const sample = 'Email: alice@example.invalid'
+const NO_HOOK_SCRIPT = 'none'
 
 type PreviewSegment = { text: string; rule?: string }
 
@@ -117,6 +118,19 @@ export function ApiKeyRedactionSection(props: {
         ).data
       ),
   }).data?.data
+  const hookScripts = useQuery({
+    queryKey: ['token-redaction-hook-scripts'],
+    enabled: props.open,
+    retry: false,
+    queryFn: async () =>
+      requireServerSuccess(
+        (
+          await api.get<ApiResponse<{ scripts: string[] }>>(
+            '/api/token/redaction/hook-scripts'
+          )
+        ).data
+      ),
+  }).data?.data?.scripts
   const previewGeneration = useRef(0)
   const errors = form.formState.errors.redaction_config
   const invalidatePreview = () => {
@@ -238,6 +252,7 @@ export function ApiKeyRedactionSection(props: {
                 errors?.scopes?.message ||
                 errors?.builtin_rules?.message ||
                 errors?.custom_rules?.message ||
+                errors?.hook_script_key?.message ||
                 errors?.restore_pii_in_response?.message) && (
                 <ul
                   role='alert'
@@ -249,6 +264,7 @@ export function ApiKeyRedactionSection(props: {
                       'scopes',
                       'builtin_rules',
                       'custom_rules',
+                      'hook_script_key',
                       'restore_pii_in_response',
                     ] as const
                   ).map((field) => {
@@ -691,6 +707,44 @@ export function ApiKeyRedactionSection(props: {
                   </CollapsibleContent>
                 </div>
               </Collapsible>
+
+              <Field>
+                <FieldLabel htmlFor={`${id}-hook`} className='text-xs'>
+                  {t('Hook script for extra matches')}
+                </FieldLabel>
+                <select
+                  id={`${id}-hook`}
+                  className='border-input bg-background h-8 w-full rounded-md border px-2 text-xs'
+                  aria-invalid={!!errors?.hook_script_key?.message}
+                  value={config.hook_script_key || NO_HOOK_SCRIPT}
+                  onChange={(event) =>
+                    update({
+                      hook_script_key:
+                        event.target.value === NO_HOOK_SCRIPT
+                          ? ''
+                          : event.target.value,
+                    })
+                  }
+                >
+                  <option value={NO_HOOK_SCRIPT}>{t('None')}</option>
+                  {(hookScripts ?? []).map((script) => (
+                    <option key={script} value={script}>
+                      {script}
+                    </option>
+                  ))}
+                </select>
+                {errors?.hook_script_key?.message ? (
+                  <p className='text-destructive text-xs'>
+                    {errors.hook_script_key.message}
+                  </p>
+                ) : (
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.'
+                    )}
+                  </p>
+                )}
+              </Field>
 
               <Field className='bg-muted/20 rounded-lg border p-3'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>

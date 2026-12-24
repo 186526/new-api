@@ -18,11 +18,40 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-// This script is executed from the web/ package root (see package.json script).
-const LOCALES_DIR = path.resolve('src/i18n/locales')
+// Paths default to this checkout; the environment overrides let the check tests
+// run the real script against a temporary fixture tree.
+const WEB_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..'
+)
+const LOCALES_DIR = path.resolve(
+  process.env.I18N_LOCALES_DIR ?? path.join(WEB_ROOT, 'src/i18n/locales')
+)
+const SRC_DIR = path.resolve(
+  process.env.I18N_SRC_DIR ?? path.join(WEB_ROOT, 'src')
+)
+const BASELINE_PATH = path.resolve(
+  process.env.I18N_BASELINE ?? path.join(WEB_ROOT, 'scripts/i18n-baseline.json')
+)
 const BASE_LOCALE = 'en' // the source language, and the only authority on the key set
 const REPORTS_DIR = path.join(LOCALES_DIR, '_reports')
+const CHECK_ARG = '--check'
+// Keys built at runtime (apiDocs.<protocol>.<field>) are not literal t() arguments.
+const DYNAMIC_KEY_MARKERS = /…|\$\{/
+const INTERPOLATION = /\{\{(\w+)\}\}/g
+const UNNAMED_PLACEHOLDER = '(placeholder)'
+const SKIPPED_SOURCE_DIRS = new Set([
+  'node_modules',
+  '__tests__',
+  'locales',
+  '_reports',
+  '_extras',
+])
+const SOURCE_EXTENSIONS = /\.(?:tsx?|jsx?)$/
+const STRUCTURE = 'structure'
+const INTERPOLATION_RULE = 'interpolation'
 
 // i18next plural categories. A variant key belongs to the locale that owns the
 // plural rule, so only the stem takes part in key-set comparison.
@@ -225,22 +254,63 @@ function readTranslation(raw, filename) {
   return translation
 }
 
-// Appends entries after the last existing key, leaving every other line untouched.
+// Locates the end of the root "translation" object by one linear scan that counts
+// braces and brackets outside string literals.
+function translationBlock(raw) {
+  const openIndex = raw.indexOf('{', raw.indexOf('"translation"'))
+  if (openIndex < 0) return { openIndex: -1, closeIndex: -1 }
+  let depth = 0
+  for (let index = openIndex; index < raw.length; index += 1) {
+    const character = raw[index]
+    if (character === '"') {
+      index += 1
+      while (index < raw.length && raw[index] !== '"') {
+        index += raw[index] === '\\' ? 2 : 1
+      }
+      continue
+    }
+    if (character === '{' || character === '[') depth += 1
+    if (character === '}' || character === ']') depth -= 1
+    if (depth === 0) return { openIndex, closeIndex: index }
+  }
+  return { openIndex, closeIndex: -1 }
+}
+
+// Appends entries after the last key inside "translation", leaving every other
+// line untouched. An empty block gets no leading comma.
 function appendEntries(raw, entries) {
   if (entries.length === 0) return raw
 
-  const blockEnd = raw.lastIndexOf('\n  }')
-  if (blockEnd < 0) {
+  const { openIndex, closeIndex } = translationBlock(raw)
+  if (closeIndex < 0) {
     throw new Error('Could not locate the end of the "translation" object.')
   }
 
-  const head = raw.slice(0, blockEnd)
-  const trimmed = head.trimEnd()
-  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1)
-  const needsComma = !lastLine.endsWith('{') && !lastLine.endsWith(',')
+  const trimmed = raw.slice(0, closeIndex).trimEnd()
+  const emptyBlock = trimmed.lastIndexOf('{') === openIndex
+  const needsComma = !emptyBlock && !trimmed.endsWith(',')
 
   const lines = entries.map(([key, value]) => serializeEntry(key, value))
-  return `${trimmed}${needsComma ? ',' : ''}\n${lines.join(',\n')}${raw.slice(blockEnd)}`
+  return `${trimmed}${needsComma ? ',' : ''}\n${lines.join(',\n')}${raw.slice(closeIndex)}`
+}
+
+// Members written outside "translation" are never read by i18next, and a plain
+// text move of a member containing braces would miscount them. The root is
+// parsed, each surviving member is serialized back with serializeEntry, and the
+// whole file is written from that object.
+function foldTopLevelMembers(raw) {
+  const root = JSON.parse(raw)
+  const topLevel = Object.entries(root).filter(([key]) => key !== 'translation')
+  if (topLevel.length === 0) return { raw, folded: 0 }
+
+  const translation = root.translation
+  for (const [key, value] of topLevel) {
+    if (!(key in translation)) translation[key] = value
+  }
+  return {
+    raw: stableStringify({ translation }),
+    folded: topLevel.length,
+  }
 }
 
 function isLikelyUntranslated({ locale, baseValue, value }) {
@@ -282,7 +352,7 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
   return false
 }
 
-async function main() {
+async function loadLocales() {
   const entries = await fs.readdir(LOCALES_DIR, { withFileTypes: true })
   const localeFiles = entries
     .filter((e) => e.isFile() && e.name.endsWith('.json'))
@@ -302,9 +372,26 @@ async function main() {
     rawByLocale[locale] = raw
     translationByLocale[locale] = readTranslation(raw, filename)
   }
+  return { localeFiles, baseFilename, rawByLocale, translationByLocale }
+}
 
-  const baseTranslation = translationByLocale[BASE_LOCALE]
-  const baseKeys = readKeyOrder(rawByLocale[BASE_LOCALE])
+// The write path: folds members written outside "translation" back into it, keeps
+// only "translation" in every root object, then appends each locale's missing keys
+// as English placeholders.
+async function syncLocales() {
+  const { localeFiles, baseFilename, rawByLocale } = await loadLocales()
+
+  for (const filename of localeFiles) {
+    const locale = filename.replace(/\.json$/i, '')
+    const { raw: folded } = foldTopLevelMembers(rawByLocale[locale])
+    if (folded === rawByLocale[locale]) continue
+    await fs.writeFile(path.join(LOCALES_DIR, filename), folded, 'utf8')
+    rawByLocale[locale] = folded
+  }
+
+  const baseRaw = rawByLocale[BASE_LOCALE]
+  const baseTranslation = readTranslation(baseRaw, BASE_LOCALE)
+  const baseKeys = readKeyOrder(baseRaw)
   const baseStems = new Set(baseKeys.map(stemOf))
 
   await fs.mkdir(REPORTS_DIR, { recursive: true })
@@ -332,10 +419,7 @@ async function main() {
 
     // Fill only missing keys, using the English value as a placeholder.
     // Existing values are never rewritten.
-    const filled =
-      locale === BASE_LOCALE
-        ? rawByLocale[locale]
-        : appendEntries(rawByLocale[locale], missingEntries)
+    const filled = appendEntries(rawByLocale[locale], missingEntries)
 
     if (filled !== rawByLocale[locale]) {
       await fs.writeFile(path.join(LOCALES_DIR, filename), filled, 'utf8')
@@ -395,6 +479,280 @@ async function main() {
   console.log(
     `i18n sync done. Report: ${path.join(REPORTS_DIR, '_sync-report.json')}`
   )
+}
+
+function lineOf(text, offset) {
+  let line = 1
+  for (let index = 0; index < offset; index += 1) {
+    if (text[index] === '\n') line += 1
+  }
+  return line
+}
+
+// Returns the literal keys passed to t("...") / t('...'), skipping test files,
+// locale files and keys assembled at runtime.
+function scanSourceKeys(text, relativePath) {
+  const found = []
+  let searchFrom = 0
+  while (searchFrom < text.length) {
+    const callIndex = text.indexOf('t(', searchFrom)
+    if (callIndex < 0) break
+    searchFrom = callIndex + 2
+    if (/[\w$]/.test(text[callIndex - 1] ?? '')) continue
+
+    const keyLine = lineOf(text, callIndex)
+    let index = callIndex + 2
+    while (/\s/.test(text[index] ?? '')) index += 1
+    const quote = text[index]
+    if (quote !== "'" && quote !== '"') continue
+
+    let key = ''
+    let closed = false
+    for (index += 1; index < text.length; index += 1) {
+      const character = text[index]
+      if (character === '\\') {
+        key += text[index + 1]
+        index += 1
+        continue
+      }
+      if (character === '\n') break
+      if (character === quote) {
+        closed = true
+        break
+      }
+      key += character
+    }
+    if (!closed) continue
+
+    let nextIndex = index + 1
+    while (/\s/.test(text[nextIndex] ?? '')) nextIndex += 1
+    const terminated =
+      nextIndex >= text.length || ',)'.includes(text[nextIndex] ?? '')
+    if (!terminated || DYNAMIC_KEY_MARKERS.test(key)) continue
+    found.push({
+      key,
+      location: `${relativePath}:${keyLine}`,
+    })
+  }
+  return found
+}
+
+async function sourceFiles(dir) {
+  const files = []
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (SKIPPED_SOURCE_DIRS.has(entry.name)) continue
+      files.push(...(await sourceFiles(fullPath)))
+      continue
+    }
+    if (
+      SOURCE_EXTENSIONS.test(entry.name) &&
+      !/\.test\.[jt]sx?$/.test(entry.name)
+    ) {
+      files.push(fullPath)
+    }
+  }
+  return files
+}
+
+function interpolationOf(value) {
+  const text = String(value)
+  const names = [...text.matchAll(INTERPOLATION)].map((match) => match[1])
+  // Some locales keep a placeholder as an opaque marker such as " __ PH_0 __";
+  // it still accounts for one variable of the English value.
+  const markers = text.match(/__ PH_\d+ __/g)?.length ?? 0
+  return new Set([
+    ...names,
+    ...Array.from({ length: markers }, () => UNNAMED_PLACEHOLDER),
+  ])
+}
+
+function sameSet(left, right) {
+  return (
+    left.size === right.size && [...left].every((value) => right.has(value))
+  )
+}
+
+function withoutRules(defects, baseline) {
+  return defects.filter(
+    (defect) =>
+      !baseline.some(
+        (known) =>
+          JSON.stringify(Object.entries(known).sort()) ===
+          JSON.stringify(Object.entries(defect).sort())
+      )
+  )
+}
+
+async function baselineOf() {
+  try {
+    const baseline = JSON.parse(await fs.readFile(BASELINE_PATH, 'utf8'))
+    return { source: [], locales: {}, interpolation: [], ...baseline }
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return { source: [], locales: {}, interpolation: [] }
+    }
+    throw error
+  }
+}
+
+function describe(defect) {
+  if (defect.rule === 'source') {
+    return `  source ${defect.location}: "${defect.key}" is missing from ${BASE_LOCALE}.json`
+  }
+  if (defect.rule === STRUCTURE) {
+    const detail = defect.missing ? 'missing' : 'extra'
+    return `  ${defect.locale}: ${detail} "${defect.key}" (${defect.stem})`
+  }
+  const expected = defect.expected.join(', ') || 'none'
+  const actual = defect.actual.join(', ') || 'none'
+  return `  ${defect.locale}: "${defect.key}" uses {{${actual}}} instead of {{${expected}}}`
+}
+
+// Reports what a locale file, the source tree and the baseline disagree on.
+async function checkI18n() {
+  const { localeFiles, rawByLocale, translationByLocale } = await loadLocales()
+  const baseline = await baselineOf()
+  const baseTranslation = translationByLocale[BASE_LOCALE]
+  const baseSource = new Map()
+  for (const file of await sourceFiles(SRC_DIR)) {
+    const text = await fs.readFile(file, 'utf8')
+    const relativePath = path.relative(SRC_DIR, file).split(path.sep).join('/')
+    for (const { key, location } of scanSourceKeys(text, relativePath)) {
+      if (key in baseTranslation || baseSource.has(key)) continue
+      baseSource.set(key, { rule: 'source', key, location })
+    }
+  }
+
+  const baseStems = new Set(Object.keys(baseTranslation).map(stemOf))
+  const structure = []
+  const interpolation = []
+  for (const filename of localeFiles) {
+    const locale = filename.replace(/\.json$/i, '')
+    const root = JSON.parse(rawByLocale[locale])
+    for (const key of Object.keys(root)) {
+      if (key === 'translation') continue
+      structure.push({
+        rule: STRUCTURE,
+        locale,
+        key,
+        stem: stemOf(key),
+        missing: true,
+      })
+    }
+    if (locale === BASE_LOCALE) continue
+
+    const translation = translationByLocale[locale]
+    const stems = new Set(Object.keys(translation).map(stemOf))
+    for (const stem of baseStems) {
+      if (!stems.has(stem)) {
+        structure.push({
+          rule: STRUCTURE,
+          locale,
+          key: stem,
+          stem,
+          missing: true,
+        })
+      }
+    }
+    for (const key of Object.keys(translation)) {
+      if (!baseStems.has(stemOf(key))) {
+        structure.push({
+          rule: STRUCTURE,
+          locale,
+          key,
+          stem: stemOf(key),
+          missing: false,
+        })
+      }
+    }
+
+    for (const [key, baseValue] of Object.entries(baseTranslation)) {
+      if (!(key in translation)) continue
+      const expected = interpolationOf(baseValue)
+      const actual = interpolationOf(translation[key])
+      if (!sameSet(expected, actual)) {
+        interpolation.push({
+          rule: INTERPOLATION_RULE,
+          locale,
+          key,
+          expected: [...expected].sort(),
+          actual: [...actual].sort(),
+        })
+      }
+    }
+  }
+
+  const current = {
+    source: [...baseSource.values()],
+    locales: Object.fromEntries(
+      localeFiles.map((filename) => {
+        const locale = filename.replace(/\.json$/i, '')
+        return [locale, structure.filter((defect) => defect.locale === locale)]
+      })
+    ),
+    interpolation,
+  }
+  const existingLocales = new Set(Object.keys(current.locales))
+  const known = {
+    source: [],
+    locales: Object.fromEntries(
+      Object.entries(baseline.locales).filter(([locale]) =>
+        existingLocales.has(locale)
+      )
+    ),
+    interpolation: baseline.interpolation,
+  }
+  const violations = [
+    ...withoutRules(current.source, known.source),
+    ...withoutRules(structure, Object.values(known.locales).flat()),
+    ...withoutRules(interpolation, known.interpolation),
+  ]
+
+  const stale = []
+  for (const defect of withoutRules(known.source, current.source)) {
+    stale.push(
+      `  baseline source "${defect.key}" (${defect.location}) is no longer missing`
+    )
+  }
+  for (const [locale, defects] of Object.entries(known.locales)) {
+    for (const defect of withoutRules(defects, current.locales[locale] ?? [])) {
+      stale.push(`  baseline ${locale} "${defect.key}" is no longer a defect`)
+    }
+  }
+  for (const [locale, defects] of Object.entries(baseline.locales)) {
+    if (existingLocales.has(locale)) continue
+    for (const defect of defects) {
+      stale.push(`  baseline ${locale} (no such locale file) "${defect.key}"`)
+    }
+  }
+  for (const defect of withoutRules(known.interpolation, interpolation)) {
+    stale.push(
+      `  baseline ${defect.locale} "${defect.key}" interpolation now matches`
+    )
+  }
+  for (const defect of violations) console.log(describe(defect))
+  console.log(
+    `i18n check: ${violations.length} new defects ` +
+      `(${violations.filter((defect) => defect.rule === 'source').length} source keys missing from ${BASE_LOCALE}, ` +
+      `${violations.filter((defect) => defect.rule === STRUCTURE).length} locale structure, ` +
+      `${violations.filter((defect) => defect.rule === INTERPOLATION_RULE).length} interpolation); ` +
+      `baseline ${path.relative(WEB_ROOT, BASELINE_PATH)}`
+  )
+  if (stale.length > 0) {
+    console.log(`i18n check: ${stale.length} stale baseline entries:`)
+    for (const line of stale) console.log(line)
+  }
+  if (violations.length > 0 || stale.length > 0) process.exitCode = 1
+}
+
+async function main() {
+  if (process.argv.includes(CHECK_ARG)) {
+    await checkI18n()
+    return
+  }
+  await syncLocales()
 }
 
 main().catch((err) => {

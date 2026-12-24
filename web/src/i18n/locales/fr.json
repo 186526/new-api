@@ -1,5 +1,8 @@
 {
   "translation": {
+    "360": "360",
+    "1000": "1000",
+    "10000": "10000",
     "Quota reconciliation": "Rapprochement des quotas",
     "Review quota": "Vérifier le quota",
     "Quota review unavailable": "Vérification du quota indisponible",
@@ -535,9 +538,6 @@
     "Runtime authorization was not verified.": "L’autorisation à l’exécution n’a pas été vérifiée.",
     "Sampled channel": "Canal échantillonné",
     "Valid entries": "Entrées valides",
-    "360": "360",
-    "1000": "1000",
-    "10000": "10000",
     "_copy": "_copie",
     "，": ", ",
     ", and": ", et",
@@ -8469,6 +8469,23 @@
     "Puts a breakpoint on the second-to-last assistant turn.": "在倒数第二轮助手回复上添加断点。",
     "Names a cachedContents prefix in later requests.": "在后续请求中引用 cachedContents 前缀。",
     "Charges a batch once its output file is available.": "批量结果文件可用后再计费。",
-    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "S'applique au backend LLM et à son repli. System One ne le lit qu'en cas de repli."
+    "Applies to the LLM backend and its fallback. System One reads it only when it falls back.": "S'applique au backend LLM et à son repli. System One ne le lit qu'en cas de repli.",
+    "Converse (cachePoint)": "Converse (cachePoint)",
+    "Decrement": "Diminuer",
+    "Increment": "Augmenter",
+    "{{count}} rules": "{{count}} règles",
+    "Read {{count}} pages": "{{count}} pages lues",
+    "Searched {{count}} pages": "{{count}} pages recherchées",
+    "{{count}} announcements deleted. Click \"Save Settings\" to apply.": "{{count}} annonces supprimées. Cliquez sur « Enregistrer les paramètres » pour appliquer.",
+    "{{count}} API entries deleted. Click \"Save Settings\" to apply.": "{{count}} entrées API supprimées. Cliquez sur « Enregistrer les paramètres » pour appliquer.",
+    "{{count}} FAQs deleted. Click \"Save Settings\" to apply.": "{{count}} FAQ supprimées. Cliquez sur « Enregistrer les paramètres » pour appliquer.",
+    "{{count}} groups deleted. Click \"Save Settings\" to apply.": "{{count}} groupes supprimés. Cliquez sur « Enregistrer les paramètres » pour appliquer.",
+    "Field {{field}} has no script": "Le champ {{field}} n'a pas de script",
+    "Field {{field}}": "Champ {{field}}",
+    "Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.": "Téléchargez types.d.ts à côté de vos scripts pour bénéficier de la complétion de requestHook, responseHook, redactHook, hook et __hookInput en TypeScript. L'enregistrement compile avec la même version de QuickJS qu'une requête.",
+    "Enter a model name": "Saisissez un nom de modèle",
+    "Enter a group name": "Saisissez un nom de groupe",
+    "Hook script for extra matches": "Script Hook pour les correspondances supplémentaires",
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "Les correspondances signalées par ce script Hook sont masquées avec le reste de la requête. Un script en échec bloque la requête."
   }
 }

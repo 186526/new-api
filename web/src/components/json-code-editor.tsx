@@ -36,6 +36,7 @@ import {
   getCursorLocation,
   getJsonValidationState,
   jsonSmartEnter,
+  newlineInString,
   type CursorLocation,
 } from '@/components/json-code-editor/json-code-editor-utils'
 import { Button } from '@/components/ui/button'
@@ -61,6 +62,11 @@ export type JsonCodeEditorProps = Omit<
    * JavaScript). The document still has to parse as JSON.
    */
   highlighter?: Highlighter
+  /**
+   * Lets Enter start a new line inside a string instead of closing the
+   * line, so a formatted JSON document can hold multi-line script text.
+   */
+  allowMultiple?: boolean
   'data-form-root'?: string
 }
 
@@ -75,6 +81,7 @@ export function JsonCodeEditor({
   placeholder,
   ariaLabel,
   highlighter,
+  allowMultiple = false,
   className,
   id,
   'aria-describedby': ariaDescribedBy,
@@ -97,10 +104,10 @@ export function JsonCodeEditor({
     () => [
       history(),
       tab('  '),
-      jsonSmartEnter(),
+      allowMultiple ? newlineInString() : jsonSmartEnter(),
       autoClose({ '"': '"', '{': '}', '[': ']' }),
     ],
-    []
+    [allowMultiple]
   )
 
   latestValueRef.current = value

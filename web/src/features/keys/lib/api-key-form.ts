@@ -51,6 +51,7 @@ export const DEFAULT_REDACTION_CONFIG = redactionConfigSchema.parse({
   allowlist: [],
   custom_rules: [],
   restore_pii_in_response: false,
+  hook_script_key: '',
 })
 
 // ============================================================================

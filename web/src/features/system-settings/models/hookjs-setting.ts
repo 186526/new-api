@@ -59,8 +59,77 @@ export function parseHookSetting(raw: string): ParsedHookSetting {
   for (const [index, field] of fields.entries()) {
     const script = (field as { script?: unknown } | null)?.script
     if (typeof script !== 'string') {
-      scriptErrors.push(`Field ${index + 1} has no script.`)
+      scriptErrors.push(`Field ${index + 1} has no script`)
     }
   }
   return { scriptErrors, fields, valid: scriptErrors.length === 0 }
+}
+
+type RawHookField = {
+  key: string
+  path: string
+  mode: string
+  script?: unknown
+}
+
+export type HookScriptRule = {
+  index: number
+  key: string
+  path: string
+  mode: string
+  script: string
+}
+
+// A script only lives on a rule whose key, path and mode already name where it
+// runs; a blank array entry is left for the JSON editor to show.
+export function isHookScriptField(rule: unknown): rule is RawHookField {
+  if (typeof rule !== 'object' || rule === null) {
+    return false
+  }
+  const { key, path, mode } = rule as RawHookField
+  return (
+    typeof key === 'string' &&
+    typeof path === 'string' &&
+    typeof mode === 'string'
+  )
+}
+
+export function readHookScriptFields(raw: string): HookScriptRule[] {
+  const { fields } = parseHookSetting(raw)
+  return fields.flatMap((rule, index) => {
+    if (!isHookScriptField(rule) || typeof rule.script !== 'string') {
+      return []
+    }
+    return [
+      {
+        index,
+        key: rule.key,
+        path: rule.path,
+        mode: rule.mode,
+        script: rule.script,
+      },
+    ]
+  })
+}
+
+export function replaceHookScriptFields(
+  raw: string,
+  scripts: { index: number; script: string }[]
+): string {
+  const parsed: unknown = JSON.parse(raw)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return raw
+  }
+  const fields = (parsed as { fields?: unknown }).fields
+  if (!Array.isArray(fields)) {
+    return raw
+  }
+  const nextFields = fields.map((rule, index) => {
+    const change = scripts.find((entry) => entry.index === index)
+    if (!change) {
+      return rule
+    }
+    return { ...(rule as object), script: change.script }
+  })
+  return JSON.stringify({ ...parsed, fields: nextFields }, null, 2)
 }

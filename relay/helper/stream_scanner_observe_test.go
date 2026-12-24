@@ -3,11 +3,13 @@
 package helper
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/pkg/hookjs"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,4 +57,82 @@ func TestStreamScannerHandler_ObservesOnlyAnnotate(t *testing.T) {
 	StreamScannerHandler(c, resp, info, func(string, *StreamResult) {})
 	_, found := c.Get(hookjs.ContextKeyObservation)
 	assert.False(t, found, "a rewrite cannot be honoured after the bytes were sent")
+}
+
+// An annotate may carry only tags: the tags reach the consume log's admin
+// fields and the client still receives the upstream bytes unchanged.
+func TestStreamScannerHandler_ObservesTagsWithoutANote(t *testing.T) {
+	require.NoError(t, hookjs.Load(map[string]string{
+		"chat": `
+function responseHook(input) {
+	if (input.kind !== "observe") { return { action: "pass" }; }
+	return { action: "annotate", tags: { finish: input.observe.finish_reason } };
+}`,
+	}))
+	t.Cleanup(func() { require.NoError(t, hookjs.Load(map[string]string{})) })
+
+	recorder := httptest.NewRecorder()
+	c, resp, info := setupStreamTestWithRecorder(t, strings.NewReader("data: one\n\ndata: [DONE]\n\n"), recorder)
+	c.Set(hookjs.ContextKeyHookKey, "chat")
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+		if data == "" {
+			return
+		}
+		assert.NoError(t, StringData(c, data))
+	})
+
+	_, found := c.Get(hookjs.ContextKeyObservation)
+	assert.False(t, found, "a tag-only annotate writes no note")
+	tags, found := c.Get(hookjs.ContextKeyObservationTags)
+	require.True(t, found, "the observation must record its tags")
+	assert.Contains(t, tags.(map[string]string), "finish")
+	assert.Equal(t, "data: one\n\n", recorder.Body.String())
+}
+
+// A client that disconnects before the request hook ran leaves the body
+// unreadable, so the observation reports zero facts and still annotates.
+func TestObserveStreamTerminalKeepsZeroFactsWithoutABody(t *testing.T) {
+	require.NoError(t, hookjs.Load(map[string]string{
+		"chat": `
+function responseHook(input) {
+	if (input.kind !== "observe") { return { action: "pass" }; }
+	return { action: "annotate", note: "tools=" + input.info.has_tools + " chars=" + input.info.context_chars };
+}`,
+	}))
+	t.Cleanup(func() { require.NoError(t, hookjs.Load(map[string]string{})) })
+
+	c, _, info := setupStreamTest(t, strings.NewReader(""))
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set(hookjs.ContextKeyHookKey, "chat")
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.MarkCompleted()
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	observeStreamTerminal(c, info)
+
+	note, found := c.Get(hookjs.ContextKeyObservation)
+	require.True(t, found)
+	assert.Equal(t, "tools=false chars=0", note)
+}
+
+// A request body the stream can no longer read leaves the facts at zero and
+// still runs the observation.
+func TestStreamScannerHandler_ObservationWithoutAReadableBody(t *testing.T) {
+	require.NoError(t, hookjs.Load(map[string]string{
+		"chat": `
+function responseHook(input) {
+	if (input.kind !== "observe") { return { action: "pass" }; }
+	return { action: "annotate", note: "tools=" + input.info.has_tools + " chars=" + input.info.context_chars };
+}`,
+	}))
+	t.Cleanup(func() { require.NoError(t, hookjs.Load(map[string]string{})) })
+
+	recorder := httptest.NewRecorder()
+	c, resp, info := setupStreamTestWithRecorder(t, strings.NewReader("data: [DONE]\n\n"), recorder)
+	c.Set(hookjs.ContextKeyHookKey, "chat")
+	StreamScannerHandler(c, resp, info, func(string, *StreamResult) {})
+
+	note, found := c.Get(hookjs.ContextKeyObservation)
+	require.True(t, found)
+	assert.Equal(t, "tools=false chars=0", note)
+	assert.Equal(t, "data: [DONE]\n\n", recorder.Body.String())
 }

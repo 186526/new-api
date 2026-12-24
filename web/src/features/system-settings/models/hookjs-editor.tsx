@@ -40,9 +40,21 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
-import { parseHookSetting } from './hookjs-setting'
+import { HookScriptEditor } from './hookjs-script-editor'
+import {
+  parseHookSetting,
+  readHookScriptFields,
+  replaceHookScriptFields,
+  type HookScriptRule,
+} from './hookjs-setting'
 
 const HOOK_TYPES_URL = '/api/option/hookjs/types'
+
+// Rules are keyed by their position and name, so a reordered list remounts the
+// editors instead of moving one rule's text onto another.
+function scriptRuleKey(rule: HookScriptRule): string {
+  return `${rule.index}:${rule.key}:${rule.path}`
+}
 
 // A script that reads a member of the request it never gets throws, so the
 // check hands it the smallest request every relay route accepts.
@@ -59,12 +71,12 @@ const scriptHighlighter: Highlighter = code([
   {
     type: 'fn',
     pattern:
-      /\b(?:requestHook|responseHook|hook|JSON|Object|Array|String|Number)\b/,
+      /\b(?:requestHook|responseHook|redactHook|hook|JSON|Object|Array|String|Number)\b/,
   },
   {
     type: 'prop',
     pattern:
-      /\b(?:action|body|model|headers|status|message|note|observe|kind|info|terminal)\b/,
+      /\b(?:action|body|model|headers|status|message|note|matches|tags|observe|kind|info|terminal|items|scope|path|text|start|end|label|restorable)\b/,
   },
 ])
 
@@ -106,17 +118,33 @@ export function HookJSEditor<T extends FieldValues>(
 
   const compile = async (draft: string) => {
     const raw = draft.trim()
-    const { fields } = parseHookSetting(raw)
+    const setting = parseHookSetting(raw)
+    const { fields, valid } = setting
     const firstKey = (fields[0] as { key?: unknown } | undefined)?.key
     if (typeof firstKey !== 'string') {
       setCompileError({ message: t('Add a script before you check it.') })
+      return
+    }
+    let document: unknown
+    try {
+      document = JSON.parse(raw)
+    } catch {
+      setCompileError({ message: t('The Hook setting is not valid JSON.') })
+      return
+    }
+    if (!valid) {
+      setCompileError({
+        message: t('Field {{field}} has no script', {
+          field: setting.scriptErrors.length,
+        }),
+      })
       return
     }
     setCompiling(true)
     try {
       const response = await api.post<HookJSTestEnvelope>(
         '/api/option/hookjs/test',
-        { hookjs: JSON.parse(raw), key: firstKey, body: syntheticBody }
+        { hookjs: document, key: firstKey, body: syntheticBody }
       )
       const result = requireServerSuccess(response.data).data
       if (result?.status !== 'invalid' && result?.status !== 'error') {
@@ -146,7 +174,14 @@ export function HookJSEditor<T extends FieldValues>(
         const draft =
           typeof field.value === 'string' ? field.value : (props.value ?? '')
         const parsed = parseHookSetting(draft)
-        const localError = parsed.scriptErrors[0]
+        const scriptRules = readHookScriptFields(draft)
+        const updateScript = (index: number, script: string) => {
+          field.onChange(replaceHookScriptFields(draft, [{ index, script }]))
+        }
+        const localError = parsed.scriptErrors[0]?.replace(
+          /^Field (\d+)/,
+          (_, field: string) => t('Field {{field}}', { field })
+        )
         return (
           <FormItem data-settings-form-span='full'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -191,13 +226,31 @@ export function HookJSEditor<T extends FieldValues>(
                 ariaLabel={props.label}
                 placeholder={props.placeholder}
                 highlighter={scriptHighlighter}
+                allowMultiple
                 className='min-h-56'
               />
             </FormControl>
+            {scriptRules.length > 0 ? (
+              <div className='space-y-3'>
+                {scriptRules.map((rule) => (
+                  <HookScriptEditor
+                    key={scriptRuleKey(rule)}
+                    label={
+                      [rule.key, rule.path].filter(Boolean).join(' / ') ||
+                      String(rule.index + 1)
+                    }
+                    value={rule.script}
+                    onChange={(script) => updateScript(rule.index, script)}
+                    onBlur={field.onBlur}
+                    ariaLabel={rule.key}
+                  />
+                ))}
+              </div>
+            ) : null}
             <FormDescription>{props.description}</FormDescription>
             <p className='text-muted-foreground text-xs'>
               {t(
-                'Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
+                'Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
               )}
             </p>
             <FormMessage />

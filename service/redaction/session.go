@@ -1,6 +1,7 @@
 package redaction
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const maxMatches = 2048
@@ -25,6 +27,46 @@ type Session struct {
 	matches         int
 	restoreBytes    int
 	restorePrefixes map[string]struct{}
+	// detectors holds the detector the caller installed; collector is the
+	// collector answering the walk that is running.
+	detectors SpanDetector
+	// collector answers the walk that is running; it stays nil until the first
+	// rewrite of the session installs a detector walk.
+	collector *detectorCollector
+	// restoreLeft is the byte budget every restorer of this session shares.
+	restoreLeft       int
+	restoreBudgetOnce sync.Once
+}
+
+// ScanText is one string a detector may locate spans in. ID is stable inside
+// one request, Scope names the request area and Path is a JSON path.
+type ScanText struct {
+	ID    int    `json:"id"`
+	Path  string `json:"path"`
+	Scope string `json:"scope"`
+	Text  string `json:"text"`
+}
+
+// ExternalSpan is a span a SpanDetector reports, in UTF-16 code units over the
+// text it scanned.
+type ExternalSpan struct {
+	ID         int    `json:"id"`
+	Start      int    `json:"start"`
+	End        int    `json:"end"`
+	Label      string `json:"label"`
+	Restorable bool   `json:"restorable"`
+}
+
+// SpanDetector answers extra spans for the texts of one request. An error
+// aborts the whole redaction.
+type SpanDetector interface {
+	Detect(ctx context.Context, texts []ScanText) ([]ExternalSpan, error)
+}
+
+// UseDetector installs the detector whose spans join the builtin and custom
+// matches. It must run before the first rewrite of a session.
+func (s *Session) UseDetector(d SpanDetector) {
+	s.detectors = d
 }
 
 func (p *Policy) NewSession(fingerprintKey []byte) (*Session, error) {
@@ -41,13 +83,49 @@ func (p *Policy) NewSession(fingerprintKey []byte) (*Session, error) {
 type match struct {
 	start, end, priority int
 	restorable           bool
+	// external selects a detector span instead of a rule of the policy, and
+	// label names the detector label the span carries.
+	external bool
+	label    string
 }
 
+// hookPriorityBase keeps detector spans after every builtin and custom rule, so
+// a detector span overlapping one of them keeps the builtin rule's label.
+const hookPriorityBase = 1 << 20
+
+// find answers the merged builtin and custom matches of text.
 func (s *Session) find(text string) ([]match, error) {
-	if len(text) > MaxScanBytes-s.scanned {
+	if !s.chargeScan(text) {
 		return nil, ErrLimit
 	}
+	found, err := s.ruleMatches(text)
+	if err != nil {
+		return nil, err
+	}
+	return mergeMatches(found), nil
+}
+
+// chargeScan adds text to the scan budget.
+func (s *Session) chargeScan(text string) bool {
+	if len(text) > MaxScanBytes-s.scanned {
+		return false
+	}
 	s.scanned += len(text)
+	return true
+}
+
+// ruleMatches answers the unmerged builtin and custom matches of text. While
+// the applying walk of a detector runs, a text the collecting walk left keeps
+// the matches counted there instead of paying for them twice.
+func (s *Session) ruleMatches(text string) ([]match, error) {
+	if collector := s.collector; collector != nil && collector.applying && collector.seen(text) {
+		return collector.rulesFor(text), nil
+	}
+	return s.ruleMatchesUncached(text)
+}
+
+// ruleMatchesUncached answers the unmerged builtin and custom matches of text.
+func (s *Session) ruleMatchesUncached(text string) ([]match, error) {
 	var found []match
 	for priority, item := range s.policy.rules {
 		for _, indices := range item.pattern.FindAllStringSubmatchIndex(text, maxMatches-s.matches+1) {
@@ -66,9 +144,15 @@ func (s *Session) find(text string) ([]match, error) {
 			if s.policy.exempt(value) {
 				continue
 			}
-			found = append(found, match{start, end, priority, item.restorable})
+			found = append(found, match{start: start, end: end, priority: priority, restorable: item.restorable})
 		}
 	}
+	return found, nil
+}
+
+// mergeMatches sorts matches by position and unions the overlapping ones. Only
+// a single span covering a value stays restorable; every union is kept as is.
+func mergeMatches(found []match) []match {
 	sort.SliceStable(found, func(i, j int) bool { return found[i].start < found[j].start })
 	merged := found[:0]
 	for _, current := range found {
@@ -77,13 +161,93 @@ func (s *Session) find(text string) ([]match, error) {
 			continue
 		}
 		previous := &merged[len(merged)-1]
-		// Never restore a union of partially overlapping values or a value that
-		// was also detected by a credential or custom rule.
-		previous.restorable = previous.restorable && current.restorable && previous.start == current.start && previous.end == current.end
+		// A union is never restored: its boundaries covered more than either
+		// part, so a credential or custom rule may sit in the wider value.
+		previous.restorable = false
 		previous.end = max(previous.end, current.end)
 		previous.priority = min(previous.priority, current.priority)
 	}
-	return merged, nil
+	return merged
+}
+
+// detect redacts text while a detector walk is running: the collecting walk
+// records the text and leaves its marker, and the applying walk puts a recorded
+// text back with the detector's spans.
+func (s *Session) detect(collector *detectorCollector, text string) (string, []PreviewSegment, error) {
+	if recorded, ok := collector.marker(text); ok {
+		text = recorded
+	} else if recorded, ok := collector.decodedMarker(text); ok {
+		text = recorded
+	}
+	if collector.collecting {
+		found, err := s.ruleMatchesUncached(text)
+		if err != nil {
+			return "", nil, err
+		}
+		collector.keepRules(text, found)
+		marker := collector.record(text)
+		return marker, nil, nil
+	}
+	return s.collectRecorded(collector, text)
+}
+
+// collectRecorded redacts a text recorded by the collecting walk: the rules of
+// the text were counted there, so they are placed back without a second find,
+// and the text joins the scan budget again, once.
+func (s *Session) collectRecorded(collector *detectorCollector, text string) (string, []PreviewSegment, error) {
+	spans := mergeMatches(append(collector.rulesFor(text), collector.spanFor(text)...))
+	if !s.chargeScan(text) {
+		return "", nil, ErrLimit
+	}
+	if len(spans) == 0 {
+		return text, []PreviewSegment{{Text: text}}, nil
+	}
+	output, segments := s.replaceMatches(text, spans)
+	collector.replacements = append(collector.replacements, replacements(segments)...)
+	restored, ok := collector.restore(output)
+	if restored == text || !ok {
+		return output, segments, nil
+	}
+	// A rule matched a marker the text carried before: the restored text joins
+	// the walk again so the upstream never sees the marker.
+	return s.detect(collector, restored)
+}
+
+// replacements answers the tokens of a replaced text.
+func replacements(segments []PreviewSegment) []string {
+	tokens := []string{}
+	for _, segment := range segments {
+		if segment.Rule != "" {
+			tokens = append(tokens, segment.Text)
+		}
+	}
+	return tokens
+}
+
+// registerExternal validates the detector spans against the recorded texts and
+// keeps them for the applying walk.
+func (s *Session) registerExternal(collector *detectorCollector, spans []ExternalSpan) error {
+	for _, span := range spans {
+		if _, ok := s.spanLabel(span.Label); !ok {
+			return ErrLimit
+		}
+		s.matches++
+		if s.matches > maxMatches {
+			return ErrLimit
+		}
+		if err := collector.registerSpan(span); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// spanLabel validates a detector label.
+func (s *Session) spanLabel(label string) (string, bool) {
+	if !ruleLabel.MatchString(label) {
+		return "", false
+	}
+	return label, true
 }
 
 func (p *Policy) exempt(value string) bool {
@@ -127,49 +291,74 @@ type PreviewSegment struct {
 }
 
 func (s *Session) Redact(text string) (string, error) {
-	return s.redact(text, nil)
+	output, _, err := s.redact(text)
+	return output, err
 }
 
 func (s *Session) Preview(text string) (string, []PreviewSegment, error) {
-	segments := []PreviewSegment{}
-	result, err := s.redact(text, func(text, rule string) {
-		if text != "" {
-			segments = append(segments, PreviewSegment{Text: text, Rule: rule})
-		}
-	})
-	return result, segments, err
+	return s.redact(text)
 }
 
-func (s *Session) redact(text string, segment func(string, string)) (string, error) {
-	matches, err := s.find(text)
+// redact answers text with the builtin and custom rules, and the detector spans
+// recorded for it while a detector's applying walk is running.
+func (s *Session) redact(text string) (string, []PreviewSegment, error) {
+	if active := s.collector; active != nil {
+		return s.detect(active, text)
+	}
+	if !s.chargeScan(text) {
+		return "", nil, ErrLimit
+	}
+	return s.collect(text)
+}
+
+// collect redacts text with the builtin and custom rules.
+func (s *Session) collect(text string) (string, []PreviewSegment, error) {
+	matches, err := s.ruleMatches(text)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	matches = mergeMatches(matches)
 	if len(matches) == 0 {
-		if segment != nil {
-			segment(text, "")
-		}
-		return text, nil
+		return text, []PreviewSegment{{Text: text}}, nil
 	}
+	output, segments := s.replaceMatches(text, matches)
+	return output, segments, nil
+}
+
+// replaceMatches substitutes every match in value with its replacement and
+// answers the plain and replaced segments in order.
+func (s *Session) replaceMatches(value string, matches []match) (string, []PreviewSegment) {
+	segments := []PreviewSegment{}
 	var output strings.Builder
 	offset := 0
 	for _, span := range matches {
-		output.WriteString(text[offset:span.start])
-		item := s.policy.rules[span.priority]
+		plain := value[offset:span.start]
+		output.WriteString(plain)
+		item := s.ruleFor(span)
 		s.counts[item.id]++
-		replacement := s.replacement(item, text[span.start:span.end], span.restorable)
+		replacement := s.replacement(item, value[span.start:span.end], span.restorable)
 		output.WriteString(replacement)
-		if segment != nil {
-			segment(text[offset:span.start], "")
-			segment(replacement, item.id)
+		if plain != "" {
+			segments = append(segments, PreviewSegment{Text: plain})
 		}
+		segments = append(segments, PreviewSegment{Text: replacement, Rule: item.id})
 		offset = span.end
 	}
-	output.WriteString(text[offset:])
-	if segment != nil {
-		segment(text[offset:], "")
+	plain := value[offset:]
+	output.WriteString(plain)
+	if plain != "" {
+		segments = append(segments, PreviewSegment{Text: plain})
 	}
-	return output.String(), nil
+	return output.String(), segments
+}
+
+// ruleFor answers the rule a match is charged to: a detector span is the hook
+// rule labelled with the detector label.
+func (s *Session) ruleFor(span match) rule {
+	if span.external {
+		return rule{id: "hook", label: span.label}
+	}
+	return s.policy.rules[span.priority]
 }
 
 func (s *Session) replacement(item rule, value string, restorable bool) string {
@@ -213,10 +402,22 @@ func (s *Session) Counts() map[string]int {
 type Restorer struct {
 	session   *Session
 	pending   string
-	remaining int
+	remaining *int
 }
 
-func (s *Session) NewRestorer() *Restorer { return &Restorer{session: s, remaining: maxRestoreBytes} }
+// restoreBudget answers how many bytes the restorers of a response may still
+// put back, so the ceiling covers the whole answer rather than one text.
+func (s *Session) restoreBudget() int {
+	s.restoreBudgetOnce.Do(func() {
+		s.restoreLeft = maxRestoreBytes
+	})
+	return s.restoreLeft
+}
+
+func (s *Session) NewRestorer() *Restorer {
+	s.restoreBudgetOnce.Do(func() { s.restoreLeft = maxRestoreBytes })
+	return &Restorer{session: s, remaining: &s.restoreLeft}
+}
 
 func (s *Session) hasRestorePrefix(prefix string) bool {
 	if s.restorePrefixes == nil {
@@ -249,9 +450,9 @@ func (r *Restorer) Push(delta string, final bool) string {
 		prefix := text[:min(len(text), maxRestorablePlaceholder)]
 		if end := strings.IndexByte(prefix, '>'); end >= 0 {
 			token := prefix[:end+1]
-			if plain, ok := r.session.restore[token]; ok && len(plain) <= r.remaining {
+			if plain, ok := r.session.restore[token]; ok && len(plain) <= *r.remaining {
 				result.WriteString(plain)
-				r.remaining -= len(plain)
+				*r.remaining -= len(plain)
 				text = text[len(token):]
 				continue
 			}
