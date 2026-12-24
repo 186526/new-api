@@ -31,32 +31,21 @@ type openRouterRequestReasoning struct {
 // part built from a Claude block. Only OpenRouter's Claude surface accepts it;
 // every other upstream rejects or ignores unknown content-part fields.
 // claudePromptCacheKeyOf derives the cache key a Chat or Responses upstream
-// reads from the session id Claude Code writes into metadata.user_id, a JSON
-// object such as {"device_id":"...","session_id":"..."}. A plain user_id names
-// a user, not one conversation, so it is not a cache key; a missing or
-// unreadable session id leaves the key empty.
+// reads from the session id Claude Code declares. Claude Code writes either a
+// top-level metadata.session_id, a JSON object in metadata.user_id such as
+// {"device_id":"...","session_id":"..."} (sometimes itself JSON-encoded as a
+// string), or the older compound string
+// user_<hash>_account_<uuid>_session_<uuid>. A plain user_id names a user, not
+// one conversation, so it is not a cache key; a missing or unreadable session
+// id leaves the key empty.
 func claudePromptCacheKeyOf(metadata json.RawMessage) string {
 	var fields map[string]json.RawMessage
 	if len(metadata) == 0 || kitutil.Unmarshal(metadata, &fields) != nil {
 		return ""
 	}
-	userId := fields["user_id"]
-	if len(userId) == 0 {
-		return ""
-	}
-	var sessionId string
-	if kitutil.GetJsonType(userId) == "string" {
-		// Claude Code writes the object as a JSON string; older clients may
-		// send the object itself, which the same decode below reads.
-		if kitutil.Unmarshal(userId, &sessionId) != nil || kitutil.Unmarshal([]byte(sessionId), &fields) != nil {
-			return ""
-		}
-	} else if kitutil.Unmarshal(userId, &fields) != nil {
-		return ""
-	}
-	rawSessionId := fields["session_id"]
-	if len(rawSessionId) == 0 || kitutil.Unmarshal(rawSessionId, &sessionId) != nil {
-		return ""
+	sessionId := claudeFieldString(fields["session_id"])
+	if sessionId == "" {
+		sessionId = claudeUserIdSession(fields["user_id"])
 	}
 	sessionId = strings.TrimSpace(sessionId)
 	// The cache key is capped in bytes, but the cut lands on a character
@@ -65,6 +54,64 @@ func claudePromptCacheKeyOf(metadata json.RawMessage) string {
 		sessionId = strings.ToValidUTF8(sessionId[:64], "")
 	}
 	return sessionId
+}
+
+// claudeUserIdSession answers the session id a user_id carries, in either of
+// the two shapes Claude Code has written: a JSON object (or a JSON string
+// holding one) with session_id, and the compound
+// user_<hash>_account_<uuid>_session_<uuid> string, whose session id is the
+// tail.
+func claudeUserIdSession(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if kitutil.GetJsonType(raw) != "string" {
+		var members map[string]json.RawMessage
+		if kitutil.Unmarshal(raw, &members) != nil {
+			return ""
+		}
+		return claudeFieldString(members["session_id"])
+	}
+	var value string
+	if kitutil.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	var members map[string]json.RawMessage
+	if kitutil.Unmarshal([]byte(value), &members) == nil {
+		if sessionId := claudeFieldString(members["session_id"]); sessionId != "" {
+			return sessionId
+		}
+	}
+	return claudeCompoundSessionId(value)
+}
+
+// claudeCompoundSessionId reads the tail of the compound user id. The marker
+// is looked up from the right, because the hash and the account id may contain
+// the same substring.
+func claudeCompoundSessionId(value string) string {
+	const marker = "_session_"
+	index := strings.LastIndex(value, marker)
+	if index < 0 {
+		return ""
+	}
+	sessionId := strings.TrimSpace(value[index+len(marker):])
+	if sessionId == "" || strings.ContainsAny(sessionId, " _") {
+		return ""
+	}
+	return sessionId
+}
+
+// claudeFieldString answers a JSON string member, or the empty string for any
+// other shape.
+func claudeFieldString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var value string
+	if kitutil.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
 }
 
 // claudePromptCacheKeyRaw is claudePromptCacheKeyOf in the raw form a Responses

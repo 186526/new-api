@@ -282,14 +282,42 @@ function toOptionUpdates(values: SafeguardFormValues): UpdateOptionRequest[] {
   }))
 }
 
-// The prompt applies to the LLM backend only, and the server refuses a
-// non-empty one on System One. Switching back therefore saves an empty prompt
-// rather than a value the panel no longer shows.
+// A save writes the two backend pairs and clears the single pair the policy
+// used before the split. A pair still only present in the old keys is adopted
+// by the backend that read it, so an instance upgraded from the old schema
+// keeps judging with the same model after the first save.
 function toValidatedValues(values: SafeguardFormValues): SafeguardFormValues {
-  if (values.backend === 'llm') {
+  const withPair = adoptLegacyPair(values)
+  // The prompt applies to the LLM judge. On System One the server refuses a
+  // non-empty one unless a fallback may run on the LLM backend, so it is kept
+  // exactly when that fallback can read it.
+  const keepsPrompt = withPair.backend === 'llm' || withPair.fallbackToLlm
+  const prompt = keepsPrompt ? withPair.prompt : ''
+  return { ...withPair, prompt, model: '', group: '' }
+}
+
+function adoptLegacyPair(values: SafeguardFormValues): SafeguardFormValues {
+  if (values.model === '') {
     return values
   }
-  return { ...values, prompt: '' }
+  if (values.backend === 'llm') {
+    if (values.llmModel !== '') {
+      return values
+    }
+    return {
+      ...values,
+      llmModel: values.model,
+      llmGroup: values.llmGroup || values.group,
+    }
+  }
+  if (values.sysoneModel !== '') {
+    return values
+  }
+  return {
+    ...values,
+    sysoneModel: values.model,
+    sysoneGroup: values.sysoneGroup || values.group,
+  }
 }
 
 type ModelCatalog = {
@@ -746,6 +774,10 @@ export function SafeguardClassifierSection(
   const llmModel = useWatch({ control: form.control, name: 'llmModel' })
   const llmGroup = useWatch({ control: form.control, name: 'llmGroup' })
   const prompt = useWatch({ control: form.control, name: 'prompt' })
+  const fallbackToLlm = useWatch({
+    control: form.control,
+    name: 'fallbackToLlm',
+  })
   const isLlm = backend === 'llm'
 
   const save = useMutation({
@@ -1112,7 +1144,7 @@ export function SafeguardClassifierSection(
               llmModel={llmModel}
               llmGroup={llmGroup}
               backend={backend}
-              prompt={isLlm ? prompt : ''}
+              prompt={isLlm || fallbackToLlm ? prompt : ''}
             />
           </div>
 

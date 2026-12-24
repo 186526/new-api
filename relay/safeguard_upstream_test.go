@@ -255,10 +255,12 @@ func TestSafeguardSelfTestSkipsBilling(t *testing.T) {
 		MaxTokens:   &maxTokens,
 		Temperature: common.GetPointer(0.0),
 	}
+	before := model.ConsumeLogsRecorded()
 	answer, err := relaySafeguardChat(safeguard.WithNoBilling(context.Background()), c, policy, request)
 	require.NoError(t, err)
 	assert.Contains(t, string(answer), "verdicts")
 	assert.Equal(t, int32(1), upstream.hits.Load())
+	assert.Equal(t, before, model.ConsumeLogsRecorded(), "a self-test round must not write a consume log")
 }
 
 // A malformed System One answer must come back as an error, so the classifier

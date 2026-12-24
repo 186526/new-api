@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 )
 
 // clientBodyForTest stores the body as the relay handler does, so a conversion
@@ -294,7 +295,7 @@ func TestRequestTypedOpenAI2MistralDropsStore(t *testing.T) {
 // member the conversion does not rewrite, must reach Mistral as the client sent
 // it. JSON objects are read as maps, so the order is not compared here.
 func TestRequestOpenAI2MistralForwardsTopLevelMembersUntouched(t *testing.T) {
-	body := `{"model":"m","prompt_cache_key":"a1b2c3","messages":[{"role":"user","content":"hi"}],"seed":42,"temperature":0.2,"top_k":5,"metadata":{"trace":"abc"},"chat_template_kwargs":{"thinking":true},"max_tokens":16}`
+	body := `{"model":"m","prompt_cache_key":"a1b2c3","messages":[{"role":"user","content":"hi"}],"random_seed":42,"temperature":0.2,"top_k":5,"metadata":{"trace":"abc"},"chat_template_kwargs":{"thinking":true},"max_tokens":16}`
 
 	encoded := conversionForTest(t, body)
 
@@ -700,6 +701,33 @@ func TestVibeProfileDoesNotChangeTheMessages(t *testing.T) {
 	if firstMetadata["session_id"] == secondMetadata["session_id"] {
 		t.Error("session_id did not differ between the two callers; the profile was not applied")
 	}
+}
+
+// A client that always sends OpenAI Chat extensions must still reach Mistral:
+// the two members with a Mistral spelling are renamed, and the rest are dropped
+// instead of answered with 422.
+func TestRequestOpenAI2MistralKeepsOnlyMembersMistralDeclares(t *testing.T) {
+	encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],
+		"max_completion_tokens":64,"seed":7,"stream_options":{"include_usage":true},
+		"reasoning":{"effort":"low"},"verbosity":"low","logit_bias":{"1":1},
+		"modalities":["text"],"audio":{"format":"wav"},"web_search_options":{}}`)
+
+	body, _ := decodedForTest(t, encoded)
+	for _, dropped := range []string{"max_completion_tokens", "seed", "stream_options", "reasoning", "verbosity", "logit_bias", "modalities", "audio", "web_search_options"} {
+		if _, exists := body[dropped]; exists {
+			t.Errorf("body still carries %q, which Mistral answers with 422", dropped)
+		}
+	}
+	assert.Equal(t, "64", string(body["max_tokens"]))
+	assert.Equal(t, "7", string(body["random_seed"]))
+}
+
+// An explicit Mistral spelling wins over the OpenAI alias.
+func TestRequestOpenAI2MistralKeepsAnExplicitMistralSpelling(t *testing.T) {
+	encoded := conversionForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":64,"max_tokens":128,"seed":7,"random_seed":9}`)
+	body, _ := decodedForTest(t, encoded)
+	assert.Equal(t, "128", string(body["max_tokens"]))
+	assert.Equal(t, "9", string(body["random_seed"]))
 }
 
 func TestRequestOpenAI2MistralForwardsOnlyStringMetadataValues(t *testing.T) {

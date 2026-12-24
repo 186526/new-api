@@ -186,6 +186,7 @@ func runSafeguardTextRound(c *gin.Context, request *dto.GeneralOpenAIRequest, sk
 	}
 	restoreBody, err := installRequestBody(c, body)
 	if err != nil {
+		refundSafeguardRound(c, info, skipBilling)
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	defer restoreBody()
@@ -195,9 +196,18 @@ func runSafeguardTextRound(c *gin.Context, request *dto.GeneralOpenAIRequest, sk
 	apiErr := TextHelper(c, info)
 	c.Writer = buffered.ResponseWriter
 	if apiErr != nil {
+		refundSafeguardRound(c, info, skipBilling)
 		return nil, apiErr
 	}
 	return buffered.Bytes(), nil
+}
+
+// refundSafeguardRound releases the pre-charge of a round that never settled,
+// so a failed judgement does not spend the caller's quota.
+func refundSafeguardRound(c *gin.Context, info *relaycommon.RelayInfo, skipBilling bool) {
+	if !skipBilling {
+		service.RefundRequestBilling(c, info)
+	}
 }
 
 // runSafeguardSystemOneRound forwards one System One body the way

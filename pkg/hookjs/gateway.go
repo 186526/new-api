@@ -175,6 +175,12 @@ func LoadedSetting() (string, bool) {
 // publishHookScripts replaces the served set with compiled and records the text
 // it came from. The caller holds scriptRegistryMu.
 func publishHookScripts(sources map[string]string, raw string) error {
+	// Compile before the swap: compileHookScripts only builds a lazy pool, so a
+	// syntax error would otherwise replace the running scripts and fail every
+	// request until the next valid save.
+	if err := Compile(sources); err != nil {
+		return err
+	}
 	compiled, err := compileHookScripts(sources, false)
 	if err != nil {
 		return err

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,6 +52,46 @@ function responseHook(input) {
 	})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"done":true,"terminal":"claude"}`, string(responseResult.Body))
+}
+
+func TestBundledQuickJSKeepsNonASCIIInputAndOutput(t *testing.T) {
+	if len(quickjsWASM) == 0 {
+		t.Skip("quickjs.wasm is not present")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	runtime, err := NewWithConfig(ctx, `
+function requestHook(input) {
+	return {
+		action: "rewrite",
+		body: { echo: input.body.content, typed: "中文 🙂 مرحبا" },
+		note: "中文 🙂 مرحبا"
+	};
+}
+function responseHook(input) {
+	return { action: "annotate", note: "观测 🙂 مرحبا" };
+}
+`, Config{Timeout: 2 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, runtime.Close(context.Background())) })
+
+	content := "中文测试 🙂 مرحبا a\"b\\c\u2028d"
+	body, err := json.Marshal(map[string]string{"content": content})
+	require.NoError(t, err)
+	result, err := runtime.Request(ctx, RequestHookInput{Body: body})
+	require.NoError(t, err)
+	var rewrote struct {
+		Echo  string `json:"echo"`
+		Typed string `json:"typed"`
+	}
+	require.NoError(t, json.Unmarshal(result.Body, &rewrote))
+	assert.Equal(t, content, rewrote.Echo)
+	assert.Equal(t, "中文 🙂 مرحبا", rewrote.Typed)
+
+	observed, err := runtime.Observe(ctx, ObserveInput{})
+	require.NoError(t, err)
+	assert.Equal(t, ResponseActionAnnotate, observed.Action)
+	assert.Equal(t, "观测 🙂 مرحبا", observed.Note)
 }
 
 func TestBundledQuickJSHookRunsOnASecondCall(t *testing.T) {
@@ -126,13 +166,13 @@ function requestHook(input) {
 	}
 	require.NoError(t, json.Unmarshal(result.Body, &answered))
 	assert.Equal(t, "gpt-test", answered.Model)
-	// Both line separators reach the script without ending a line of the
-	// program that carries the input, and so do a quote and a backslash.
-	assert.Contains(t, answered.Text, "\u2028")
-	assert.Contains(t, answered.Text, "\u2029")
-	assert.Contains(t, answered.Text, "\"q\"")
-	assert.Contains(t, answered.Text, "\\backslash")
-	assert.Equal(t, utf8.RuneCountInString(answered.Text), answered.Length)
+	// The whole string survives the byte list and the UTF-8 decode, so two
+	// line separators, a quote, a backslash and every non-ASCII character are
+	// compared, not just searched for.
+	assert.Equal(t, "中文 🙂 \u2028 \u2029 \"q\" \\backslash", answered.Text)
+	// A JavaScript string counts UTF-16 code units, so the emoji adds one to
+	// the rune count.
+	assert.Equal(t, len(utf16.Encode([]rune(answered.Text))), answered.Length)
 	assert.NotZero(t, answered.First)
 }
 

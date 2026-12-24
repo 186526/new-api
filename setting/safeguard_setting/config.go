@@ -123,7 +123,10 @@ func Validate(candidate Policy) string {
 	if candidate.FallbackToLLM && candidate.Backend != BackendLLM && strings.TrimSpace(candidate.LLMModel) == "" {
 		return "llm_model is required when fallback_to_llm is on"
 	}
-	if candidate.Backend == BackendSystemOne && strings.TrimSpace(candidate.Prompt) != "" {
+	// A prompt configures the LLM judge. On the System One backend it is
+	// refused, unless a fallback judgement may run on the LLM backend and the
+	// administrator prepares the prompt the fallback reads.
+	if candidate.Backend == BackendSystemOne && !candidate.FallbackToLLM && strings.TrimSpace(candidate.Prompt) != "" {
 		return "a custom prompt applies only to the llm backend"
 	}
 	if candidate.Timeout <= 0 || candidate.Timeout > 300 {

@@ -125,6 +125,19 @@ func TestHookInputProgramCarriesChineseEmojiAndLineSeparators(t *testing.T) {
 	assert.Equal(t, "中文 🙂 \u2028 \u2029 \"quote\" \\backslash", decoded.Body["text"])
 }
 
+// The embedded runtime has no TextDecoder, so a byte list read with
+// String.fromCharCode is a Latin-1 string until it is decoded. Every non-ASCII
+// character must survive, and an Arabic run shares the 0xED lead byte with no
+// surrogate, so the repair must leave it alone.
+func TestRepairWTF8SurrogatesRebuildsEmojiAndLeavesOtherText(t *testing.T) {
+	// CESU-8 of 🙂 is ED A0 BD ED B9 82.
+	repaired := repairWTF8Surrogates([]byte("\xed\xa0\xbd\xed\xb9\x82"))
+	assert.Equal(t, "🙂", string(repaired))
+	assert.Equal(t, "مرحبا 中文", string(repairWTF8Surrogates([]byte("مرحبا 中文"))))
+	// A high half without its partner is not a character.
+	assert.Equal(t, "\uFFFD", string(repairWTF8Surrogates([]byte("\xed\xa0\xbd"))))
+}
+
 func TestHookInputProgramRefusesMoreThanOneMiB(t *testing.T) {
 	encoded := make([]byte, hookjsInputLimit+1)
 	for index := range encoded {

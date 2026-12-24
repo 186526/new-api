@@ -258,7 +258,11 @@ func decodeResponseResult(encoded []byte) (ResponseHookResult, error) {
 }
 
 func decodeScriptResult(encoded []byte) (ScriptResult, error) {
-	trimmed := bytes.TrimSpace(encoded)
+	// The output is JSON regardless of how its text is encoded, and the decoder
+	// reads member values as characters. A build without TextDecoder emits the
+	// halves of a surrogate pair as WTF-8, so decoding before the parser keeps
+	// an emoji and a plain Arabic letter apart.
+	trimmed := bytes.TrimSpace(repairWTF8Surrogates(encoded))
 	if len(trimmed) == 0 {
 		return ScriptResult{}, fmt.Errorf("%w: empty output", ErrInvalidResult)
 	}
@@ -287,9 +291,6 @@ func decodeScriptResult(encoded []byte) (ScriptResult, error) {
 	}
 	if result.Action == "reject" && (result.Status < 0 || result.Status > 599) {
 		return ScriptResult{}, fmt.Errorf("%w: invalid rejection status %d", ErrInvalidResult, result.Status)
-	}
-	if len(result.Body) > 0 {
-		result.Body = repairWTF8Surrogates(result.Body)
 	}
 	if err := validateJSONValue(result.Body); err != nil {
 		return ScriptResult{}, fmt.Errorf("%w: result body: %v", ErrInvalidResult, err)

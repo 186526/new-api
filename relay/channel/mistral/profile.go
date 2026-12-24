@@ -35,6 +35,7 @@ type vibeRequestHints struct {
 	codexSessionID          string
 	clientMetadataSessionID string
 	promptCacheKey          string
+	claudeSessionHeader     string
 	legacySessionHeader     string
 	firstUserText           string
 	lastUserText            string
@@ -180,6 +181,8 @@ func explicitVibeIdentity(hints vibeRequestHints) (identity, source string) {
 		return hints.affinityHeader, "client_header"
 	case hints.metadataSessionID != "":
 		return hints.metadataSessionID, "metadata_session"
+	case hints.claudeSessionHeader != "":
+		return hints.claudeSessionHeader, "claude_header"
 	case hints.codexSessionID != "":
 		return hints.codexSessionID, "codex_header"
 	case hints.clientMetadataSessionID != "":
@@ -394,6 +397,7 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 			strings.TrimSpace(c.GetHeader("Thread_id")),
 			strings.TrimSpace(c.GetHeader("Thread-Id")),
 		)
+		hints.claudeSessionHeader = strings.TrimSpace(c.GetHeader("X-Claude-Code-Session-Id"))
 		hints.legacySessionHeader = strings.TrimSpace(c.GetHeader("X-Session-Id"))
 	}
 
@@ -457,6 +461,27 @@ func metadataSessionID(raw json.RawMessage) string {
 	sessionID := strings.TrimSpace(jsonString(members["session_id"]))
 	if nested := metadataUserIDMembers(members["user_id"]); nested != nil {
 		sessionID = firstNonEmptyString(sessionID, strings.TrimSpace(jsonString(nested["session_id"])))
+	}
+	if sessionID == "" {
+		// Claude Code has also written the session id as the tail of a
+		// compound user id, user_<hash>_account_<uuid>_session_<uuid>.
+		sessionID = compoundSessionID(members["user_id"])
+	}
+	return sessionID
+}
+
+// compoundSessionID reads the session id from the compound Claude Code user id
+// form. The marker is looked up from the right so a hash or account id that
+// contains it cannot win.
+func compoundSessionID(raw json.RawMessage) string {
+	value := strings.TrimSpace(jsonString(raw))
+	index := strings.LastIndex(value, "_session_")
+	if index < 0 {
+		return ""
+	}
+	sessionID := strings.TrimSpace(value[index+len("_session_"):])
+	if sessionID == "" || strings.ContainsAny(sessionID, " _") {
+		return ""
 	}
 	return sessionID
 }

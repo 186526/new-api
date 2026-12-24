@@ -465,6 +465,35 @@ func TestSessionAffinityNeverHashesMessageText(t *testing.T) {
 	}
 }
 
+// Claude Code sends its session id as its own header; it names one
+// conversation, so the profile must use it as the cache route and repeat it as
+// the session id.
+func TestResolveVibeRequestIdentityReadsTheClaudeCodeSessionHeader(t *testing.T) {
+	c := profileContextForTest(t, `{"messages":[{"role":"user","content":"hi"}]}`)
+	c.Request.Header.Set("X-Claude-Code-Session-Id", "claude-session")
+
+	identity := resolveVibeRequestIdentity(c, nil, profileInfoForTest(42))
+
+	if identity.Affinity != "claude-session" {
+		t.Errorf("Affinity = %q, want the Claude Code session id", identity.Affinity)
+	}
+	if identity.SessionID != "claude-session" {
+		t.Errorf("SessionID = %q, want the Claude Code session id", identity.SessionID)
+	}
+}
+
+// Claude Code also writes the session id as the tail of a compound user id,
+// which the body path has to read or that client keeps a cold cache.
+func TestResolveVibeRequestIdentityReadsTheCompoundUserId(t *testing.T) {
+	body := `{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"user_0784b260_account_261d5434_session_b4e5aaaa-9a3e-47c4"}}`
+
+	identity := resolveVibeRequestIdentity(profileContextForTest(t, body), nil, profileInfoForTest(42))
+
+	if identity.Affinity != "b4e5aaaa-9a3e-47c4" {
+		t.Errorf("Affinity = %q, want the compound user id's session tail", identity.Affinity)
+	}
+}
+
 // An id the client declares always wins over the derived route, whatever the
 // mode, so a client that pins its own route keeps it.
 func TestSessionAffinityLeavesAClientRouteAlone(t *testing.T) {

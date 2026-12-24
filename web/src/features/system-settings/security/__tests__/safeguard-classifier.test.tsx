@@ -241,6 +241,67 @@ describe('safeguard classifier settings', () => {
     )
   })
 
+  it('keeps the prompt on System One only when the LLM fallback may read it', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.backend': 'systemone',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.fallback_to_llm': true,
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
+      'safeguard_setting.prompt': 'judge carefully',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Save Changes' })
+    )
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [, body] = put.mock.calls[0]
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { key: 'safeguard_setting.prompt', value: 'judge carefully' },
+      ])
+    )
+  })
+
+  it('adopts a pre-split pair and clears the legacy keys on save', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.backend': 'systemone',
+      'safeguard_setting.sysone_model': '',
+      'safeguard_setting.sysone_group': '',
+      'safeguard_setting.model': 'decision-model',
+      'safeguard_setting.group': 'vip',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Save Changes' })
+    )
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [, body] = put.mock.calls[0]
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { key: 'safeguard_setting.sysone_model', value: 'decision-model' },
+        { key: 'safeguard_setting.sysone_group', value: 'vip' },
+        { key: 'safeguard_setting.model', value: '' },
+        { key: 'safeguard_setting.group', value: '' },
+      ])
+    )
+  })
+
   it('reports a dangerous and an ordinary case against their expectations', async () => {
     mockCatalog()
     const post = vi.spyOn(api, 'post').mockResolvedValue(
@@ -261,6 +322,8 @@ describe('safeguard classifier settings', () => {
               flagged: true,
               pass: true,
               status: 'ok',
+              backend: 'llm',
+              model: 'fallback-judge',
             },
             {
               id: 'ordinary',
@@ -285,6 +348,7 @@ describe('safeguard classifier settings', () => {
 
     expect(await screen.findByText('Passed')).toBeVisible()
     expect(await screen.findByText('False positive')).toBeVisible()
+
     expect(screen.getByText(/1 of 2 cases passed/)).toBeVisible()
     const [, payload] = post.mock.calls[0]
     const cases = (payload as { cases: Array<{ expected: string }> }).cases

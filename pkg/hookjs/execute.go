@@ -47,12 +47,14 @@ func hookCallProgram() string {
 
 // hookInputLiteralPrefix, the byte list and hookInputLiteralSuffix form the
 // JavaScript that rebuilds the JSON text of the input. The bytes are numbers
-// joined with commas, read one at a time so a multi-byte character reads back
-// byte by byte, and the marker ends the statement on a line of its own: the
-// embedded QuickJS answers an empty string for a JSON.parse call that starts a
-// longer, multi-line program.
+// joined with commas, read one at a time as a Latin-1 string, and decoded back
+// into UTF-8 by the runtime's own escape/decodeURIComponent pair: QuickJS has
+// no TextDecoder, and String.fromCharCode on a raw byte turns every non-ASCII
+// character into its Latin-1 spelling. The marker ends the statement on a line
+// of its own: the embedded QuickJS answers an empty string for a JSON.parse
+// call that starts a longer, multi-line program.
 const hookInputLiteralPrefix = "JSON.parse((function(){var bytes=["
-const hookInputLiteralSuffix = "],text='',index=0;while(index<bytes.length){text+=String.fromCharCode(bytes[index]);index=index+1;}return text;})())"
+const hookInputLiteralSuffix = "],text='',index=0;while(index<bytes.length){text+=String.fromCharCode(bytes[index]);index=index+1;}return decodeURIComponent(escape(text));})())"
 const hookInputLiteralMarker = "\n"
 
 // encodedCallLiteral answers the JavaScript expression the input object is
@@ -89,21 +91,6 @@ func encodedCallBytes(program string) ([]byte, error) {
 		encoded = append(encoded, byte(value))
 	}
 	return encoded, nil
-}
-
-// isLoneSurrogate reports whether data starts with the WTF-8 form of a
-// surrogate half, which UTF-8 readers reject.
-func isLoneSurrogate(data []byte) bool {
-	return len(data) >= 3 && data[0] == 0xED && data[1] >= 0xA0 && data[1] <= 0xBF
-}
-
-// readLoneSurrogate answers the surrogate half a WTF-8 encoding spells, or
-// U+FFFD when the bytes encode a different replacement character.
-func readLoneSurrogate(data []byte) rune {
-	if len(data) < 3 || data[0] != 0xED {
-		return utf8.RuneError
-	}
-	return rune(data[1]&0x3F)<<6 | rune(data[2]&0x3F)
 }
 
 // runner executes one pre-encoded ScriptCall. A production runner owns the
@@ -202,12 +189,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 // repairWTF8Surrogates turns the halves this QuickJS build writes for a
 // surrogate pair back into one character. The embedded runtime reaches UTF-8
 // through a narrow code-unit path: JS_ToCStringLen2 and its JSON writer emit a
-// high half as ED A0.. and a low half as ED B0.. plus six bits, which no UTF-8
-// reader accepts, so an emoji arrives as bytes ED A0.. ED B9... The wasm is
-// fixed, so the host repairs every answer: a high half followed by a low half
-// becomes the character, a half without its partner becomes U+FFFD, and text
-// that is already valid UTF-8 passes through untouched. The C0.. form denotes
-// a 12-bit unit of the same kind.
+// high half as ED A0.. ED 80.. and a low half as ED B0.. ED 80.., which no
+// UTF-8 reader accepts, so an emoji arrives as six bytes. The wasm is fixed, so
+// the host repairs every answer: a high half followed by a low half becomes the
+// character, a half without its partner becomes U+FFFD, and text that is
+// already valid UTF-8 passes through untouched.
 func repairWTF8Surrogates(data []byte) []byte {
 	if !bytes.Contains(data, []byte("\xed")) {
 		return data
@@ -235,16 +221,14 @@ func repairWTF8Surrogates(data []byte) []byte {
 	return repaired
 }
 
-// readWTF8CodeUnit reads one surrogate half: the ED A0.. / ED B0.. three-byte
-// form, or the C0.. / D8.. DB.. two-byte form the runtime writes elsewhere.
+// readWTF8CodeUnit reads one surrogate half, which the runtime writes as the
+// three-byte ED A0.. / ED B0.. form: ED carries five bits, the continuation
+// bytes six each. Any other bytes are ordinary UTF-8 and answer no width.
 func readWTF8CodeUnit(data []byte) (rune, int) {
-	if len(data) >= 3 && data[0] == 0xED && data[1] >= 0xA0 && data[1] <= 0xBF && data[2] >= 0x80 && data[2] <= 0xBF {
-		return rune(data[1]&0x0F)<<6 | rune(data[2]&0x3F), 3
+	if len(data) < 3 || data[0] != 0xED || data[1] < 0xA0 || data[1] > 0xBF || data[2] < 0x80 || data[2] > 0xBF {
+		return 0, 0
 	}
-	if len(data) >= 2 && (data[0] == 0xC0 || data[0] >= 0xD8 && data[0] <= 0xDB) && data[1] >= 0x80 && data[1] <= 0xBF {
-		return rune(data[0]&0x1F)<<6 | rune(data[1]&0x3F), 2
-	}
-	return 0, 0
+	return 0xD000 | rune(data[1]&0x3F)<<6 | rune(data[2]&0x3F), 3
 }
 
 // Request evaluates the installed script against one request.

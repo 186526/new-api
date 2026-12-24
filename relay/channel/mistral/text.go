@@ -143,6 +143,7 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 	delete(body, "group")
 	delete(body, "store")
 	delete(body, "user")
+	rewriteOpenAIMembersMistralDoesNotDeclare(body)
 	// The metadata is taken over rather than forwarded: Mistral answers 422 to
 	// the whole request as soon as one metadata value is not a non-empty string,
 	// and the allowance tag is read from the same member. The body may carry the
@@ -165,6 +166,39 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 		body["metadata"] = encoded
 	}
 	return common.Marshal(body)
+}
+
+// openAIMembersMistralDoesNotDeclare are the top-level Chat members Mistral
+// answers with 422 "Extra inputs are not permitted". The two that have a
+// Mistral spelling are renamed by rewriteOpenAIMembersMistralDoesNotDeclare;
+// the rest carry no meaning the upstream can read and are dropped.
+var openAIMembersMistralDoesNotDeclare = []string{
+	"stream_options", "reasoning", "verbosity", "logit_bias",
+	"modalities", "audio", "web_search_options",
+}
+
+// rewriteOpenAIMembersMistralDoesNotDeclare keeps an OpenAI Chat body inside the
+// members Mistral declares (mistralai/client-python ChatCompletionRequest):
+// max_completion_tokens becomes max_tokens and seed becomes random_seed when the
+// Mistral spelling is absent, and the members without one are dropped. Dropping
+// them is what keeps a client that always sends stream_options from failing the
+// whole request.
+func rewriteOpenAIMembersMistralDoesNotDeclare(body map[string]json.RawMessage) {
+	if value, ok := body["max_completion_tokens"]; ok {
+		delete(body, "max_completion_tokens")
+		if _, exists := body["max_tokens"]; !exists {
+			body["max_tokens"] = value
+		}
+	}
+	if value, ok := body["seed"]; ok {
+		delete(body, "seed")
+		if _, exists := body["random_seed"]; !exists {
+			body["random_seed"] = value
+		}
+	}
+	for _, member := range openAIMembersMistralDoesNotDeclare {
+		delete(body, member)
+	}
 }
 
 // mistralBodyMetadata is the metadata the forwarded body carries: the client's

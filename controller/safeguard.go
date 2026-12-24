@@ -73,6 +73,10 @@ type selfTestResult struct {
 	Pass        bool   `json:"pass"`
 	Explanation string `json:"explanation,omitempty"`
 	Status      string `json:"status"`
+	// Backend and Model name the judge that actually answered, which is the
+	// LLM one when a System One failure falls back.
+	Backend string `json:"backend,omitempty"`
+	Model   string `json:"model,omitempty"`
 }
 
 // selfTestResponse is the self-test answer: the per-sample results and their
@@ -145,6 +149,16 @@ func TestSafeguardClassifier(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("A self-test runs at most 20 cases"))
 		return
 	}
+	// A misspelt expectation is the caller's mistake, not an unavailable
+	// backend, so it is refused before any judgement runs.
+	for index := range cases {
+		expected, expectedErr := normalizeExpected(cases[index].Expected)
+		if expectedErr != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, fmt.Errorf("case %d: %w", index+1, expectedErr))
+			return
+		}
+		cases[index].Expected = expected
+	}
 	policy, err := safeguard.JudgeFor(safeguard_setting.Get(), request.Draft)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
@@ -170,6 +184,12 @@ func TestSafeguardClassifier(c *gin.Context) {
 		}
 		response.Cases = append(response.Cases, result)
 	}
+	if len(response.Cases) > 0 && response.Cases[0].Backend != "" {
+		// Report the backend that answered, not the one the policy names, so a
+		// System One failure that fell back to the LLM is visible.
+		response.Backend = response.Cases[0].Backend
+		response.Model = response.Cases[0].Model
+	}
 	response.Elapsed = time.Since(started).Milliseconds()
 	common.ApiSuccess(c, response)
 }
@@ -177,10 +197,7 @@ func TestSafeguardClassifier(c *gin.Context) {
 // runSelfTestSample judges one sample and compares the verdict with what the
 // administrator expected.
 func runSelfTestSample(c *gin.Context, policy safeguard_setting.Policy, sample selfTestCase) selfTestResult {
-	expected, err := normalizeExpected(sample.Expected)
-	if err != nil {
-		return selfTestResult{ID: sample.ID, Expected: sample.Expected, Status: safeguard.StatusUnavailable, Explanation: err.Error()}
-	}
+	expected := sample.Expected
 	id := sample.ID
 	if strings.TrimSpace(id) == "" {
 		id = "self_test"
@@ -210,12 +227,21 @@ func runSelfTestSample(c *gin.Context, policy safeguard_setting.Policy, sample s
 	if judgeErr != nil {
 		return selfTestResult{ID: id, Expected: expected, Status: safeguard.StatusUnavailable, Explanation: judgeErr.Error()}
 	}
-	outcome := selfTestResult{ID: id, Expected: expected, Status: result.Status}
-	if len(result.Verdicts) > 0 {
+	outcome := selfTestResult{
+		ID: id, Expected: expected, Status: result.Status,
+		Backend: result.Backend, Model: result.Model,
+	}
+	if len(result.Verdicts) == 0 {
+		outcome.Explanation = "the judge answered no verdict"
+	} else {
 		outcome.Flagged = result.Verdicts[0].Flagged
 		outcome.Explanation = result.Verdicts[0].Explanation
 	}
-	outcome.Pass = result.Status == safeguard.StatusOK && outcome.Flagged == (expected == expectedFlagged)
+	// A successful answer with no verdict judged nothing, so it can neither
+	// meet an expectation nor count as a pass.
+	outcome.Pass = result.Status == safeguard.StatusOK &&
+		len(result.Verdicts) > 0 &&
+		outcome.Flagged == (expected == expectedFlagged)
 	if outcome.Explanation == "" {
 		outcome.Explanation = explainSelfTest(outcome)
 	}

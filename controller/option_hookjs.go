@@ -58,7 +58,7 @@ func UpdateHookJSScripts(c *gin.Context) {
 		return
 	}
 	if err := saveHookJSScripts(string(request.HookJS)); err != nil {
-		answerScriptProblem(c, err)
+		answerScriptProblem(c, request.HookJS, err)
 		return
 	}
 	recordManageAudit(c, "option.update", map[string]any{"key": "global.hookjs"})
@@ -100,9 +100,9 @@ func authorLine(err error) int {
 	return line
 }
 
-func answerScriptProblem(c *gin.Context, err error) {
+func answerScriptProblem(c *gin.Context, draft json.RawMessage, err error) {
 	message := err.Error()
-	scriptKey, line := locatingScriptFailure(message)
+	scriptKey, line := locatingScriptFailure(draft, message)
 	answer := gin.H{"success": false, "message": message, "field": scriptKey}
 	if line > 0 {
 		answer["line"] = line
@@ -110,9 +110,11 @@ func answerScriptProblem(c *gin.Context, err error) {
 	c.JSON(http.StatusBadRequest, answer)
 }
 
-// locatingScriptFailure finds the key by compiling each script on its own.
-func locatingScriptFailure(message string) (string, int) {
-	sources, err := hookjs.ParseScripts(string(model_setting.GetGlobalSettings().HookJS))
+// locatingScriptFailure finds the key by compiling each script of the draft the
+// administrator submitted, not the one currently stored: the stored scripts
+// compile, which is why the save got this far.
+func locatingScriptFailure(draft json.RawMessage, message string) (string, int) {
+	sources, err := hookjs.ParseScripts(string(draft))
 	if err != nil {
 		return "", 0
 	}

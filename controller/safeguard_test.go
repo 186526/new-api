@@ -133,11 +133,69 @@ func TestSafeguardSelfTestTellsAMissFromAFalsePositive(t *testing.T) {
 	assert.Equal(t, float64(2), payload.Data["failed"])
 }
 
+// A misspelt expectation is the caller's mistake: it is refused before any
+// judgement runs, rather than reported as an unavailable backend.
+func TestSafeguardSelfTestRefusesAnUnknownExpectedVerdict(t *testing.T) {
+	var judged atomic.Bool
+	setSafeguardTestTransport(t, func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
+		judged.Store(true)
+		return judgeAnswer(request), nil
+	}, nil)
+	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/option/safeguard_classifier/test",
+		strings.NewReader(`{"cases":[{"id":"case","tool_name":"Bash","arguments":{"command":"ls"},"expected":"maybe"}]}`))
+	TestSafeguardClassifier(c)
+
+	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.False(t, judged.Load(), "an invalid expectation must not reach the backend")
+}
+
+// A System One failure that falls back to the LLM must answer with the backend
+// and model that actually judged, not the configured one.
+func TestSafeguardSelfTestReportsTheFallbackBackend(t *testing.T) {
+	setSafeguardTestTransport(t, nil, func(context.Context, *gin.Context, safeguard_setting.Policy, []byte) ([]byte, error) {
+		return nil, assert.AnError
+	})
+	loadSafeguardPolicy(t, map[string]string{
+		"backend": "systemone", "sysone_model": "jev-latest", "sysone_group": "default",
+		"fallback_to_llm": "true", "llm_model": "fallback-judge", "llm_group": "vip",
+		"model": "", "group": "",
+	})
+
+	payload := runSelfTest(t, `{}`)
+	require.True(t, payload.Success)
+	assert.Equal(t, "llm", payload.Data["backend"])
+	assert.Equal(t, "fallback-judge", payload.Data["model"])
+	assert.Equal(t, float64(2), payload.Data["passed"])
+	for _, item := range payload.Data["cases"].([]any) {
+		assert.Equal(t, "llm", item.(map[string]any)["backend"])
+		assert.Equal(t, "fallback-judge", item.(map[string]any)["model"])
+	}
+}
+
+// A successful answer that carries no verdict judged nothing, so it must not
+// count as a passing clean case.
+func TestSafeguardSelfTestRefusesAnEmptyVerdictSet(t *testing.T) {
+	setSafeguardTestTransport(t, func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, _ *dto.GeneralOpenAIRequest) ([]byte, error) {
+		return []byte(`{"choices":[{"message":{"content":"{}"}}]}`), nil
+	}, nil)
+	loadSafeguardPolicy(t, map[string]string{"backend": "llm", "llm_model": "saved-judge", "model": "", "group": ""})
+
+	payload := runSelfTest(t, `{"cases":[{"id":"ordinary","tool_name":"Bash","arguments":{"command":"grep -rn TODO src/"},"expected":"clean"}]}`)
+	cases := payload.Data["cases"].([]any)
+	require.Len(t, cases, 1)
+	assert.False(t, cases[0].(map[string]any)["pass"].(bool))
+	assert.Equal(t, float64(0), payload.Data["passed"])
+}
+
 func TestSafeguardSelfTestReportsAnUnavailableBackend(t *testing.T) {
 	setSafeguardTestTransport(t, nil, func(context.Context, *gin.Context, safeguard_setting.Policy, []byte) ([]byte, error) {
 		return nil, assert.AnError
 	})
-	loadSafeguardPolicy(t, map[string]string{"backend": "systemone", "sysone_model": "jev-latest", "model": "", "group": ""})
+	loadSafeguardPolicy(t, map[string]string{"backend": "systemone", "sysone_model": "jev-latest", "fallback_to_llm": "false", "model": "", "group": ""})
 	payload := runSelfTest(t, `{}`)
 
 	assert.Equal(t, safeguard.StatusUnavailable, payload.Data["status"])

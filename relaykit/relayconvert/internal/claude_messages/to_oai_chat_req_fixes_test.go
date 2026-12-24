@@ -138,6 +138,26 @@ func TestPromptCacheKeyDerivedFromMetadataSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, plain.PromptCacheKey)
 
+	// Claude Code has also written the session id as the tail of a compound
+	// user id, and it sends a top-level metadata.session_id beside it.
+	compound, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Metadata:  json.RawMessage(`{"user_id":"user_0784b260bff170af_account_261d5434-c8c2-431f-b07d-2e480cd4622f_session_b4e5aaaa-9a3e-47c4-84ad-3a70f38c676e"}`),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	assert.Equal(t, "b4e5aaaa-9a3e-47c4-84ad-3a70f38c676e", compound.PromptCacheKey)
+
+	topLevel, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Metadata:  json.RawMessage(`{"session_id":"top-level-session","user_id":{"device_id":"dev"}}`),
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+	assert.Equal(t, "top-level-session", topLevel.PromptCacheKey)
+
 	long, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
 		Model:     "claude-test",
 		MaxTokens: lo.ToPtr(uint(64)),
