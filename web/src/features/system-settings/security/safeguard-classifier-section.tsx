@@ -293,30 +293,42 @@ function toValidatedValues(values: SafeguardFormValues): SafeguardFormValues {
   // exactly when that fallback can read it.
   const keepsPrompt = withPair.backend === 'llm' || withPair.fallbackToLlm
   const prompt = keepsPrompt ? withPair.prompt : ''
-  return { ...withPair, prompt, model: '', group: '' }
+  // The single pair is kept for the pods that still read it during a rolling
+  // upgrade: it mirrors the backend that is active now. A later release can
+  // clear it once every instance reads the split keys.
+  const activeModel =
+    withPair.backend === 'llm' ? withPair.llmModel : withPair.sysoneModel
+  const activeGroup =
+    withPair.backend === 'llm' ? withPair.llmGroup : withPair.sysoneGroup
+  return {
+    ...withPair,
+    prompt,
+    model: activeModel,
+    group: activeGroup,
+  }
 }
 
 function adoptLegacyPair(values: SafeguardFormValues): SafeguardFormValues {
   if (values.model === '') {
     return values
   }
+  // The single pair is adopted only by an instance that has never saved the
+  // split keys. Once either split pair is set, the legacy pair is the mirror of
+  // the backend that saved last and must not move to the other backend.
+  if (values.llmModel !== '' || values.sysoneModel !== '') {
+    return values
+  }
   if (values.backend === 'llm') {
-    if (values.llmModel !== '') {
-      return values
-    }
     return {
       ...values,
       llmModel: values.model,
-      llmGroup: values.llmGroup || values.group,
+      llmGroup: values.group,
     }
-  }
-  if (values.sysoneModel !== '') {
-    return values
   }
   return {
     ...values,
     sysoneModel: values.model,
-    sysoneGroup: values.sysoneGroup || values.group,
+    sysoneGroup: values.group,
   }
 }
 

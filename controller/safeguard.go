@@ -188,7 +188,9 @@ func TestSafeguardClassifier(c *gin.Context) {
 	// Report the backends that answered, not the one the policy names, so a
 	// System One failure that fell back to the LLM is visible. A run whose
 	// cases disagree names every backend in order; one backend answers alone.
-	response.Backend, response.Model = answeredBackends(response.Cases)
+	if backend, answeredModel := answeredBackends(response.Cases); backend != "" {
+		response.Backend, response.Model = backend, answeredModel
+	}
 
 	response.Elapsed = time.Since(started).Milliseconds()
 	common.ApiSuccess(c, response)
@@ -336,14 +338,15 @@ func buildSafeguardSummary(result safeguard.ClassifyResult, elapsed time.Duratio
 	}
 }
 
-// answeredBackends summarises the judges that answered the cases. A backend
-// that only some cases reached is still listed, because the policy names the
-// configured one and the fallback is what an administrator needs to see.
+// answeredBackends summarises the judges that actually judged a case. A
+// backend that only some cases reached is still listed, because the policy
+// names the configured one and the fallback is what an administrator needs to
+// see, but a case the backend could not judge names nothing.
 func answeredBackends(cases []selfTestResult) (string, string) {
 	backends := make([]string, 0, 2)
 	models := make([]string, 0, 2)
 	for _, item := range cases {
-		if item.Backend == "" || slices.Contains(backends, item.Backend) {
+		if item.Status != safeguard.StatusOK || item.Backend == "" || slices.Contains(backends, item.Backend) {
 			continue
 		}
 		backends = append(backends, item.Backend)

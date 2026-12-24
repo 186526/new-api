@@ -151,7 +151,7 @@ func readEscapedRune(rest string) (rune, int, error) {
 		return 0, 0, errors.New("invalid \\u escape")
 	}
 	char := rune(value)
-	if char < 0xD800 || char > 0xDFFF || len(rest) < 10 || rest[4] != '\\' || rest[5] != 'u' {
+	if char < 0xD800 || char > 0xDBFF || len(rest) < 10 || rest[4] != '\\' || rest[5] != 'u' {
 		return char, 4, nil
 	}
 	low, err := strconv.ParseUint(rest[6:10], 16, 32)

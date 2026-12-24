@@ -144,6 +144,18 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 	delete(body, "store")
 	delete(body, "user")
 	rewriteOpenAIMembersMistralDoesNotDeclare(body)
+	// A session the adaptor resolved from a request header is written here as
+	// well, because the plain chat entry forwards the client's own bytes and
+	// the struct member never reaches that path. An explicit client value wins.
+	if request != nil && request.PromptCacheKey != "" {
+		if _, exists := body["prompt_cache_key"]; !exists {
+			encoded, err := common.Marshal(request.PromptCacheKey)
+			if err != nil {
+				return nil, err
+			}
+			body["prompt_cache_key"] = encoded
+		}
+	}
 	// The metadata is taken over rather than forwarded: Mistral answers 422 to
 	// the whole request as soon as one metadata value is not a non-empty string,
 	// and the allowance tag is read from the same member. The body may carry the

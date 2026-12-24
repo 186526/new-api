@@ -130,7 +130,10 @@ type RelayInfo struct {
 	// MistralAffinitySource names where a Mistral request's x-affinity value
 	// came from (client header, metadata, session fallback or token fallback).
 	MistralAffinitySource string
-	isFirstResponse       bool
+	// MistralAffinity is the x-affinity value the conversion resolved, kept so
+	// the header writer does not resolve the identity a second time.
+	MistralAffinity string
+	isFirstResponse bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool

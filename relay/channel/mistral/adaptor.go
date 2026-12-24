@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -40,11 +41,16 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	// The session a client declares only in its headers has to be read before
+	// attribution runs: attribution writes the caller-derived fallback ids into
+	// the metadata, and reading them back would turn that fallback into a cache
+	// key shared by every conversation of the token.
+	backfillPromptCacheKey(c, converted, info)
 	converted, err = attributedRequest(c, converted, info)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	backfillPromptCacheKey(c, converted, info)
+	cacheDeclaredAffinity(c, info)
 	body, err := requestTypedOpenAI2Mistral(converted, requestBodyLedger(info))
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -94,7 +100,11 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	ApplyUpstreamUserAgent(info.ApiKey, *req)
 	// x-affinity routes the prompt cache to the same upstream node; it does not
 	// affect billing, so every Mistral request may carry it.
-	if affinity := resolveVibeRequestIdentity(c, nil, info).Affinity; affinity != "" {
+	affinity := info.MistralAffinity
+	if affinity == "" {
+		affinity = resolveVibeRequestIdentity(c, nil, info).Affinity
+	}
+	if affinity != "" {
 		req.Set("x-affinity", affinity)
 	}
 	return nil
@@ -117,10 +127,14 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 	ledger := requestBodyLedger(info)
+	// Read a header-declared session before attribution fills the metadata with
+	// the caller-derived fallback id.
+	backfillPromptCacheKey(c, request, info)
 	request, err := attributedRequest(c, request, info)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
+	cacheDeclaredAffinity(c, info)
 	var body []byte
 	if info != nil && info.ProtocolBridgeApplied != "" {
 		body, err = requestTypedOpenAI2Mistral(request, ledger)
@@ -198,8 +212,8 @@ func (a *Adaptor) GetChannelName() string {
 // client declares only in its headers. The Claude conversion reads
 // metadata.user_id or metadata.session_id, so a request that carries neither
 // reaches Mistral with no prompt_cache_key and its prompt cache is keyed by
-// nothing the gateway controls. Only a declared id is copied: the token
-// fallback already routes through x-affinity, and naming it here would put
+// nothing the gateway controls. Only a header the client sent is read: the
+// token fallback routes through x-affinity, and copying it here would put
 // every conversation of one token under the same cache key.
 func backfillPromptCacheKey(c *gin.Context, converted *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) {
 	if c == nil || converted == nil || converted.PromptCacheKey != "" || info == nil || info.ChannelMeta == nil {
@@ -208,8 +222,31 @@ func backfillPromptCacheKey(c *gin.Context, converted *dto.GeneralOpenAIRequest,
 	if !info.ChannelSetting.UsesSessionAffinity() {
 		return
 	}
-	declared, _ := explicitVibeIdentity(collectVibeRequestHints(c, converted))
-	if declared != "" {
+	if declared := declaredHeaderSession(c); declared != "" {
 		converted.PromptCacheKey = declared
 	}
+}
+
+// declaredHeaderSession names the conversation a client declares in a request
+// header, in the order the identity resolver reads them.
+func declaredHeaderSession(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	for _, key := range []string{"x-affinity", "X-Claude-Code-Session-Id", "Session_id", "Session-Id", "Thread_id", "Thread-Id", "X-Session-Id"} {
+		if value := strings.TrimSpace(c.GetHeader(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// cacheDeclaredAffinity keeps the x-affinity the conversion resolved, so the
+// header writer reuses it instead of resolving the identity a second time
+// against a body that has already been rewritten.
+func cacheDeclaredAffinity(c *gin.Context, info *relaycommon.RelayInfo) {
+	if info == nil || info.ChannelMeta == nil {
+		return
+	}
+	info.MistralAffinity = resolveVibeRequestIdentity(c, nil, info).Affinity
 }

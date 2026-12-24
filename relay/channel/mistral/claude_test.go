@@ -214,6 +214,35 @@ func TestConvertClaudeRequestBackfillsPromptCacheKeyFromTheSessionHeader(t *test
 	}
 }
 
+// A request that declares no session must not receive the caller-derived
+// fallback id as its cache key: every conversation of the token would share one
+// key, which is the opposite of what the fallback is for.
+func TestConvertClaudeRequestNeverBackfillsTheTokenFallback(t *testing.T) {
+	info := claudeRelayInfoForTest("mstrl_plan_key")
+	info.TokenId = 42
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(claudeContextForTest(t), info, claudeRequestForTest(t, `{
+		"model":"mistral-large-latest",
+		"max_tokens":64,
+		"messages":[{"role":"user","content":"hello"}]
+	}`))
+	if err != nil {
+		t.Fatalf("ConvertClaudeRequest() error: %v", err)
+	}
+	var body map[string]json.RawMessage
+	if err := common.Unmarshal(converted.([]byte), &body); err != nil {
+		t.Fatalf("read the chat body: %v", err)
+	}
+	if value, present := body["prompt_cache_key"]; present {
+		t.Errorf("prompt_cache_key = %s, want none without a declared session", value)
+	}
+	if info.MistralAffinitySource != "token_fallback" {
+		t.Errorf("MistralAffinitySource = %q, want the token fallback", info.MistralAffinitySource)
+	}
+	if info.MistralAffinity == "" {
+		t.Error("MistralAffinity = empty, want the fallback route the header carries")
+	}
+}
+
 // A token-affinity channel keys the cache route on the caller, so a declared
 // session id must not become the cache key.
 func TestConvertClaudeRequestLeavesPromptCacheKeyEmptyInTokenMode(t *testing.T) {

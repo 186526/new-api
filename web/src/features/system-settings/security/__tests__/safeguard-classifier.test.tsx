@@ -328,7 +328,7 @@ describe('safeguard classifier settings', () => {
     expect(screen.queryByText('Missed')).toBeNull()
   })
 
-  it('adopts a pre-split pair and clears the legacy keys on save', async () => {
+  it('adopts a pre-split pair and mirrors it into the legacy keys on save', async () => {
     mockCatalog()
     const put = vi
       .spyOn(api, 'put')
@@ -353,8 +353,41 @@ describe('safeguard classifier settings', () => {
       expect.arrayContaining([
         { key: 'safeguard_setting.sysone_model', value: 'decision-model' },
         { key: 'safeguard_setting.sysone_group', value: 'vip' },
-        { key: 'safeguard_setting.model', value: '' },
-        { key: 'safeguard_setting.group', value: '' },
+        { key: 'safeguard_setting.model', value: 'decision-model' },
+        { key: 'safeguard_setting.group', value: 'vip' },
+      ])
+    )
+  })
+
+  it('does not move the legacy pair to a backend that already has one', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.backend': 'llm',
+      'safeguard_setting.sysone_model': 'decision-model',
+      'safeguard_setting.sysone_group': 'default',
+      'safeguard_setting.llm_model': 'chat-model',
+      'safeguard_setting.llm_group': 'vip',
+      'safeguard_setting.model': 'decision-model',
+      'safeguard_setting.group': 'default',
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Save Changes' })
+    )
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [, body] = put.mock.calls[0]
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { key: 'safeguard_setting.llm_model', value: 'chat-model' },
+        { key: 'safeguard_setting.llm_group', value: 'vip' },
+        { key: 'safeguard_setting.model', value: 'chat-model' },
+        { key: 'safeguard_setting.group', value: 'vip' },
       ])
     )
   })

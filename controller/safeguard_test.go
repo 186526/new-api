@@ -227,8 +227,8 @@ func TestSafeguardSelfTestLeavesTheConsumeLogUnchanged(t *testing.T) {
 // the top of the answer, not hidden behind the first case's backend.
 func TestAnsweredBackendsNamesAFallbackTheLaterCasesReached(t *testing.T) {
 	backend, model := answeredBackends([]selfTestResult{
-		{Backend: "systemone", Model: "jev-latest"},
-		{Backend: "llm", Model: "fallback-judge"},
+		{Status: safeguard.StatusOK, Backend: "systemone", Model: "jev-latest"},
+		{Status: safeguard.StatusOK, Backend: "llm", Model: "fallback-judge"},
 	})
 	assert.Equal(t, "systemone+llm", backend)
 	assert.Equal(t, "jev-latest+fallback-judge", model)
@@ -237,8 +237,8 @@ func TestAnsweredBackendsNamesAFallbackTheLaterCasesReached(t *testing.T) {
 // Every case answered by the same judge leaves the summary as that one pair.
 func TestAnsweredBackendsCollapsesARepeatedBackend(t *testing.T) {
 	backend, model := answeredBackends([]selfTestResult{
-		{Backend: "llm", Model: "fallback-judge"},
-		{Backend: "llm", Model: "fallback-judge"},
+		{Status: safeguard.StatusOK, Backend: "llm", Model: "fallback-judge"},
+		{Status: safeguard.StatusOK, Backend: "llm", Model: "fallback-judge"},
 	})
 	assert.Equal(t, "llm", backend)
 	assert.Equal(t, "fallback-judge", model)
@@ -327,4 +327,14 @@ func judgeLineCall(line string) string {
 		}
 	}
 	return ""
+}
+
+// A case the backend could not judge names no answer, so it cannot make the
+// top-level summary empty or claim a backend that judged nothing.
+func TestAnsweredBackendsIgnoresAnUnavailableCase(t *testing.T) {
+	backend, model := answeredBackends([]selfTestResult{
+		{Status: safeguard.StatusUnavailable, Backend: "systemone", Model: "jev-latest"},
+	})
+	assert.Empty(t, backend)
+	assert.Empty(t, model)
 }
