@@ -36,7 +36,6 @@ type vibeRequestHints struct {
 	clientMetadataSessionID string
 	promptCacheKey          string
 	legacySessionHeader     string
-	userIdentity            string
 	firstUserText           string
 	lastUserText            string
 	lastIsToolResult        bool
@@ -64,10 +63,11 @@ const (
 )
 
 // resolveVibeRequestIdentity reads the session identity of a request from the
-// client headers and the stored body. It never invents a random value: without
-// a stable source it answers the zero identity and the request carries none.
-// The caller identity of the relay token or user is the last resort, so a
-// client that sends only the current turn still keeps one cache route.
+// client headers and the stored body. The route comes from an id the client
+// declares, never from message text: a client rewrites its opening message
+// when it compacts the history, and some clients prepend changing text to it,
+// so a route keyed on it moves a conversation to an uncached shard. A request
+// that declares no id keeps one route per caller.
 func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) vibeRequestIdentity {
 	if c == nil || info == nil || info.IsChannelTest {
 		return vibeRequestIdentity{}
@@ -78,16 +78,17 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 	}
 	caller := callerIdentity(info)
 	explicit, affinitySource := explicitVibeIdentity(hints)
+	if !info.ChannelSetting.UsesSessionAffinity() {
+		// Token mode keys the route on the caller alone: an id a client
+		// declares describes one conversation, and honoring it would make the
+		// mode mean nothing.
+		explicit, affinitySource = "", ""
+	}
 
 	identity.Affinity = explicit
 	if identity.Affinity == "" && caller != "" {
-		if info.ChannelSetting.UsesSessionAffinity() && conversationHasHistory(hints) && hints.firstUserText != "" {
-			identity.Affinity = deterministicUUID("newapi-affinity", caller, hints.firstUserText)
-			affinitySource = "conversation_fallback"
-		} else {
-			identity.Affinity = deterministicUUID("newapi-affinity", caller, "")
-			affinitySource = "token_fallback"
-		}
+		identity.Affinity = deterministicUUID("newapi-affinity", caller, "")
+		affinitySource = "token_fallback"
 	}
 	if affinitySource != "" {
 		info.MistralAffinitySource = affinitySource
@@ -101,8 +102,6 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 	case explicit != "":
 		identity.SessionID = explicit
 	case identity.Affinity != "":
-		// A synthesized identity describes one conversation, so the metadata
-		// session id and the cache route name the same value.
 		identity.SessionID = identity.Affinity
 	}
 
@@ -192,13 +191,6 @@ func explicitVibeIdentity(hints vibeRequestHints) (identity, source string) {
 	default:
 		return "", ""
 	}
-}
-
-// conversationHasHistory reports whether the request carries more than the
-// current turn. Only a conversation with history has a stable first user
-// message to derive a session route from.
-func conversationHasHistory(hints vibeRequestHints) bool {
-	return hints.messageCount > 1
 }
 
 // inferredCallType labels the call the request makes, in the vocabulary of
@@ -408,24 +400,17 @@ func collectVibeRequestHints(c *gin.Context, request *dto.GeneralOpenAIRequest) 
 	if body := storedClientBody(c); len(body) > 0 {
 		var members map[string]json.RawMessage
 		if err := common.Unmarshal(body, &members); err == nil {
-			hints.metadataSessionID, hints.userIdentity = metadataIdentity(members["metadata"])
+			hints.metadataSessionID = metadataSessionID(members["metadata"])
 			hints.clientMetadataSessionID = clientMetadataIdentity(members["client_metadata"])
 			hints.promptCacheKey = strings.TrimSpace(jsonString(members["prompt_cache_key"]))
-			if hints.userIdentity == "" {
-				hints.userIdentity = strings.TrimSpace(jsonString(members["user"]))
-			}
 			hints.firstUserText, hints.lastUserText, hints.lastIsToolResult, hints.messageCount = conversationHints(members)
 			hints.maxTokens = jsonUint(members["max_tokens"])
 		}
 	}
 
 	if request != nil {
-		if sessionID, userID := metadataIdentity(request.Metadata); sessionID != "" || userID != "" {
-			hints.metadataSessionID = firstNonEmptyString(hints.metadataSessionID, sessionID)
-			hints.userIdentity = firstNonEmptyString(hints.userIdentity, userID)
-		}
+		hints.metadataSessionID = firstNonEmptyString(hints.metadataSessionID, metadataSessionID(request.Metadata))
 		hints.promptCacheKey = firstNonEmptyString(hints.promptCacheKey, strings.TrimSpace(request.PromptCacheKey))
-		hints.userIdentity = firstNonEmptyString(hints.userIdentity, strings.TrimSpace(jsonString(request.User)))
 		if hints.messageCount == 0 {
 			hints.messageCount = len(request.Messages)
 		}
@@ -459,12 +444,36 @@ func storedClientBody(c *gin.Context) []byte {
 	return body
 }
 
-func metadataIdentity(raw json.RawMessage) (sessionID, userID string) {
+// metadataSessionID reads the conversation id a request's metadata carries.
+// Claude Code writes its user id as a JSON object encoded inside the string
+// member, {"device_id":"...","session_id":"..."}, so the object is decoded here
+// as well; a plain string user id names a user, not a conversation, and answers
+// no session id.
+func metadataSessionID(raw json.RawMessage) string {
 	var members map[string]json.RawMessage
 	if len(raw) == 0 || common.Unmarshal(raw, &members) != nil {
-		return "", ""
+		return ""
 	}
-	return strings.TrimSpace(jsonString(members["session_id"])), strings.TrimSpace(jsonString(members["user_id"]))
+	sessionID := strings.TrimSpace(jsonString(members["session_id"]))
+	if nested := metadataUserIDMembers(members["user_id"]); nested != nil {
+		sessionID = firstNonEmptyString(sessionID, strings.TrimSpace(jsonString(nested["session_id"])))
+	}
+	return sessionID
+}
+
+// metadataUserIDMembers decodes a user_id that carries a JSON object, either
+// written as an object or as a JSON string holding one. A user_id of any other
+// shape answers nil.
+func metadataUserIDMembers(member json.RawMessage) map[string]json.RawMessage {
+	encoded := member
+	if kitutil.GetJsonType(member) == "string" {
+		encoded = []byte(jsonString(member))
+	}
+	var nested map[string]json.RawMessage
+	if common.Unmarshal(encoded, &nested) != nil {
+		return nil
+	}
+	return nested
 }
 
 func clientMetadataIdentity(raw json.RawMessage) string {

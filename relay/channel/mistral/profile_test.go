@@ -122,29 +122,42 @@ func TestResolveVibeRequestIdentityTokenModeKeepsCallerIdentity(t *testing.T) {
 	}
 }
 
-func TestResolveVibeRequestIdentityDefaultsToConversationRoute(t *testing.T) {
-	firstInfo := profileInfoForTest(42)
-	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`), nil, firstInfo)
-	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"four"}]}`), nil, profileInfoForTest(42))
-	otherConversation := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"other"},{"role":"assistant","content":"reply"},{"role":"user","content":"more"}]}`), nil, profileInfoForTest(42))
-
-	if first.Affinity == "" || first.Affinity != second.Affinity {
-		t.Errorf("Affinity changed within one conversation: %q vs %q", first.Affinity, second.Affinity)
-	}
-	if first.Affinity == otherConversation.Affinity {
-		t.Errorf("separate conversations share the route %q", first.Affinity)
-	}
-	if firstInfo.MistralAffinitySource != "conversation_fallback" {
-		t.Errorf("MistralAffinitySource = %q, want conversation_fallback", firstInfo.MistralAffinitySource)
-	}
-
-	singleTurn := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, profileInfoForTest(42))
+// Token mode keys the route on the caller alone: a declared conversation id
+// must not override it, or the mode would behave like the default.
+func TestResolveVibeRequestIdentityTokenModeIgnoresDeclaredSession(t *testing.T) {
+	body := `{"messages":[{"role":"user","content":"hello"}],"metadata":{"session_id":"declared-session"},"prompt_cache_key":"cache-key"}`
 	tokenInfo := profileInfoForTest(42)
 	tokenInfo.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
-	tokenTurn := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"}]}`), nil, tokenInfo)
 
-	if singleTurn.Affinity == "" || singleTurn.Affinity != tokenTurn.Affinity {
-		t.Errorf("single-turn Affinity = %q, want the token route %q", singleTurn.Affinity, tokenTurn.Affinity)
+	identity := resolveVibeRequestIdentity(profileContextForTest(t, body), nil, tokenInfo)
+
+	if want := deterministicUUID("newapi-affinity", "token:42", ""); identity.Affinity != want {
+		t.Errorf("Affinity = %q, want the caller route %q", identity.Affinity, want)
+	}
+	if tokenInfo.MistralAffinitySource != "token_fallback" {
+		t.Errorf("MistralAffinitySource = %q, want token_fallback", tokenInfo.MistralAffinitySource)
+	}
+}
+
+func TestResolveVibeRequestIdentityDefaultsToTheCallerRoute(t *testing.T) {
+	firstInfo := profileInfoForTest(42)
+	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`), nil, firstInfo)
+	rewritten := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"compacted summary"},{"role":"user","content":"three"}]}`), nil, profileInfoForTest(42))
+	tokenInfo := profileInfoForTest(42)
+	tokenInfo.ChannelSetting.MistralAffinityMode = dto.MistralAffinityToken
+	tokenTurn := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"one"},{"role":"user","content":"two"}]}`), nil, tokenInfo)
+
+	if want := deterministicUUID("newapi-affinity", "token:42", ""); first.Affinity != want {
+		t.Errorf("Affinity = %q, want the caller route %q", first.Affinity, want)
+	}
+	if first.Affinity != rewritten.Affinity {
+		t.Errorf("Affinity changed when the client rewrote its history: %q vs %q", first.Affinity, rewritten.Affinity)
+	}
+	if first.Affinity != tokenTurn.Affinity {
+		t.Errorf("the session default and the token mode answered different routes: %q vs %q", first.Affinity, tokenTurn.Affinity)
+	}
+	if firstInfo.MistralAffinitySource != "token_fallback" {
+		t.Errorf("MistralAffinitySource = %q, want token_fallback", firstInfo.MistralAffinitySource)
 	}
 }
 
@@ -413,43 +426,47 @@ func TestExplicitVibeIdentityKeepsClientPriority(t *testing.T) {
 	}
 }
 
-func TestSessionAffinityFollowsTheConversationOpening(t *testing.T) {
-	info := profileInfoForTest(42)
-	info.ChannelSetting = dto.ChannelSettings{MistralAffinityMode: dto.MistralAffinitySession}
+// A conversation keeps its route when the client compacts its history, because
+// the route comes from the id the client declares and never from message text.
+func TestSessionAffinityReusesTheDeclaredConversationID(t *testing.T) {
+	body := func(opening string) string {
+		return `{"messages":[{"role":"user","content":"` + opening + `"}],"metadata":{"session_id":"declared-session"}}`
+	}
+	firstInfo := profileInfoForTest(42)
+	first := resolveVibeRequestIdentity(profileContextForTest(t, body("opening")), nil, firstInfo)
+	rewritten := resolveVibeRequestIdentity(profileContextForTest(t, body("compacted summary")), nil, profileInfoForTest(42))
 
-	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"assistant","content":"reply"},{"role":"user","content":"next"}]}`), nil, info)
-	second := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"user","content":"another turn"}]}`), nil, info)
-	other := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"different"},{"role":"user","content":"another turn"}]}`), nil, info)
-
-	want := deterministicUUID("newapi-affinity", "token:42", "opening")
-	if first.Affinity != want {
-		t.Errorf("Affinity = %q, want the opening-derived route %q", first.Affinity, want)
+	if first.Affinity != "declared-session" {
+		t.Errorf("Affinity = %q, want the declared session id", first.Affinity)
 	}
-	if first.Affinity != second.Affinity {
-		t.Errorf("Affinity changed within one conversation: %q vs %q", first.Affinity, second.Affinity)
+	if first.Affinity != rewritten.Affinity {
+		t.Errorf("Affinity changed after the client rewrote its history: %q vs %q", first.Affinity, rewritten.Affinity)
 	}
-	if first.Affinity == other.Affinity {
-		t.Error("two conversations of one caller landed on the same route")
-	}
-	if info.MistralAffinitySource != "conversation_fallback" {
-		t.Errorf("affinity source = %q, want conversation_fallback", info.MistralAffinitySource)
+	if firstInfo.MistralAffinitySource != "metadata_session" {
+		t.Errorf("affinity source = %q, want metadata_session", firstInfo.MistralAffinitySource)
 	}
 }
 
-func TestSessionAffinityFallsBackToTokenForTheFirstTurn(t *testing.T) {
-	info := profileInfoForTest(42)
-	info.ChannelSetting = dto.ChannelSettings{MistralAffinityMode: dto.MistralAffinitySession}
+// A request that declares no id keeps the caller route whatever its messages
+// say, in both modes: one shared route per caller is stable across a rewrite.
+func TestSessionAffinityNeverHashesMessageText(t *testing.T) {
+	firstInfo := profileInfoForTest(42)
+	first := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"assistant","content":"reply"},{"role":"user","content":"next"}]}`), nil, firstInfo)
+	other := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"different"},{"role":"user","content":"next"}]}`), nil, profileInfoForTest(42))
 
-	identity := resolveVibeRequestIdentity(profileContextForTest(t, `{"messages":[{"role":"user","content":"hello"}]}`), nil, info)
-
-	if want := deterministicUUID("newapi-affinity", "token:42", ""); identity.Affinity != want {
-		t.Errorf("Affinity = %q, want the caller route %q", identity.Affinity, want)
+	if want := deterministicUUID("newapi-affinity", "token:42", ""); first.Affinity != want {
+		t.Errorf("Affinity = %q, want the caller route %q", first.Affinity, want)
 	}
-	if info.MistralAffinitySource != "token_fallback" {
-		t.Errorf("affinity source = %q, want token_fallback", info.MistralAffinitySource)
+	if first.Affinity != other.Affinity {
+		t.Errorf("message text moved the route: %q vs %q", first.Affinity, other.Affinity)
+	}
+	if firstInfo.MistralAffinitySource != "token_fallback" {
+		t.Errorf("affinity source = %q, want token_fallback", firstInfo.MistralAffinitySource)
 	}
 }
 
+// An id the client declares always wins over the derived route, whatever the
+// mode, so a client that pins its own route keeps it.
 func TestSessionAffinityLeavesAClientRouteAlone(t *testing.T) {
 	c := profileContextForTest(t, `{"messages":[{"role":"user","content":"opening"},{"role":"user","content":"next"}]}`)
 	c.Request.Header.Set("x-affinity", "client-route")
@@ -463,6 +480,45 @@ func TestSessionAffinityLeavesAClientRouteAlone(t *testing.T) {
 	}
 	if info.MistralAffinitySource != "client_header" {
 		t.Errorf("affinity source = %q, want client_header", info.MistralAffinitySource)
+	}
+}
+
+func TestResolveVibeRequestIdentityReadsClaudeUserIDSession(t *testing.T) {
+	body := func(opening string) string {
+		return `{"model":"mistral-large-4-0","messages":[{"role":"user","content":"` + opening + `"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"session_id\":\"claude-session\"}"}}`
+	}
+	firstInfo := profileInfoForTest(42)
+	first := resolveVibeRequestIdentity(profileContextForTest(t, body("opening")), nil, firstInfo)
+	second := resolveVibeRequestIdentity(profileContextForTest(t, body("compacted summary")), nil, profileInfoForTest(42))
+
+	if first.Affinity != "claude-session" {
+		t.Errorf("Affinity = %q, want the metadata session id", first.Affinity)
+	}
+	if first.Affinity != second.Affinity {
+		t.Errorf("Affinity changed after the client rewrote its history: %q vs %q", first.Affinity, second.Affinity)
+	}
+	if first.SessionID != "claude-session" {
+		t.Errorf("SessionID = %q, want the metadata session id", first.SessionID)
+	}
+	if firstInfo.MistralAffinitySource != "metadata_session" {
+		t.Errorf("MistralAffinitySource = %q, want metadata_session", firstInfo.MistralAffinitySource)
+	}
+}
+
+// Older clients write the same object as a JSON object instead of a string, and
+// a plain string user_id names a user rather than a conversation.
+func TestMetadataIdentityReadsBothClaudeUserIDShapes(t *testing.T) {
+	sessionID := metadataSessionID(json.RawMessage(`{"user_id":{"device_id":"dev-1","session_id":"object-session"}}`))
+	if sessionID != "object-session" {
+		t.Errorf("metadataSessionID(object) answered %q, want object-session", sessionID)
+	}
+	sessionID = metadataSessionID(json.RawMessage(`{"user_id":"user@example.com"}`))
+	if sessionID != "" {
+		t.Errorf("metadataSessionID(plain string) answered %q, want none", sessionID)
+	}
+	sessionID = metadataSessionID(json.RawMessage(`{"session_id":"top-level","user_id":"{\"session_id\":\"nested\"}"}`))
+	if sessionID != "top-level" {
+		t.Errorf("metadataSessionID answered %q, want the top-level session id", sessionID)
 	}
 }
 

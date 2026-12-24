@@ -2394,22 +2394,27 @@ func TestRemoveDisabledFieldsDropsStatefulAndCacheHintsPerTarget(t *testing.T) {
 		"prompt_cache_retention":"24h"
 	}`
 
-	// The zero value keeps the prompt cache hints of a member outside the
-	// two groups, because every member a group does not name is left alone;
-	// only the stateful pair is removed.
+	// The zero value keeps nothing that is not universally understood: the
+	// stateful pair and every prompt_cache_* hint are removed.
 	stateless, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{})
 	require.NoError(t, err)
-	assertJSONEqual(t, `{"model":"gpt-4o","prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(stateless))
+	assertJSONEqual(t, `{"model":"gpt-4o"}`, string(stateless))
 
 	stateful, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ResponsesStateful: true})
 	require.NoError(t, err)
-	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"},"prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(stateful))
+	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"}}`, string(stateful))
 
-	claude, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ResponsesStateful: true, DropsPromptCache: true})
+	// Mistral reads the key and rejects the two options, so it gets the key
+	// alone; the OpenAI family reads all three.
+	mistral, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ReadsPromptCacheKey: true})
 	require.NoError(t, err)
-	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"}}`, string(claude))
+	assertJSONEqual(t, `{"model":"gpt-4o","prompt_cache_key":"sess-1"}`, string(mistral))
 
-	keep, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, true, dto.TargetRequestFields{DropsPromptCache: true})
+	openAI, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, false, dto.TargetRequestFields{ResponsesStateful: true, ReadsPromptCacheKey: true, ReadsPromptCacheOptions: true})
+	require.NoError(t, err)
+	assertJSONEqual(t, `{"model":"gpt-4o","previous_response_id":"resp_1","conversation":{"id":"conv_1"},"prompt_cache_key":"sess-1","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h"}`, string(openAI))
+
+	keep, err := RemoveDisabledFields([]byte(input), dto.ChannelOtherSettings{}, true, dto.TargetRequestFields{})
 	require.NoError(t, err)
 	require.Equal(t, input, string(keep))
 }

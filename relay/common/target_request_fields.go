@@ -10,16 +10,17 @@ import (
 // Only a Responses upstream that holds response state keeps
 // previous_response_id and conversation: a Codex channel, whose adaptor
 // speaks the stateful surface, and an OpenAI channel, which forwards the
-// Responses spelling it receives. A target outside the OpenAI family, and any Claude or
-// Gemini body, drops the OpenAI prompt_cache_* hints. A nil info names no
-// channel, so it returns the zero value, which removes both groups.
+// Responses spelling it receives. A target outside the prompt-cache list below
+// keeps no prompt_cache_* hint. A nil info names no channel, so it returns the
+// zero value, which removes both groups.
 func TargetRequestFieldsFor(info *RelayInfo) dto.TargetRequestFields {
 	if info == nil {
-		return dto.TargetRequestFields{DropsPromptCache: true}
+		return dto.TargetRequestFields{}
 	}
 	return dto.TargetRequestFields{
-		ResponsesStateful: holdsResponsesState(info),
-		DropsPromptCache:  !readsOpenAIPromptCache(info),
+		ResponsesStateful:       holdsResponsesState(info),
+		ReadsPromptCacheKey:     readsPromptCacheKey(info),
+		ReadsPromptCacheOptions: readsPromptCacheOptions(info),
 	}
 }
 
@@ -42,14 +43,12 @@ func holdsResponsesState(info *RelayInfo) bool {
 	}
 }
 
-// readsOpenAIPromptCache reports whether the target is one whose API type
-// forwards the OpenAI prompt_cache_key, prompt_cache_options and
-// prompt_cache_retention members. The list is every API type the OpenAI-family
-// adaptors implement; an API type outside it (and a Claude or Gemini final
-// format, which has no such member) drops them. There is no separate API type
-// for the Responses surface: APITypeOpenAI covers both Chat and Responses, and
-// APITypeCodex is the stateful one.
-func readsOpenAIPromptCache(info *RelayInfo) bool {
+// readsPromptCacheKey reports whether the target reads prompt_cache_key. The
+// OpenAI-family adaptors forward it, and so does Mistral, whose Chat Completions
+// API declares the member (mistralai/client-python `ChatCompletionRequest
+// .prompt_cache_key`) and keys its prefix cache on it. A Claude or Gemini body
+// has no such member.
+func readsPromptCacheKey(info *RelayInfo) bool {
 	if info == nil {
 		return false
 	}
@@ -64,9 +63,21 @@ func readsOpenAIPromptCache(info *RelayInfo) bool {
 		constant.APITypeXinference,
 		constant.APITypeSub2API,
 		constant.APITypeNewAPI,
-		constant.APITypeAdvancedCustom:
+		constant.APITypeAdvancedCustom,
+		constant.APITypeMistral:
 		return true
 	default:
 		return false
 	}
+}
+
+// readsPromptCacheOptions reports whether the target reads
+// prompt_cache_options and prompt_cache_retention. Both members are OpenAI
+// extensions; Mistral declares only prompt_cache_key and rejects an unknown
+// member with 422, so a Mistral target keeps the key and drops these two.
+func readsPromptCacheOptions(info *RelayInfo) bool {
+	if info == nil || !readsPromptCacheKey(info) {
+		return false
+	}
+	return info.ApiType != constant.APITypeMistral
 }

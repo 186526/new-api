@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -428,6 +429,7 @@ func priceTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 		MarkAffinityCacheOutcome(ctx, billingUsage)
+		appmetrics.ObserveMistralAffinityCache(relayInfo.MistralAffinitySource, usagePromptTokens(billingUsage), int(usageCachedPromptTokens(billingUsage)))
 	}
 
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)

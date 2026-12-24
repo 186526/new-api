@@ -75,6 +75,7 @@ func TestTargetRequestFieldsForDropsPromptCache(t *testing.T) {
 		{name: "codex", format: types.RelayFormatOpenAIResponses, channel: constant.ChannelTypeCodex, apiType: constant.APITypeCodex},
 		{name: "openrouter", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeOpenRouter, apiType: constant.APITypeOpenRouter},
 		{name: "newapi", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI},
+		{name: "mistral channel", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeMistral, apiType: constant.APITypeMistral},
 		{name: "claude channel", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, drops: true},
 		{name: "gemini channel", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeGemini, apiType: constant.APITypeGemini, drops: true},
 		{name: "deepseek channel", format: types.RelayFormatOpenAI, channel: constant.ChannelTypeDeepSeek, apiType: constant.APITypeDeepSeek, drops: true},
@@ -84,15 +85,14 @@ func TestTargetRequestFieldsForDropsPromptCache(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			info := relayInfoForTarget(testCase.format, testCase.channel, testCase.apiType, "")
-			assert.Equal(t, testCase.drops, TargetRequestFieldsFor(info).DropsPromptCache)
+			assert.Equal(t, !testCase.drops, TargetRequestFieldsFor(info).ReadsPromptCacheKey)
 		})
 	}
 }
 
-// A nil info names no channel, so both groups are removed.
+// A nil info names no channel, so every group is removed.
 func TestTargetRequestFieldsForNilInfo(t *testing.T) {
-	assert.True(t, TargetRequestFieldsFor(nil).DropsPromptCache)
-	assert.False(t, TargetRequestFieldsFor(nil).ResponsesStateful)
+	assert.Equal(t, dto.TargetRequestFields{}, TargetRequestFieldsFor(nil))
 }
 
 func TestRemoveDisabledFieldsZeroTargetDropsStateAndCacheHints(t *testing.T) {

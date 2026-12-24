@@ -72,10 +72,11 @@ type ChannelSettings struct {
 	// channel without a plan amount.
 	MistralMonthlyLimitUSD float64 `json:"mistral_monthly_limit_usd,omitempty"`
 	// MistralAffinityMode selects how x-affinity is derived when the client
-	// provides no stable session id. Empty and "session" derive it from the
-	// conversation's opening text, so separate conversations of one caller
-	// spread across upstream shards while every turn of a conversation keeps
-	// its route; "token" keeps one caller-derived cache route.
+	// provides no stable session id. Empty and "session" reuse the conversation
+	// id a client declares, so separate conversations of one caller spread
+	// across upstream shards while a compacted history keeps its route; "token"
+	// keeps one caller-derived cache route. Message text is never hashed: a
+	// client rewrites its opening message when it compacts the history.
 	MistralAffinityMode string `json:"mistral_affinity_mode,omitempty"`
 	// MaxImagesPerRequest holds the upstream's per-request image limit, which is
 	// how many images one request may carry. A request carrying more image
@@ -239,9 +240,9 @@ func (s ChannelSettings) MistralMonthlyLimit() float64 {
 	return s.MistralMonthlyLimitUSD
 }
 
-// UsesSessionAffinity reports whether the channel derives x-affinity from the
-// conversation instead of the caller identity. Session is the default, so only
-// an explicit token mode keeps the caller route.
+// UsesSessionAffinity reports whether the channel prefers the conversation id
+// a client declares over the caller identity. Session is the default, so only
+// an explicit token mode ignores a declared conversation id.
 func (s ChannelSettings) UsesSessionAffinity() bool {
 	return !strings.EqualFold(strings.TrimSpace(s.MistralAffinityMode), MistralAffinityToken)
 }
@@ -249,8 +250,9 @@ func (s ChannelSettings) UsesSessionAffinity() bool {
 const (
 	// MistralAffinityToken keeps one cache route per relay token.
 	MistralAffinityToken = "token"
-	// MistralAffinitySession keeps one cache route per conversation, falling
-	// back to the relay token when the request carries no conversation history.
+	// MistralAffinitySession keeps one cache route per declared conversation,
+	// falling back to the relay token when the request declares no conversation
+	// id.
 	MistralAffinitySession = "session"
 )
 
@@ -1006,16 +1008,23 @@ func validateAdvancedCustomRouteAuth(index int, auth *AdvancedCustomRouteAuth) e
 }
 
 // TargetRequestFields names, for the upstream one request attempt targets, the
-// members that upstream cannot read. The host fills it from the selected
-// channel; the zero value means "every member that is not universally
-// understood is removed", which strips previous_response_id, conversation and
-// the prompt_cache_* hints.
+// members that upstream can read. The host fills it from the selected channel;
+// the zero value keeps nothing that is not universally understood, which
+// strips previous_response_id, conversation and every prompt_cache_* hint.
+//
+// The prompt-cache members are split because one upstream does not read the
+// same subset as another: Mistral declares prompt_cache_key and rejects
+// prompt_cache_options and prompt_cache_retention, while the OpenAI-family
+// adaptors forward all three.
 type TargetRequestFields struct {
 	// ResponsesStateful reports an upstream that holds Responses state, so
 	// previous_response_id and conversation reach it.
 	ResponsesStateful bool
-	// DropsPromptCache reports an upstream outside the OpenAI family, and any
-	// Claude or Gemini target, so the prompt_cache_* hints are removed before
-	// sending.
-	DropsPromptCache bool
+	// ReadsPromptCacheKey reports an upstream that reads prompt_cache_key: the
+	// OpenAI family and Mistral.
+	ReadsPromptCacheKey bool
+	// ReadsPromptCacheOptions reports an upstream that reads
+	// prompt_cache_options and prompt_cache_retention, the two OpenAI-only
+	// extensions.
+	ReadsPromptCacheOptions bool
 }

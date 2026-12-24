@@ -82,7 +82,7 @@ export function MistralAffinityModeSetting(props: {
           </Select>
           <FormDescription>
             {t(
-              'Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.'
+              'Token keeps one upstream route per caller token. Session reuses the conversation id a client declares, so a compacted history keeps its cache; requests without one use the token route.'
             )}
           </FormDescription>
           <FormMessage />

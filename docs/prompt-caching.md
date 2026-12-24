@@ -26,15 +26,17 @@ Anthropic caches the prompt prefix up to every block that carries a
 
 ## Prompt cache hints on the OpenAI side
 
-`prompt_cache_key`, `prompt_cache_options` and `prompt_cache_retention` reach an
-upstream only when its API type is in the OpenAI family (`APITypeOpenAI` covers
-both the Chat and Responses surfaces; `APITypeCodex`, the OpenRouter, Xinference,
-NewAPI, Sub2API and Advanced Custom adaptors are listed beside it). Every other
-target, and any final Claude or Gemini body, drops all three before the request
-is sent, because a compatible upstream that never learned these members answers
-400 for the body. `relay/common/target_request_fields.go` decides this, and
-`relay/common/relay_info_request_fields.go` and the typed Responses rewrite in
-`relay/request_shape.go` both read the same member groups.
+`prompt_cache_key` reaches every target whose API declares the member: the
+OpenAI family (`APITypeOpenAI` covers both the Chat and Responses surfaces;
+`APITypeCodex`, the OpenRouter, Xinference, NewAPI, Sub2API and Advanced Custom
+adaptors are listed beside it) and Mistral, whose Chat Completions API declares
+`prompt_cache_key` and keys its prefix cache on it. `prompt_cache_options` and
+`prompt_cache_retention` are OpenAI-only extensions and reach only the OpenAI
+family. Mistral rejects an undeclared member with 422, so it receives the key
+and neither option. Any other target, and any final Claude or Gemini body,
+keeps none of the three. `relay/common/target_request_fields.go` decides this,
+and `relay/common/relay_info_request_fields.go` and the typed Responses rewrite
+in `relay/request_shape.go` both read the same member groups.
 
 `previous_response_id` and `conversation` reach only an upstream that holds the
 response state: the Codex channel and any channel typed as OpenAI whose final
@@ -74,9 +76,10 @@ converter that may have added markers, including the ones a client sent.
 
 - `previous_response_id` and `conversation` are removed unless the final target
   format is Responses and the channel type is Codex or OpenAI.
-- `prompt_cache_key`, `prompt_cache_options` and `prompt_cache_retention` are
-  removed when the target is outside the OpenAI family API types or speaks
-  Claude or Gemini, which would reject or ignore them.
+- `prompt_cache_key` is removed when the target is outside the API types that
+  read it (the OpenAI family and Mistral) or speaks Claude or Gemini.
+- `prompt_cache_options` and `prompt_cache_retention` are removed when the
+  target is not in the OpenAI family, which includes Mistral.
 
 ## Channel affinity and key stickiness
 

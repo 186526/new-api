@@ -202,17 +202,30 @@ func usageCacheSignals(usage *dto.Usage) (hit bool, cachedTokens int64, promptCa
 		return false, 0, 0
 	}
 
-	cached := int64(0)
-	if usage.PromptTokensDetails.CachedTokens > 0 {
-		cached = int64(usage.PromptTokensDetails.CachedTokens)
-	} else if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
-		cached = int64(usage.InputTokensDetails.CachedTokens)
-	}
+	cached := usageCachedPromptTokens(usage)
 	pcht := int64(0)
 	if usage.PromptCacheHitTokens > 0 {
 		pcht = int64(usage.PromptCacheHitTokens)
 	}
 	return cached > 0 || pcht > 0, cached, pcht
+}
+
+// usageCachedPromptTokens is the number of prompt tokens the upstream served
+// from its cache, read from whichever detail object the upstream filled.
+func usageCachedPromptTokens(usage *dto.Usage) int64 {
+	if usage == nil {
+		return 0
+	}
+	if usage.PromptTokensDetails.CachedTokens > 0 {
+		return int64(usage.PromptTokensDetails.CachedTokens)
+	}
+	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
+		return int64(usage.InputTokensDetails.CachedTokens)
+	}
+	if usage.PromptCacheHitTokens > 0 {
+		return int64(usage.PromptCacheHitTokens)
+	}
+	return 0
 }
 
 func usagePromptTokens(usage *dto.Usage) int {

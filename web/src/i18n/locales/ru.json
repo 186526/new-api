@@ -8076,7 +8076,7 @@
     "Read from the plan": "Взять из тарифа",
     "Used only when the upstream reports no plan amount. Leave empty to keep the reported one.": "Используется только если вышестоящий сервис не вернул сумму тарифа. Пустое значение сохраняет возвращённую сумму.",
     "Affinity routing": "Маршрутизация с привязкой",
-    "Token keeps one upstream route per caller token. Session derives the route from the first user message of the conversation so every turn reaches the same upstream shard, falling back to the token when there is no history.": "Режим токена закрепляет один маршрут к вышестоящему сервису за каждым токеном вызывающей стороны. Режим сессии выводит маршрут из первого сообщения пользователя в диалоге, поэтому каждый ход одного диалога попадает на тот же сегмент, а при отсутствии истории используется токен.",
+    "Token keeps one upstream route per caller token. Session reuses the conversation id a client declares, so a compacted history keeps its cache; requests without one use the token route.": "Режим токена закрепляет один маршрут к вышестоящему сервису за каждым токеном вызывающей стороны. Режим сессии повторно использует идентификатор диалога, который объявил клиент, поэтому сжатая история сохраняет свой кэш; запрос без идентификатора использует маршрут токена.",
     "Response Compact": "Сжатый ответ",
     "Tools Search": "Поиск инструментов",
     "Tools Fetch": "Загрузка инструментов",

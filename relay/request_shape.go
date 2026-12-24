@@ -205,8 +205,10 @@ func stripResponsesFields(typed *dto.OpenAIResponsesRequest, info *relaycommon.R
 		typed.PreviousResponseID = ""
 		typed.Conversation = nil
 	}
-	if target.DropsPromptCache {
+	if !target.ReadsPromptCacheKey {
 		typed.PromptCacheKey = nil
+	}
+	if !target.ReadsPromptCacheOptions {
 		typed.PromptCacheOptions = nil
 		typed.PromptCacheRetention = nil
 	}
@@ -223,7 +225,10 @@ func responsesRequestHasTargetDisabledField(request *dto.OpenAIResponsesRequest,
 	if !target.ResponsesStateful && (strings.TrimSpace(request.PreviousResponseID) != "" || len(request.Conversation) > 0) {
 		return true
 	}
-	if target.DropsPromptCache && (len(request.PromptCacheKey) > 0 || len(request.PromptCacheOptions) > 0 || len(request.PromptCacheRetention) > 0) {
+	if !target.ReadsPromptCacheKey && len(request.PromptCacheKey) > 0 {
+		return true
+	}
+	if !target.ReadsPromptCacheOptions && (len(request.PromptCacheOptions) > 0 || len(request.PromptCacheRetention) > 0) {
 		return true
 	}
 	return false

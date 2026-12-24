@@ -37,6 +37,16 @@ var (
 		Help: "Mistral requests by the source of their x-affinity value.",
 	}, []string{"source"})
 
+	mistralAffinityPromptTokensTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "newapi_mistral_affinity_prompt_tokens_total",
+		Help: "Prompt tokens Mistral reported for requests, by the source of their x-affinity value.",
+	}, []string{"source"})
+
+	mistralAffinityCachedTokensTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "newapi_mistral_affinity_cached_tokens_total",
+		Help: "Prompt tokens Mistral served from its prefix cache, by the source of the request's x-affinity value.",
+	}, []string{"source"})
+
 	upstreamAttemptsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "newapi_upstream_attempts_total",
 		Help: "Upstream channel attempts, counting every retry.",
@@ -183,4 +193,22 @@ func ObserveMistralAffinitySource(source string) {
 		return
 	}
 	mistralAffinitySourceTotal.WithLabelValues(source).Inc()
+}
+
+// ObserveMistralAffinityCache records the prompt and cached token counts of one
+// settled Mistral request under the source its x-affinity came from. The hit
+// rate of a source is the ratio of the two counters, which shows whether a
+// routing source keeps its traffic on one upstream cache; a request that
+// reported no prompt tokens is left out.
+func ObserveMistralAffinityCache(source string, promptTokens, cachedTokens int) {
+	if source == "" || promptTokens <= 0 {
+		return
+	}
+	mistralAffinityPromptTokensTotal.WithLabelValues(source).Add(float64(promptTokens))
+	if cachedTokens > 0 {
+		if cachedTokens > promptTokens {
+			cachedTokens = promptTokens
+		}
+		mistralAffinityCachedTokensTotal.WithLabelValues(source).Add(float64(cachedTokens))
+	}
 }

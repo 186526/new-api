@@ -18,7 +18,8 @@ import (
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 // previous_response_id / conversation: 有状态的 Responses 字段，只发往自身持有响应状态的上游
-// prompt_cache_key / prompt_cache_options / prompt_cache_retention: OpenAI 的缓存提示，发往 OpenAI 家族以外的上游（含 Claude、Gemini）前剥离
+// prompt_cache_key: 前缀缓存提示，发往读取该成员的上游（OpenAI 家族与 Mistral）前保留
+// prompt_cache_options / prompt_cache_retention: 只有 OpenAI 家族读取，发往其它上游（含 Mistral、Claude、Gemini）前剥离
 //
 // target 描述这一份请求最终发往的上游，取自 relay.TargetRequestFieldsFor(info)。
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool, target dto.TargetRequestFields) ([]byte, error) {
@@ -112,7 +113,8 @@ type targetMemberGroup struct {
 // member cannot be dropped on one path and kept on the other.
 var targetMemberGroups = []targetMemberGroup{
 	{members: []string{"previous_response_id", "conversation"}, kept: func(target dto.TargetRequestFields) bool { return target.ResponsesStateful }},
-	{members: []string{"prompt_cache_key", "prompt_cache_options", "prompt_cache_retention"}, kept: func(target dto.TargetRequestFields) bool { return !target.DropsPromptCache }},
+	{members: []string{"prompt_cache_key"}, kept: func(target dto.TargetRequestFields) bool { return target.ReadsPromptCacheKey }},
+	{members: []string{"prompt_cache_options", "prompt_cache_retention"}, kept: func(target dto.TargetRequestFields) bool { return target.ReadsPromptCacheOptions }},
 }
 
 // KeptByTarget reports whether the named member reaches the selected upstream.
