@@ -50,7 +50,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	cacheDeclaredAffinity(c, info)
+	cacheDeclaredAffinity(c, converted, info)
 	body, err := requestTypedOpenAI2Mistral(converted, requestBodyLedger(info))
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -134,7 +134,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	cacheDeclaredAffinity(c, info)
+	cacheDeclaredAffinity(c, request, info)
 	var body []byte
 	if info != nil && info.ProtocolBridgeApplied != "" {
 		body, err = requestTypedOpenAI2Mistral(request, ledger)
@@ -243,10 +243,12 @@ func declaredHeaderSession(c *gin.Context) string {
 
 // cacheDeclaredAffinity keeps the x-affinity the conversion resolved, so the
 // header writer reuses it instead of resolving the identity a second time
-// against a body that has already been rewritten.
-func cacheDeclaredAffinity(c *gin.Context, info *relaycommon.RelayInfo) {
-	if info == nil || info.ChannelMeta == nil {
+// against a body that has already been rewritten. The attributed request is
+// passed in because a bridged request carries its session in the converted
+// object, not in the body the client sent.
+func cacheDeclaredAffinity(c *gin.Context, request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) {
+	if info == nil || info.ChannelMeta == nil || info.MistralAffinity != "" {
 		return
 	}
-	info.MistralAffinity = resolveVibeRequestIdentity(c, nil, info).Affinity
+	resolveVibeRequestIdentity(c, request, info)
 }

@@ -91,9 +91,13 @@ func resolveVibeRequestIdentity(c *gin.Context, request *dto.GeneralOpenAIReques
 		identity.Affinity = deterministicUUID("newapi-affinity", caller, "")
 		affinitySource = "token_fallback"
 	}
+	// The resolved route is recorded here, where the client's own request is
+	// still readable. A later caller that only has a rewritten body can reuse
+	// it instead of resolving against the attribution it just wrote.
 	if affinitySource != "" {
 		info.MistralAffinitySource = affinitySource
 	}
+	info.MistralAffinity = identity.Affinity
 
 	switch {
 	case hints.metadataSessionID != "":
