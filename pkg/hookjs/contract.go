@@ -314,8 +314,8 @@ type UpstreamRequestInput struct {
 }
 
 // UpstreamRequestResult is the upstream_request answer. Body, the X-* members
-// of Headers and the host, path and query of Target are applied; every
-// credential header and the scheme stay as the Go layer wrote them.
+// of Headers and the path and query of Target are applied; the scheme, the host
+// and every credential header stay as the Go layer wrote them.
 type UpstreamRequestResult struct {
 	Action    RequestAction       `json:"action,omitempty"`
 	Body      json.RawMessage     `json:"body,omitempty"`
@@ -556,8 +556,9 @@ func decodeUpstreamRequestResult(encoded []byte) (UpstreamRequestResult, error) 
 	return UpstreamRequestResult{Action: RequestActionRewrite, Body: body, Headers: headers, TargetMap: target}, nil
 }
 
-// upstreamTarget keeps the address members a script may change. The scheme and
-// the method are the Go layer's; a script reaches neither.
+// upstreamTarget keeps the address members a script may change. The scheme,
+// host and method are the Go layer's, because the request already carries the
+// channel's credentials and must reach the host that issued them.
 func upstreamTarget(target map[string]string) (map[string]string, error) {
 	if len(target) == 0 {
 		return nil, nil
@@ -565,10 +566,10 @@ func upstreamTarget(target map[string]string) (map[string]string, error) {
 	kept := make(map[string]string, len(target))
 	for key, value := range target {
 		switch key {
-		case "host", "path", "query":
+		case "path", "query":
 			kept[key] = value
 		default:
-			return nil, fmt.Errorf("%w: an upstream request target may change only host, path and query, got %q", ErrInvalidResult, key)
+			return nil, fmt.Errorf("%w: an upstream request target may change only path and query, got %q", ErrInvalidResult, key)
 		}
 	}
 	return kept, nil

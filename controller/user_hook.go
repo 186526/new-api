@@ -222,7 +222,7 @@ func TestUserHook(c *gin.Context) {
 		return
 	}
 	started := time.Now()
-	result := runHookJSTest(request)
+	result := runHookJSTest(request, true)
 	result.StartedAt = started.Format(time.RFC3339Nano)
 	result.ElapsedMs = time.Since(started).Milliseconds()
 	result.Elapsed = result.ElapsedMs

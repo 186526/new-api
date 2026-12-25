@@ -18,7 +18,7 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 `RequestHookInput` 包含请求头、请求体与请求信息。请求体必须是合法 JSON。请求信息包含请求 ID、模型、分组、路径、方法、是否流式、Hook 名称、`protocol`、`token_name`、`has_tools`、`tool_names`、`has_images`、`has_audio` 与 `context_chars`。脚本从 `globalThis.__hookInput` 读取输入，并定义 `requestHook(input)`，也可以定义通用入口 `hook(input)`。
 
-请求结果的动作有 `pass`、`rewrite`、`reject` 与 `respond`。空动作按 `pass` 处理。`rewrite` 必须至少修改请求体、模型或请求头之一；用户脚本只能改写响应头中以 `X-Hook-` 开头的键，请求头改写被忽略并写入日志。`respond` 让网关直接返回 200 和合法协议正文，不选渠道、不预扣、不计模型费，流式请求按协议写出终帧；正文不合法时按 `pass` 处理。Responses WebSocket 默认拒绝 `respond`，由管理员选项打开。`reject` 可以给出 0 到 599 的状态码与说明，状态码为零时由调用方选择默认拒绝状态（`pkg/hookjs/contract.go`）。结果还可以带 `prefer_model`、`prefer_group`、`channel_tags`、`exclude_channels` 与 `policy`：`prefer_model` 只接受该 Key 与分组允许的模型，`prefer_group` 只接受该 Key 可用的分组，渠道过滤与 `policy` 中的 `safeguard` 对用户脚本另受选项控制。`policy` 的 `max_retries`（0 到 3）缩短 `/v1`、Responses WebSocket 与任务插件调用的重试次数，脚本无法调整此值；`PolicyOverride.TimeoutMs` 会被解析并保留，但中继循环目前只读取 `max_retries` 与 `safeguard`。`middleware.applyRequestRewrite` 替换请求体与请求头，并把 Hook 结果中的 `model` 写入请求体顶层 `model`，分发按改写后的模型选择渠道（`middleware/hook.go`）。
+请求结果的动作有 `pass`、`rewrite`、`reject` 与 `respond`。空动作按 `pass` 处理。`rewrite` 必须至少修改请求体、模型或请求头之一；用户脚本只能改写响应头中以 `X-Hook-` 开头的键，请求头改写被忽略并写入日志。用户脚本的 `policy.safeguard` 只接受 `force`，`skip` 被忽略并写入日志：普通用户不能跳过管理员开启的安全分类。用户脚本返回 `respond` 时先暂存，管理员脚本仍要跑完，只有管理员脚本没有拒绝才下发这份合成响应。`respond` 让网关直接返回 200 和合法协议正文，不选渠道、不预扣、不计模型费，流式请求按协议写出终帧；正文不合法时按 `pass` 处理。Responses WebSocket 默认拒绝 `respond`，由管理员选项打开。`reject` 可以给出 0 到 599 的状态码与说明，状态码为零时由调用方选择默认拒绝状态（`pkg/hookjs/contract.go`）。结果还可以带 `prefer_model`、`prefer_group`、`channel_tags`、`exclude_channels` 与 `policy`：`prefer_model` 只接受该 Key 与分组允许的模型，`prefer_group` 只接受该 Key 可用的分组，渠道过滤与 `policy` 中的 `safeguard` 对用户脚本另受选项控制。`policy` 的 `max_retries`（0 到 3）缩短 `/v1`、Responses WebSocket 与任务插件调用的重试次数，脚本无法调整此值；`PolicyOverride.TimeoutMs` 会被解析并保留，但中继循环目前只读取 `max_retries` 与 `safeguard`。`middleware.applyRequestRewrite` 替换请求体与请求头，并把 Hook 结果中的 `model` 写入请求体顶层 `model`，分发按改写后的模型选择渠道（`middleware/hook.go`）。
 
 ## 请求脱敏接口
 
@@ -38,13 +38,13 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 ## 匹配
 
-`hookjs.Select` 先查找以用户分组命名的脚本，再查找以原始模型命名的脚本，最后查找空键脚本。请求 Hook 在渠道分发前运行，脚本可以改写模型再让分发按新模型选渠道，改写后的模型立即按该 Key 的模型白名单与分组可用模型重新检查；它同时把选中的键写入请求上下文，流结束时观察使用同一个键。脚本也在 `POST /responses` 无版本别名的处理链、`/v1beta`（`countTokens` 除外）、`/v1/responses` WebSocket 与任务插件的 `openai_responses.create` 上运行。`/v1/realtime`、`/v1/tools/*`、`/mj`、`/moonshot.service` 与 `/pg` 的主路径不运行 Hook。管理员脚本可以按 `channel:<id>` 绑定，用户级脚本不匹配渠道 ID。
+`hookjs.Select` 先查找以用户分组命名的脚本，再查找以原始模型命名的脚本，最后查找空键脚本。请求 Hook 在渠道分发前运行，脚本可以改写模型再让分发按新模型选渠道，改写后的模型立即按该 Key 的模型白名单与分组可用模型重新检查；它同时把选中的键写入请求上下文，流结束时观察使用同一个键。脚本也在 `POST /responses` 无版本别名的处理链、`/v1beta`（`countTokens` 除外）、`/v1/responses` WebSocket 与任务插件的 `openai_responses.create` 上运行。`/v1/messages/count_tokens`、`/v1/tokenize` 与 `/v1beta/...:countTokens` 不运行 Hook，但仍计入模型请求限流。Responses WebSocket 的每一帧没有 `Upgrade` 头，按帧标记判定，`respond` 在这些帧上被拒绝。`/v1/realtime`、`/v1/tools/*`、`/mj`、`/moonshot.service` 与 `/pg` 的主路径不运行 Hook。管理员脚本可以按 `channel:<id>` 绑定，用户级脚本不匹配渠道 ID。
 
 Playground 对话中的「临时 Hook」把草稿脚本交给 `POST /pg/hookjs/test`，只对本次试运行编译执行，不保存、不计费。
 
 ## 渠道级脚本
 
-管理员可以把脚本绑定到某个渠道并选择 `upstream_request` 或 `upstream_error` 模式。`upstream_request` 在请求转换成上游格式、保存为可重放请求体之后运行，可以修改请求体、追加 `X-*` 请求头，并改写目标地址的 `host`、`path` 与 `query`（`TargetMap`）——协议与鉴权头仍由 Go 层决定；鉴权头、`X-Forwarded-*` 与 `Host` 在脚本运行前被移除，脚本无法写回。`upstream_error` 在上游返回非 200 后运行，返回 `retry`、`pass` 或 `fail`，由网关按已有的重试和渠道禁用规则处理。两者只覆盖标准 HTTP 适配器。
+管理员可以把脚本绑定到某个渠道并选择 `upstream_request` 或 `upstream_error` 模式。`upstream_request` 在请求转换成上游格式、保存为可重放请求体之后运行，可以修改请求体、追加 `X-*` 请求头，并改写目标地址的 `path` 与 `query`（`TargetMap`）——协议、主机与鉴权头仍由 Go 层决定；鉴权头、`X-Forwarded-*` 与 `Host` 在脚本运行前被移除，脚本无法写回。主机地址不可改写，因为请求此时已经带着渠道的凭证，只能发往凭证所属的主机。`upstream_error` 在上游返回非 200 后运行，返回 `retry`、`pass` 或 `fail`，由网关按已有的重试和渠道禁用规则处理。两者只覆盖标准 HTTP 适配器。
 
 ## 用户级脚本的存储（`model/user_hook.go`、`controller/user_hook.go`）
 

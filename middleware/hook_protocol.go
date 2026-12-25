@@ -37,10 +37,15 @@ func SyntheticProtocolOf(c *gin.Context) hookjs.SyntheticProtocol {
 }
 
 // UpstreamHookIsWebSocket reports whether the request is the Responses
-// WebSocket, whose frames the relay writes itself.
+// WebSocket, whose frames the relay writes itself. The upgrade header names the
+// socket only while the handshake runs; each frame arrives as a plain POST with
+// the marker MarkResponsesWSFrame sets, so the marker decides once it is there.
 func UpstreamHookIsWebSocket(c *gin.Context) bool {
 	if c == nil {
 		return false
+	}
+	if IsResponsesWSFrame(c) {
+		return true
 	}
 	path := c.Request.URL.Path
 	return (path == "/v1/responses" || path == "/responses") && strings.EqualFold(c.Request.Header.Get("Upgrade"), "websocket")

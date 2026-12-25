@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/user_hook"
 
 	"github.com/gin-gonic/gin"
 )
@@ -192,7 +193,7 @@ func TestHookJSScript(c *gin.Context) {
 		return
 	}
 	started := time.Now()
-	result := runHookJSTest(request)
+	result := runHookJSTest(request, false)
 	result.StartedAt = started.Format(time.RFC3339Nano)
 	result.ElapsedMs = time.Since(started).Milliseconds()
 	result.Elapsed = result.ElapsedMs
@@ -229,7 +230,7 @@ func readHookJSTestRequest(c *gin.Context) (hookJSTestRequest, error) {
 	return request, nil
 }
 
-func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
+func runHookJSTest(request hookJSTestRequest, userScope bool) hookJSTestResult {
 	sources := map[string]string{"user": request.Script}
 	if request.Script == "" {
 		parsed, err := hookjs.ParseScripts(string(request.HookJS))
@@ -238,18 +239,28 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 		}
 		sources = parsed
 	}
-	if err := hookjs.Compile(sources); err != nil {
+	check := hookjs.Compile
+	if userScope {
+		check = func(sources map[string]string) error { return hookjs.CompileUserSource(sources["user"], "") }
+	}
+	if err := check(sources); err != nil {
 		key, line := locateDraftFailure(sources, err)
 		return hookJSTestResult{Status: hookJSTestInvalid, Field: key, Line: line, Message: err.Error()}
 	}
 	if request.Key == "" && request.Model == "" {
 		return hookJSTestResult{Status: hookJSTestOK, Message: "the setting compiles"}
 	}
-	scripts, err := hookjs.CompileSet(sources)
+	compile := hookjs.CompileSet
+	timeout := hookjs.DefaultTimeout * 4
+	if userScope {
+		compile = hookjs.CompileUserSet
+		timeout = user_hook.Timeout()
+	}
+	scripts, err := compile(sources)
 	if err != nil {
 		return hookJSTestResult{Status: hookJSTestInvalid, Message: err.Error()}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookjs.DefaultTimeout*4)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	defer scripts.Close(ctx)
 	key := scripts.Pick(request.Model, request.Key)
@@ -272,6 +283,7 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 			Method: http.MethodPost,
 			Stream: requestBodyStreams(request.Body),
 		},
+		ScopeLevel: scopeLevelForTest(userScope),
 	})
 	if err != nil {
 		return hookJSTestResult{Status: hookJSTestError, Key: key, Message: err.Error()}
@@ -284,6 +296,15 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 		Status: hookJSTestOK, Key: key, Action: action, Message: answer.Message,
 		Body: answer.Body, Model: answer.Model, Headers: answer.Headers, Mode: request.Mode,
 	}
+}
+
+// scopeLevelForTest reports the scope a draft runs at: a user test never reads
+// the administrator's config or utilities.
+func scopeLevelForTest(userScope bool) hookjs.ScopeLevel {
+	if userScope {
+		return hookjs.ScopeUser
+	}
+	return hookjs.ScopeGlobal
 }
 
 // hookJSResponseSample stands in for the answer a relayed request receives,

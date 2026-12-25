@@ -62,6 +62,22 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
+	// Tokenize and CountClaudeTokens answer from the request alone: they
+	// select no channel beyond the one Distribute names for the model, take
+	// the request limit themselves and run no Hook. This group is registered
+	// before the Gemini fallback of the Hook group, so gin gives a count only
+	// this chain.
+	countRouter := router.Group("/v1")
+	countRouter.Use(middleware.RouteTag("relay"))
+	countRouter.Use(middleware.SystemPerformanceCheck())
+	countRouter.Use(middleware.TokenAuth())
+	countRouter.Use(middleware.ModelRequestRateLimit())
+	countRouter.Use(middleware.Distribute())
+	{
+		countRouter.POST("/tokenize", controller.Tokenize)
+		countRouter.POST("/messages/count_tokens", controller.CountClaudeTokens)
+	}
+
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
@@ -107,11 +123,6 @@ func SetRelayRouter(router *gin.Engine) {
 		httpRouter.Use(middleware.Distribute())
 
 		// claude related routes
-		// CountClaudeTokens answers from the request alone, so it needs no
-		// channel beyond the one Distribute selects for the model, and it
-		// neither pre-consumes quota nor settles.
-		httpRouter.POST("/tokenize", controller.Tokenize)
-		httpRouter.POST("/messages/count_tokens", controller.CountClaudeTokens)
 		httpRouter.POST("/messages", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatClaude)
 		})
@@ -195,6 +206,9 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatGemini)
 		})
 		httpRouter.POST("/models/*path", func(c *gin.Context) {
+			if geminiCountTokensAnswered(c) {
+				return
+			}
 			controller.Relay(c, types.RelayFormatGemini)
 		})
 
@@ -255,6 +269,14 @@ func SetRelayRouter(router *gin.Engine) {
 	// generateContent (#7283).
 	relayGeminiRouter.Use(func(c *gin.Context) {
 		if strings.HasSuffix(c.Request.URL.Path, ":countTokens") {
+			// The count takes the request limit itself, because the group's
+			// limit runs after this branch; a refused count never reads the
+			// body. It measures the chain this branch answers for only: a
+			// generation handler of the shared path measures its own.
+			c.Set("gemini_count_tokens_answered", true)
+			if !middleware.ModelRequestLimitAdmits(c, nil) {
+				return
+			}
 			controller.CountGeminiTokens(c)
 			c.Abort()
 			return
@@ -269,9 +291,19 @@ func SetRelayRouter(router *gin.Engine) {
 	{
 		// Gemini API 路径格式: /v1beta/models/{model_name}:{action}
 		relayGeminiRouter.POST("/models/*path", func(c *gin.Context) {
+			if geminiCountTokensAnswered(c) {
+				return
+			}
 			controller.Relay(c, types.RelayFormatGemini)
 		})
 	}
+}
+
+// geminiCountTokensAnswered reports whether the countTokens branch answered
+// the path the running generation handler was registered for.
+func geminiCountTokensAnswered(c *gin.Context) bool {
+	answered, found := c.Get("gemini_count_tokens_answered")
+	return found && answered == true
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {

@@ -23,9 +23,9 @@ const (
 
 // ApplyUpstreamRequestHook offers a built outbound request to the
 // administrator's kind=="upstream_request" script bound to its channel. It
-// answers the body to send and the address the script chose; target is nil when
-// the script kept the address. The script never sees a credential header and
-// may add only X-* ones.
+// answers the body to send and the path and query the script chose; target is
+// nil when the script kept the address. The script never sees a credential
+// header and may add only X-* ones.
 func ApplyUpstreamRequestHook(c *gin.Context, request *http.Request, channelId int, body []byte) (repaired []byte, target *url.URL) {
 	if c == nil || request == nil || len(body) == 0 {
 		return body, nil
@@ -62,9 +62,10 @@ func ApplyUpstreamRequestHook(c *gin.Context, request *http.Request, channelId i
 	return repaired, target
 }
 
-// rewrittenTarget reads the address a script asked for. A script may change
-// the host, path and query of the request it was shown; the scheme and every
-// credential header stay as the Go layer created them.
+// rewrittenTarget reads the address a script asked for. A script may change the
+// path and query of the request it was shown; the scheme, the host and every
+// credential header stay as the Go layer created them, so the channel's
+// credentials never travel to a host the script names.
 func rewrittenTarget(current *url.URL, targetMap map[string]string) *url.URL {
 	if len(targetMap) == 0 || current == nil {
 		return nil
@@ -73,11 +74,6 @@ func rewrittenTarget(current *url.URL, targetMap map[string]string) *url.URL {
 	changed := false
 	for key, value := range targetMap {
 		switch key {
-		case "host":
-			if value != "" && value != current.Host {
-				rewritten.Host = value
-				changed = true
-			}
 		case "path":
 			if value != "" && value != current.Path {
 				rewritten.Path = value
@@ -112,7 +108,6 @@ func upstreamTargetMap(request *http.Request) map[string]string {
 		return nil
 	}
 	return map[string]string{
-		"host":   request.URL.Host,
 		"path":   request.URL.Path,
 		"query":  request.URL.RawQuery,
 		"method": request.Method,

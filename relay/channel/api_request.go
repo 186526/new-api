@@ -458,19 +458,37 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
-// DoApiRequest sends one built request to the channel. A JSON body passes
-// through the channel-bound upstream_request Hook after the adaptor finished
-// the request, so a script may repair a non-standard member or add an X-*
-// header; credential headers the adaptor wrote are never offered to it.
+// DoApiRequest sends one built request to the channel. A JSON body an adaptor
+// built whole passes through the channel-bound upstream_request Hook after the
+// adaptor finished the request, so a script may repair a non-standard member or
+// add an X-* header; credential headers the adaptor wrote are never offered to
+// it. A streamed body that reports no size is sent as built.
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
-	if _, ok := requestBody.(*bytes.Reader); !ok {
-		return doApiRequest(a, c, info, requestBody, nil)
-	}
-	raw, err := io.ReadAll(requestBody)
+	raw, err := readHookBody(requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("read request body failed: %w", err)
 	}
+	if raw == nil {
+		return doApiRequest(a, c, info, requestBody, nil)
+	}
 	return doApiRequest(a, c, info, bytes.NewReader(raw), raw)
+}
+
+// readHookBody answers the bytes an adaptor's request body holds whole, so the
+// upstream_request Hook sees every JSON body the standard adaptors build: the
+// settlement storage reader, a buffer and a reader all answer their bytes. It
+// answers nil for a body it cannot hold whole, which leaves the request to the
+// Hook's channel binding with the bytes the Go layer built.
+func readHookBody(requestBody io.Reader) ([]byte, error) {
+	if sized, ok := requestBody.(interface{ Size() int64 }); ok && sized.Size() > hookjs.SyntheticBodyLimit {
+		return nil, nil
+	}
+	switch requestBody.(type) {
+	case *bytes.Reader, *bytes.Buffer, common2.ReplayableBody:
+	default:
+		return nil, nil
+	}
+	return io.ReadAll(requestBody)
 }
 
 // DoApiRequestWithBody hands a built JSON body to DoApiRequest.

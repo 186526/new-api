@@ -28,6 +28,12 @@ func MarkResponsesWSFrame(ctx *gin.Context) {
 	ctx.Set(responsesWSFrameKey, true)
 }
 
+// IsResponsesWSFrame reports whether ctx answers one frame of a Responses
+// WebSocket, whose frames the relay writes itself.
+func IsResponsesWSFrame(ctx *gin.Context) bool {
+	return ctx != nil && ctx.GetBool(responsesWSFrameKey)
+}
+
 func enforceRequestRedaction(ctx *gin.Context, authenticated *model.Token) bool {
 	guardrails := redaction_setting.Get()
 	if redactionBodylessRoute(ctx) {

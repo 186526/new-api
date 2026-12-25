@@ -132,6 +132,95 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 	}
 }
 
+// ResetModelRequestLimitWindow clears the in-memory request window, which
+// lives for the process rather than for one caller.
+func ResetModelRequestLimitWindow() {
+	inMemoryRateLimiter = common.InMemoryRateLimiter{}
+}
+
+// ModelRequestLimitAdmits measures one request against the request limit and
+// answers whether its own handler may answer it, for a route that answers
+// before the group's limit runs. The reservation the limit takes settles on
+// the answer of that request when the handler calls FinishModelRequestLimit.
+func ModelRequestLimitAdmits(c *gin.Context, success func(*gin.Context) bool) bool {
+	if !setting.ModelRequestRateLimitEnabled {
+		return true
+	}
+	duration, totalMaxCount, successMaxCount, subject := modelRequestLimitWindow(c)
+	if common.RedisEnabled {
+		allowed, err := checkRedisRateLimit(c.Request.Context(), common.RDB, fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject), successMaxCount, duration)
+		if err != nil {
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
+			return false
+		}
+		if !allowed {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
+			return false
+		}
+		allowed, err = budgetRedisRequest(c.Request.Context(), subject, totalMaxCount, duration)
+		if err != nil {
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
+			return false
+		}
+		if !allowed {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": totalMaxCount}))
+			return false
+		}
+		if success != nil && success(c) {
+			recordRedisRequest(c.Request.Context(), common.RDB, fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject), successMaxCount)
+		}
+		return true
+	}
+	inMemoryRateLimiter.Init(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute)
+	if totalMaxCount > 0 && !inMemoryRateLimiter.Request(ModelRequestRateLimitCountMark+subject, totalMaxCount, duration) {
+		abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": totalMaxCount}))
+		return false
+	}
+	if successMaxCount <= 0 {
+		return true
+	}
+	reservation := inMemoryRateLimiter.Reserve(ModelRequestRateLimitSuccessCountMark+subject, successMaxCount, duration)
+	if reservation == nil {
+		abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
+		return false
+	}
+	reservation.Complete(success != nil && success(c))
+	return true
+}
+
+// modelRequestLimitWindow reads the window the request limit applies to this
+// request: its group's own limits when the group has them, the global ones
+// otherwise.
+func modelRequestLimitWindow(c *gin.Context) (duration int64, totalMaxCount, successMaxCount int, subject string) {
+	duration = rateLimitDurationSeconds(setting.ModelRequestRateLimitDurationMinutes)
+	totalMaxCount = setting.ModelRequestRateLimitCount
+	successMaxCount = setting.ModelRequestRateLimitSuccessCount
+	group := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	if group == "" {
+		group = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	}
+	subject = strconv.Itoa(c.GetInt("id"))
+	if groupTotalCount, groupSuccessCount, found := setting.GetGroupRateLimit(group); found {
+		totalMaxCount = groupTotalCount
+		successMaxCount = groupSuccessCount
+		subject += ":" + group
+	}
+	return duration, totalMaxCount, successMaxCount, subject
+}
+
+// budgetRedisRequest takes one slot of the Redis total budget for subject and
+// reports whether the window still admits the request.
+func budgetRedisRequest(ctx context.Context, subject string, totalMaxCount int, duration int64) (bool, error) {
+	if totalMaxCount <= 0 {
+		return true, nil
+	}
+	tb := limiter.New(ctx, common.RDB)
+	return tb.Allow(ctx, fmt.Sprintf("rateLimit:%s", subject),
+		limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
+		limiter.WithRate(int64(totalMaxCount)),
+		limiter.WithRequested(duration))
+}
+
 // 内存限流处理器
 func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, successMaxCount int) gin.HandlerFunc {
 	inMemoryRateLimiter.Init(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute)
@@ -160,7 +249,9 @@ func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, succe
 		c.Next()
 
 		// 4. 如果请求成功，记录到实际的成功请求计数中
-		reservation.Complete(modelRequestSucceeded(c))
+		if reservation != nil {
+			reservation.Complete(modelRequestSucceeded(c))
+		}
 	}
 }
 

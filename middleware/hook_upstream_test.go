@@ -21,7 +21,7 @@ func TestRewrittenTargetChangesOnlyTheAddressTheScriptNames(t *testing.T) {
 	rewritten := rewrittenTarget(current, map[string]string{"host": "alt.example.com", "path": "/v1/messages", "query": "b=2"})
 	require.NotNil(t, rewritten)
 	assert.Equal(t, "https", rewritten.Scheme)
-	assert.Equal(t, "alt.example.com", rewritten.Host)
+	assert.Equal(t, "api.example.com", rewritten.Host)
 	assert.Equal(t, "/v1/messages", rewritten.Path)
 	assert.Equal(t, "b=2", rewritten.RawQuery)
 	assert.Equal(t, "/v1/chat/completions", current.Path)
@@ -39,5 +39,5 @@ func TestUpstreamTargetMapHidesCredentialHeaders(t *testing.T) {
 
 	names := hookHeaderNames(request)
 	assert.Equal(t, []string{"Anthropic-Version"}, names)
-	assert.Equal(t, map[string]string{"host": "api.example.com", "path": "/v1/chat/completions", "query": "a=1", "method": http.MethodPost}, upstreamTargetMap(request))
+	assert.Equal(t, map[string]string{"path": "/v1/chat/completions", "query": "a=1", "method": http.MethodPost}, upstreamTargetMap(request))
 }

@@ -520,9 +520,73 @@ func CompileSet(sources map[string]string) (*ScriptSet, error) {
 	return &ScriptSet{scripts: compiled}, nil
 }
 
+// CompileUserSet builds an unpublished set at the user scope, so a draft a user
+// tests runs with the user's utilities, timeouts and instance ceiling instead of
+// the administrator's. Compiling one draft never needs the process's call slots.
+func CompileUserSet(sources map[string]string) (*ScriptSet, error) {
+	return CompileUserSetLike(sources, "")
+}
+
+// CompileSetLike compiles a draft exactly as the gateway setting compiles it,
+// with its field settings and the administrator's read-only config. A test
+// drives it so a scope's answer describes the runtime and not a missing setting.
+func CompileSetLike(sources map[string]string, raw string) (*ScriptSet, error) {
+	compiled, err := compileHookScriptsAt(sources, raw, ScopeGlobal, false)
+	if err != nil {
+		return nil, err
+	}
+	return &ScriptSet{scripts: compiled}, nil
+}
+
+// CompileUserSetLike compiles a user's draft as the gateway compiles a saved
+// user script, with the field settings of raw: a draft that compiles runs the
+// same way once it is saved.
+func CompileUserSetLike(sources map[string]string, raw string) (*ScriptSet, error) {
+	compiled, err := compileHookScriptsAt(sources, raw, ScopeUser, false)
+	if err != nil {
+		return nil, err
+	}
+	return &ScriptSet{scripts: compiled, user: true, prefix: string(ScopeUser) + ":"}, nil
+}
+
+// CompileUserSource checks a draft at the user scope, so the editor reports what
+// the user's own runtime would refuse. It answers the line of a syntax error.
+func CompileUserSource(source string, raw string) error {
+	compiled, err := compileHookScriptsAt(map[string]string{"user": source}, raw, ScopeUser, true)
+	if err != nil {
+		return err
+	}
+	closeScriptSet(compiled)
+	return nil
+}
+
 // ScriptSet is an unpublished compiled set returned by CompileSet.
 type ScriptSet struct {
 	scripts *scriptSet
+	user    bool
+	prefix  string
+}
+
+// setKey answers the key a caller names inside this set, so a set built at the
+// user scope is addressed the way its scripts are stored.
+func (s *ScriptSet) setKey(key string) string {
+	return s.prefix + key
+}
+
+// acquire takes a user call slot for a set compiled at the user scope, so a
+// test run counts against the same ceiling as the published user scripts.
+func (s *ScriptSet) acquire(ctx context.Context) bool {
+	if s == nil || !s.user {
+		return true
+	}
+	return ProcessUserRegistry().Acquire(ctx) == nil
+}
+
+func (s *ScriptSet) release() {
+	if s == nil || !s.user {
+		return
+	}
+	ProcessUserRegistry().Release()
 }
 
 // Close releases the set's idle instances.
@@ -534,21 +598,16 @@ func (s *ScriptSet) Close(ctx context.Context) {
 }
 
 // Pick answers the key a request uses inside this set: the exact key, then the
-// model, then the empty-key fallback, the same order Select uses.
+// model, then the empty-key fallback, the same order Select uses. A set built
+// at the user scope answers the key a caller names, without its prefix.
 func (s *ScriptSet) Pick(model string, key string) string {
 	if s == nil || s.scripts == nil {
 		return ""
 	}
-	key = strings.TrimSpace(key)
-	if _, ok := s.scripts.runtimes[key]; ok {
-		return key
-	}
-	model = strings.TrimSpace(model)
-	if _, ok := s.scripts.runtimes[model]; ok {
-		return model
-	}
-	if _, ok := s.scripts.runtimes[""]; ok {
-		return ""
+	for _, candidate := range []string{strings.TrimSpace(key), strings.TrimSpace(model), ""} {
+		if _, ok := s.scripts.runtimes[s.setKey(candidate)]; ok {
+			return candidate
+		}
 	}
 	return ""
 }
@@ -558,10 +617,14 @@ func (s *ScriptSet) Request(ctx context.Context, key string, input RequestHookIn
 	if s == nil || s.scripts == nil {
 		return RequestHookResult{}, errors.New("hookjs script set is closed")
 	}
-	runtime, ok := s.scripts.runtimes[key]
+	runtime, ok := s.scripts.runtimes[s.setKey(key)]
 	if !ok {
 		return RequestHookResult{}, errors.New("hookjs script is not in this set")
 	}
+	if !s.acquire(ctx) {
+		return RequestHookResult{}, ErrUserLimit
+	}
+	defer s.release()
 	return runtime.Request(ctx, cloneRequestHookInput(input))
 }
 
@@ -571,10 +634,14 @@ func (s *ScriptSet) Response(ctx context.Context, key string, input ResponseHook
 	if s == nil || s.scripts == nil {
 		return ResponseHookResult{}, errors.New("hookjs script set is closed")
 	}
-	runtime, ok := s.scripts.runtimes[key]
+	runtime, ok := s.scripts.runtimes[s.setKey(key)]
 	if !ok {
 		return ResponseHookResult{}, errors.New("hookjs script is not in this set")
 	}
+	if !s.acquire(ctx) {
+		return ResponseHookResult{}, ErrUserLimit
+	}
+	defer s.release()
 	return runtime.Response(ctx, cloneResponseHookInput(input))
 }
 
@@ -583,10 +650,14 @@ func (s *ScriptSet) Observe(ctx context.Context, key string, input ObserveInput)
 	if s == nil || s.scripts == nil {
 		return ObserveResult{}, errors.New("hookjs script set is closed")
 	}
-	runtime, ok := s.scripts.runtimes[key]
+	runtime, ok := s.scripts.runtimes[s.setKey(key)]
 	if !ok {
 		return ObserveResult{}, errors.New("hookjs script is not in this set")
 	}
+	if !s.acquire(ctx) {
+		return ObserveResult{}, ErrUserLimit
+	}
+	defer s.release()
 	return runtime.Observe(ctx, input)
 }
 
@@ -595,10 +666,14 @@ func (s *ScriptSet) Redact(ctx context.Context, key string, input RedactHookInpu
 	if s == nil || s.scripts == nil {
 		return nil, errors.New("hookjs script set is closed")
 	}
-	runtime, ok := s.scripts.runtimes[key]
+	runtime, ok := s.scripts.runtimes[s.setKey(key)]
 	if !ok {
 		return nil, errors.New("hookjs script is not in this set")
 	}
+	if !s.acquire(ctx) {
+		return nil, ErrUserLimit
+	}
+	defer s.release()
 	return runtime.Redact(ctx, input)
 }
 

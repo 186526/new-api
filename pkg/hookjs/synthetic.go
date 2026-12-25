@@ -38,7 +38,7 @@ func WriteSyntheticResponse(c *gin.Context, protocol SyntheticProtocol, body []b
 	if len(body) == 0 || len(body) > SyntheticBodyLimit {
 		return ErrSyntheticBody
 	}
-	document, err := syntheticDocument(body)
+	document, err := syntheticDocument(protocol, body)
 	if err != nil {
 		return err
 	}
@@ -119,10 +119,10 @@ func openAIErrorType(status int) string {
 	}
 }
 
-// syntheticDocument decodes a script body and checks the member that makes it
-// the answer of a known protocol. A body that matches none is refused, so a
-// script cannot hand a client a document in the wrong shape.
-func syntheticDocument(body []byte) (map[string]any, error) {
+// syntheticDocument decodes a script body and checks that it is an answer of
+// the protocol the route speaks. A body of another protocol is refused, so a
+// script cannot hand a client a document its protocol does not define.
+func syntheticDocument(protocol SyntheticProtocol, body []byte) (map[string]any, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("%w: body is not a JSON object", ErrSyntheticBody)
@@ -131,28 +131,31 @@ func syntheticDocument(body []byte) (map[string]any, error) {
 	if err := json.Unmarshal(trimmed, &document); err != nil || document == nil {
 		return nil, fmt.Errorf("%w: body is not a JSON object", ErrSyntheticBody)
 	}
-	switch {
-	case hasMember(document, "choices"):
-		if text, _ := document["object"].(string); text != "chat.completion" {
-			return nil, fmt.Errorf("%w: an OpenAI chat answer needs object=chat.completion", ErrSyntheticBody)
-		}
-	case hasMember(document, "output") || hasMember(document, "incomplete_details"):
-		if text, _ := document["object"].(string); text != "response" {
-			return nil, fmt.Errorf("%w: an OpenAI response answer needs object=response", ErrSyntheticBody)
-		}
-	case hasMember(document, "stop_reason") || (hasMember(document, "content") && hasMember(document, "role")):
-		if text, _ := document["type"].(string); text != "message" {
-			return nil, fmt.Errorf("%w: a Claude answer needs type=message", ErrSyntheticBody)
-		}
-	case hasMember(document, "candidates"):
-		if _, ok := document["candidates"].([]any); !ok {
-			return nil, fmt.Errorf("%w: a Gemini answer needs candidates as a list", ErrSyntheticBody)
-		}
-	case hasMember(document, "decision"):
-	default:
-		return nil, fmt.Errorf("%w: body is not a known answer shape", ErrSyntheticBody)
+	if !matchesProtocol(protocol, document) {
+		return nil, fmt.Errorf("%w: body is not a %s answer", ErrSyntheticBody, protocol)
 	}
 	return document, nil
+}
+
+func matchesProtocol(protocol SyntheticProtocol, document map[string]any) bool {
+	switch protocol {
+	case SyntheticOpenAIChat:
+		text, _ := document["object"].(string)
+		return text == "chat.completion" && hasMember(document, "choices")
+	case SyntheticOpenAIResponses:
+		text, _ := document["object"].(string)
+		return text == "response" && (hasMember(document, "output") || hasMember(document, "incomplete_details"))
+	case SyntheticClaude:
+		text, _ := document["type"].(string)
+		return text == "message" && hasMember(document, "content") && hasMember(document, "role")
+	case SyntheticGemini:
+		_, ok := document["candidates"].([]any)
+		return ok
+	case SyntheticSystemOne:
+		return hasMember(document, "decision")
+	default:
+		return false
+	}
 }
 
 func hasMember(document map[string]any, key string) bool {
@@ -197,21 +200,23 @@ func claudeStream(document map[string]any) [][]byte {
 				"usage": map[string]any{"input_tokens": 0, "output_tokens": 0},
 			},
 		})),
-		claudeSSE("content_block_start", mustJSON(map[string]any{
-			"type": "content_block_start", "index": 0,
-			"content_block": map[string]any{"type": "text", "text": ""},
-		})),
 	}
 	for index, block := range claudeTextBlocks(document) {
+		events = append(events,
+			claudeSSE("content_block_start", mustJSON(map[string]any{
+				"type": "content_block_start", "index": index,
+				"content_block": map[string]any{"type": "text", "text": ""},
+			})),
+		)
 		if text, ok := block["text"].(string); ok && text != "" {
 			events = append(events, claudeSSE("content_block_delta", mustJSON(map[string]any{
 				"type": "content_block_delta", "index": index,
 				"delta": map[string]any{"type": "text_delta", "text": text},
 			})))
 		}
+		events = append(events, claudeSSE("content_block_stop", mustJSON(map[string]any{"type": "content_block_stop", "index": index})))
 	}
 	events = append(events,
-		claudeSSE("content_block_stop", mustJSON(map[string]any{"type": "content_block_stop", "index": 0})),
 		claudeSSE("message_delta", mustJSON(map[string]any{
 			"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason},
 			"usage": map[string]any{"output_tokens": 0},

@@ -49,7 +49,7 @@ func TestUserHookJs(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
 		return
 	}
-	if err := hookjs.CompileSources(map[string]string{"user": request.Script}); err != nil {
+	if err := hookjs.CompileUserSource(request.Script, ""); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script does not compile"), gin.H{"line": authorLine(err)})
 		return
 	}
@@ -92,7 +92,7 @@ func readPlaygroundHookTest(c *gin.Context) (playgroundHookTestRequest, error) {
 }
 
 func runPlaygroundHook(request playgroundHookTestRequest) (any, error) {
-	scripts, err := hookjs.CompileSet(map[string]string{"user": request.Script})
+	scripts, err := hookjs.CompileUserSet(map[string]string{"user": request.Script})
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +100,11 @@ func runPlaygroundHook(request playgroundHookTestRequest) (any, error) {
 	defer cancel()
 	defer scripts.Close(ctx)
 	info := hookjs.HookInfo{Model: request.Model, Group: request.Group, Path: playgroundHookTestPath, Method: http.MethodPost, Stream: request.Stream}
+	// The draft is stored under "user", so a set whose selection falls back to
+	// the model or the empty key holds no runnable script.
+	if scripts.Pick(request.Model, "user") != "user" {
+		return nil, errors.New("no script matches this key or model")
+	}
 	switch request.Mode {
 	case hookJSTestModeResponse:
 		return scripts.Response(ctx, "user", hookjs.ResponseHookInput{

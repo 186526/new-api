@@ -359,12 +359,17 @@ func TestDecodeObserveResultAcceptsTagsWithoutANote(t *testing.T) {
 }
 
 func TestDecodeUpstreamRequestResultKeepsOnlyTheAddressMembers(t *testing.T) {
-	result, err := decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"host":"alt.example.com","path":"/v1/messages","query":"b=2"}}`))
+	result, err := decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"path":"/v1/messages","query":"b=2"}}`))
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"host": "alt.example.com", "path": "/v1/messages", "query": "b=2"}, result.TargetMap)
+	assert.Equal(t, map[string]string{"path": "/v1/messages", "query": "b=2"}, result.TargetMap)
 	assert.Empty(t, result.Headers)
 
 	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"scheme":"http"}}`))
+	require.ErrorIs(t, err, ErrInvalidResult)
+
+	// The request already carries the channel's credentials, so a script that
+	// names another host is refused rather than sending them to it.
+	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"host":"alt.example.com"}}`))
 	require.ErrorIs(t, err, ErrInvalidResult)
 
 	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"method":"DELETE"}}`))

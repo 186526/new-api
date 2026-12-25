@@ -301,14 +301,25 @@ func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs
 			requestOrder = append(requestOrder, item)
 		}
 	}
+	// A user's synthetic answer waits until the administrator's rules have run:
+	// a global reject or a rewritten body still governs what the client reads.
+	var answer *hookjs.SyntheticRespond
 	for _, item := range requestOrder {
+		if item.user && answer != nil {
+			continue
+		}
 		rejection, synthetic, next := runOneRequestHook(c, item, body)
-		if rejection != nil || synthetic != nil {
-			return rejection, synthetic
+		if rejection != nil {
+			return rejection, nil
+		}
+		if synthetic != nil && item.user {
+			answer = synthetic
+		} else if synthetic != nil {
+			return nil, synthetic
 		}
 		body = next
 	}
-	return nil, nil
+	return nil, answer
 }
 
 // runOneRequestHook offers the current body to one scope and applies the
@@ -339,7 +350,11 @@ func runOneRequestHook(c *gin.Context, item hookScope, body []byte) (*hookReject
 		synthetic := &hookjs.SyntheticRespond{Protocol: SyntheticProtocolOf(c), Body: result.Body, Stream: requestStreams(body)}
 		return nil, synthetic, body
 	case hookjs.RequestActionRewrite:
-		return nil, nil, applyHookRewrite(c, item, body, result, capabilities)
+		next := applyHookRewrite(c, item, body, result, capabilities)
+		if rejection := rewriteRejection(c); rejection != nil {
+			return rejection, nil, body
+		}
+		return nil, nil, next
 	}
 	return nil, nil, body
 }
@@ -407,7 +422,7 @@ func applyHookRewrite(c *gin.Context, item hookScope, body []byte, result hookjs
 	body = applyBodyRewrite(c, body, result.Body)
 	applyHeaderRewrite(c, result.Headers, capabilities.headers)
 	applyRoutingHints(c, item, result, capabilities)
-	applyPolicyOverride(c, result.Policy)
+	applyPolicyOverride(c, item, result.Policy)
 	return body
 }
 
@@ -426,8 +441,7 @@ func applyModelRewrite(c *gin.Context, item hookScope, body []byte, modelName st
 		return body
 	}
 	if reason := modelRewriteRejected(c, modelName); reason != "" {
-		c.Set(hookRejectionKey, true)
-		c.Set(hookRejectionMessageKey, reason)
+		setHookRewriteRejection(c, reason)
 		return body
 	}
 	rewritten, err := setModelMember(body, modelName)
@@ -445,8 +459,20 @@ func applyModelRewrite(c *gin.Context, item hookScope, body []byte, modelName st
 	return rewritten
 }
 
-// hookRejectionMessageKey carries the message of a rejection a rewrite caused.
-const hookRejectionMessageKey = "gateway_hook_rejection_message"
+// hookRewriteMessageKey carries the message of a rejection a rewrite caused.
+// The helper that applies the rewrite records it, and the hook that called
+// the helper turns it into the request's answer.
+const hookRewriteMessageKey = "gateway_hook_rewrite_rejection"
+
+func setHookRewriteRejection(c *gin.Context, message string) {
+	c.Set(hookRewriteMessageKey, message)
+}
+
+func hookRewriteMessageOf(c *gin.Context) (string, bool) {
+	message, found := c.Get(hookRewriteMessageKey)
+	text, isText := message.(string)
+	return text, found && isText && text != ""
+}
 
 // modelRewriteRejected answers why a rewritten model may not be used, or an
 // empty string. It applies the same rules the distributor applies to the
@@ -470,6 +496,18 @@ func modelRewriteRejected(c *gin.Context, modelName string) string {
 		return "the gateway's request hook selected a model this route does not serve"
 	}
 	return ""
+}
+
+// rewriteRejection answers the rejection a rewrite caused, when the model it
+// chose is one the key may not use: the request stops instead of continuing
+// with the model the script asked for.
+func rewriteRejection(c *gin.Context) *hookRejection {
+	reason, rejected := hookRewriteMessageOf(c)
+	if !rejected {
+		return nil
+	}
+	c.Set(hookRejectionKey, true)
+	return &hookRejection{status: http.StatusForbidden, message: reason}
 }
 
 // applyRequestRewrite applies every rewrite of one administrator scope: the
@@ -524,7 +562,11 @@ func applyHeaderRewrite(c *gin.Context, headers map[string][]string, allowed boo
 func applyRoutingHints(c *gin.Context, item hookScope, result hookjs.RequestHookResult, capabilities hookCapabilities) {
 	var ignored []string
 	if result.PreferModel != "" && result.PreferModel != requestModel(c) {
-		if capabilities.modelRewrite || (item.user && hookPrefersModel(c, result.PreferModel)) {
+		if item.user && !hookPrefersModel(c, result.PreferModel) {
+			// A user's preferred model stays inside the key and its group whatever
+			// the model rewrite setting says; an unlisted name is ignored.
+			ignored = append(ignored, "prefer_model")
+		} else {
 			body, err := common.GetBodyStorage(c)
 			if err == nil {
 				if raw, readErr := body.Bytes(); readErr == nil {
@@ -537,8 +579,6 @@ func applyRoutingHints(c *gin.Context, item hookScope, result hookjs.RequestHook
 					}
 				}
 			}
-		} else {
-			ignored = append(ignored, "prefer_model")
 		}
 	}
 	if result.PreferGroup != "" && result.PreferGroup != common.GetContextKeyString(c, constant.ContextKeyUsingGroup) {
@@ -583,13 +623,17 @@ func applyChannelHints(c *gin.Context, tags []string, excluded []int) {
 }
 
 // applyPolicyOverride stores what a script chose. A user's choice only
-// narrows the gateway's own limits, so the relay reads it beside them.
-func applyPolicyOverride(c *gin.Context, policy *hookjs.PolicyOverride) {
+// narrows the gateway's own limits, so the relay reads it beside them: a user
+// may ask for the classifier, never skip it.
+func applyPolicyOverride(c *gin.Context, item hookScope, policy *hookjs.PolicyOverride) {
 	if policy == nil {
 		return
 	}
 	current := hookPolicyOf(c)
-	if policy.Safeguard != "" {
+	if policy.Safeguard == HookSafeguardSkip && item.user {
+		logUserHookError(c, "a user script may not skip the safeguard classifier")
+	}
+	if policy.Safeguard != "" && !(item.user && policy.Safeguard == HookSafeguardSkip) {
 		current.safeguard = policy.Safeguard
 		c.Set(hookPolicySafeguardKey, policy.Safeguard)
 	}
@@ -650,7 +694,7 @@ func hookPolicyOf(c *gin.Context) hookPolicyAccumulator {
 // from the request Hook. The Responses WebSocket delivers its own frames, so
 // the relay writes a synthetic answer there in the completion shape.
 func respondAllowedOnTransport(c *gin.Context) bool {
-	return c.Request.Header.Get("Upgrade") == "" || !strings.EqualFold(c.Request.Header.Get("Upgrade"), "websocket")
+	return !UpstreamHookIsWebSocket(c)
 }
 
 // hookPrefersModel reports whether a user's preferred model stays inside the
@@ -962,11 +1006,6 @@ func hookStatusCode(status int) int {
 // answerHookRejection writes the rejection in the error shape of the inbound
 // protocol.
 func answerHookRejection(c *gin.Context, rejection *hookRejection) {
-	if message, ok := c.Get(hookRejectionMessageKey); ok {
-		if text, isText := message.(string); isText && text != "" {
-			rejection.message = text
-		}
-	}
 	body := hookjs.SyntheticErrorBody(SyntheticProtocolOf(c), rejection.status, rejection.message)
 	c.Header("Content-Type", "application/json; charset=utf-8")
 	c.Header("Content-Length", jsonNumber(len(body)))
