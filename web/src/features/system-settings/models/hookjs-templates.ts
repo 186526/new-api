@@ -49,6 +49,9 @@ export const hookTemplates = [
   {
     name: 'observe-annotate',
     render: () => `function responseHook(input) {
+  if (!input.observe) {
+    return { action: 'pass' }
+  }
   return {
     action: 'annotate',
     note: input.observe.finish_reason || '',

@@ -83,6 +83,11 @@ it('ships templates the gateway accepts as a complete function each', () => {
       observe: { finish_reason: 'stop', status: 200 },
     })
   ).toMatchObject({ action: 'annotate', tags: { status: '200' } })
+  // A non-streamed response carries no observe terminal, so the template must
+  // pass instead of reading members off an undefined input.observe.
+  expect(
+    new Function(`return (${templateNamed('observe-annotate').render()})`)()({})
+  ).toEqual({ action: 'pass' })
   expect(typeof new Function(templateNamed('requestHook').render())).toBe(
     'function'
   )
