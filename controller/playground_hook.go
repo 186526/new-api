@@ -47,6 +47,10 @@ func TestUserHookJs(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
 		return
 	}
+	if strings.TrimSpace(request.Script) == "" {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is empty"))
+		return
+	}
 	if len(request.Script) > user_hook.MaxScriptBytes() {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
 		return

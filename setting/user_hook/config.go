@@ -107,5 +107,6 @@ func MaxScriptBytes() int {
 
 // Timeout bounds one user Hook call.
 func Timeout() time.Duration {
-	return time.Duration(min(max(setting.TimeoutMs, MinTimeoutMs), MaxTimeoutMs)) * time.Millisecond
+	current := active.Load().(Setting)
+	return time.Duration(min(max(current.TimeoutMs, MinTimeoutMs), MaxTimeoutMs)) * time.Millisecond
 }

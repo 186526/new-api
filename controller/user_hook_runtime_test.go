@@ -128,3 +128,11 @@ func TestPlaygroundHookTestRefusesADraftOverTheConfiguredLimit(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), "too large", recorder.Body.String())
 }
+
+func TestPlaygroundHookTestRefusesAnEmptyDraft(t *testing.T) {
+	setupUserHookTestDB(t)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/pg/hookjs/test", `{"script":"   "}`, 7)
+	TestUserHookJs(c)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "empty", recorder.Body.String())
+}
