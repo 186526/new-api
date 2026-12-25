@@ -97,6 +97,9 @@ type hookScope struct {
 	scope hookjs.Scope
 	field hookjs.HookField
 	user  bool
+	// run answers the scope's request Hook; the zero value runs the published
+	// runtime the scope names.
+	run func(hookjs.RequestHookInput) (hookjs.RequestHookResult, bool)
 }
 
 var (
@@ -302,7 +305,9 @@ func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs
 		}
 	}
 	// A user's synthetic answer waits until the administrator's rules have run:
-	// a global reject or a rewritten body still governs what the client reads.
+	// a global reject or its own synthetic answer still governs what the client
+	// reads, and a global rewrite of the body drops the user's answer because the
+	// rewritten request is the one that travels upstream.
 	var answer *hookjs.SyntheticRespond
 	for _, item := range requestOrder {
 		if item.user && answer != nil {
@@ -316,6 +321,9 @@ func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs
 			answer = synthetic
 		} else if synthetic != nil {
 			return nil, synthetic
+		}
+		if !item.user && !bytes.Equal(next, body) {
+			answer = nil
 		}
 		body = next
 	}
@@ -934,7 +942,11 @@ func callRequestHook(c *gin.Context, item hookScope, body []byte) (hookjs.Reques
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), budget)
 	defer cancel()
-	return hookjs.RunRequestScope(ctx, item.scope, requestHookInput(c, item, body))
+	input := requestHookInput(c, item, body)
+	if item.run != nil {
+		return item.run(input)
+	}
+	return hookjs.RunRequestScope(ctx, item.scope, input)
 }
 
 // requestHookInfo answers the read-only facts a script reads.

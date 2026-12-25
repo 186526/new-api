@@ -483,6 +483,9 @@ func readHookBody(requestBody io.Reader) ([]byte, error) {
 	if sized, ok := requestBody.(interface{ Size() int64 }); ok && sized.Size() > hookjs.SyntheticBodyLimit {
 		return nil, nil
 	}
+	if sized, ok := requestBody.(interface{ Len() int }); ok && int64(sized.Len()) > hookjs.SyntheticBodyLimit {
+		return nil, nil
+	}
 	switch requestBody.(type) {
 	case *bytes.Reader, *bytes.Buffer, common2.ReplayableBody:
 	default:

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -97,6 +98,31 @@ func TestGlobalRejectOutranksAUserRespond(t *testing.T) {
 	rejection, synthetic := runRequestChain(c, []hookScope{{scope: hookjs.Scope{Level: hookjs.ScopeGlobal}, user: true}})
 	assert.Nil(t, rejection)
 	assert.Nil(t, synthetic)
+}
+
+// A global rewrite of the request drops the user's synthetic answer: the
+// rewritten request is the one that has to travel upstream.
+func TestGlobalRewriteDropsAUserRespond(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c := hookTestContext(t, `{"answer":"user"}`)
+	answer := func(hookjs.RequestHookInput) (hookjs.RequestHookResult, bool) {
+		return hookjs.RequestHookResult{Action: hookjs.RequestActionRespond, Body: json.RawMessage(`{"answer":"user"}`)}, true
+	}
+	rewrite := func(hookjs.RequestHookInput) (hookjs.RequestHookResult, bool) {
+		return hookjs.RequestHookResult{Action: hookjs.RequestActionRewrite, Body: json.RawMessage(`{"answer":"admin"}`)}, true
+	}
+
+	rejection, synthetic := runRequestChain(c, []hookScope{
+		{scope: hookjs.Scope{Level: hookjs.ScopeUser}, user: true, run: answer},
+		{scope: hookjs.Scope{Level: hookjs.ScopeGlobal}, run: rewrite},
+	})
+	assert.Nil(t, rejection)
+	assert.Nil(t, synthetic)
+	storage, stored := common.GetBodyStorage(c)
+	require.NoError(t, stored)
+	body, err := storage.Bytes()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"answer":"admin"}`, string(body))
 }
 
 // A Responses WebSocket frame arrives as a POST without an upgrade header, so

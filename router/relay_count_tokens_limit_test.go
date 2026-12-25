@@ -21,6 +21,20 @@ import (
 func limitRequestCount(t *testing.T) {
 	t.Helper()
 
+	setRequestLimit(t, 1, 0)
+}
+
+// limitRequestSuccessCount pins the same window to a single successful request,
+// the case a countTokens answer settles itself.
+func limitRequestSuccessCount(t *testing.T) {
+	t.Helper()
+
+	setRequestLimit(t, 0, 1)
+}
+
+func setRequestLimit(t *testing.T, total, success int) {
+	t.Helper()
+
 	previous := struct {
 		enabled bool
 		minutes int
@@ -34,8 +48,8 @@ func limitRequestCount(t *testing.T) {
 	}
 	setting.ModelRequestRateLimitEnabled = true
 	setting.ModelRequestRateLimitDurationMinutes = 1
-	setting.ModelRequestRateLimitCount = 1
-	setting.ModelRequestRateLimitSuccessCount = 0
+	setting.ModelRequestRateLimitCount = total
+	setting.ModelRequestRateLimitSuccessCount = success
 	middleware.ResetModelRequestLimitWindow()
 	t.Cleanup(func() {
 		setting.ModelRequestRateLimitEnabled = previous.enabled
@@ -79,6 +93,22 @@ func TestClaudeCountTokensTakesTheRequestLimit(t *testing.T) {
 // so applies the limit itself.
 func TestGeminiCountTokensTakesTheRequestLimit(t *testing.T) {
 	limitRequestCount(t)
+	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
+
+	first := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	recorder := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",
+		`{"contents":[{"role":"user","parts":[{"text":"Count this prompt."}]}]}`)
+	assert.Equal(t, http.StatusTooManyRequests, recorder.Code, recorder.Body.String())
+	assert.Zero(t, upstreamHits.Load(), "a count must not reach the upstream")
+}
+
+// TestGeminiCountTokensSettlesTheSuccessCount pins that a successful count
+// fills the success-count window of the request limit: the limit runs before
+// Distribute for this path, so the count's own answer must settle its slot.
+func TestGeminiCountTokensSettlesTheSuccessCount(t *testing.T) {
+	limitRequestSuccessCount(t)
 	engine, token, upstreamHits := setupGeminiCountTokensGateway(t)
 
 	first := postGeminiCountTokens(engine, token.Key, "gemini-3.6-flash",

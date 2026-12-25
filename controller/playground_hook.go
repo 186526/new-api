@@ -109,7 +109,7 @@ func runPlaygroundHook(request playgroundHookTestRequest) (any, error) {
 	case hookJSTestModeResponse:
 		return scripts.Response(ctx, "user", hookjs.ResponseHookInput{
 			Headers: request.Headers, Body: request.Body, Info: info, StatusCode: request.Status,
-			Stream: request.Stream, Terminal: request.Terminal,
+			Stream: request.Stream, Terminal: request.Terminal, ScopeLevel: hookjs.ScopeUser,
 		})
 	case hookJSTestModeRedact:
 		return scripts.Redact(ctx, "user", hookjs.RedactHookInput{Items: playgroundRedactItems(request.Body), Info: info})

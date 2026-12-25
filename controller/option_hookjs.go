@@ -271,7 +271,7 @@ func runHookJSTest(request hookJSTestRequest, userScope bool) hookJSTestResult {
 		return runHookJSRedactSample(ctx, scripts, key, request)
 	}
 	if request.Mode == hookJSTestModeResponse {
-		return runHookJSResponseSample(ctx, scripts, key, request)
+		return runHookJSResponseSample(ctx, scripts, key, request, userScope)
 	}
 	answer, err := scripts.Request(ctx, key, hookjs.RequestHookInput{
 		Headers: request.Headers,
@@ -313,12 +313,16 @@ var hookJSResponseSample = json.RawMessage(`{"id":"chatcmpl-sample","object":"ch
 
 // runHookJSResponseSample runs the draft's responseHook against the sample
 // answer and reports the action it answered.
-func runHookJSResponseSample(ctx context.Context, scripts *hookjs.ScriptSet, key string, request hookJSTestRequest) hookJSTestResult {
+func runHookJSResponseSample(ctx context.Context, scripts *hookjs.ScriptSet, key string, request hookJSTestRequest, userScope bool) hookJSTestResult {
+	scope := hookjs.ScopeGlobal
+	if userScope {
+		scope = hookjs.ScopeUser
+	}
 	answer, err := scripts.Response(ctx, key, hookjs.ResponseHookInput{
 		Headers:    request.Headers,
 		Body:       hookJSResponseSample,
 		Info:       hookjs.HookInfo{Model: request.Model, Group: request.Group, Path: request.Path, Method: http.MethodPost},
-		StatusCode: http.StatusOK,
+		StatusCode: http.StatusOK, ScopeLevel: scope,
 	})
 	if err != nil {
 		return hookJSTestResult{Status: hookJSTestError, Key: key, Mode: hookJSTestModeResponse, Message: err.Error()}

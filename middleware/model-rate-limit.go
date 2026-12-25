@@ -126,7 +126,7 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		c.Next()
 
 		// 5. 如果请求成功，记录成功请求
-		if modelRequestSucceeded(c) {
+		if ModelRequestSucceeded(c) {
 			recordRedisRequest(ctx, rdb, successKey, successMaxCount)
 		}
 	}
@@ -140,52 +140,53 @@ func ResetModelRequestLimitWindow() {
 
 // ModelRequestLimitAdmits measures one request against the request limit and
 // answers whether its own handler may answer it, for a route that answers
-// before the group's limit runs. The reservation the limit takes settles on
-// the answer of that request when the handler calls FinishModelRequestLimit.
-func ModelRequestLimitAdmits(c *gin.Context, success func(*gin.Context) bool) bool {
+// before the group's limit runs. A success-count slot the limit reserved is
+// settled from the answer of that request, so the promise must be settled even
+// when the group's limit does not run for this request.
+func ModelRequestLimitAdmits(c *gin.Context, success func(*gin.Context) bool) (bool, func()) {
 	if !setting.ModelRequestRateLimitEnabled {
-		return true
+		return true, func() {}
 	}
 	duration, totalMaxCount, successMaxCount, subject := modelRequestLimitWindow(c)
 	if common.RedisEnabled {
 		allowed, err := checkRedisRateLimit(c.Request.Context(), common.RDB, fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject), successMaxCount, duration)
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
-			return false
+			return false, func() {}
 		}
 		if !allowed {
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
-			return false
+			return false, func() {}
 		}
 		allowed, err = budgetRedisRequest(c.Request.Context(), subject, totalMaxCount, duration)
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
-			return false
+			return false, func() {}
 		}
 		if !allowed {
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": totalMaxCount}))
-			return false
+			return false, func() {}
 		}
-		if success != nil && success(c) {
-			recordRedisRequest(c.Request.Context(), common.RDB, fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject), successMaxCount)
+		return true, func() {
+			if success != nil && success(c) {
+				recordRedisRequest(c.Request.Context(), common.RDB, fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject), successMaxCount)
+			}
 		}
-		return true
 	}
 	inMemoryRateLimiter.Init(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute)
 	if totalMaxCount > 0 && !inMemoryRateLimiter.Request(ModelRequestRateLimitCountMark+subject, totalMaxCount, duration) {
 		abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": totalMaxCount}))
-		return false
+		return false, func() {}
 	}
 	if successMaxCount <= 0 {
-		return true
+		return true, func() {}
 	}
 	reservation := inMemoryRateLimiter.Reserve(ModelRequestRateLimitSuccessCountMark+subject, successMaxCount, duration)
 	if reservation == nil {
 		abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
-		return false
+		return false, func() {}
 	}
-	reservation.Complete(success != nil && success(c))
-	return true
+	return true, func() { reservation.Complete(success != nil && success(c)) }
 }
 
 // modelRequestLimitWindow reads the window the request limit applies to this
@@ -250,12 +251,14 @@ func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, succe
 
 		// 4. 如果请求成功，记录到实际的成功请求计数中
 		if reservation != nil {
-			reservation.Complete(modelRequestSucceeded(c))
+			reservation.Complete(ModelRequestSucceeded(c))
 		}
 	}
 }
 
-func modelRequestSucceeded(c *gin.Context) bool {
+// ModelRequestSucceeded reports whether the request being measured ended without
+// an error, which is the answer a success-count slot waits for.
+func ModelRequestSucceeded(c *gin.Context) bool {
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 	return c.Writer.Status() < 400 && !status.ResponseFailed()
 }

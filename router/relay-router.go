@@ -274,10 +274,13 @@ func SetRelayRouter(router *gin.Engine) {
 			// body. It measures the chain this branch answers for only: a
 			// generation handler of the shared path measures its own.
 			c.Set("gemini_count_tokens_answered", true)
-			if !middleware.ModelRequestLimitAdmits(c, nil) {
+			admits, settle := middleware.ModelRequestLimitAdmits(c, middleware.ModelRequestSucceeded)
+			if !admits {
+				c.Abort()
 				return
 			}
 			controller.CountGeminiTokens(c)
+			settle()
 			c.Abort()
 			return
 		}
