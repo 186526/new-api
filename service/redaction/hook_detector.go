@@ -2,6 +2,7 @@ package redaction
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -46,7 +47,8 @@ func NewHookSpanDetector(request HookDetectorRequest) SpanDetector {
 }
 
 func (d *hookSpanDetector) Detect(ctx context.Context, texts []ScanText) ([]ExternalSpan, error) {
-	if !hookjs.Loaded(d.key) {
+	scope, userScript := d.scriptScope()
+	if !d.loaded(scope) {
 		common.SysLog("request redaction: hook script is not loaded: " + d.key)
 		return nil, ErrLimit
 	}
@@ -65,7 +67,13 @@ func (d *hookSpanDetector) Detect(ctx context.Context, texts []ScanText) ([]Exte
 		calls++
 		info := hookjs.HookInfo{TokenGroup: d.tokenGroup, TokenID: d.tokenID, Path: "/request-redaction", Method: "POST"}
 		callCtx, callCancel := context.WithTimeout(ctx, hookDetectCallBudget)
-		matches, ok := hookjs.RunRedact(callCtx, d.key, hookjs.RedactHookInput{Items: items, Info: info})
+		var matches []hookjs.RedactMatch
+		var ok bool
+		if userScript {
+			matches, ok = hookjs.RunRedactScope(callCtx, scope, hookjs.RedactHookInput{Items: items, Info: info})
+		} else {
+			matches, ok = hookjs.RunRedact(callCtx, d.key, hookjs.RedactHookInput{Items: items, Info: info})
+		}
 		callCancel()
 		if !ok {
 			return nil, ErrLimit
@@ -82,6 +90,25 @@ func (d *hookSpanDetector) Detect(ctx context.Context, texts []ScanText) ([]Exte
 		return nil, ErrLimit
 	}
 	return spans, nil
+}
+
+// scriptScope reads the "user:<id>" form a token may bind its own script with.
+// An administrator key keeps its own name, even one that happens to start
+// with "user:", so a stored setting never turns into a user script.
+func (d *hookSpanDetector) scriptScope() (hookjs.Scope, bool) {
+	scope := hookjs.ParseScope(d.key)
+	return scope, scope.IsUser()
+}
+
+// loaded answers whether the named script can run. A user script is compiled
+// before the detector is built, so the registry answers exactly what this
+// request runs.
+func (d *hookSpanDetector) loaded(scope hookjs.Scope) bool {
+	if scope.IsUser() {
+		id, err := strconv.Atoi(scope.Key)
+		return err == nil && hookjs.ProcessUserRegistry().Loaded(id)
+	}
+	return hookjs.Loaded(d.key)
 }
 
 // hookChunk answers the items from start that fit one call's byte ceiling,

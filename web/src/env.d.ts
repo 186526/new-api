@@ -21,3 +21,27 @@ For commercial licensing, please contact support@quantumnous.com
 declare module '@visactor/react-vchart' {
   export const VChart: React.ComponentType<Record<string, unknown>>
 }
+
+declare module 'monacoEditorApi' {
+  export * from 'monaco-editor'
+}
+declare module 'monacoTypeScriptLanguage' {
+  type ScriptServiceDefaults = {
+    setCompilerOptions: (options: {
+      allowNonTsExtensions: boolean
+      checkJs: boolean
+      allowJs: boolean
+      noEmit: boolean
+      target: number
+      lib: string[]
+      strict: boolean
+    }) => void
+    setDiagnosticsOptions: (options: {
+      noSemanticValidation: boolean
+      noSyntaxValidation: boolean
+    }) => void
+    addExtraLib: (content: string, path: string) => IDisposable
+  }
+  export const javascriptDefaults: ScriptServiceDefaults
+  export const typescriptDefaults: ScriptServiceDefaults
+}

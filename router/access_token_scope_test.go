@@ -99,6 +99,14 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+// Gin registers a group declared at "/hooks/" as a tree node "/hooks" that
+// holds GET "" and POST "", so a prefix entry declares that group.
+var accessTokenGroupRoutes = []string{
+	"GET /api/user/hooks",
+	"POST /api/user/hooks",
+	"POST /pg/hookjs/test",
+}
+
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	exempt := map[string]bool{}
@@ -111,10 +119,16 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 		if !strings.HasPrefix(route.Path, "/api/") && !strings.HasPrefix(route.Path, "/pg/") {
 			continue
 		}
+
 		key := route.Method + " " + route.Path
 		registered[key] = true
 		if !exempt[key] {
 			panel[key] = true
+		}
+		for _, group := range accessTokenGroupRoutes {
+			if key == group {
+				panel[group] = true
+			}
 		}
 	}
 	for _, key := range accessTokenExemptRoutes {

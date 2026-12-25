@@ -164,7 +164,7 @@ func TestResponsesWSRequestRunnerRefreshesBillingContextAndCleansBody(t *testing
 	handshake.Header.Set("X-Forwarded-For", "198.51.100.99")
 	var storage common.BodyStorage
 	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"first"}`))
-	require.Nil(t, runner(request, "ws-first", func(c *gin.Context) *types.NewAPIError {
+	terminal, apiErr := runner(request, "ws-first", func(c *gin.Context) *types.NewAPIError {
 		assert.Equal(t, user.Id, c.GetInt("id"))
 		assert.Equal(t, 100, c.GetInt("token_quota"))
 		assert.Equal(t, "203.0.113.8", c.ClientIP())
@@ -182,7 +182,9 @@ func TestResponsesWSRequestRunnerRefreshesBillingContextAndCleansBody(t *testing
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"input":"first"}`, string(data))
 		return nil
-	}))
+	})
+	require.Nil(t, apiErr)
+	require.Nil(t, terminal.Body)
 	_, err := storage.Bytes()
 	assert.ErrorIs(t, err, common.ErrStorageClosed)
 	require.NoError(t, model.DB.Model(token).Updates(map[string]any{
@@ -192,7 +194,7 @@ func TestResponsesWSRequestRunnerRefreshesBillingContextAndCleansBody(t *testing
 		"group": "updated", "setting": `{"billing_preference":"wallet_only"}`,
 	}).Error)
 	request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"second"}`))
-	require.Nil(t, runner(request, "ws-second", func(c *gin.Context) *types.NewAPIError {
+	terminal, apiErr = runner(request, "ws-second", func(c *gin.Context) *types.NewAPIError {
 		assert.Equal(t, 2, c.GetInt("token_quota"))
 		assert.True(t, c.GetBool("token_model_limit_enabled"))
 		modelLimits, _ := c.Get("token_model_limit")
@@ -207,7 +209,9 @@ func TestResponsesWSRequestRunnerRefreshesBillingContextAndCleansBody(t *testing
 		_, leaked = c.Get(common.KeyBodyStorage)
 		assert.False(t, leaked)
 		return nil
-	}))
+	})
+	require.Nil(t, apiErr)
+	require.Nil(t, terminal.Body)
 }
 
 func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
@@ -251,10 +255,11 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 			}
 			user, token := setupResponsesWSRequestTest(t)
 			runner, _ := newResponsesWSTestRunner(t, token)
-			require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "before", func(*gin.Context) *types.NewAPIError { return nil }))
+			_, beforeErr := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "before", func(*gin.Context) *types.NewAPIError { return nil })
+			require.Nil(t, beforeErr)
 			tc.update(t, user, token)
 			called := false
-			apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "after", func(*gin.Context) *types.NewAPIError {
+			_, apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "after", func(*gin.Context) *types.NewAPIError {
 				called = true
 				return nil
 			})
@@ -276,8 +281,9 @@ func TestResponsesWSRequestRunnerUsesExistingMemoryRateLimit(t *testing.T) {
 	runner, _ := newResponsesWSTestRunner(t, token)
 	called := 0
 	handle := func(*gin.Context) *types.NewAPIError { called++; return nil }
-	require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "first", handle))
-	apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "limited", handle)
+	_, firstErr := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "first", handle)
+	require.Nil(t, firstErr)
+	_, apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "limited", handle)
 	require.NotNil(t, apiError)
 	assert.Equal(t, http.StatusTooManyRequests, apiError.StatusCode)
 	message := i18n.Translate("", i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": 1, "Max": 1})
@@ -298,8 +304,10 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 	setting.ModelRequestRateLimitSuccessCount = 1
 	runner, _ := newResponsesWSTestRunner(t, token)
 	failed := types.NewErrorWithStatusCode(errors.New("invalid input"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
-	assert.Same(t, failed, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "failed", func(*gin.Context) *types.NewAPIError { return failed }))
-	require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "successful", func(*gin.Context) *types.NewAPIError { return nil }))
+	_, failedErr := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "failed", func(*gin.Context) *types.NewAPIError { return failed })
+	assert.Same(t, failed, failedErr)
+	_, succeededErr := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "successful", func(*gin.Context) *types.NewAPIError { return nil })
+	require.Nil(t, succeededErr)
 	engine := gin.New()
 	called := false
 	engine.POST("/v1/responses", middleware.TokenAuth(), middleware.ModelRequestRateLimit(), func(c *gin.Context) { called = true })

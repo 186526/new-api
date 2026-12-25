@@ -27,7 +27,7 @@ const webRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../../..'
 )
-const declarationPath = path.join(webRoot, 'public/hookjs/types.d.ts')
+const declarationPath = path.join(webRoot, 'public/hookjs/types.global.d.ts')
 
 function declarationSource(): string {
   return readFileSync(declarationPath, 'utf8')
@@ -66,22 +66,18 @@ it('declares the redaction contract and the new HookInfo facts', () => {
   expect(topLevelInterfaces(source)).toEqual(
     expect.arrayContaining([
       'RedactItem',
-      'RedactInput',
+      'RedactHookInput',
       'RedactMatch',
-      'RedactResult',
+      'RedactHookResult',
     ])
   )
   expect(source).toMatch(
-    /declare function redactHook\(input: RedactInput\): RedactResult/
+    /declare function redactHook\(input: RedactHookInput\): RedactHookResult/
   )
   expect(source).toMatch(/token_group\?: string/)
   expect(source).toMatch(/token_id\?: number/)
   expect(source).toMatch(/has_tools: boolean/)
   expect(source).toMatch(/context_chars: number/)
-  expect(source).toMatch(
-    /\{ action: 'annotate'; note: string; tags\?: Record<string, string> \}/
-  )
-
-  const hookInput = source.slice(source.indexOf('declare const __hookInput:'))
-  expect(hookInput).toContain('RedactInput')
+  expect(source).toMatch(/hookUtils: \{/)
+  expect(source).toMatch(/declare const hookKV: \{/)
 })

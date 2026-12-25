@@ -227,7 +227,8 @@ redis.call('HSET', KEYS[1],
   'AutoGroups', ARGV[14], 'AllowUserQuotaQuery', ARGV[17],
   'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20],
   'RedactionEnabled', ARGV[25], 'RedactionConfig', ARGV[26],
-  'SafeguardClassifier', ARGV[27])
+  'SafeguardClassifier', ARGV[27],
+  'HookUserScriptId', ARGV[28], 'HookUserScriptEnabled', ARGV[29])
 -- UsedQuota is filled with the counter the seed signs, not the snapshot's. The
 -- two differ when the hash vanished while a batch debit was still queued: Go
 -- raises the signed used counter by the delta the accumulator owes, which the
@@ -289,6 +290,7 @@ return 1`
 		string(ledgerArgs), strconv.FormatBool(liveLedgerHolds),
 		strconv.FormatBool(token.RedactionEnabled), token.RedactionConfig,
 		strconv.FormatBool(token.SafeguardClassifier),
+		token.HookUserScriptId, strconv.FormatBool(token.HookUserScriptEnabled),
 	).Int()
 }
 

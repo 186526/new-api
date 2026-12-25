@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relay/modelpath"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
@@ -74,10 +75,12 @@ func SetRelayRouter(router *gin.Engine) {
 		// response.create event; each event runs the ordinary request limiter.
 		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
 	}
-	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
+		// The parent group no longer limits requests, and these two routes name
+		// their work in the query rather than a model, so they take one limit here.
+		wsRouter.Use(middleware.ModelRequestRateLimit())
 		wsRouter.Use(middleware.Distribute())
 		wsRouter.GET("/realtime", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIRealtime)
@@ -94,11 +97,13 @@ func SetRelayRouter(router *gin.Engine) {
 		// model the contract does not serve would otherwise be reported as a
 		// capacity failure.
 		httpRouter.Use(middleware.SystemOneBodyLimit())
-		httpRouter.Use(middleware.SystemOneModelGuard())
 		// The request Hook runs before the distributor, so a script may change
 		// the model the request is routed with; the response Hook buffers the
-		// answer of a non-streaming request.
+		// answer of a non-streaming request. The System One guard and the request
+		// limit follow the Hook, so both read the model the request finally uses.
 		httpRouter.Use(middleware.GatewayHook())
+		httpRouter.Use(middleware.SystemOneModelGuard())
+		httpRouter.Use(middleware.ModelRequestRateLimit())
 		httpRouter.Use(middleware.Distribute())
 
 		// claude related routes
@@ -147,6 +152,7 @@ func SetRelayRouter(router *gin.Engine) {
 		// safeguard judgement selects its saved judge model inside the service,
 		// so only search and fetch run the caller-model distributor.
 		toolRouter := relayV1Router.Group("")
+		toolRouter.Use(middleware.ModelRequestRateLimit())
 		toolRouter.POST("/tools/safeguard", controller.HandleSafeguardClassifier)
 		toolRouter.Use(middleware.Distribute())
 		toolRouter.POST("/tools/search", func(c *gin.Context) {
@@ -240,7 +246,6 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
-	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	// countTokens answers from the request alone: it counts locally and never
 	// reaches a channel, so it is answered before Distribute would select one
 	// for a model it does not need. Distribute's channel-independent checks —
@@ -256,6 +261,10 @@ func SetRelayRouter(router *gin.Engine) {
 		}
 		c.Next()
 	})
+	// The request Hook rewrites the model the path names as well, so the
+	// distributor and the request limit that follows it read the final model.
+	relayGeminiRouter.Use(middleware.GatewayHook(), modelpath.RewriteGeminiPath)
+	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
 		// Gemini API 路径格式: /v1beta/models/{model_name}:{action}
@@ -300,6 +309,7 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
 	playgroundRouter.Use(middleware.SystemOneErrorShape())
 	playgroundRouter.Use(middleware.UserAuth())
+	playgroundRouter.POST("/hookjs/test", controller.TestUserHookJs)
 	{
 		relay := playgroundRouter.Group("")
 		relay.Use(middleware.Distribute())

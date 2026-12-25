@@ -1,4 +1,6 @@
 {
+  "source": [],
+  "locales": {},
   "interpolation": [
     {
       "rule": "interpolation",
@@ -34,6 +36,8330 @@
       "key": "Minimum LinuxDO trust level required",
       "expected": [],
       "actual": ["LinuxDO"]
+    }
+  ],
+  "cjk": [
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.",
+      "han": "兑换"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Redemption codes are disabled until the administrator confirms compliance terms.",
+      "han": "兑换"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.",
+      "han": "兑换"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "fr",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Receipt {{part}}: {{status}}; user or token {{subject}}, quota {{quota}}, restored {{restored}}, settled {{settlement_quota}}, settlement change {{settlement_delta}}, uncollected {{uncollected_quota}}, version {{version}}",
+      "han": "記録"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operator ID",
+      "han": "操作者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Confirmation reason",
+      "han": "確認理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not verified",
+      "han": "未検証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Minimal reasoning effort",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Extra high reasoning effort",
+      "han": "特高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Redaction disabled",
+      "han": "機密情報除去無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Images",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Search enabled",
+      "han": "検索有効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fetch enabled",
+      "han": "取得有効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Created {{created}} of {{total}} API keys.",
+      "han": "件中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Confirmed {{created}} of {{total}} API keys. Check the key list before retrying.",
+      "han": "件中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "invalid redaction configuration: custom_rules.label: use 2–24 uppercase letters, digits or underscores",
+      "han": "数字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refunds requested",
+      "han": "返金申請数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refunds completed",
+      "han": "返金完了数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Phone numbers",
+      "han": "電話番号"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "PEM private keys",
+      "han": "秘密鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Replacement style",
+      "han": "置換方式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Allowlist, one entry per line",
+      "han": "項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Characters",
+      "han": "文字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Automatic reasoning",
+      "han": "自動推論"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Deep analysis",
+      "han": "詳細分析"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input characters",
+      "han": "入力文字数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasoning tier {{index}}",
+      "han": "推論段階"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasoning effort",
+      "han": "推論強度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Original",
+      "han": "元画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Processing time (ms)",
+      "han": "処理時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "JPEG quality",
+      "han": "品質"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image compression",
+      "han": "画像圧縮"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "SSRF settings",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Higher quality",
+      "han": "画質優先"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Output format",
+      "han": "出力形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Automatic with transparency",
+      "han": "自動選択"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "When compression fails",
+      "han": "圧縮失敗時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "toolsApi.inherit",
+      "han": "継承"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "toolsApi.prefer",
+      "han": "優先"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "toolsApi.orderHelp",
+      "han": "優先"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Channel ID (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price not configured",
+      "han": "料金未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Clear by",
+      "han": "消去方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refund completed",
+      "han": "返金完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refund status",
+      "han": "返金状態"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Channel (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Response restoration is currently unavailable",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image limit",
+      "han": "画像上限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Low watermark (%)",
+      "han": "下限水位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This estimate excludes model suffixes, scope and channel settings.",
+      "han": "適用範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refunds failed",
+      "han": "返金失敗件数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refund not needed",
+      "han": "返金不要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image compression time (ms)",
+      "han": "画像圧縮時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "({{total}} total, {{omit}} omitted)",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{channels}} channels, {{tasks}} in-flight tasks",
+      "han": "処理中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{completed}}/{{total}} completed",
+      "han": "完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} days ago",
+      "han": "日前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} hours ago",
+      "han": "時間前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} incidents in the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} incidents in the last 30 days",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} minutes ago",
+      "han": "分前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} tiers",
+      "han": "段階"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{count}} weeks ago",
+      "han": "週間前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{currency}} price per 1M input tokens.",
+      "han": "入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{key}} · from {{source}}",
+      "han": "配布元"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{key}} · version {{version}} · from {{source}}",
+      "han": "提供元"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{name}} called {{count}} times, cost {{quota}}",
+      "han": "費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{processed}} of {{total}} log entries processed.",
+      "han": "件中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{protocol}} auth name",
+      "han": "認証名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{protocol}} auth value",
+      "han": "認証値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{protocol}} authentication",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}",
+      "han": "追加額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{selected}} of {{total}} changed fields selected",
+      "han": "変更項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{success}} succeeded, {{failed}} failed",
+      "han": "件成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{total}} models · {{syncable}} syncable · {{skipped}} skipped this time",
+      "han": "同期可能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "#1 by usage",
+      "han": "利用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "© 2025 Your Company. All rights reserved.",
+      "han": "全著作権所有"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 day ago",
+      "han": "日前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 hour",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 Hour",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 hour ago",
+      "han": "時間前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 minute ago",
+      "han": "分前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 week ago",
+      "han": "週間前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "1 year ago",
+      "han": "年前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "24 Hours",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "24 hours ago",
+      "han": "時間前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "30 days ago",
+      "han": "日前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "30d change",
+      "han": "日変化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "7 days ago",
+      "han": "日前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "A focused home for keys, balance, routing, and service health.",
+      "han": "残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "About {{days}} days left",
+      "han": "日分"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Action {{action}}",
+      "han": "操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Action confirmation",
+      "han": "操作確認"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Actions",
+      "han": "操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Activate / Roll back",
+      "han": "有効化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Activating...",
+      "han": "有効化中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "active",
+      "han": "有効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Active",
+      "han": "有効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add API",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add FAQ",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add metadata",
+      "han": "情報追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Added",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional charge",
+      "han": "追加料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional Conditions",
+      "han": "追加条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional information",
+      "han": "追加情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional Information",
+      "han": "追加情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional Limit",
+      "han": "追加上限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Additional Limits",
+      "han": "追加上限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Adjustment mode",
+      "han": "調整方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Admin",
+      "han": "管理者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Admin Permissions",
+      "han": "管理者権限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Administration",
+      "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}",
+      "han": "追加額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Advanced Configuration",
+      "han": "詳細設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Advanced Settings",
+      "han": "詳細設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "After conversion",
+      "han": "変換後"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "All-time",
+      "han": "全期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Allowed",
+      "han": "許可"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Amount",
+      "han": "金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Amount discount",
+      "han": "割引額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Announcement displayed to users (supports Markdown & HTML)",
+      "han": "対応"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Answer",
+      "han": "回答"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API Base URL (Important: Not Chat API)",
+      "han": "重要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API Base URL (Important: Not Chat API) *",
+      "han": "重要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API Info",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} contains disallowed content",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} description cannot exceed 200 characters",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} has a URL that cannot be parsed: {{error}}",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} has an invalid color value",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} has an invalid URL format",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} is missing the color field",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} is missing the description field",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} is missing the route description field",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} is missing the URL field",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} route description cannot exceed 100 characters",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API info #{{index}} URL cannot exceed 500 characters",
+      "han": "情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API Key (Production)",
+      "han": "本番"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API Private Key",
+      "han": "秘密鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "API usage records",
+      "han": "使用記録"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Append value to array / string / object end",
+      "han": "配列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Applicable conditions",
+      "han": "適用条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Apply",
+      "han": "適用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Applying...",
+      "han": "適用中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Args (space separated)",
+      "han": "引数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Arguments JSON",
+      "han": "引数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Artifacts",
+      "han": "成果物"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Asc",
+      "han": "昇順"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ascending",
+      "han": "昇順"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Async",
+      "han": "非同期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Attach",
+      "han": "添付"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Attempt",
+      "han": "試行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio",
+      "han": "音声"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio comp.",
+      "han": "音声補完"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio completion ratio",
+      "han": "音声補完倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio In",
+      "han": "音声入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio input",
+      "han": "音声入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio Input",
+      "han": "音声入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio input price",
+      "han": "音声入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio Input Price",
+      "han": "音声入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio Out",
+      "han": "音声出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio output",
+      "han": "音声出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio Output",
+      "han": "音声出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio output price",
+      "han": "音声出力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Audio ratio",
+      "han": "音声倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auth",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auth name",
+      "han": "認証名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auth value",
+      "han": "認証値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "auth.resetPasswordConfirm.retry",
+      "han": "再試行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Authentication",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Authentication Method",
+      "han": "認証方式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Authorize",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto",
+      "han": "自動"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto (Circuit Breaker)",
+      "han": "自動"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto Ban",
+      "han": "自動"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto detect (default)",
+      "han": "自動検出"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto Disabled",
+      "han": "自動無効化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto refresh",
+      "han": "自動更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto refresh (5s)",
+      "han": "自動更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Auto-discover",
+      "han": "自動検出"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Automatic selection",
+      "han": "自動選択"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Availability (last 24h)",
+      "han": "可用性"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Available Balance",
+      "han": "利用可能残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Available channels: {{count}}",
+      "han": "利用可能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Average latency, TTFT, and success rate by group",
+      "han": "成功率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Average latency, TTFT, TPS, and success rate",
+      "han": "成功率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Average RPM",
+      "han": "平均"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Average TPM",
+      "han": "平均"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Average TTFT",
+      "han": "平均"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Back to footnote {{id}} reference",
+      "han": "脚注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Balance",
+      "han": "残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Balance Query",
+      "han": "残高照会"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Balance updated: {{balance}}",
+      "han": "残高更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Base",
+      "han": "基本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Base amount. Actual deduction = base amount × system group rate.",
+      "han": "基本金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Base charge",
+      "han": "基本料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Base Limits",
+      "han": "基本枠"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Base Price",
+      "han": "基本価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Basic Authentication",
+      "han": "基本認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Basic Configuration",
+      "han": "基本設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Basic Info",
+      "han": "基本情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Basic Information",
+      "han": "基本情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch Add",
+      "han": "一括追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch Add (one key per line)",
+      "han": "一括追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch deleted redemption codes (count not recorded)",
+      "han": "件数未記録"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch detection complete: {{channels}} channels, {{add}} to add, {{remove}} to remove, {{fails}} failed",
+      "han": "一括検出完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch Edit",
+      "han": "一括編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch Operations",
+      "han": "一括操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch test completed: {{count}} succeeded",
+      "han": "件成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch test completed: {{success}} succeeded, {{failed}} failed",
+      "han": "件成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch test stopped: {{completed}}/{{total}} completed, {{success}} succeeded, {{failed}} failed",
+      "han": "完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch updated channel status ({{count}}/{{total}} changed)",
+      "han": "件変更"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch upstream model updates applied: {{channels}} channels, {{added}} added, {{removed}} removed, {{fails}} failed",
+      "han": "個追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Before conversion",
+      "han": "変換前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Best TTFT",
+      "han": "最良"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Billing",
+      "han": "請求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Billing currency",
+      "han": "請求通貨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Billing Details",
+      "han": "課金詳細"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Billing expression",
+      "han": "課金式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Billing History",
+      "han": "請求履歴"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Bind Telegram Account",
+      "han": "連携"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Binding Information",
+      "han": "連携情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Binding...",
+      "han": "連携中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Boolean",
+      "han": "真偽値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Border radius",
+      "han": "角丸"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Branch actions {{path}}",
+      "han": "分岐"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Budget tokens = max tokens × ratio. Accepts a decimal between 0.002 and 1. Recommended to keep aligned with upstream billing.",
+      "han": "比率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Budget tokens = max tokens × ratio. Accepts a decimal between 0.1 and 1.",
+      "han": "比率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Budgets",
+      "han": "予算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key",
+      "han": "内蔵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cache create (12h) price",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cache create (1h) price",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Calculated price: ${{price}} per 1M tokens",
+      "han": "計算価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Calculated ratio: {{ratio}}",
+      "han": "計算倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Calculating...",
+      "han": "計算中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Callback URL format",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Capabilities",
+      "han": "機能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Category Name",
+      "han": "分類名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Caution",
+      "han": "注意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Change",
+      "han": "変更"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Change To",
+      "han": "変更先"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Changed",
+      "han": "変更"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Changed / Total",
+      "han": "変更件数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Changed fields: {{fields}}",
+      "han": "変更項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Changelog",
+      "han": "変更履歴"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Changing...",
+      "han": "変更中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Channel consistency repaired: {{success}} succeeded, {{fails}} failed",
+      "han": "成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Channel-specific settings (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Check again",
+      "han": "再確認"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Checks text extracted from supported requests against keywords, ignoring case. A match rejects the request before upstream processing and does not affect channel health. Images, audio and generated responses are not checked.",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Chinese",
+      "han": "中国語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Choose a time range of up to {{days}} days. The other filters on this page also apply.",
+      "han": "最長"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Choose the default charts, range, and time granularity for model analytics.",
+      "han": "範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Click \"Generate\" to create a token",
+      "han": "生成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Click save when you're done.",
+      "han": "保存"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Comfortable",
+      "han": "快適"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Coming Soon!",
+      "han": "近日公開"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Comma-separated list of allowed ports (empty = all ports)",
+      "han": "空欄"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Common",
+      "han": "共通"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Community driven, self-hosted, and extensible",
+      "han": "拡張可能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Compare each vendor's token share across the past year",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Compare each vendor's token share over the past 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Compare each vendor's token share over the past month",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Comparison operator",
+      "han": "比較演算子"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "compatible API routes",
+      "han": "互換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Complete API documentation with multi-language SDK support",
+      "han": "多言語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Completed",
+      "han": "完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Completion",
+      "han": "補完"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Completion price",
+      "han": "補完価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Completion price ($/1M tokens)",
+      "han": "完了価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Completion ratio",
+      "han": "補完倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Condition {{path}}",
+      "han": "条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Condition actions {{path}}",
+      "han": "条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Condition Settings",
+      "han": "条件設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Condition Value",
+      "han": "条件値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Conditions",
+      "han": "条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Conditions (AND)",
+      "han": "条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Confidence",
+      "han": "信頼度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Configuration",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Configure",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Configure at:",
+      "han": "設定場所"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Configure endpoint routing, authentication and protocol conversion for different upstream services",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Confirm",
+      "han": "確認"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Conflict",
+      "han": "競合"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Connect",
+      "han": "接続"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Connection settings",
+      "han": "接続設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Consume",
+      "han": "消費"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Consumed in the last 24 hours",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Continue",
+      "han": "続行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Controls whether user verification (biometrics/PIN) is required during Passkey flows.",
+      "han": "生体認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Core concepts",
+      "han": "基本概念"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Core Features",
+      "han": "主要機能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Core pricing",
+      "han": "基本料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cost = 10 × 0.3 = 3",
+      "han": "費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cost = 10 × 0.8 = 8",
+      "han": "費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cost = 10 × 1.0 = 10",
+      "han": "費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cost = model price × that one ratio. Nothing else from the group settings enters the formula.",
+      "han": "費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Count",
+      "han": "回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "CPU Threshold (%)",
+      "han": "閾値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create",
+      "han": "新規作成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, edit, and delete API keys.",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, edit, and delete deployments, and test connections.",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, edit, and delete prefill groups.",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, edit, and delete redemption codes.",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, edit, disable, and delete users, and reset their security settings.",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Create, revoke, and audit API tokens.",
+      "han": "監査"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Created {{time}}",
+      "han": "作成日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Created At",
+      "han": "作成日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Creating...",
+      "han": "作成中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Credentials",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Creem Payment",
+      "han": "決済"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Creem product ID from your Creem dashboard.",
+      "han": "製品"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Cumulative usage",
+      "han": "累積使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Currency",
+      "han": "通貨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Current",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Current month",
+      "han": "今月"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Current time",
+      "han": "現在時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Current v{{from}} → install v{{to}}",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Current:",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Custom Epay method",
+      "han": "方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Daily",
+      "han": "毎日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Daily token usage by model across the past month",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Daily token usage by model over the past month",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Daily uptime over the last 30 days",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Daily uptime; {{incidents}} incidents totalling {{minutes}} minutes",
+      "han": "日次稼働率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Date Range",
+      "han": "期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Days to Retain",
+      "han": "保持日数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Default / range",
+      "han": "範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Define API endpoints for this model (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Define per-group rules to add, remove, or append selectable groups for specific user groups.",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Delete",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Delete (",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Delete invalid codes (used/disabled/expired)",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Deleted: {{processed}}",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Deleting...",
+      "han": "削除中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Demote",
+      "han": "降格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Density",
+      "han": "密度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Deprecated",
+      "han": "非推奨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Desc",
+      "han": "降順"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Descending",
+      "han": "降順"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Describe",
+      "han": "説明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Description",
+      "han": "説明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Detail",
+      "han": "詳細"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Details",
+      "han": "詳細"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Detection complete: {{add}} to add, {{remove}} to remove",
+      "han": "検出完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Direction",
+      "han": "方向"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "disabled",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disabled",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disabled; fell back to factory",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disabled; platform unavailable",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disabling...",
+      "han": "無効化中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disclaimer: Personal use only. Do not distribute or share any credentials. This channel has prerequisites and requires prior setup; use it only if you understand the flow and risks, and comply with OpenAI's terms and policies. Credentials and configuration are for Codex CLI integration only, and are not intended for any other client, platform, or channel.",
+      "han": "免責事項"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discount",
+      "han": "特典"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discount Rate",
+      "han": "割引率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discount Rate:",
+      "han": "割引率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discouraged",
+      "han": "非推奨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discovering...",
+      "han": "検出中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disk cache, system performance monitoring, and operation statistics",
+      "han": "運用統計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Display limit",
+      "han": "表示数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Display name",
+      "han": "表示名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Display Name",
+      "han": "表示名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Display name for this monitoring group (max 50 characters)",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Display policy",
+      "han": "表示設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Displayed",
+      "han": "表示中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Displayed in",
+      "han": "表示単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Done",
+      "han": "完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Draw",
+      "han": "描画"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Drawing",
+      "han": "画像生成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Drawing Logs",
+      "han": "画像生成履歴"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duplicate",
+      "han": "複製"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duration",
+      "han": "所要時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duration (hours)",
+      "han": "期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duration Settings",
+      "han": "有効期間設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duration Unit",
+      "han": "期間単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Duration Value",
+      "han": "期間値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Dynamic multiplier",
+      "han": "動的倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Dynamic operation",
+      "han": "動的操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "e.g. 8 means 1 USD = 8 units",
+      "han": "単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "e.g., 8 means 8 local currency per USD",
+      "han": "現地通貨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "e.g., us-central1 or JSON format for model-specific regions",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Earnings",
+      "han": "収益"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Edit",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Education",
+      "han": "教育"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enabled",
+      "han": "有効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enabling...",
+      "han": "有効化中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "End",
+      "han": "終了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "End Reason",
+      "han": "終了理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "End Time",
+      "han": "終了時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "End weekday",
+      "han": "終了曜日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Endpoint, provider-specific settings, and credentials.",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "English",
+      "han": "英語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter an absolute HTTP(S) URL without credentials, query parameters, or fragments",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter announcement content (supports Markdown & HTML)",
+      "han": "対応"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter announcement content (supports Markdown/HTML)",
+      "han": "対応"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter API Key, format: APIKey|Region",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter API Key, one per line, format: APIKey|Region",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter key, format: AccessKey|SecretAccessKey|Region",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter key, one per line, format: AccessKey|SecretAccessKey|Region",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter password (8-20 characters)",
+      "han": "文字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter password (8–128 characters)",
+      "han": "文字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enum",
+      "han": "列挙"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enum values",
+      "han": "列挙値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Environment variables",
+      "han": "環境変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Environment variables (JSON)",
+      "han": "環境変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Epay Alipay",
+      "han": "支付宝"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Epay WeChat Pay",
+      "han": "微信支付"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Error Code (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Error Message (required)",
+      "han": "必須"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Error Type (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exact",
+      "han": "完全一致"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exact Match",
+      "han": "完全一致"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exact match only and case-sensitive. Prefixes, regex, and * wildcards are not supported.",
+      "han": "正規表現"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Excellent",
+      "han": "優秀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exchange rate adjustments: {{count}}",
+      "han": "為替換算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exists",
+      "han": "存在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expand",
+      "han": "展開"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expiration",
+      "han": "有効期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expiration Time",
+      "han": "有効期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expired at",
+      "han": "有効期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expires",
+      "han": "有効期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expires at",
+      "han": "有効期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expose ratio API",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Exposes the pricing/models catalog in the top navigation.",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Extend",
+      "han": "延長"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "External operations",
+      "han": "外部運用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Extra",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Extra visible",
+      "han": "追加表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "extras",
+      "han": "追加項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fail Reason",
+      "han": "失敗理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "failed",
+      "han": "失敗"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Failed",
+      "han": "失敗"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Failure reason",
+      "han": "失敗理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fair",
+      "han": "公平"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fee",
+      "han": "手数料"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fee Amount",
+      "han": "料金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fetch",
+      "han": "取得"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fetching...",
+      "han": "取得中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fields",
+      "han": "項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fill in",
+      "han": "入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Filter by name, ID, or key...",
+      "han": "名前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Final Consumed",
+      "han": "最終消費"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Final cost = base × multiplier when conditions match",
+      "han": "最終費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Final price multiplier (0.95 = 5% discount",
+      "han": "最終価格乗数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Final saved price",
+      "han": "最終保存価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Finance",
+      "han": "金融"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Find",
+      "han": "検索文字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Finish Time",
+      "han": "完了時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "First/Last Frame to Video",
+      "han": "先頭"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fixed",
+      "han": "修正"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fixed abilities: {{success}} succeeded, {{fails}} failed",
+      "han": "成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fixed price",
+      "han": "固定価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fixed price (USD)",
+      "han": "固定価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "footer.columns.about.links.features",
+      "han": "機能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "For private deployments, format: https://fastgpt.run/api/openapi",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Force operation",
+      "han": "強制実行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format:",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: Access Key ID|Secret Access Key",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: AccessKey|SecretKey (or just ApiKey if upstream is New API)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: Ak|Sk|Region",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: APIKey-AppId, e.g., fastgpt-0sp2gtvfdgyi4k30jwlgwf1i-64f335d84283f05518e9e041",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: APIKey|SecretKey",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: APPID|APISecret|APIKey",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Format: TokenHub API Key, or legacy AppId|SecretId|SecretKey",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Free: {{free}} / Total: {{total}}",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Full width",
+      "han": "全幅"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Functions",
+      "han": "関数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "GC Count",
+      "han": "回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "GC executed",
+      "han": "実行完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "GC execution failed",
+      "han": "実行失敗"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "General",
+      "han": "一般"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "General Settings",
+      "han": "一般設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Generate",
+      "han": "生成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Generating...",
+      "han": "生成中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Good",
+      "han": "良好"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Granted at",
+      "han": "付与日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Greater than or equal",
+      "han": "以上"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Greater Than or Equal",
+      "han": "以上"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Grok Settings",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Group #{{index}} slug can only contain letters, numbers, underscores and hyphens",
+      "han": "数字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Growth",
+      "han": "成長"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Healthy",
+      "han": "正常"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hidden",
+      "han": "非表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hidden — verify to reveal",
+      "han": "非表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Historical Usage",
+      "han": "履歴使用状況"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hour",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hour of day",
+      "han": "時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hourly token usage by model across the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hourly token usage by model over the past 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hours",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "HTTP/2 connection shards must be 1 when HTTP/1.1 is selected",
+      "han": "選択時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.",
+      "han": "運用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "If you provide generative AI services to the public in mainland China, you will fulfill legal obligations including filing, security assessment, content safety, complaint handling, generated content labeling, log retention, and personal information protection.",
+      "han": "届出"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ignore",
+      "han": "無視"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image count",
+      "han": "画像数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image count {{count}}",
+      "han": "生成枚数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image Generation",
+      "han": "画像生成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image In",
+      "han": "画像入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image input",
+      "han": "画像入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image input price",
+      "han": "画像入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image Out",
+      "han": "画像出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image output price",
+      "han": "画像出力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Image ratio",
+      "han": "画像倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Imagine the pricing table has three groups: default (ratio 1.0), premium (ratio 0.5), and vip (ratio 0.8). Users whose account is in the vip group get user-level perks, and premium is a cheaper channel pool that users can pick for their tokens.",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Important",
+      "han": "重要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "In Progress",
+      "han": "処理中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "In the visual editor these appear as Extra visible and Hidden. In JSON, +: (or no prefix) adds a group and -: removes one.",
+      "han": "追加表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "In:",
+      "han": "入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Including failed requests, 0 = unlimited",
+      "han": "無制限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Incomplete",
+      "han": "未完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Inherited",
+      "han": "継承"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Initialize",
+      "han": "初期化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Initializing…",
+      "han": "初期化中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input",
+      "han": "入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input price",
+      "han": "入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input Price: High to Low",
+      "han": "入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input Price: Low to High",
+      "han": "入力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Install, configure, test, and remove task plugins.",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Integrations",
+      "han": "統合"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invalid (NaN)",
+      "han": "無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invalid JSON format",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invalidate",
+      "han": "無効化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invite Info",
+      "han": "招待情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invited {{count}} users",
+      "han": "招待"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Inviter",
+      "han": "招待者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Inviter ID: {{id}}",
+      "han": "招待者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Invites",
+      "han": "招待"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "IP Restriction",
+      "han": "制限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "IP Whitelist (supports CIDR)",
+      "han": "対応"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "IP: {{ip}} · Method: {{method}}",
+      "han": "方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Items",
+      "han": "項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Japanese",
+      "han": "日本語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "JSON array of group identifiers. When enabled below, new tokens rotate through this list.",
+      "han": "配列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "JSON Editor",
+      "han": "編集"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "JSON is invalid at line {{line}}, column {{column}}.",
+      "han": "行目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Keys, OAuth credentials, and multi-key update behavior.",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Kind",
+      "han": "種類"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Language Preferences",
+      "han": "言語設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last 24h usage",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last 30 days uptime",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last active {{time}} · Expires {{expires}}",
+      "han": "最終利用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last Seen",
+      "han": "最終報告"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last updated",
+      "han": "最終更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last updated:",
+      "han": "最終更新日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last Used",
+      "han": "最終使用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last used {{time}}",
+      "han": "最終使用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Last used:",
+      "han": "最終使用日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Latency short",
+      "han": "遅延"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Latency trend (last 24h)",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Leave",
+      "han": "退出"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Legacy Format (JSON Object)",
+      "han": "旧形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Legal",
+      "han": "法務"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Less than 1 day left",
+      "han": "日未満"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Less than or equal",
+      "han": "以下"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Less Than or Equal",
+      "han": "以下"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Lightning Fast",
+      "han": "超高速"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Limit period",
+      "han": "制限期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Limited",
+      "han": "制限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Listing hidden",
+      "han": "非表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Locations",
+      "han": "場所"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Low balance",
+      "han": "残高不足"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Manage",
+      "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Manage metadata, pricing, and channel connections. Each section saves separately.",
+      "han": "料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Manage pricing, visibility and automatic routing for your groups.",
+      "han": "表示範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Manual Disabled",
+      "han": "手動無効"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Map request model names to actual provider model names (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Map response status codes (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Match Value (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Matched",
+      "han": "一致"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Max output",
+      "han": "最大出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Max Retries",
+      "han": "最大再試行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Max Success",
+      "han": "最大成功数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Maximum {{max}} groups selected",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Maximum 1000 characters. Supports Markdown and HTML.",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Maximum 200 characters",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Maximum 500 characters. Supports Markdown and HTML.",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Maximum retries",
+      "han": "最大再試行回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mean queue time",
+      "han": "平均待機時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Medical Q&A, mental health support",
+      "han": "医療"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Minimum {{amount}}",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Minimum:",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Minor blips in the last 30 days",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Missing metadata",
+      "han": "情報未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Model fixed price {{model_price}}, group ratio {{group_ratio}}, action {{action}}",
+      "han": "操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Model fixed price {{model_price}}, group ratio {{group_ratio}}, action {{action}}, ID {{id}}",
+      "han": "操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Model ratio {{model_ratio}}, completion ratio {{completion_ratio}}, audio ratio {{audio_ratio}}, audio completion ratio {{audio_completion_ratio}}, group ratio {{group_ratio}}",
+      "han": "補完倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Model square visibility",
+      "han": "一覧表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Monitor balance, usage, and request volume",
+      "han": "残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Month number",
+      "han": "月番号"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Monthly",
+      "han": "毎月"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "More than 999 days left",
+      "han": "日以上"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Move",
+      "han": "移動"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Multiplier",
+      "han": "乗数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Name",
+      "han": "名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Name *",
+      "han": "名前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Name for this redemption code (1-20 characters)",
+      "han": "文字"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Name must be between {{min}} and {{max}} characters",
+      "han": "文字以上"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Name, provider type, and availability.",
+      "han": "名前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Native Claude Messages plus OpenAI Chat compatibility forwarding.",
+      "han": "互換転送"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Native Gemini routes plus OpenAI Chat and Responses compatibility forwarding.",
+      "han": "互換転送"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Nested JSON defining per-group rules for adding (+:), removing (-:), or appending usable groups.",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Never expires",
+      "han": "無期限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Never used",
+      "han": "未使用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No",
+      "han": "不可"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No incidents in the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No incidents in the last 30 days",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No notable climbers right now",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No notable drops right now",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No notifications are available to you right now",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Normalized:",
+      "han": "正規化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not configured",
+      "han": "未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not declared",
+      "han": "未宣言"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not included",
+      "han": "未登録"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not listed",
+      "han": "非表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not matched",
+      "han": "不一致"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not registered",
+      "han": "未登録"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not set",
+      "han": "未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not Set",
+      "han": "未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not set yet",
+      "han": "未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not shown",
+      "han": "非表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not Started",
+      "han": "未開始"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not Submitted",
+      "han": "未送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Not used yet",
+      "han": "未使用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Note",
+      "han": "注記"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Notice",
+      "han": "通知"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Notification Method",
+      "han": "通知方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Notifications",
+      "han": "通知"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Number",
+      "han": "数値"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OAuth Integrations",
+      "han": "連携"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Observability",
+      "han": "可観測性"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "of",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official Claude Messages",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official Gemini Native",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official OpenAI Chat",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official OpenAI Embeddings",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official OpenAI Images",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official OpenAI Responses",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Official Sync",
+      "han": "公式同期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OIDC discovery URL. Click \"Auto-discover\" to fetch endpoints automatically.",
+      "han": "自動検出"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OIDC Display Name",
+      "han": "表示名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Old format: Direct override. New format: Supports conditional judgment and custom JSON operations.",
+      "han": "旧形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "One IP or CIDR range per line",
+      "han": "範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}",
+      "han": "追加額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Open Query Balance to view the upstream JSON response",
+      "han": "残高照会"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OpenAI Compatible",
+      "han": "互換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OpenAI Official",
+      "han": "公式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OpenAI Organization",
+      "han": "組織"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "OpenAI Organization ID (optional)",
+      "han": "組織"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operation",
+      "han": "操作"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operation audit",
+      "han": "操作監査"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operation Audit Info",
+      "han": "操作監査情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operations",
+      "han": "運用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Operator",
+      "han": "操作者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Optional icon.svg or icon.png shipped next to plugin.js, up to 512 KiB. Stored separately from the source.",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Optional supplementary information (max 100 characters)",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Optional. Without it, Google picks the region; with it, requests go to the deployment region below.",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Order History",
+      "han": "注文履歴"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Output",
+      "han": "出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Output price",
+      "han": "出力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Output Price: High to Low",
+      "han": "出力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Output Price: Low to High",
+      "han": "出力価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Overage limited",
+      "han": "超過利用制限中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "overall",
+      "han": "全体"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Overflow items",
+      "han": "超過項目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Override request headers (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Override request parameters (JSON format)",
+      "han": "形式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Overview",
+      "han": "概要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Partial Submission",
+      "han": "部分送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Partly shown",
+      "han": "一部表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pass-through Headers (comma-separated or JSON array)",
+      "han": "配列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Password must be between 8 and 20 characters",
+      "han": "文字以上"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pay {{amount}}",
+      "han": "支払額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pay {{amount}} <savings>• Save {{saved}}</savings>",
+      "han": "支払額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Payment method name",
+      "han": "決済方法名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Payment methods",
+      "han": "支払方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Payment Methods",
+      "han": "決済方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Peak KV cache usage",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "pending",
+      "han": "保留中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pending",
+      "han": "保留中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per image",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per Second",
+      "han": "秒単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per-request (deprecated)",
+      "han": "非推奨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per-request (fixed price)",
+      "han": "固定価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per-token (deprecated)",
+      "han": "非推奨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Performance metrics for the last 24 hours",
+      "han": "直近"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Period",
+      "han": "期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Permissions",
+      "han": "権限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Personal",
+      "han": "個人"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Personal info settings",
+      "han": "個人情報設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Personal Settings",
+      "han": "個人設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Personal use",
+      "han": "個人利用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pick models and derive the other side with a rule to create request-to-upstream mappings.",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ping Interval (seconds)",
+      "han": "間隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Planned maintenance on Friday at 22:00 UTC...",
+      "han": "金曜日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Position {{position}}",
+      "han": "番目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Post Delta",
+      "han": "事後差額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pre-consumed",
+      "han": "事前消費"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Preferences",
+      "han": "環境設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Premium plan, half price",
+      "han": "半額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Prepend value to array / string / object start",
+      "han": "配列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Preset recharge amounts (JSON array)",
+      "han": "配列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price ($/1K calls)",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price (local currency / USD)",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price display",
+      "han": "価格表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price examples",
+      "han": "価格例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price ID",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price per image",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price summary",
+      "han": "価格概要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Price:",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Prices shown per",
+      "han": "価格表示単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing",
+      "han": "価格設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing by condition",
+      "han": "条件別料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing conditions",
+      "han": "料金条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing Configuration",
+      "han": "価格設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing Ratios",
+      "han": "価格比率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pricing tier {{name}}",
+      "han": "料金段階"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Priority",
+      "han": "優先度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Priority (Default)",
+      "han": "優先度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Processing...",
+      "han": "処理中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Product",
+      "han": "商品"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Product ID",
+      "han": "商品"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Product Name",
+      "han": "商品名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Productivity",
+      "han": "生産性"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Products",
+      "han": "商品"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Progress",
+      "han": "進捗"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Promote",
+      "han": "昇格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Prompt (EN)",
+      "han": "英語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Publish Date",
+      "han": "公開日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Published as {{model}}",
+      "han": "公開名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Published at",
+      "han": "公開日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Purchase Limit",
+      "han": "購入上限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Quality {{quality}}",
+      "han": "品質"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Quantity",
+      "han": "数量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Question",
+      "han": "質問"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Radius",
+      "han": "角丸"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ratio",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ratio: {{value}}",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ready",
+      "han": "準備完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Ready to initialize",
+      "han": "初期化準備完了"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reason",
+      "han": "理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reason:",
+      "han": "理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasoning",
+      "han": "理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasoning Effort",
+      "han": "推論強度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Recommended",
+      "han": "推奨"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Recursion Strategy",
+      "han": "再帰戦略"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Recursive",
+      "han": "再帰"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Redeemed at",
+      "han": "使用日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Redemption successful! Added: {{quota}}",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reference Video",
+      "han": "参照動画"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refresh",
+      "han": "更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refresh interval (minutes)",
+      "han": "更新間隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refresh preview",
+      "han": "再確認"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refreshing...",
+      "han": "更新中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refund",
+      "han": "返金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refund Details",
+      "han": "返金詳細"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Regenerate",
+      "han": "再生成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Regex",
+      "han": "正規表現"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Regex Replace",
+      "han": "正規表現置換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reject Reason",
+      "han": "拒否理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Released",
+      "han": "公開日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Relying Party Display Name",
+      "han": "依拠当事者表示名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Relying Party ID",
+      "han": "依拠当事者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Remark",
+      "han": "備考"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Remove",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Remove all custom prices, ratios and billing expressions for these exact model names. Built-in pricing may become effective again.",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Remove Passkey",
+      "han": "連携解除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Removed {{removed}} duplicate key(s). Before: {{before}}, After: {{after}}",
+      "han": "削除前"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Rename",
+      "han": "名前変更"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Repair",
+      "han": "修復"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Replace",
+      "han": "置換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Replace with",
+      "han": "置換後"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Replace With",
+      "han": "置換後"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Request success rate sampled over the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Request success rate; {{incidents}} incident buckets in the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Requested: {{total}} · Deleted: {{processed}}",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Requested: {{total}} · Returned: {{processed}}",
+      "han": "返却"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "required",
+      "han": "必須"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Required",
+      "han": "必須"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Required provider, authentication, model, and group settings",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Resend ({{seconds}}s)",
+      "han": "再送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Responding...",
+      "han": "応答中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Response Time",
+      "han": "応答時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Response time: {{duration}}",
+      "han": "応答時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Responses API Version",
+      "han": "応答"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Result",
+      "han": "結果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retain last N days",
+      "han": "最新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retain last N files",
+      "han": "最新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retention days",
+      "han": "保持日数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retry",
+      "han": "再試行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retry budget",
+      "han": "再試行予算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retry Settings",
+      "han": "再試行設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retry Times",
+      "han": "再試行回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Returned: {{processed}}",
+      "han": "返却"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Revenue",
+      "han": "収益"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.",
+      "han": "料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Review the affected records before applying. Pricing, channels, and model names are preserved.",
+      "han": "料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Root Diagnostics",
+      "han": "診断"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Route, auth, and balance check in one place",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "RSA Private Key (Production)",
+      "han": "秘密鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "RSA Private Key (Sandbox)",
+      "han": "秘密鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Rule Description (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Run GC",
+      "han": "実行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "running",
+      "han": "実行中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Running",
+      "han": "実行中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Runtime",
+      "han": "実行環境"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Runtime status",
+      "han": "実行状態"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Safety Settings",
+      "han": "安全設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Save",
+      "han": "保存"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Save changes",
+      "han": "保存"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Saving...",
+      "han": "保存中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Science",
+      "han": "科学"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Search",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Search...",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Secure & Reliable",
+      "han": "信頼性"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Select",
+      "han": "選択"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Select models to process. Unselected \"add\" models will be ignored.",
+      "han": "追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Send",
+      "han": "送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sender name",
+      "han": "送信者名"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sending...",
+      "han": "送信中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sensitive Words",
+      "han": "機密語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Separate image/audio prices are enabled.",
+      "han": "画像"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Set",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Set a secure password (min. 8 characters)",
+      "han": "最低"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Set prices for each set of conditions below. Cost = usage × unit price + additional charge. Token prices are per million tokens.",
+      "han": "料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Set prices for each set of conditions below. Cost = usage × unit price + fixed fee. Token prices are per million tokens.",
+      "han": "料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Settings",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Setup: three groups and one override matrix cell.",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Setup: three groups and one override rule.",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Shorten",
+      "han": "短縮"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Show",
+      "han": "表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Showing",
+      "han": "表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Showing {{shown}} of {{total}} mappings",
+      "han": "件中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "showing •",
+      "han": "表示中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Shown",
+      "han": "表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Single .js file, up to 8 MiB. Its source is shown below before upload.",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Smallest USD amount users can recharge (Epay)",
+      "han": "金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "SMTP encryption",
+      "han": "暗号化方式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Source: global settings. Changes take effect after saving.",
+      "han": "適用元"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Spec",
+      "han": "仕様"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Special usable group rules can add, remove, or append selectable token groups for a specific user group.",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Specified time",
+      "han": "指定時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Spend limited",
+      "han": "支出制限中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "SSRF Protection",
+      "han": "保護"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Standard",
+      "han": "標準"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Standard price",
+      "han": "標準価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Start",
+      "han": "開始"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Start ≤ end: within the day; start > end: across midnight",
+      "han": "開始"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Start collecting payments globally without registering a company. Built for indie developers, OPC sole proprietorships, and startups. Waffo Pancake acts as your Merchant of Record, taking on the compliance burden of global payment collection — consumption tax, invoicing, subscription management, refunds, and chargebacks. Solo developers can launch fast and stay focused on product instead of compliance. Onboard in minutes — one prompt to a full integration.",
+      "han": "個人開発者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Start Time",
+      "han": "開始時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Start weekday",
+      "han": "開始曜日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Started",
+      "han": "起動時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Statistical count",
+      "han": "統計数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Status short",
+      "han": "状態"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Stop",
+      "han": "停止"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Stopping...",
+      "han": "停止中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "String Replace",
+      "han": "文字列置換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Stripe product price ID",
+      "han": "製品価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Structured output",
+      "han": "構造化出力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Submit",
+      "han": "送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Submit directly",
+      "han": "直接送信"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Submit Time",
+      "han": "送信時刻"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Submitting",
+      "han": "送信中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Submitting...",
+      "han": "送信中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Subscription plans do NOT use the bound Product — each plan has its own dedicated Pancake product, set in the Subscriptions admin (or auto-minted via the \"+ Create\" button there).",
+      "han": "作成"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Subscription purchased with balance, plan: {{plan}}, payment amount: {{amount}}, quota deducted: {{quota}}",
+      "han": "支払額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}",
+      "han": "支払額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Subtract",
+      "han": "減算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "succeeded",
+      "han": "成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Success",
+      "han": "成功"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Success rate",
+      "han": "成功率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Super Large",
+      "han": "極大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Supported Imagine Models",
+      "han": "対応"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Supported operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, not_contains, exists, not_exists. Leave empty to allow all users.",
+      "han": "対応演算子"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Supports PNG, JPG, SVG, or WebP. Recommended size: 128×128 or smaller.",
+      "han": "以下"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sync",
+      "han": "同期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sync results",
+      "han": "同期結果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sync scope",
+      "han": "同期範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Sync steps",
+      "han": "同期手順"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Synchronous",
+      "han": "同期実行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Syncing...",
+      "han": "同期中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Target",
+      "han": "操作対象"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Target Path (optional)",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Temperature",
+      "han": "温度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The administrator has not configured any about content yet. You can set it in the settings page, supporting HTML or URL.",
+      "han": "概要"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The binding will complete automatically after authorization",
+      "han": "認証後"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The environment (test vs production) is decided by the key you paste here — use the Test key while integrating, then swap to the Production key when going live.",
+      "han": "環境"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The following models have billing type conflicts (fixed price vs ratio billing). Confirm to proceed with the changes.",
+      "han": "固定価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The ratio config API is not enabled",
+      "han": "倍率設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The site is not available at the moment.",
+      "han": "現在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Thinking...",
+      "han": "思考中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Third-party — use at your own risk",
+      "han": "自己責任"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.",
+      "han": "秒数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This month",
+      "han": "今月"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This week",
+      "han": "今週"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This will rebuild the channel routing index from every channel configuration, including supported models, groups, priorities, and weights. Routing may be briefly incomplete while the rebuild is running. Continue?",
+      "han": "優先度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "This year",
+      "han": "今年"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tier conditions",
+      "han": "段階条件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tiered",
+      "han": "段階的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tiered (billing expression)",
+      "han": "段階的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tiered price table",
+      "han": "段階別価格表"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tiered pricing",
+      "han": "階層料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "tiers",
+      "han": "階層"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Time",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Time range",
+      "han": "時間範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Time:",
+      "han": "時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Timing",
+      "han": "所要時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "To Lowercase",
+      "han": "小文字化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "To Uppercase",
+      "han": "大文字化"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Today",
+      "han": "今日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Token share by model author across the last 24 hours",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Token share by model author across the past month",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Token share by model author across the past year",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Too many items in batch request, maximum is {{max}}",
+      "han": "最大"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Top {{count}}",
+      "han": "上位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total consumed",
+      "han": "合計消費量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total cost",
+      "han": "総費用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total Count",
+      "han": "合計数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total earned",
+      "han": "总收入"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total Earned",
+      "han": "総収益"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total GPUs",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total requests allowed per period. 0 = unlimited.",
+      "han": "無制限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total Revenue",
+      "han": "累計収益"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total time",
+      "han": "総時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total Usage",
+      "han": "総使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total Used",
+      "han": "累計使用額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Total:",
+      "han": "合計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Traditional Chinese",
+      "han": "繁体字中国語"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Transfer",
+      "han": "振替"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Transfer Amount",
+      "han": "振替金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Translation",
+      "han": "翻訳"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Trending down",
+      "han": "下降中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Trending up",
+      "han": "上昇中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Trim leading/trailing whitespace",
+      "han": "先頭"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Trim Space",
+      "han": "空白削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "TTFT percentiles, throughput, and 30-day uptime by group",
+      "han": "分位数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tune selection priority, testing, status handling, and request overrides.",
+      "han": "選択優先度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Two-factor Authentication",
+      "han": "要素認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Two-Factor Authentication",
+      "han": "要素認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Two-Step Verification",
+      "han": "段階認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Type (common)",
+      "han": "共通"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unauthorized",
+      "han": "未認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unavailable",
+      "han": "表示不可"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unbind",
+      "han": "連携解除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Understand how user groups, token groups, ratios, and special rules work together.",
+      "han": "倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unified API Gateway for",
+      "han": "統合"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unit",
+      "han": "単位"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unit price (local currency / USD)",
+      "han": "単価"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unit price (USD)",
+      "han": "単価"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unknown",
+      "han": "不明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unlimited",
+      "han": "無制限"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unset price",
+      "han": "価格未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Untitled",
+      "han": "無題"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Unused",
+      "han": "未使用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Up to date",
+      "han": "最新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Update",
+      "han": "更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Update results",
+      "han": "更新結果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Updated At",
+      "han": "更新日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Updated daily",
+      "han": "毎日更新"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Updated Passkey domains: removed {{domains}}; affected {{known}}; unknown {{unknown}}",
+      "han": "削除"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Updating...",
+      "han": "更新中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream connection",
+      "han": "上流接続"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream JSON response",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream model updates applied: {{added}} added, {{removed}} removed, {{ignored}} ignored this time, {{totalIgnored}} total ignored models",
+      "han": "個追加"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream task timed out (over 1 hour)",
+      "han": "時間超過"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream URL",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstream URL must be a full URL",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "uptime",
+      "han": "稼働時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime",
+      "han": "稼働時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime (30d)",
+      "han": "稼働率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime (last 30 days)",
+      "han": "稼働率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime Kuma",
+      "han": "稼働時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime Kuma URL",
+      "han": "稼働時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Uptime since",
+      "han": "稼働開始日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage",
+      "han": "使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage · {{price}}",
+      "han": "使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage Logs",
+      "han": "利用履歴"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage percentage",
+      "han": "使用率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage prices",
+      "han": "使用量料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Usage-based billing · price not configured",
+      "han": "料金未設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "USD price per 1M input tokens.",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "USD price per 1M tokens.",
+      "han": "価格"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "User Exclusive Ratio",
+      "han": "専用倍率"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "uses",
+      "han": "使用回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Validity",
+      "han": "有効期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Validity Period",
+      "han": "有効期間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Value Regex",
+      "han": "正規表現"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "variable",
+      "han": "変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "variable)",
+      "han": "変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "variable) *",
+      "han": "変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Variables",
+      "han": "変数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Verification method",
+      "han": "検証方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Verify",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Video",
+      "han": "動画"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Video Remix",
+      "han": "動画"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View",
+      "han": "表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View all users' usage logs, statistics, and tasks.",
+      "han": "統計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View balance, top-up records, subscriptions, and referral information.",
+      "han": "残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View detailed information about this user including balance, usage statistics, and invitation details.",
+      "han": "残高"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View issued reset credits, grant dates, and expiration.",
+      "han": "付与日時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View Passkey, two-factor, and sign-in binding status.",
+      "han": "要素認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View scope",
+      "han": "表示範囲"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "View your usage logs, statistics, tasks, and audit logs.",
+      "han": "統計"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Violation deduction amount",
+      "han": "違反控除金額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Violation Fee",
+      "han": "違反料金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Visible",
+      "han": "表示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Visit Settings → General and adjust quota options...",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "vs. previous",
+      "han": "前期比"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Waffo Payment",
+      "han": "決済"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Waffo Public Key (Production)",
+      "han": "公開鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Waffo Public Key (Sandbox)",
+      "han": "公開鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Waiting",
+      "han": "待機中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Warning",
+      "han": "警告"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.",
+      "han": "警告"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Warning: Disabling 2FA will make your account less secure.",
+      "han": "警告"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Warning: This action is permanent and irreversible!",
+      "han": "警告"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Web Search",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Webhook Configuration:",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Webhook public key (production)",
+      "han": "公開鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Webhook public key (production) is required",
+      "han": "本番用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Webhook public key (sandbox)",
+      "han": "公開鍵"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Webhook URL (Production):",
+      "han": "本番"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Weekday",
+      "han": "曜日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Weekly",
+      "han": "毎週"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Weekly token usage by model across the past year",
+      "han": "過去"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Worked example",
+      "han": "具体例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You can manually add them in \"Custom Model Names\", click \"Fill\" and then submit, or use the operations below to handle automatically.",
+      "han": "入力"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You can still edit non-sensitive operations fields such as models, groups, priority, and weight.",
+      "han": "優先度"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You commit not to use this system to implement, assist with, or indirectly implement acts that violate applicable laws and regulations, regulatory requirements, platform rules, public interests, or the lawful rights and interests of third parties.",
+      "han": "規制要件"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You commit to using upstream APIs, accounts, keys, quotas, and service capabilities only within the scope of lawful authorization obtained from upstream service providers, model service providers, or relevant rights holders, and will not conduct unauthorized resale, trafficking, distribution, or other non-compliant commercialization.",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You save",
+      "han": "節約額"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You understand and independently bear legal responsibility arising from deployment, operation, and charging behavior.",
+      "han": "運用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "You understand this compliance reminder is only for risk notice and does not constitute legal advice, a compliance review conclusion, or a guarantee of the legality of your use of this system; you should consult professional legal or compliance advisors based on your actual business scenario.",
+      "han": "法的助言"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Disclaimer: Personal use only. Do not distribute or share any credentials. Credentials are for Antigravity integration only.",
+      "han": "免責事項"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Paste Antigravity OAuth JSON credential (refresh_token)",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Paste Antigravity OAuth JSON credential (refresh_token, optionally access_token / project_id)",
+      "han": "認証情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mistral usage",
+      "han": "使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Command Code usage",
+      "han": "使用量"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Pay-as-you-go",
+      "han": "従量課金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "apiDocs.protocol.mcp.note",
+      "han": "以降"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "apiDocs.table.description",
+      "han": "説明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "apiDocs.field.auth",
+      "han": "認証"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Optional",
+      "han": "任意"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Retry attempts",
+      "han": "再試行回数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Upstreams",
+      "han": "上流"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Counting...",
+      "han": "集計中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Token keeps one upstream route per caller token. Session reuses the conversation id a client declares, so a compacted history keeps its cache; requests without one use the token route.",
+      "han": "会話"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Alpha Search",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Responses compaction",
+      "han": "圧縮"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Chat summary",
+      "han": "要約"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Formatted",
+      "han": "整形"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Running...",
+      "han": "実行中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Answers",
+      "han": "回答"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Box",
+      "han": "範囲選択"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Choice",
+      "han": "選択肢"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Instructions",
+      "han": "指示"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Run",
+      "han": "実行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "State (text or JSON)",
+      "han": "状態"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Input should be a valid string, object or array",
+      "han": "文字列"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Full conversion",
+      "han": "完全変換"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasons",
+      "han": "理由"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Build plan",
+      "han": "構築方式"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "apiDocs.group.tools.summary",
+      "han": "判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "apiDocs.routing.column.approach",
+      "han": "接続方法"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Max chars",
+      "han": "最大文字数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Search ×{{count}}",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Fetch ×{{count}}",
+      "han": "取得"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mixed",
+      "han": "混在"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Per-protocol overrides (Advanced)",
+      "han": "詳細"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Personal information",
+      "han": "個人情報"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Automatic safety judgement",
+      "han": "安全分類器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Match",
+      "han": "照合"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Save script",
+      "han": "保存"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Observe",
+      "han": "監視"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Safety classifier",
+      "han": "安全分類器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Discard",
+      "han": "破棄"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Answer without upstream",
+      "han": "直接応答可"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Observation script",
+      "han": "観測用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Service terms",
+      "han": "利用規約"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Refunds",
+      "han": "返金"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Reply directly",
+      "han": "直接応答"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Search scripts",
+      "han": "検索"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.overview.body",
+      "han": "設定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.permissions.capability",
+      "han": "機能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.order.title",
+      "han": "実行順序"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.info.meaning",
+      "han": "意味"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "No; a user rewrite is ignored",
+      "han": "不可"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Answer directly",
+      "han": "直接応答"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Temporary hook",
+      "han": "一時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Line {{line}}",
+      "han": "行目"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.playground.body",
+      "han": "一時"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Capability",
+      "han": "機能"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Meaning",
+      "han": "意味"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Run order",
+      "han": "実行順序"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Both",
+      "han": "両方"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Administrator",
+      "han": "管理者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Run time (administrator)",
+      "han": "実行時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Run time (user)",
+      "han": "実行時間"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ja",
+      "key": "Script size (administrator)",
+      "han": "管理者"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
     }
   ]
 }

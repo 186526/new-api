@@ -59,6 +59,13 @@ function renderDocs(options: DocsRenderOptions = {}) {
   return { router }
 }
 
+function protocolAnchors(directory: HTMLElement) {
+  return within(directory)
+    .getAllByRole('link')
+    .map((link) => new URL((link as HTMLAnchorElement).href).hash)
+    .filter((anchor) => anchor !== '')
+}
+
 it('keeps the protocol directory in document order and targets the existing section anchors', async () => {
   const user = userEvent.setup()
   renderDocs({ hash: 'gemini' })
@@ -72,11 +79,7 @@ it('keeps the protocol directory in document order and targets the existing sect
     'grid-cols-1',
     'lg:grid-cols-[13rem_minmax(0,1fr)]'
   )
-  expect(
-    within(directory)
-      .getAllByRole('link')
-      .map((link) => new URL((link as HTMLAnchorElement).href).hash)
-  ).toEqual([
+  expect(protocolAnchors(directory)).toEqual([
     '#openai-chat',
     '#openai-responses',
     '#anthropic',
@@ -186,7 +189,7 @@ it('nests each protocol under its group and each endpoint under its protocol', a
   const directory = within(main).getByRole('navigation', {
     name: 'Protocol navigation',
   })
-  expect(within(directory).getAllByRole('link')).toHaveLength(8)
+  expect(protocolAnchors(directory)).toHaveLength(8)
   expect(
     within(directory).getByText('Gateway and search tools')
   ).toBeInTheDocument()
@@ -202,11 +205,11 @@ it('keeps only the protocols of the group the reader filters to', async () => {
   const directory = within(main).getByRole('navigation', {
     name: 'Protocol navigation',
   })
-  expect(
-    within(directory)
-      .getAllByRole('link')
-      .map((link) => new URL((link as HTMLAnchorElement).href).hash)
-  ).toEqual(['#systemone', '#moonshot-service', '#deepseek-tools'])
+  expect(protocolAnchors(directory)).toEqual([
+    '#systemone',
+    '#moonshot-service',
+    '#deepseek-tools',
+  ])
   expect(
     within(main).queryByRole('region', { name: /Anthropic Messages/ })
   ).not.toBeInTheDocument()
@@ -227,7 +230,7 @@ it('keeps the filter when the reader clicks a protocol the filter shows', async 
   const directory = within(main).getByRole('navigation', {
     name: 'Protocol navigation',
   })
-  expect(within(directory).getAllByRole('link')).toHaveLength(4)
+  expect(protocolAnchors(directory)).toHaveLength(4)
   expect(
     screen.getByRole('button', { name: /^Model protocols/ })
   ).toHaveAttribute('aria-pressed', 'true')
@@ -331,4 +334,52 @@ it('copies just the gateway address when the base URL copy control is activated'
   await waitFor(async () =>
     expect(await navigator.clipboard.readText()).toBe(gateway)
   )
+})
+
+it('shows the Hook guide below the protocols and scrolls to it from the directory', async () => {
+  const scrollIntoView = vi
+    .spyOn(HTMLElement.prototype, 'scrollIntoView')
+    .mockImplementation(() => undefined)
+  const user = userEvent.setup()
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  await user.click(
+    within(directory).getByRole('button', { name: 'Hook script guide' })
+  )
+
+  const guide = await within(main).findByRole('heading', {
+    level: 2,
+    name: 'Gateway Hook guide',
+  })
+  await waitFor(() =>
+    expect(scrollIntoView.mock.contexts).toContain(guide.closest('header'))
+  )
+  expect(
+    within(main).getByRole('heading', { name: 'Where a script runs' })
+  ).toBeInTheDocument()
+})
+
+it('hides the Hook guide while the reader filters to model protocols', async () => {
+  const user = userEvent.setup()
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  await user.click(screen.getByRole('button', { name: /^Model protocols/ }))
+
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  expect(
+    within(directory).queryByRole('button', { name: 'Hook script guide' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(main).queryByRole('heading', {
+      level: 2,
+      name: 'Gateway Hook guide',
+    })
+  ).not.toBeInTheDocument()
 })

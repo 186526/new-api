@@ -93,8 +93,13 @@ type match struct {
 // a detector span overlapping one of them keeps the builtin rule's label.
 const hookPriorityBase = 1 << 20
 
-// find answers the merged builtin and custom matches of text.
+// find answers the merged builtin and custom matches of text. A text the
+// detector's collecting walk already paid for joins neither the scan budget nor
+// the rule count a second time.
 func (s *Session) find(text string) ([]match, error) {
+	if collector := s.collector; collector != nil && collector.seen(text) {
+		return mergeMatches(collector.rulesFor(text)), nil
+	}
 	if !s.chargeScan(text) {
 		return nil, ErrLimit
 	}
@@ -150,8 +155,11 @@ func (s *Session) ruleMatchesUncached(text string) ([]match, error) {
 	return found, nil
 }
 
-// mergeMatches sorts matches by position and unions the overlapping ones. Only
-// a single span covering a value stays restorable; every union is kept as is.
+// mergeMatches sorts matches by position and unions the overlapping ones. A
+// union is never restored, because its boundaries covered more than either part
+// and a credential or custom rule may sit in the wider value. The union keeps
+// the lowest priority (the earlier builtin rule) and the label that belongs to
+// it, and a builtin span always outranks a detector span.
 func mergeMatches(found []match) []match {
 	sort.SliceStable(found, func(i, j int) bool { return found[i].start < found[j].start })
 	merged := found[:0]
@@ -161,11 +169,11 @@ func mergeMatches(found []match) []match {
 			continue
 		}
 		previous := &merged[len(merged)-1]
-		// A union is never restored: its boundaries covered more than either
-		// part, so a credential or custom rule may sit in the wider value.
 		previous.restorable = false
+		if current.priority < previous.priority {
+			previous.priority, previous.external, previous.label = current.priority, current.external, current.label
+		}
 		previous.end = max(previous.end, current.end)
-		previous.priority = min(previous.priority, current.priority)
 	}
 	return merged
 }
@@ -356,6 +364,9 @@ func (s *Session) replaceMatches(value string, matches []match) (string, []Previ
 // rule labelled with the detector label.
 func (s *Session) ruleFor(span match) rule {
 	if span.external {
+		if span.label == "" {
+			return rule{id: "hook", label: "HOOK"}
+		}
 		return rule{id: "hook", label: span.label}
 	}
 	return s.policy.rules[span.priority]

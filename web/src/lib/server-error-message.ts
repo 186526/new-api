@@ -102,7 +102,10 @@ export function getServerErrorSources(
     if (!isRecord(source) || seen.has(source)) continue
     seen.add(source)
     sources.push(source)
-    if (isRecord(source.response)) pending.push(source.response.data)
+    if (isRecord(source.response)) {
+      sources.push(source.response)
+      pending.push(source.response.data)
+    }
     pending.push(source.cause, source.error)
   }
   return sources
@@ -123,6 +126,8 @@ export function getServerErrorMessageKey(value: unknown): string | null {
 }
 
 export function getServerErrorStatus(value: unknown): number | undefined {
+  // The transport's response object is not a source of its own: it is read
+  // here because the text is that of the API body, not of `HTTP 400`.
   for (const source of getServerErrorSources(value)) {
     const status = isRecord(source.response)
       ? source.response.status

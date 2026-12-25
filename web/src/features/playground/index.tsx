@@ -17,12 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
+import { PlaygroundHookPanel } from './components/hook/playground-hook-panel'
 import { PlaygroundInput } from './components/input/playground-input'
 import { PlaygroundSystemOne } from './components/playground-systemone'
 import { PlaygroundTools } from './components/playground-tools'
@@ -32,6 +35,7 @@ import {
   usePlaygroundOptions,
   usePlaygroundState,
 } from './hooks'
+import { buildChatCompletionPayload } from './lib/streaming/payload-builder'
 
 const playgroundRoute = getRouteApi('/_authenticated/playground/')
 
@@ -95,6 +99,7 @@ export function Playground() {
 }
 
 function ChatPlayground() {
+  const { t } = useTranslation()
   const {
     config,
     parameterEnabled,
@@ -143,6 +148,13 @@ function ChatPlayground() {
     updateConfig,
   })
 
+  const [hookOpen, setHookOpen] = useState(false)
+  const requestPreview = JSON.stringify(
+    buildChatCompletionPayload(messages, config, parameterEnabled),
+    null,
+    2
+  )
+
   return (
     <div className='relative flex size-full min-h-0 flex-col overflow-hidden'>
       {/* Full-width scroll container: scrolling works even over side whitespace */}
@@ -164,6 +176,16 @@ function ChatPlayground() {
 
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
+        <div className='mx-auto flex w-full max-w-4xl justify-end px-1'>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            onClick={() => setHookOpen(true)}
+          >
+            {t('Temporary hook')}
+          </Button>
+        </div>
         <PlaygroundInput
           config={config}
           disabled={isGenerating}
@@ -182,6 +204,13 @@ function ChatPlayground() {
           onSubmit={handleSendMessage}
           parameterEnabled={parameterEnabled}
           hasMessages={messages.length > 0}
+        />
+        <PlaygroundHookPanel
+          open={hookOpen}
+          onOpenChange={setHookOpen}
+          requestBody={requestPreview}
+          model={config.model}
+          group={config.group}
         />
       </div>
     </div>

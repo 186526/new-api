@@ -150,8 +150,12 @@ func executeTaskSubmissionWith(
 		Retry:       common.GetPointer(0),
 	}
 	attemptIndex := 0
+	retryLimit := common.RetryTimes
+	if policy, found := middleware.HookPolicyOf(c); found && policy.MaxRetries != nil {
+		retryLimit = *policy.MaxRetries
+	}
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	for ; retryParam.GetRetry() <= retryLimit; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = attemptIndex
 		attemptIndex++
 		relayInfo.RuntimeHeadersOverride = nil

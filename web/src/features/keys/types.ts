@@ -111,6 +111,8 @@ export const apiKeySchema = z.object({
       return v
     }, z.boolean())
     .optional(),
+  hook_user_script_id: z.number().int().nonnegative().optional(),
+  hook_user_script_enabled: z.boolean().optional(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -163,6 +165,8 @@ export interface ApiKeyFormData {
   allow_ips: string
   allow_user_quota_query: boolean
   safeguard_classifier?: boolean
+  hook_user_script_id?: number
+  hook_user_script_enabled?: boolean
   group: string
   auto_groups: string[]
   cross_group_retry: boolean

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,9 +16,11 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/safeguard"
+	"github.com/QuantumNous/new-api/service/toolsauth"
 	"github.com/QuantumNous/new-api/service/websearch"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	websearchrequest "github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -79,6 +82,12 @@ func executeAuthorizedTool(c *gin.Context, call ToolCall, structured bool) (Tool
 }
 
 func executeSafeguardTool(c *gin.Context, call ToolCall, structured bool) (ToolResult, *types.NewAPIError) {
+	if !toolsauth.Allowed(c, constant.ToolsSafeguardModel) {
+		return ToolResult{}, types.NewErrorWithStatusCode(errors.New("this API key cannot call the safeguard classifier"), types.ErrorCodeInvalidRequest, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	if !safeguard.Ready(safeguard_setting.Get()) {
+		return ToolResult{}, types.NewErrorWithStatusCode(errors.New("the safeguard classifier is not enabled"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
 	request, err := safeguard.ParseServerTool(call.Arguments)
 	if err != nil {
 		return ToolResult{}, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())

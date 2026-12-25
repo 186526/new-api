@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/user_hook"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,4 +71,22 @@ func TestWebSearchGroupPoliciesInvalidSyncKeepsPublishedRules(t *testing.T) {
 
 	require.NoError(t, updateOptionMap(key, `{}`))
 	assert.Equal(t, websearch_setting.GroupPolicyInherit, websearch_setting.Get().GroupPolicyMode("default", "tools/fetch"))
+}
+
+// TestUpdateOptionMapPublishesUserHookSwitch checks that a saved user_hook
+// option reaches the live policy without waiting for the reload interval.
+func TestUpdateOptionMapPublishesUserHookSwitch(t *testing.T) {
+	originalMap := common.OptionMap
+	savedConfigs := config.GlobalConfig.ExportAllConfigs()
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = originalMap
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfigs))
+		user_hook.UpdateAndSync()
+	})
+
+	require.NoError(t, updateOptionMap("user_hook.enabled", "true"))
+
+	assert.Equal(t, "true", common.OptionMap["user_hook.enabled"])
+	assert.True(t, user_hook.Get().Enabled)
 }

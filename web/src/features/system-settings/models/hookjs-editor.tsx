@@ -17,15 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Download, Loader2, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Control, FieldValues, Path } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import type { Highlighter } from 'yace'
-import { code } from 'yace/highlighters/code'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   FormControl,
   FormDescription,
@@ -48,6 +46,8 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
+import globalHookTypes from '../../../../public/hookjs/types.global.d.ts?raw'
+import userHookTypes from '../../../../public/hookjs/types.user.d.ts?raw'
 import { HookScriptEditor } from './hookjs-script-editor'
 import {
   appendHookScriptField,
@@ -60,7 +60,25 @@ import {
   type HookScriptRule,
 } from './hookjs-setting'
 
+type HookTypesSources = {
+  global: string
+  user: string
+}
+
+type HookTypesLib = {
+  path: string
+  content: string
+}
+
 const HOOK_TYPES_URL = '/api/option/hookjs/types'
+const HOOK_TYPES_SCRIPTS = {
+  request: 'requestHook',
+  response: 'responseHook',
+  observe: 'observeHook',
+  redact: 'redactHook',
+  upstream: 'upstreamRequestHook',
+  upstream_error: 'upstreamErrorHook',
+} as const
 
 // Rules are keyed by their position, so a keystroke in one rule's name does
 // not remount the input it was typed into and drop the character.
@@ -75,22 +93,6 @@ const syntheticBody = {
   stream: false,
   messages: [{ role: 'user', content: 'ping' }],
 }
-
-// The setting is one JSON document of script rules. The highlighter reads the
-// escaped text the editor holds and colours the rule text, so the two editors
-// share one component.
-const scriptHighlighter: Highlighter = code([
-  {
-    type: 'fn',
-    pattern:
-      /\b(?:requestHook|responseHook|redactHook|hook|JSON|Object|Array|String|Number)\b/,
-  },
-  {
-    type: 'prop',
-    pattern:
-      /\b(?:action|body|model|headers|status|message|note|matches|tags|observe|kind|info|terminal|items|scope|path|text|start|end|label|restorable)\b/,
-  },
-])
 
 type CompileError = {
   field?: string
@@ -121,19 +123,188 @@ export type HookJSEditorProps<T extends FieldValues> = {
   placeholder?: string
 }
 
-// The check runs the sample of the entry function the script defines, so a
-// redact-only or response-only rule is exercised by its own call.
-function hookModeFor(script: string): 'request' | 'response' | 'redact' {
-  if (/\brequestHook\b/.test(script)) {
-    return 'request'
-  }
-  if (/\bresponseHook\b/.test(script)) {
-    return 'response'
-  }
-  if (/\bredactHook\b/.test(script)) {
-    return 'redact'
+// The check runs the sample of the entry function the script defines. The
+// current test endpoint supports the request, response and redact samples.
+function hookModeFor(
+  script: string
+):
+  | 'request'
+  | 'response'
+  | 'observe'
+  | 'redact'
+  | 'upstream'
+  | 'upstream_error' {
+  const mode = (
+    Object.entries(HOOK_TYPES_SCRIPTS) as Array<
+      [keyof typeof HOOK_TYPES_SCRIPTS, string]
+    >
+  ).find(([, entry]) => new RegExp(`\\b${entry}\\b`).test(script))?.[0]
+  if (mode === 'response' || mode === 'redact') {
+    return mode
   }
   return 'request'
+}
+
+async function readHookTypesSource(
+  scope: 'global' | 'user',
+  signal?: AbortSignal
+): Promise<string> {
+  try {
+    const response = await api.get<string>(HOOK_TYPES_URL, {
+      params: { scope },
+      signal,
+      skipErrorHandler: true,
+      responseType: 'text',
+      transitional: { silentJSONParsing: false, forcedJSONParsing: false },
+      transformResponse: (value: string) => value,
+    })
+    return response.data
+  } catch {
+    return scope === 'user' ? userHookTypes : globalHookTypes
+  }
+}
+
+function getTypesDescription(t: (key: string) => string): string {
+  return t(
+    'Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
+  )
+}
+
+function getTypesUrl(t: (key: string) => string, scope: string): string {
+  return `${HOOK_TYPES_URL}?scope=${scope}&download=${encodeURIComponent(t('Download type declaration'))}`
+}
+
+function loadHookTypes(signal?: AbortSignal): Promise<HookTypesSources> {
+  return Promise.all([
+    readHookTypesSource('global', signal),
+    readHookTypesSource('user', signal),
+  ]).then(([global, user]) => ({ global, user }))
+}
+
+function useHookTypes(): HookTypesSources | null {
+  const [sources, setSources] = useState<HookTypesSources | null>(null)
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    const receiveTypes = (next: HookTypesSources) => {
+      if (active) {
+        setSources(next)
+      }
+    }
+    loadHookTypes(controller.signal)
+      .then(receiveTypes)
+      .catch(() => undefined)
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
+  return sources
+}
+
+function HookRuleScriptEditor(props: {
+  rule: HookScriptRule
+  typesLib?: HookTypesLib
+  onScriptChange: (script: string) => void
+  onBlur?: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <HookScriptEditor
+      label={props.rule.key || String(props.rule.index + 1)}
+      placeholder={t('Write a script or insert a template')}
+      value={props.rule.script}
+      onChange={props.onScriptChange}
+      ariaLabel={props.rule.key || String(props.rule.index + 1)}
+      typesLib={props.typesLib}
+    />
+  )
+}
+
+function HookModeSelector(props: {
+  mode: string
+  onChange: (mode: 'exact' | 'model') => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className='flex flex-col gap-1 text-xs'>
+      <span className='text-muted-foreground'>{t('Match')}</span>
+      <Select
+        items={hookScriptModes.map((mode) => ({
+          value: mode.value,
+          label: t(mode.label),
+        }))}
+        value={props.mode === 'model' ? 'model' : 'exact'}
+        onValueChange={(value) => {
+          if (value === 'exact' || value === 'model') {
+            props.onChange(value)
+          }
+        }}
+      >
+        <SelectTrigger aria-label={t('Match')} size='sm' className='w-32'>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent alignItemWithTrigger={false}>
+          {hookScriptModes.map((mode) => (
+            <SelectItem key={mode.value} value={mode.value}>
+              {t(mode.label)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
+function GroupOrModelPicker(props: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
+      <span className='text-muted-foreground'>{t('Group or model')}</span>
+      <Input
+        className='h-8 text-xs'
+        value={props.value}
+        aria-label={t('Group or model')}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+    </label>
+  )
+}
+
+function PathPicker(props: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
+      <span className='text-muted-foreground'>{t('Path')}</span>
+      <Input
+        className='h-8 text-xs'
+        value={props.value}
+        aria-label={t('Path')}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+    </label>
+  )
+}
+
+function DeleteRuleButton(props: { onDelete: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <Button
+      type='button'
+      variant='ghost'
+      size='sm'
+      aria-label={t('Delete rule')}
+      onClick={props.onDelete}
+    >
+      <Trash2 className='size-4' />
+    </Button>
+  )
 }
 
 // One rule's names and its script. The names keep what React holds, so a
@@ -148,73 +319,30 @@ function HookRulePanel(props: {
   onScriptChange: (script: string) => void
   onDelete: () => void
   onBlur?: () => void
+  typesLib?: HookTypesLib
 }) {
-  const { t } = useTranslation()
-  const ariaName = props.rule.key || String(props.rule.index + 1)
   return (
     <div className='space-y-2'>
       <div className='flex flex-wrap items-end gap-2'>
-        <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
-          <span className='text-muted-foreground'>{t('Group or model')}</span>
-          <Input
-            className='h-8 text-xs'
-            value={props.rule.key}
-            aria-label={t('Group or model')}
-            onChange={(event) => props.onChange({ key: event.target.value })}
-          />
-        </label>
-        <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
-          <span className='text-muted-foreground'>{t('Path')}</span>
-          <Input
-            className='h-8 text-xs'
-            value={props.rule.path}
-            aria-label={t('Path')}
-            onChange={(event) => props.onChange({ path: event.target.value })}
-          />
-        </label>
-        <div className='flex flex-col gap-1 text-xs'>
-          <span className='text-muted-foreground'>{t('Match')}</span>
-          <Select
-            items={hookScriptModes.map((mode) => ({
-              value: mode.value,
-              label: t(mode.label),
-            }))}
-            value={props.rule.mode === 'model' ? 'model' : 'exact'}
-            onValueChange={(value) => {
-              if (value === 'exact' || value === 'model') {
-                props.onChange({ mode: value })
-              }
-            }}
-          >
-            <SelectTrigger aria-label={t('Match')} size='sm' className='w-32'>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              {hookScriptModes.map((mode) => (
-                <SelectItem key={mode.value} value={mode.value}>
-                  {t(mode.label)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <Button
-          type='button'
-          variant='ghost'
-          size='sm'
-          aria-label={t('Delete rule')}
-          onClick={props.onDelete}
-        >
-          <Trash2 className='size-4' />
-        </Button>
+        <GroupOrModelPicker
+          value={props.rule.key}
+          onChange={(key) => props.onChange({ key })}
+        />
+        <PathPicker
+          value={props.rule.path}
+          onChange={(path) => props.onChange({ path })}
+        />
+        <HookModeSelector
+          mode={props.rule.mode}
+          onChange={(mode) => props.onChange({ mode })}
+        />
+        <DeleteRuleButton onDelete={props.onDelete} />
       </div>
-      <HookScriptEditor
-        label={ariaName}
-        placeholder={t('Write a script or insert a template')}
-        value={props.rule.script}
-        onChange={props.onScriptChange}
+      <HookRuleScriptEditor
+        rule={props.rule}
+        onScriptChange={props.onScriptChange}
         onBlur={props.onBlur}
-        ariaLabel={ariaName}
+        typesLib={props.typesLib}
       />
     </div>
   )
@@ -226,6 +354,14 @@ export function HookJSEditor<T extends FieldValues>(
   const { t } = useTranslation()
   const [compileError, setCompileError] = useState<CompileError | null>(null)
   const [compiling, setCompiling] = useState(false)
+  const hookTypes = useHookTypes()
+  const userTypesLib = useMemo<HookTypesLib | undefined>(
+    () =>
+      hookTypes?.user
+        ? { path: 'types.user.d.ts', content: hookTypes.user }
+        : undefined,
+    [hookTypes]
+  )
 
   const compile = async (draft: string) => {
     let document: unknown
@@ -345,22 +481,26 @@ export function HookJSEditor<T extends FieldValues>(
                   ) : null}
                   {t('Check scripts')}
                 </Button>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  render={
-                    <a
-                      href={HOOK_TYPES_URL}
-                      download='types.d.ts'
-                      target='_blank'
-                      rel='noreferrer'
-                    />
-                  }
+                <a
+                  href={getTypesUrl(t, 'global')}
+                  target='_blank'
+                  rel='noreferrer'
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  download='types.global.d.ts'
                 >
                   <Download className='size-4' />
                   {t('Download type declaration')}
-                </Button>
+                </a>
+                <a
+                  href={getTypesUrl(t, 'user')}
+                  target='_blank'
+                  rel='noreferrer'
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  download='types.user.d.ts'
+                >
+                  <Download className='size-4' />
+                  {t('Download user types')}
+                </a>
               </div>
             </div>
             <FormControl>
@@ -371,7 +511,6 @@ export function HookJSEditor<T extends FieldValues>(
                 onBlur={field.onBlur}
                 ariaLabel={props.label}
                 placeholder={props.placeholder}
-                highlighter={scriptHighlighter}
                 allowMultiple
                 className='min-h-56'
               />
@@ -390,6 +529,7 @@ export function HookJSEditor<T extends FieldValues>(
                       field.onChange(removeHookScriptField(draft, rule.index))
                     }
                     onBlur={field.onBlur}
+                    typesLib={userTypesLib}
                   />
                 ))}
               </div>
@@ -400,9 +540,7 @@ export function HookJSEditor<T extends FieldValues>(
             )}
             <FormDescription>{props.description}</FormDescription>
             <p className='text-muted-foreground text-xs'>
-              {t(
-                'Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
-              )}
+              {getTypesDescription(t)}
             </p>
             <FormMessage />
             {localError ? (

@@ -29,6 +29,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { ClientRoutingMatrix } from './components/client-routing-matrix'
 import { DocsNav } from './components/docs-nav'
+import { HooksGuide } from './components/hooks-guide'
 import { KimiCodeConfig } from './components/kimi-code-config'
 import { ProtocolFilterBar } from './components/protocol-filter-bar'
 import { ProtocolSection } from './components/protocol-section'
@@ -47,6 +48,10 @@ import type { SupportedEndpointMap } from './lib/command-index'
 import { groupSummary, groupTitle } from './lib/copy'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
+const HOOKS_ANCHOR = 'hooks'
+
+type DocsAnchor = ApiProtocolId | typeof HOOKS_ANCHOR
+
 export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
@@ -55,8 +60,9 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const navigate = useNavigate()
   const anchoredProtocol = protocolIdFromHash(hash)
   const [filter, setFilter] = useState<ApiProtocolFilter>('all')
-  const [pendingAnchor, setPendingAnchor] = useState<ApiProtocolId | null>(null)
-  const [seenAnchor, setSeenAnchor] = useState<ApiProtocolId | null>(null)
+  const [pendingAnchor, setPendingAnchor] = useState<DocsAnchor | null>(null)
+  const [seenAnchor, setSeenAnchor] = useState<DocsAnchor | null>(null)
+  const hooksHidden = filter === 'model'
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   // A hash names one protocol. Reset the filter only when that protocol is
@@ -68,11 +74,19 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
     if (anchoredProtocol) {
       if (!isProtocolVisible(filter, anchoredProtocol)) setFilter('all')
       setPendingAnchor(anchoredProtocol)
+    } else if (hash.replace(/^#/, '') === 'hooks') {
+      setPendingAnchor(HOOKS_ANCHOR)
     }
   }
 
   useEffect(() => {
-    if (!pendingAnchor || !isProtocolVisible(filter, pendingAnchor)) return
+    if (!pendingAnchor) return
+    if (
+      pendingAnchor !== HOOKS_ANCHOR &&
+      !isProtocolVisible(filter, pendingAnchor)
+    ) {
+      return
+    }
     document.querySelector<HTMLElement>(`#${pendingAnchor}`)?.scrollIntoView({
       behavior: reducedMotion ? 'auto' : 'smooth',
       block: 'start',
@@ -96,6 +110,15 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
     },
     [filter, hash, navigate]
   )
+
+  const openGuide = useCallback(() => {
+    if (filter === 'model') setFilter('all')
+    if (hash.replace(/^#/, '') !== HOOKS_ANCHOR) {
+      void navigate({ to: '/docs', hash: HOOKS_ANCHOR })
+      return
+    }
+    setPendingAnchor(HOOKS_ANCHOR)
+  }, [filter, hash, navigate])
 
   const groups = useMemo(() => groupsForFilter(filter), [filter])
   // The page is public, and `/api/pricing` needs a session: asking for it while
@@ -139,6 +162,8 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
         <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10'>
           <DocsNav
             groups={groups}
+            hideHooks={hooksHidden}
+            onOpenGuide={() => openGuide()}
             onOpenSection={openSection}
             supportedEndpoint={endpointMap as SupportedEndpointMap}
           />
@@ -197,6 +222,17 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
                 </div>
               </section>
             ))}
+
+            {!hooksHidden && (
+              <section
+                aria-label={t('apiDocs.nav.gateway', {
+                  defaultValue: 'Gateway',
+                })}
+                className='border-t pt-12'
+              >
+                <HooksGuide embedded />
+              </section>
+            )}
           </div>
         </div>
       </main>

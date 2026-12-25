@@ -11,10 +11,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func hookTestContext(t *testing.T, body string) *gin.Context {
@@ -31,9 +34,26 @@ func hookTestContext(t *testing.T, body string) *gin.Context {
 	return c
 }
 
-func TestApplyRequestRewriteMovesTheBodyAndTheModel(t *testing.T) {
+func TestApplyRequestRewriteStoresTheBodyItRewrites(t *testing.T) {
 	original := `{"model":"old-model","messages":[{"role":"user","content":"hi"}]}`
+	gin.SetMode(gin.TestMode)
 	c := hookTestContext(t, original)
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "new-model", ChannelId: 1, Enabled: true}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "old-model", ChannelId: 1, Enabled: true}).Error)
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	if sqlDB, sqlErr := db.DB(); sqlErr == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	c.Set(string(constant.ContextKeyUsingGroup), "default")
+	c.Set(string(constant.ContextKeyUserGroup), "default")
+	// The distributor writes both keys before the hook runs.
+	c.Set("original_model", "old-model")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "old-model")
 	applyRequestRewrite(c, []byte(original), hookjs.RequestHookResult{
 		Action: hookjs.RequestActionRewrite,
 		Model:  "new-model",
@@ -48,6 +68,8 @@ func TestApplyRequestRewriteMovesTheBodyAndTheModel(t *testing.T) {
 	var document map[string]any
 	require.NoError(t, json.Unmarshal(body, &document))
 	assert.Equal(t, "new-model", document["model"])
+	// A model rewrite alone has to reach the storage too, not only the reader
+	// the distributor opens later.
 	assert.Equal(t, int64(len(body)), c.Request.ContentLength)
 	readBack, err := c.Request.GetBody()
 	require.NoError(t, err)
@@ -65,7 +87,7 @@ func TestHookResponseWriterGetsItsOwnDeadline(t *testing.T) {
 	expired, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
 	cancel()
 	<-expired.Done()
-	writer.finish(expired)
+	writer.finish(expired, c)
 	assert.JSONEq(t, `{"answer":"ok"}`, recorder.Body.String())
 }
 
@@ -107,7 +129,6 @@ func TestHookFactsReachTheRequestAndTheResponseHook(t *testing.T) {
 			assert.Equal(t, test.hasTools, request.HasTools)
 			assert.Equal(t, test.contextChars, request.ContextChars)
 
-			writer := &hookResponseWriter{ResponseWriter: c.Writer, key: "chat", model: "chat", group: "vip"}
 			facts, cached := readHookFacts(c)
 			require.True(t, cached, "the body is readable, so the facts are cached")
 			_, found := c.Get(hookFactsKey)
@@ -117,7 +138,7 @@ func TestHookFactsReachTheRequestAndTheResponseHook(t *testing.T) {
 			assert.Equal(t, request.TokenID, response.TokenID)
 			assert.Equal(t, request.HasTools, response.HasTools)
 			assert.Equal(t, request.ContextChars, response.ContextChars)
-			assert.Equal(t, writer.model, response.Model)
+			assert.Equal(t, "chat", response.Model)
 		})
 	}
 }

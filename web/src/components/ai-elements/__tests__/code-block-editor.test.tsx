@@ -31,7 +31,7 @@ function editorTree(value: string) {
   return (
     <CodeBlockEditor
       ariaLabel='Edit message'
-      language='markdown'
+      language='javascript'
       onChange={() => undefined}
       onKeyDown={() => undefined}
       value={value}
@@ -52,26 +52,23 @@ describe('CodeBlockEditor', () => {
     )
 
     const editor = getByRole('textbox', { name: 'Plugin source' })
-    const gutters = editor.querySelector('.cm-gutters')
 
-    // CodeMirror already offsets each gutter line by the content padding.
-    // Extra vertical padding here shifts every number below its source line.
-    expect(gutters).toHaveStyle({ paddingTop: '0px', paddingBottom: '0px' })
+    expect(editor).toHaveClass('monaco-editor-input')
+    expect(editor).toHaveTextContent('2 1 1')
   })
 
   test('keeps the same editor instance when value and onKeyDown change on rerender', () => {
     const { rerender } = render(editorTree('h'))
 
-    const contentBefore = document.querySelector('.cm-content')
+    const contentBefore = document.querySelector('.monaco-editor-facade')
     expect(contentBefore).not.toBeNull()
 
     rerender(editorTree('hi'))
 
-    const contentAfter = document.querySelector('.cm-content')
-    // If the EditorView were torn down and rebuilt, the content node would be
-    // replaced and the cursor would reset to the document start, making typed
-    // characters pile up at the beginning (text appears right-to-left).
+    const contentAfter = document.querySelector('.monaco-editor-facade')
+    // A new handler identity in the parent must not remount the editor and
+    // reset its selection while the user types.
     expect(contentAfter).toBe(contentBefore)
-    expect(contentAfter?.textContent).toContain('hi')
+    expect(contentAfter?.querySelector('textarea')).toHaveValue('hi')
   })
 })

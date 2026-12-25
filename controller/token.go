@@ -46,6 +46,11 @@ type tokenRequest struct {
 	// token. A new token has it on unless the caller says otherwise; an update
 	// that omits it keeps the stored value.
 	SafeguardClassifier *bool `json:"safeguard_classifier"`
+	// HookUserScriptId binds the token to one of the caller's gateway scripts;
+	// HookUserScriptEnabled says whether the binding runs. An update that omits
+	// either keeps the stored value.
+	HookUserScriptId      *int  `json:"hook_user_script_id"`
+	HookUserScriptEnabled *bool `json:"hook_user_script_enabled"`
 	tokenRedactionInput
 }
 
@@ -403,6 +408,12 @@ func AddToken(c *gin.Context) {
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
 	cleanToken.SafeguardClassifier = request.SafeguardClassifier == nil || *request.SafeguardClassifier
+	if request.HookUserScriptId != nil {
+		cleanToken.HookUserScriptId = *request.HookUserScriptId
+	}
+	if request.HookUserScriptEnabled != nil {
+		cleanToken.HookUserScriptEnabled = *request.HookUserScriptEnabled
+	}
 	if _, err := applyTokenRedaction(&cleanToken, request.tokenRedactionInput); err != nil {
 		rejectTokenRedaction(c, err)
 		return
@@ -572,6 +583,12 @@ func UpdateToken(c *gin.Context) {
 		if request.SafeguardClassifier != nil {
 			cleanToken.SafeguardClassifier = *request.SafeguardClassifier
 		}
+		if request.HookUserScriptId != nil {
+			cleanToken.HookUserScriptId = *request.HookUserScriptId
+		}
+		if request.HookUserScriptEnabled != nil {
+			cleanToken.HookUserScriptEnabled = *request.HookUserScriptEnabled
+		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		if token.Group != "auto" {
@@ -584,6 +601,11 @@ func UpdateToken(c *gin.Context) {
 		}
 	}
 	policySubmitted := statusOnly == "" && request.submitted()
+	if statusOnly == "" && cleanToken.HookUserScriptId != previous.HookUserScriptId {
+		if !requireGatewayHook(c, userId, cleanToken) {
+			return
+		}
+	}
 	if policySubmitted {
 		if !request.matchesRevision(cleanToken) {
 			tokenRedactionConflict(c)
@@ -630,6 +652,8 @@ func UpdateToken(c *gin.Context) {
 				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
 			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
 			{"safeguard_classifier", previous.SafeguardClassifier != cleanToken.SafeguardClassifier},
+			{"hook_user_script_id", previous.HookUserScriptId != cleanToken.HookUserScriptId},
+			{"hook_user_script_enabled", previous.HookUserScriptEnabled != cleanToken.HookUserScriptEnabled},
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
@@ -652,6 +676,20 @@ func UpdateToken(c *gin.Context) {
 
 type TokenBatch struct {
 	Ids []int `json:"ids"`
+}
+
+// requireGatewayHook checks a token's gateway binding belongs to the caller and
+// names a gateway script. A cleared binding (0) always passes.
+func requireGatewayHook(c *gin.Context, userId int, token *model.Token) bool {
+	if token.HookUserScriptId <= 0 {
+		return true
+	}
+	hook, err := model.GetUserHook(userId, token.HookUserScriptId)
+	if err != nil || hook.Mode != model.UserHookModeGateway {
+		common.ApiErrorT(c, "The selected Hook script is not available. Choose one of your gateway scripts.")
+		return false
+	}
+	return true
 }
 
 func DeleteTokenBatch(c *gin.Context) {

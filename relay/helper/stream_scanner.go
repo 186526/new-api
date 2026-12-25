@@ -479,16 +479,11 @@ const streamObserveTimeout = 100 * time.Millisecond
 
 // observeStreamTerminal hands the final stream status to the response Hook of
 // the key the gateway Hook middleware selected. Only a script's annotate note is
-// kept; a timeout, a passing answer or an invalid one changes nothing.
+// kept; a timeout, a passing answer or an invalid one changes nothing. When the
+// middleware recorded a chain of scopes, every one runs: the administrator's
+// scopes fill the observation the request log keeps, and a user script's note is
+// logged alone so it cannot write the administrator's tags.
 func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
-	key, found := c.Get(hookjs.ContextKeyHookKey)
-	if !found {
-		return
-	}
-	hookKey, ok := key.(string)
-	if !ok || !hookjs.Loaded(hookKey) {
-		return
-	}
 	status := info.StreamStatus
 	observation := status.Observation()
 	terminalError := ""
@@ -512,7 +507,7 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 			hookInfo.HasTools, hookInfo.ContextChars = hookjs.BodyFacts(body)
 		}
 	}
-	result, called := hookjs.RunObserve(ctx, hookKey, hookjs.ObserveInput{
+	input := hookjs.ObserveInput{
 		Info: hookInfo,
 		Terminal: hookjs.ObserveTerminal{
 			Format:       string(info.GetFinalRequestRelayFormat()),
@@ -527,7 +522,29 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 				"last":     observation.LastEvent,
 			},
 		},
-	})
+	}
+	if scopes, ok := c.Get(hookjs.ContextKeyHookChain); ok {
+		if chain, ok := scopes.([]hookjs.Scope); ok {
+			if observed := observeStreamScopes(ctx, chain, input); observed != nil {
+				if observed.note != "" {
+					c.Set(hookjs.ContextKeyObservation, observed.note)
+				}
+				if len(observed.tags) > 0 {
+					c.Set(hookjs.ContextKeyObservationTags, observed.tags)
+				}
+			}
+			return
+		}
+	}
+	key, found := c.Get(hookjs.ContextKeyHookKey)
+	if !found {
+		return
+	}
+	hookKey, ok := key.(string)
+	if !ok || !hookjs.Loaded(hookKey) {
+		return
+	}
+	result, called := hookjs.RunObserve(ctx, hookKey, input)
 	if !called || result.Action != hookjs.ResponseActionAnnotate {
 		return
 	}
@@ -537,6 +554,35 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 	if len(result.Tags) > 0 {
 		c.Set(hookjs.ContextKeyObservationTags, result.Tags)
 	}
+}
+
+// scopeObservation is the note and tags one run of scopes wrote.
+type scopeObservation struct {
+	note string
+	tags map[string]string
+}
+
+// observeStreamScopes runs every scope in order and answers the first
+// administrator annotation. A user script's note is logged and never returned,
+// so it cannot reach the request log's observation keys.
+func observeStreamScopes(ctx context.Context, chain []hookjs.Scope, input hookjs.ObserveInput) *scopeObservation {
+	var observed *scopeObservation
+	for _, scope := range chain {
+		result, called := hookjs.RunObserveScope(ctx, scope, input)
+		if !called || result.Action != hookjs.ResponseActionAnnotate {
+			continue
+		}
+		if scope.IsUser() {
+			if result.Note != "" {
+				common.SysLog("user hook observation " + scope.String() + ": " + result.Note)
+			}
+			continue
+		}
+		if observed == nil {
+			observed = &scopeObservation{note: result.Note, tags: result.Tags}
+		}
+	}
+	return observed
 }
 
 // countingReadCloser counts the bytes read through it. The scanner wraps the

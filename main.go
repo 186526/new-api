@@ -424,6 +424,9 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	// A replica that serves user Hook scripts reloads one whose setting changed
+	// on another replica. It returns at once when Redis is off.
+	go model.StartUserHookSync(context.Background())
 
 	if common.RunsRelay() {
 		perfmetrics.Init()

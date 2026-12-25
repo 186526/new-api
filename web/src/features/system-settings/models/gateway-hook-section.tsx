@@ -181,7 +181,7 @@ export function GatewayHookSection(props: {
     <SettingsSection title={t('Gateway hooks')}>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.'
+          'Scripts run in a sandbox. requestHook changes or refuses a request before it goes upstream. responseHook rewrites one complete answer. A streamed answer can be observed only when it ends.'
         )}
       </p>
       <Form {...form}>
@@ -223,7 +223,9 @@ export function GatewayHookSection(props: {
               name='textToolCallRecovery'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('Text tool call recovery')}</FormLabel>
+                  <FormLabel>
+                    {t('Recover tool calls written as text')}
+                  </FormLabel>
                   <FormControl>
                     <Textarea
                       {...field}
@@ -233,7 +235,7 @@ export function GatewayHookSection(props: {
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.'
+                      'Recovers tool calls a model wrote into its answer for the listed channels and models. Off unless enabled here.'
                     )}
                   </FormDescription>
                   <FormMessage />

@@ -103,15 +103,22 @@ test('lists all five request field scopes with the two new ones unchecked', asyn
 })
 
 test('submitting after checking the new scopes sends both as enabled', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/token/redaction/hook-scripts') {
+      return {
+        data: { success: true, data: { scripts: [], global: [], user: [] } },
+      }
+    }
+    return {
       data: {
-        available: true,
-        max_custom_rules_per_key: 5,
-        allow_response_restore: true,
+        success: true,
+        data: {
+          available: true,
+          max_custom_rules_per_key: 5,
+          allow_response_restore: true,
+        },
       },
-    },
+    }
   })
   const onSubmit = vi.fn()
   renderSection(onSubmit)

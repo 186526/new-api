@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/setting/user_hook"
 	"github.com/QuantumNous/new-api/setting/websearch_setting"
 	"gorm.io/gorm"
 )
@@ -216,7 +217,13 @@ func loadOptionsFromDatabase() {
 	passkeyOptions := make(map[string]string)
 	webSearchOptions := make(map[string]string)
 	preprocessingOptions := make(map[string]string)
+	configOptions := make(map[string]string)
 	for _, option := range options {
+		if strings.Contains(option.Key, ".") {
+			// The registered option groups write straight into their struct, so
+			// the whole set goes through LoadFromDB once after the loop.
+			configOptions[option.Key] = option.Value
+		}
 		if isRequestPreprocessingOption(option.Key) {
 			preprocessingOptions[option.Key] = option.Value
 			continue
@@ -243,9 +250,13 @@ func loadOptionsFromDatabase() {
 	if err := applyWebSearchOptions(webSearchOptions); err != nil {
 		common.SysLog(common.LogText("failed to apply websearch options: %s", err.Error()))
 	}
+	if err := config.GlobalConfig.LoadFromDB(configOptions); err != nil {
+		common.SysError(common.LogText("failed to load option groups: %s", err.Error()))
+	}
 	safeguard_setting.UpdateAndSync()
 	cache_setting.UpdateAndSync()
 	geminicache_setting.UpdateAndSync()
+	user_hook.UpdateAndSync()
 	if err := refreshRequestPolicySnapshot(preprocessingOptions); err != nil {
 		common.SysError(common.LogText("invalid request policy: %s", err.Error()))
 	}
@@ -834,6 +845,8 @@ func handleConfigUpdate(key, value string) bool {
 		cache_setting.UpdateAndSync()
 	} else if configName == "gemini_cache_setting" {
 		geminicache_setting.UpdateAndSync()
+	} else if configName == "user_hook" {
+		user_hook.UpdateAndSync()
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()

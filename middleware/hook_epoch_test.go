@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/pkg/hookjs"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -54,9 +54,10 @@ func TestHookMiddlewareMatchesTheRequestModel(t *testing.T) {
 func TestHookMiddlewareReloadsImmediatelyAfterASave(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	global := model_setting.GetGlobalSettings()
-	previousRaw := string(global.HookJS)
+	previousRaw := global.HookJSValue()
 	t.Cleanup(func() {
-		global.HookJS = json.RawMessage(previousRaw)
+		global.HookJSValue()
+		setHookJSText(global, previousRaw)
 		hookLoadMu.Lock()
 		hookEpoch, hookLoaded, hookLoadedAt = 0, "", time.Time{}
 		hookLoadMu.Unlock()
@@ -64,7 +65,7 @@ func TestHookMiddlewareReloadsImmediatelyAfterASave(t *testing.T) {
 		refreshHookScripts()
 	})
 
-	global.HookJS = json.RawMessage(`{"fields":[{"key":"","path":"","mode":"exact","script":"function requestHook(){return {action: 'pass'}}"}]}`)
+	setHookJSText(global, `{"fields":[{"key":"","path":"","mode":"exact","script":"function requestHook(){return {action: 'pass'}}"}]}`)
 	hookLoadMu.Lock()
 	hookEpoch, hookLoaded, hookLoadedAt = hookjs.Epoch(), "", time.Now()
 	hookLoadMu.Unlock()
@@ -84,4 +85,12 @@ func TestHookMiddlewareReloadsImmediatelyAfterASave(t *testing.T) {
 		return
 	}
 	assert.True(t, hookLoadedAt.After(time.Time{}))
+}
+
+// setHookJSText stores the Hook setting the way the option loader does, through
+// the registered group, so a test edits the same value a save writes.
+func setHookJSText(global *model_setting.GlobalSettings, text string) {
+	if err := config.UpdateConfigFromMap(global, map[string]string{"hookjs": text}); err != nil {
+		panic(err)
+	}
 }

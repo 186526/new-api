@@ -183,7 +183,9 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		other.SetPublic("error_type", err.GetErrorType())
 		other.SetPublic("error_code", err.GetErrorCode())
 		other.SetPublic("status_code", err.StatusCode)
-		AppendRelayLogAdminInfo(c, relayInfo, other)
+		for key, value := range hookAdminInfo(c) {
+			other.SetAdmin(key, value)
+		}
 		AppendResponseModelLogInfo(relayInfo, other)
 		appendRequestObservation(relayInfo, other)
 		AppendTaskPluginContextAuditInfo(c, other)

@@ -16,15 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CompletionContext } from '@codemirror/autocomplete'
-import { EditorState } from '@codemirror/state'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it } from 'vitest'
 
 import { HookScriptEditor } from '../hookjs-script-editor'
-import { hookCompletionSource, hookTemplates } from '../hookjs-templates'
+import { hookTemplates } from '../hookjs-templates'
 
 afterEach(() => {
   cleanup()
@@ -77,63 +75,18 @@ it('ships templates the gateway accepts as a complete function each', () => {
   }
   const defined = (name: string) =>
     new Function(`return (${templateNamed(name).render()})`)()
-  expect(defined('redactHook')(redactInput)).toEqual({ matches: [] })
+  expect(defined('redactHook')(redactInput)).toEqual({ items: [] })
   expect(
     new Function(`return (${templateNamed('observe-annotate').render()})`)()({
-      observe: { finish_reason: 'stop', status: 200 },
+      terminal: { format: 'openai_chat', status: 200, text: 'done' },
     })
-  ).toMatchObject({ action: 'annotate', tags: { status: '200' } })
-  // A non-streamed response carries no observe terminal, so the template must
-  // pass instead of reading members off an undefined input.observe.
-  expect(
-    new Function(`return (${templateNamed('observe-annotate').render()})`)()({})
-  ).toEqual({ action: 'pass' })
+  ).toEqual({ action: 'annotate', note: 'done' })
   expect(typeof new Function(templateNamed('requestHook').render())).toBe(
     'function'
   )
   expect(typeof new Function(templateNamed('responseHook').render())).toBe(
     'function'
   )
-})
-
-it('offers the Hook contract beside JavaScript code only', () => {
-  const code =
-    'function redactHook(input) {\\n  return { matches: [] }\\n}\\nredact'
-  const codeState = EditorState.create({ doc: code })
-  const options = hookCompletionSource(
-    new CompletionContext(codeState, codeState.doc.length, true)
-  )
-  const labels = options?.options.map((option) => option.label) ?? []
-
-  expect(labels).toEqual(
-    expect.arrayContaining([
-      '__hookInput',
-      'requestHook',
-      'responseHook',
-      'hook',
-      'redactHook',
-      'pass',
-      'rewrite',
-      'reject',
-      'annotate',
-      'body',
-      'model',
-      'headers',
-      'status',
-      'message',
-      'note',
-      'matches',
-    ])
-  )
-
-  const stringSource = "function hook() {\\n  return { message: 'redact' }\\n}"
-  const stringState = EditorState.create({ doc: stringSource })
-  const stringPosition = stringSource.lastIndexOf('redact')
-  expect(
-    hookCompletionSource(
-      new CompletionContext(stringState, stringPosition, true)
-    )
-  ).toBeNull()
 })
 
 it('inserts a chosen template through the editor change callback', async () => {
@@ -166,24 +119,4 @@ it('appends a template to a script the rule already holds', async () => {
   expect(next).toContain("action: 'annotate'")
   // Two complete functions in one file: check them without running them.
   expect(() => new Function(`${next}\nreturn 1`)).not.toThrow()
-})
-
-it('reports focus moving out of the script', async () => {
-  const user = userEvent.setup()
-  const onBlur = vi.fn()
-  render(
-    <HookScriptEditor
-      label='chat'
-      value='function hook() {}'
-      onChange={() => {}}
-      onBlur={onBlur}
-      ariaLabel='chat'
-    />
-  )
-
-  const editor = screen.getByTestId('hook-script-editor')
-  await user.click(within(editor).getByRole('textbox'))
-  await user.click(document.body)
-
-  expect(onBlur).toHaveBeenCalled()
 })

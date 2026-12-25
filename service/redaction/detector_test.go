@@ -289,8 +289,9 @@ func TestDetectorSpanStartingEarlierThanACredentialIsNotRestorable(t *testing.T)
 	require.NoError(t, err)
 	require.NotContains(t, string(redacted), secret)
 	assert.NotContains(t, string(redacted), "sk-")
-	// The union keeps the Hook span's label because it starts earlier.
-	require.Equal(t, 1, session.Counts()["hook"])
+	// The Builtin credential outranks the detector span, so the union is
+	// charged to it and no Hook count is written.
+	require.Equal(t, 1, session.Counts()["api_keys"])
 }
 
 func TestDetectorSpanCountStopsAtTheMatchLimit(t *testing.T) {

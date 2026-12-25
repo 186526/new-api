@@ -421,7 +421,13 @@ describe('DocsNav search trigger', () => {
     render(<RouterProvider router={router} />)
 
     const nav = screen.getByRole('navigation', { name: 'Protocol navigation' })
-    expect(within(nav).getAllByRole('link')).toHaveLength(8)
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .filter(
+          (link) => new URL(link.getAttribute('href') ?? '', 'https://x').hash
+        )
+    ).toHaveLength(8)
 
     await user.click(
       within(nav).getByRole('button', { name: 'Search the docs' })

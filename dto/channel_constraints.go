@@ -40,7 +40,10 @@ const (
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
 	FilterResponsesWebSocket ChannelFilterKind = "responses_websocket"
-	FilterExcludedChannels   ChannelFilterKind = "excluded_channels"
+	// FilterChannelTags selects channels by their Tag. With MatchChannelTags the
+	// tag must be listed, otherwise a listed tag excludes the channel.
+	FilterChannelTags      ChannelFilterKind = "channel_tags"
+	FilterExcludedChannels ChannelFilterKind = "excluded_channels"
 )
 
 type ChannelFilter struct {
@@ -55,6 +58,9 @@ type ChannelFilter struct {
 	// ExcludedChannelIDs drops channels that already failed in this request, so
 	// a retry moves on to the next candidate instead of repeating one.
 	ExcludedChannelIDs []int
+	// ChannelTags holds channel tags, compared exactly after trimming.
+	ChannelTags      []string
+	MatchChannelTags bool
 }
 
 type ChannelConstraints struct {

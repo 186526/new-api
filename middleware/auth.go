@@ -692,12 +692,15 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	c.Set("token_safeguard_classifier", token.SafeguardClassifier)
 	c.Set("token_name", token.Name)
 	c.Set("token_unlimited_quota", token.UnlimitedQuota)
+	c.Set(string(constant.ContextKeyTokenHookScriptId), token.HookUserScriptId)
+	c.Set(string(constant.ContextKeyTokenHookScriptEnabled), token.HookUserScriptEnabled)
 	if !token.UnlimitedQuota {
 		c.Set("token_quota", token.RemainQuota)
 	}
 	if token.ModelLimitsEnabled {
 		c.Set("token_model_limit_enabled", true)
 		c.Set("token_model_limit", token.GetModelLimitsMap())
+		common.SetContextKey(c, constant.ContextKeyServerToolAccess, token.ServerToolAccess())
 	} else {
 		c.Set("token_model_limit_enabled", false)
 	}

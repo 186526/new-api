@@ -37,23 +37,61 @@ func GetTokenRedactionGuardrails(ctx *gin.Context) {
 	common.ApiSuccess(ctx, tokenRedactionGuardrails())
 }
 
-// GetTokenRedactionHookScripts answers the keys of the Hook scripts a token may
-// name as its redaction detector. Only keys travel here; the scripts stay admin
-// only.
+// tokenRedactionUserHook is one of the caller's redaction scripts as the key
+// form lists it.
+type tokenRedactionUserHook struct {
+	Id   int    `json:"id"`
+	Name string `json:"name"`
+	Mode string `json:"mode"`
+}
+
+// GetTokenRedactionHookScripts answers the Hook scripts a token may name as its
+// redaction detector: the administrator's keys under global, and the caller's
+// own redaction scripts under user, addressed as user:<id>. Only keys and names
+// travel here; the sources stay with their owner.
 func GetTokenRedactionHookScripts(ctx *gin.Context) {
-	sources, err := hookjs.ParseScripts(string(model_setting.GetGlobalSettings().HookJS))
-	if err != nil {
-		common.ApiSuccess(ctx, gin.H{"scripts": []string{}})
-		return
+	global := globalRedactionHookKeys()
+	user := userRedactionHookScripts(ctx.GetInt("id"))
+	scripts := append([]string{}, global...)
+	for _, hook := range user {
+		scripts = append(scripts, "user:"+strconv.Itoa(hook.Id))
 	}
-	scripts := make([]string, 0, len(sources))
+	common.ApiSuccess(ctx, gin.H{"scripts": scripts, "global": global, "user": user})
+}
+
+// globalRedactionHookKeys answers the administrator's setting keys that may be
+// bound, in the submit order since the native Hook executor reads them that
+// way. A setting that does not parse names no key.
+func globalRedactionHookKeys() []string {
+	sources, err := hookjs.ParseScripts(model_setting.GetGlobalSettings().HookJSValue())
+	if err != nil {
+		return []string{}
+	}
+	keys := make([]string, 0, len(sources))
 	for key := range sources {
 		if key != "" {
-			scripts = append(scripts, key)
+			keys = append(keys, key)
 		}
 	}
-	sort.Strings(scripts)
-	common.ApiSuccess(ctx, gin.H{"scripts": scripts})
+	sort.Strings(keys)
+	return keys
+}
+
+func userRedactionHookScripts(userId int) []tokenRedactionUserHook {
+	hooks, err := model.ListUserHooks(userId)
+	if err != nil {
+		return []tokenRedactionUserHook{}
+	}
+	redaction := make([]tokenRedactionUserHook, 0, len(hooks))
+	for _, hook := range hooks {
+		if hook.Mode == model.UserHookModeRedact {
+			redaction = append(redaction, tokenRedactionUserHook{Id: hook.Id, Name: hook.Name, Mode: hook.Mode})
+		}
+	}
+	if redaction == nil {
+		return []tokenRedactionUserHook{}
+	}
+	return redaction
 }
 
 type tokenRedactionInput struct {

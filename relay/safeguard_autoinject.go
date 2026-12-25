@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -37,12 +38,20 @@ func AutoJudgeRequest(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 	if !policy.Enabled || relayInfo == nil || relayInfo.IsPlayground || relayInfo.IsChannelTest || relayInfo.Request == nil {
 		return
 	}
-	if !c.GetBool(autoJudgeSwitchKey) || relayInfo.TokenId <= 0 {
-		return
-	}
 	toolUses := ToolUsesOfRequest(relayInfo.Request)
 	if len(toolUses) == 0 {
 		return
+	}
+	// A request Hook may force the judgement for a tool-bearing request that
+	// did not switch it on, or skip it to save the judge call.
+	switch middleware.HookSafeguardOverride(c) {
+	case middleware.HookSafeguardSkip:
+		return
+	case middleware.HookSafeguardForce:
+	default:
+		if !c.GetBool(autoJudgeSwitchKey) || relayInfo.TokenId <= 0 {
+			return
+		}
 	}
 	if !allowAutoJudge(relayInfo, policy) {
 		logger.LogDebug(c, "safeguard classifier skipped: the token's automatic judgement rate is spent")

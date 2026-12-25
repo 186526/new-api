@@ -20,6 +20,15 @@ import {
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
@@ -44,6 +53,18 @@ const sample = 'Email: alice@example.invalid'
 const NO_HOOK_SCRIPT = 'none'
 
 type PreviewSegment = { text: string; rule?: string }
+
+type RedactionHookScripts = {
+  scripts: string[]
+  global: string[]
+  user: Array<{ id: number; name: string; mode: string }>
+}
+
+const EMPTY_HOOK_SCRIPTS: RedactionHookScripts = {
+  scripts: [],
+  global: [],
+  user: [],
+}
 
 function renderPreviewSegments(segments: PreviewSegment[]) {
   let offset = 0
@@ -118,19 +139,24 @@ export function ApiKeyRedactionSection(props: {
         ).data
       ),
   }).data?.data
-  const hookScripts = useQuery({
+  const hookScriptCatalog = useQuery({
     queryKey: ['token-redaction-hook-scripts'],
     enabled: props.open,
     retry: false,
     queryFn: async () =>
       requireServerSuccess(
         (
-          await api.get<ApiResponse<{ scripts: string[] }>>(
-            '/api/token/redaction/hook-scripts'
-          )
+          await api.get<
+            ApiResponse<{
+              scripts: string[]
+              global: string[]
+              user: Array<{ id: number; name: string; mode: string }>
+            }>
+          >('/api/token/redaction/hook-scripts')
         ).data
       ),
-  }).data?.data?.scripts
+  }).data?.data
+  const hookScripts = hookScriptCatalog ?? EMPTY_HOOK_SCRIPTS
   const previewGeneration = useRef(0)
   const errors = form.formState.errors.redaction_config
   const invalidatePreview = () => {
@@ -712,36 +738,69 @@ export function ApiKeyRedactionSection(props: {
                 <FieldLabel htmlFor={`${id}-hook`} className='text-xs'>
                   {t('Hook script for extra matches')}
                 </FieldLabel>
-                <select
-                  id={`${id}-hook`}
-                  className='border-input bg-background h-8 w-full rounded-md border px-2 text-xs'
-                  aria-invalid={!!errors?.hook_script_key?.message}
-                  value={config.hook_script_key || NO_HOOK_SCRIPT}
-                  onChange={(event) =>
+                <Select
+                  name='redaction_hook_script'
+                  items={[
+                    { value: NO_HOOK_SCRIPT, label: t('None') },
+                    ...hookScripts.global.map((script) => ({
+                      value: script,
+                      label: script,
+                    })),
+                    ...hookScripts.user.map((hook) => ({
+                      value: `user:${hook.id}`,
+                      label: hook.name,
+                    })),
+                  ]}
+                  value={config.hook_script_key ?? NO_HOOK_SCRIPT}
+                  onValueChange={(value) => {
+                    if (value === null) return
                     update({
-                      hook_script_key:
-                        event.target.value === NO_HOOK_SCRIPT
-                          ? ''
-                          : event.target.value,
+                      hook_script_key: value === NO_HOOK_SCRIPT ? '' : value,
                     })
-                  }
+                  }}
                 >
-                  <option value={NO_HOOK_SCRIPT}>{t('None')}</option>
-                  {(hookScripts ?? []).map((script) => (
-                    <option key={script} value={script}>
-                      {script}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    id={`${id}-hook`}
+                    className='w-full text-xs'
+                    aria-invalid={!!errors?.hook_script_key?.message}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      <SelectItem value={NO_HOOK_SCRIPT}>
+                        {t('None')}
+                      </SelectItem>
+                    </SelectGroup>
+                    {hookScripts.global.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel>{t('System scripts')}</SelectLabel>
+                        {hookScripts.global.map((script) => (
+                          <SelectItem key={script} value={script}>
+                            {script}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
+                    {hookScripts.user.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel>{t('My scripts')}</SelectLabel>
+                        {hookScripts.user.map((hook) => (
+                          <SelectItem key={hook.id} value={`user:${hook.id}`}>
+                            {hook.name}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
+                  </SelectContent>
+                </Select>
                 {errors?.hook_script_key?.message ? (
                   <p className='text-destructive text-xs'>
                     {errors.hook_script_key.message}
                   </p>
                 ) : (
                   <p className='text-muted-foreground text-xs'>
-                    {t(
-                      'Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.'
-                    )}
+                    {t('Detected data is redacted with the request.')}
                   </p>
                 )}
               </Field>

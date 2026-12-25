@@ -144,7 +144,6 @@ export function PlaygroundMessageContent(props: PlaygroundMessageContentProps) {
               defaultCollapsed={false}
               language='markdown'
               maxExpandedLines={48}
-              showLineNumbers
               showToolbar
               title={t('Raw response')}
             >

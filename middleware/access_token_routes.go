@@ -95,6 +95,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/waffo-pancake/pay":             accessTokenScopeRule("wallet:write"),
 	"POST /api/user/aff_transfer":                  accessTokenScopeRule("wallet:write"),
 	"PUT /api/user/setting":                        accessTokenScopeRule("profile:write"),
+	"GET /api/user/hooks":                          accessTokenScopeRule("profile:read"),
+	"POST /api/user/hooks":                         accessTokenScopeRule("profile:write"),
+	"GET /api/user/hooks/guardrails":               accessTokenScopeRule("profile:read"),
+	"GET /api/user/hooks/types":                    accessTokenScopeRule("profile:read"),
+	"POST /api/user/hooks/test":                    accessTokenScopeRule("profile:write"),
+	"GET /api/user/hooks/:id":                      accessTokenScopeRule("profile:read"),
+	"PUT /api/user/hooks/:id":                      accessTokenScopeRule("profile:write"),
+	"DELETE /api/user/hooks/:id":                   accessTokenScopeRule("profile:write"),
 	"GET /api/user/2fa/status":                     accessTokenScopeRule("account_security:read"),
 	"POST /api/user/2fa/setup":                     accessTokenScopeRule("account_security:write"),
 	"POST /api/user/2fa/enable":                    accessTokenScopeRule("account_security:write"),
@@ -145,6 +153,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/option
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
+	"GET /api/option/hookjs":                                     accessTokenScopeRule("option:read"),
+	"GET /api/option/hookjs/types":                               accessTokenScopeRule("option:read"),
+	"PUT /api/option/hookjs":                                     accessTokenScopeRule("option:write"),
+	"POST /api/option/hookjs/test":                               accessTokenScopeRule("option:write"),
 	"GET /api/option/request_policy":                             accessTokenScopeRule("option:read"),
 	"PATCH /api/option/request_policy":                           accessTokenScopeRule("option:write"),
 	"PUT /api/option/":                                           accessTokenScopeRule("option:write"),
@@ -225,17 +237,18 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
 
 	// router/api-router.go: /api/token
-	"GET /api/token/":                accessTokenScopeRule("api_key:read"),
-	"GET /api/token/search":          accessTokenScopeRule("api_key:read"),
-	"GET /api/token/auto-groups":     accessTokenScopeRule("api_key:read"),
-	"GET /api/token/:id":             accessTokenScopeRule("api_key:read"),
-	"POST /api/token/:id/key":        accessTokenScopeRule("api_key:reveal"),
-	"POST /api/token/":               accessTokenScopeRule("api_key:write"),
-	"PUT /api/token/":                accessTokenScopeRule("api_key:write"),
-	"PUT /api/token/redaction/batch": accessTokenScopeRule("api_key:write"),
-	"DELETE /api/token/:id":          accessTokenScopeRule("api_key:write"),
-	"POST /api/token/batch":          accessTokenScopeRule("api_key:write"),
-	"POST /api/token/batch/keys":     accessTokenScopeRule("api_key:reveal"),
+	"GET /api/token/":                       accessTokenScopeRule("api_key:read"),
+	"GET /api/token/search":                 accessTokenScopeRule("api_key:read"),
+	"GET /api/token/auto-groups":            accessTokenScopeRule("api_key:read"),
+	"GET /api/token/:id":                    accessTokenScopeRule("api_key:read"),
+	"POST /api/token/:id/key":               accessTokenScopeRule("api_key:reveal"),
+	"POST /api/token/":                      accessTokenScopeRule("api_key:write"),
+	"PUT /api/token/":                       accessTokenScopeRule("api_key:write"),
+	"PUT /api/token/redaction/batch":        accessTokenScopeRule("api_key:write"),
+	"GET /api/token/redaction/hook-scripts": accessTokenScopeRule("api_key:read"),
+	"DELETE /api/token/:id":                 accessTokenScopeRule("api_key:write"),
+	"POST /api/token/batch":                 accessTokenScopeRule("api_key:write"),
+	"POST /api/token/batch/keys":            accessTokenScopeRule("api_key:reveal"),
 
 	// router/api-router.go: /api/redemption
 	"GET /api/redemption/":           accessTokenScopeRule("redemption:read"),
@@ -327,6 +340,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /pg/moonshot.service/v1/search": accessTokenSessionRule,
 	"POST /pg/moonshot.service/v1/fetch":  accessTokenSessionRule,
 	"GET /pg/systemone/v1/models":         accessTokenSessionRule,
+	"POST /pg/hookjs/test":                accessTokenSessionRule,
 	"POST /pg/systemone/v1/systemone":     accessTokenSessionRule,
 }
 

@@ -88,6 +88,54 @@ function installApiFixtures(
             data: { groups: ['vip', 'default'], max_count: 3 },
           },
         }
+      case '/api/user/hooks/guardrails':
+        return {
+          data: {
+            success: true,
+            data: {
+              available: true,
+              max_scripts: 10,
+              max_script_bytes: 32768,
+              timeout_ms: 500,
+              allow_model_rewrite: false,
+              allow_respond: false,
+              allow_routing_hints: false,
+              runtime_bundled: true,
+            },
+          },
+        }
+      case '/api/user/hooks':
+        return {
+          data: {
+            success: true,
+            data: {
+              hooks: [
+                {
+                  id: 4,
+                  name: 'Policy guard',
+                  description: 'Checks requests',
+                  mode: 'gateway',
+                  enabled: true,
+                  revision: 1,
+                  bound_tokens: 0,
+                  created_time: 1,
+                  updated_time: 1,
+                },
+                {
+                  id: 5,
+                  name: 'Redaction rules',
+                  description: '',
+                  mode: 'redact',
+                  enabled: true,
+                  revision: 1,
+                  bound_tokens: 0,
+                  created_time: 1,
+                  updated_time: 1,
+                },
+              ],
+            },
+          },
+        }
       default:
         throw new Error(`Unexpected GET ${url}`)
     }
@@ -365,6 +413,8 @@ describe('API key expiry across editing sessions', () => {
         model_limits: '',
         allow_ips: '',
         allow_user_quota_query: true,
+        hook_user_script_id: 0,
+        hook_user_script_enabled: false,
       }
       const second = { ...first, id: 2, name: 'non-expiring', expired_time: -1 }
       let resolveDetail!: (value: { data: unknown }) => void
@@ -492,9 +542,11 @@ describe('API keys mutate drawer safeguard classifier switch', () => {
     installApiFixtures(createdPayloads)
     await renderKeyDrawer()
 
+    changeInput(getControlByLabel('Name'), 'safeguard-classifier')
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
     fireEvent.click(findButton('Advanced Settings', true))
     const classifierSwitch = await screen.findByRole('switch', {
-      name: 'Automatic safety judgement',
+      name: 'Safety classifier',
     })
     expect(classifierSwitch).toBeChecked()
     fireEvent.click(classifierSwitch)
@@ -508,6 +560,48 @@ describe('API keys mutate drawer safeguard classifier switch', () => {
 })
 
 describe('API key tool permissions', () => {
+  test('writes the tools-safeguard limit while the classifier is on', async () => {
+    const user = userEvent.setup()
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderKeyDrawer()
+
+    changeInput(getControlByLabel('Name'), 'classifier-tool')
+    await user.click(findButton('Advanced Settings', true))
+    const safeguard = within(
+      screen.getByRole('group', { name: 'Tool permissions' })
+    ).getByRole('checkbox', { name: 'Safety classifier' })
+    await user.click(safeguard)
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]).toMatchObject({
+      safeguard_classifier: true,
+      model_limits: 'tools-safeguard',
+      model_limits_enabled: true,
+    })
+  })
+
+  test('starts with the safety classifier limit and removes it when off', async () => {
+    const user = userEvent.setup()
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderKeyDrawer()
+
+    changeInput(getControlByLabel('Name'), 'safeguard-tool')
+    await user.click(findButton('Advanced Settings', true))
+    const classifierSwitch = await screen.findByRole('switch', {
+      name: 'Safety classifier',
+    })
+    expect(classifierSwitch).toBeChecked()
+
+    await user.click(classifierSwitch)
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]).toMatchObject({ safeguard_classifier: false })
+    expect(createdPayloads[0]?.model_limits).not.toContain('tools-safeguard')
+  })
+
   test('creates a key with tool permissions when no models are available', async () => {
     const user = userEvent.setup()
     const createdPayloads: Array<Record<string, unknown>> = []
@@ -520,14 +614,22 @@ describe('API key tool permissions', () => {
       screen.getByRole('group', { name: 'Tool permissions' })
     )
     const search = permissions.getByRole('checkbox', { name: 'Web search' })
-    const fetch = permissions.getByRole('checkbox', { name: 'Fetch web pages' })
+    const fetch = permissions.getByRole('checkbox', {
+      name: 'Fetch web pages',
+    })
     const status = permissions.getByRole('status')
+    expect(screen.getAllByRole('switch')).toHaveLength(5)
+    const safeguard = permissions.getByRole('checkbox', {
+      name: 'Safety classifier',
+    })
+    expect(safeguard).not.toBeChecked()
     expect(search).not.toBeChecked()
     expect(fetch).not.toBeChecked()
     expect(status).toHaveTextContent('No limits:')
 
     await user.click(permissions.getByText('Web search', { exact: true }))
-    await user.tab()
+    await user.click(safeguard)
+    fetch.focus()
     expect(fetch).toHaveFocus()
     await user.keyboard(' ')
     expect(search).toBeChecked()
@@ -539,7 +641,7 @@ describe('API key tool permissions', () => {
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]).toMatchObject({
       model_limits_enabled: true,
-      model_limits: 'tools-search,tools-fetch',
+      model_limits: 'tools-search,tools-safeguard,tools-fetch',
     })
   })
 
@@ -561,6 +663,9 @@ describe('API key tool permissions', () => {
     model_limits: 'tools-search,retired-model',
     allow_ips: '',
     allow_user_quota_query: true,
+    safeguard_classifier: false,
+    hook_user_script_id: 4,
+    hook_user_script_enabled: true,
   }
 
   test('keeps a saved model absent from the catalog when editing models and tools', async () => {
@@ -577,7 +682,9 @@ describe('API key tool permissions', () => {
 
     await user.click(screen.getByRole('button', { name: /^Advanced Settings/ }))
     const search = screen.getByRole('checkbox', { name: 'Web search' })
-    const fetch = screen.getByRole('checkbox', { name: 'Fetch web pages' })
+    const fetch = screen.getByRole('checkbox', {
+      name: 'Fetch web pages',
+    })
     expect(search).toBeChecked()
     expect(fetch).not.toBeChecked()
     expect(screen.getByText('retired-model')).toBeVisible()
@@ -601,6 +708,36 @@ describe('API key tool permissions', () => {
         id: savedKey.id,
         model_limits_enabled: true,
         model_limits: 'retired-model,current-model,tools-fetch',
+      })
+    )
+  })
+
+  test('initialises the gateway Hook from the API key detail', async () => {
+    const user = userEvent.setup()
+    installApiFixtures([], { currentRow: savedKey })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const close = vi.fn()
+    await renderKeyDrawer(close, savedKey)
+
+    expect(
+      await screen.findByRole('button', { name: 'Manage scripts' })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('combobox', { name: 'keys.role.gatewayHook' })
+    ).toHaveTextContent('Policy guard')
+    expect(
+      screen.getByRole('switch', { name: 'keys.role.gatewayHookSwitch' })
+    ).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false))
+    expect(put).toHaveBeenCalledWith(
+      '/api/token/',
+      expect.objectContaining({
+        id: savedKey.id,
+        hook_user_script_id: 4,
+        hook_user_script_enabled: true,
       })
     )
   })
@@ -636,5 +773,37 @@ describe('API key tool permissions', () => {
         model_limits: '',
       })
     )
+  })
+})
+
+describe('API key gateway Hook', () => {
+  test('sends the selected gateway script and its switch state', async () => {
+    const user = userEvent.setup()
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderKeyDrawer()
+
+    changeInput(getControlByLabel('Name'), 'gateway-hook')
+    expect(
+      await screen.findByRole('button', { name: 'Manage scripts' })
+    ).toHaveAttribute('href', new URL('/profile', window.location.origin).href)
+    const gatewayHook = await screen.findByRole('combobox', {
+      name: 'keys.role.gatewayHook',
+    })
+    expect(gatewayHook).toHaveTextContent('None')
+    await user.click(gatewayHook)
+    await user.click(
+      await screen.findByRole('option', { name: 'Policy guard' })
+    )
+    await user.click(
+      screen.getByRole('switch', { name: 'keys.role.gatewayHookSwitch' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]).toMatchObject({
+      hook_user_script_id: 4,
+      hook_user_script_enabled: true,
+    })
   })
 })

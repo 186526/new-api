@@ -77,6 +77,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
+import { getUserHookGuardrails, listUserHooks } from '@/features/user-hooks/api'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
@@ -107,6 +108,7 @@ import {
   redactionErrorMessage,
 } from '../lib/redaction-feedback'
 import type { ApiKey, ApiResponse } from '../types'
+import { ApiKeyGatewayHook } from './api-key-gateway-hook'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
@@ -184,6 +186,22 @@ export function ApiKeysMutateDrawer({
     staleTime: 0,
   })
 
+  const { data: userHookGuardrails } = useQuery({
+    queryKey: ['user-hook-guardrails'],
+    queryFn: async () =>
+      requireServerSuccess(await getUserHookGuardrails()).data,
+    enabled: open,
+    retry: false,
+  })
+  const { data: userHooksData } = useQuery({
+    queryKey: ['user-hooks'],
+    queryFn: async () => requireServerSuccess(await listUserHooks()).data,
+    enabled: open && !!userHookGuardrails?.available,
+    retry: false,
+  })
+  const userHooks = useMemo(() => userHooksData?.hooks ?? [], [userHooksData])
+  const scriptCatalogReady = !userHookGuardrails?.available || !!userHooksData
+
   const models = modelsData?.data || []
   const groups = useMemo<ApiKeyGroupOption[]>(
     () =>
@@ -246,19 +264,28 @@ export function ApiKeysMutateDrawer({
       return
     }
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
+    if (!scriptCatalogReady) return
     if (!isUpdate && statusLoading) return
-
     const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
     if (initializedTarget === target) return
     if (isUpdate && currentRow) {
       if (apiKeyData?.success && apiKeyData.data) {
-        form.reset(
-          transformApiKeyToFormDefaults(
+        const storedHookId = apiKeyData.data.hook_user_script_id ?? 0
+        const storedHook = userHooks.find(
+          (hook) => hook.id === storedHookId && hook.mode === 'gateway'
+        )
+        const retainedHookId = storedHook ? storedHookId : 0
+        form.reset({
+          ...transformApiKeyToFormDefaults(
             apiKeyData.data,
             availableAutoGroupNames,
             maxAutoGroups
-          )
-        )
+          ),
+          hook_user_script_id: retainedHookId,
+          hook_user_script_enabled:
+            retainedHookId > 0 &&
+            (apiKeyData.data.hook_user_script_enabled ?? false),
+        })
         setPolicyState({ target, revision: apiKeyData.data.redaction_revision })
         setInitializedTarget(target)
       }
@@ -286,6 +313,10 @@ export function ApiKeysMutateDrawer({
     availableAutoGroupNames,
     maxAutoGroups,
     initializedTarget,
+    userHooks,
+    userHooksData,
+    userHookGuardrails,
+    scriptCatalogReady,
   ])
 
   const formTarget =
@@ -377,7 +408,6 @@ export function ApiKeysMutateDrawer({
         enabled: !isUpdate || dirtyFields.redaction_enabled === true,
         config: !isUpdate || !!dirtyFields.redaction_config,
       })
-
       if (currentRow) {
         const result = await updateApiKey({
           ...basePayload,
@@ -827,6 +857,29 @@ export function ApiKeysMutateDrawer({
                 )}
               </ApiKeyRedactionSection>
             )}
+            {userHookGuardrails?.available && (
+              <ApiKeyGatewayHook
+                open={open}
+                hooks={userHooks}
+                scriptId={form.watch('hook_user_script_id') ?? 0}
+                enabled={form.watch('hook_user_script_enabled') ?? false}
+                onScriptChange={(id) => {
+                  form.setValue('hook_user_script_id', id, {
+                    shouldDirty: true,
+                  })
+                  if (id === 0) {
+                    form.setValue('hook_user_script_enabled', false, {
+                      shouldDirty: true,
+                    })
+                  }
+                }}
+                onEnabledChange={(enabled) =>
+                  form.setValue('hook_user_script_enabled', enabled, {
+                    shouldDirty: true,
+                  })
+                }
+              />
+            )}
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <SideDrawerSection>
                 <CollapsibleTrigger
@@ -840,7 +893,7 @@ export function ApiKeysMutateDrawer({
                   <SideDrawerSectionHeader
                     className='flex-1'
                     title={t('Advanced Settings')}
-                    description={t('Set API key access restrictions')}
+                    description={t('API access limits')}
                     icon={<Settings2 className='size-4' />}
                   />
                   <ChevronDown
@@ -854,13 +907,28 @@ export function ApiKeysMutateDrawer({
                   <div className='flex flex-col gap-4 pt-2'>
                     <FormField
                       control={form.control}
-                      name='model_limits'
+                      name='safeguard_classifier'
                       render={({ field }) => (
-                        <ApiKeyAccessLimits
-                          models={models}
-                          value={field.value}
-                          onChange={field.onChange}
-                        />
+                        <FormItem
+                          role='group'
+                          aria-label={t('Safety classifier')}
+                          className={sideDrawerSwitchItemClassName()}
+                        >
+                          <div className='flex flex-col gap-0.5'>
+                            <FormLabel className='text-sm'>
+                              {t('Safety classifier')}
+                            </FormLabel>
+                            <FormDescription className='text-xs'>
+                              {t('Checks tool calls')}
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
                       )}
                     />
 
@@ -894,31 +962,6 @@ export function ApiKeysMutateDrawer({
 
                     <FormField
                       control={form.control}
-                      name='safeguard_classifier'
-                      render={({ field }) => (
-                        <FormItem className={sideDrawerSwitchItemClassName()}>
-                          <div className='flex flex-col gap-0.5'>
-                            <FormLabel className='text-sm'>
-                              {t('Automatic safety judgement')}
-                            </FormLabel>
-                            <FormDescription className='text-xs'>
-                              {t(
-                                "Judges this key's tool calls with the safeguard classifier. Request redaction keeps its own switch."
-                              )}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
                       name='allow_user_quota_query'
                       render={({ field }) => (
                         <FormItem className={sideDrawerSwitchItemClassName()}>
@@ -939,6 +982,18 @@ export function ApiKeysMutateDrawer({
                             />
                           </FormControl>
                         </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='model_limits'
+                      render={({ field }) => (
+                        <ApiKeyAccessLimits
+                          models={models}
+                          value={field.value}
+                          safeguardEnabled={form.watch('safeguard_classifier')}
+                          onChange={field.onChange}
+                        />
                       )}
                     />
                   </div>
@@ -988,6 +1043,7 @@ export function ApiKeysMutateDrawer({
 type ApiKeyAccessLimitsProps = {
   models: string[]
   value: string[]
+  safeguardEnabled: boolean
   onChange: (value: string[]) => void
 }
 
@@ -1002,6 +1058,9 @@ function ApiKeyAccessLimits(props: ApiKeyAccessLimitsProps) {
         defaultValue: 'Fetch web pages',
       }),
     },
+    ...(props.safeguardEnabled
+      ? [{ value: 'tools-safeguard', label: t('Safety classifier') }]
+      : []),
   ]
   const toolValues = new Set(tools.map((tool) => tool.value))
   const selected = new Set(props.value)

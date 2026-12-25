@@ -69,7 +69,7 @@ jobs:
         run: make test
 
       - name: Test the bundled QuickJS Hook runtime
-        run: go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/... ./relay/helper/... ./controller/...
+        run: go test -tags hookjs_wasi ./pkg/hookjs/... ./service/redaction/... ./middleware/... ./relay/... ./controller/... ./model/...
 
   frontend:
     name: Frontend typecheck and test
@@ -106,3 +106,13 @@ jobs:
 
       - name: Test
         run: bun run test
+
+      - name: Audit interface copy
+        run: bun run copy:audit "$RUNNER_TEMP/copy-audit.csv"
+
+      - name: Upload the copy audit
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: copy-audit
+          path: ${{ runner.temp }}/copy-audit.csv
+          if-no-files-found: error

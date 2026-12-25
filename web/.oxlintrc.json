@@ -35,6 +35,7 @@
     "import/first": "warn",
     "import/newline-after-import": "warn",
     "import/no-cycle": "error",
+    "import/default": "off",
     "import/no-duplicates": [
       "error",
       {

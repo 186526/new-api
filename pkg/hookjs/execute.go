@@ -40,9 +40,9 @@ func hookInputProgram(encodedCall []byte) (string, error) {
 func hookCallProgram() string {
 	return "function __newapiHook(name){var entry=globalThis[name];return typeof entry===\"function\"?entry:undefined;}\n" +
 		"var __kind=globalThis.__hookInput.kind;\n" +
-		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__kind===\"redact\"?__newapiHook(\"redactHook\"):__newapiHook(\"requestHook\");\n" +
+		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__kind===\"redact\"?__newapiHook(\"redactHook\"):__kind===\"upstream_request\"?__newapiHook(\"upstreamRequestHook\"):__kind===\"upstream_error\"?__newapiHook(\"upstreamErrorHook\"):__newapiHook(\"requestHook\");\n" +
 		"__entry=__entry||__newapiHook(\"hook\");\n" +
-		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, redactHook, or hook\");}\n" +
+		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, redactHook, upstreamRequestHook, upstreamErrorHook, or hook\");}\n" +
 		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput))\n"
 }
 
@@ -360,6 +360,42 @@ func (r *Runtime) Observe(ctx context.Context, input ObserveInput) (ObserveResul
 		return ObserveResult{}, err
 	}
 	return decodeObserveResult(result)
+}
+
+// UpstreamRequest asks the installed script to repair the outbound request
+// about to be sent. Only the administrator may bind this kind, so the caller
+// passes the parsed answer straight to the request builder.
+func (r *Runtime) UpstreamRequest(ctx context.Context, input UpstreamRequestInput) (UpstreamRequestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	encoded, err := encodeScriptCall(upstreamRequestScriptCall(input))
+	if err != nil {
+		return UpstreamRequestResult{}, err
+	}
+	result, err := r.run(ctx, encoded)
+	if err != nil {
+		return UpstreamRequestResult{}, err
+	}
+	return decodeUpstreamRequestResult(result)
+}
+
+// UpstreamError asks the installed script how a failed upstream attempt should
+// be classified: retried elsewhere, passed through, or failed with a rewritten
+// message.
+func (r *Runtime) UpstreamError(ctx context.Context, input UpstreamErrorInput) (UpstreamErrorResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	encoded, err := encodeScriptCall(upstreamErrorScriptCall(input))
+	if err != nil {
+		return UpstreamErrorResult{}, err
+	}
+	result, err := r.run(ctx, encoded)
+	if err != nil {
+		return UpstreamErrorResult{}, err
+	}
+	return decodeUpstreamErrorResult(result)
 }
 
 // Redact asks the installed script for extra spans over the request strings.

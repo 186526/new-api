@@ -31,7 +31,7 @@ import {
 import { clientRouteLabel, endpointDescription, protocolTitle } from './copy'
 import { resolveEndpointPath } from './models'
 
-export type DocsCommandKind = 'protocol' | 'endpoint' | 'client'
+export type DocsCommandKind = 'protocol' | 'endpoint' | 'client' | 'guide'
 
 export type DocsCommand = {
   /** Unique across the index; also what the palette searches on. */
@@ -42,6 +42,8 @@ export type DocsCommand = {
   detail: string
   /** Protocol section the result scrolls to. */
   anchor: ApiProtocolId
+  /** A section the page opens instead of the protocol one, scrolls included. */
+  to?: 'hooks'
   /**
    * Names a reader types that the label does not contain: the identifiers of
    * the wire contract, and the clients that speak it. Kept out of the label so
@@ -147,6 +149,28 @@ function endpointCommands(
   })
 }
 
+// The Hook guide is a section outside the protocol groups, so the page opens
+// it through its own handler, which clears a hiding filter first.
+function guideCommand(t: TFunction): DocsCommand {
+  const label = t('apiDocs.nav.hooks', { defaultValue: 'Hook script guide' })
+  return {
+    id: 'guide:hooks',
+    kind: 'guide',
+    label,
+    detail: 'docs#hooks',
+    anchor: 'openai-chat',
+    to: 'hooks',
+    keywords: [
+      'hook',
+      'hooks',
+      'hookjs',
+      'requestHook',
+      'responseHook',
+      'redactHook',
+    ],
+  }
+}
+
 function clientCommand(t: TFunction, route: ApiClientRoute): DocsCommand {
   return {
     id: `client:${route.id}`,
@@ -176,6 +200,9 @@ export function buildCommandIndex(
   t: TFunction,
   supportedEndpoint?: SupportedEndpointMap
 ): DocsCommandGroup[] {
+  // Every group is indexed whatever the filter shows: a reader filtered to one
+  // group still searches for a protocol or client in another one, and the page
+  // clears the filter when that result is chosen.
   return [
     {
       kind: 'protocol',
@@ -195,6 +222,11 @@ export function buildCommandIndex(
       kind: 'client',
       label: t('apiDocs.palette.clients', { defaultValue: 'Clients' }),
       commands: CLIENT_ROUTES.map((route) => clientCommand(t, route)),
+    },
+    {
+      kind: 'guide',
+      label: t('apiDocs.palette.guides', { defaultValue: 'Guides' }),
+      commands: [guideCommand(t)],
     },
   ]
 }

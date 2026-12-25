@@ -16,142 +16,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  autocompletion,
-  closeBrackets,
-  closeBracketsKeymap,
-  completionKeymap,
-} from '@codemirror/autocomplete'
-import { javascript } from '@codemirror/lang-javascript'
-import { EditorState } from '@codemirror/state'
-import {
-  EditorView,
-  highlightActiveLine,
-  keymap,
-  lineNumbers,
-  type ViewUpdate,
-} from '@codemirror/view'
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 
+import {
+  MonacoEditor,
+  type MonacoEditorHandle,
+} from '@/components/monaco-editor'
 import { Button } from '@/components/ui/button'
 
-import {
-  appendSnippet,
-  hookCompletionSource,
-  hookTemplates,
-} from './hookjs-templates'
+import { appendSnippet, hookTemplates } from './hookjs-templates'
 
 export type HookScriptEditorProps = {
   label: string
   placeholder?: string
   value: string
   onChange: (value: string) => void
-  onBlur?: () => void
   ariaLabel: string
-}
-
-const editorTheme = EditorView.theme({
-  '&': {
-    minHeight: '9rem',
-    maxHeight: '20rem',
-    fontSize: '0.75rem',
-    backgroundColor: 'transparent',
-  },
-  '.cm-scroller': {
-    overflow: 'auto',
-    fontFamily: 'var(--font-mono)',
-    lineHeight: '1.5',
-  },
-  '.cm-gutters': {
-    backgroundColor: 'transparent',
-    color: 'var(--muted-foreground)',
-    border: 'none',
-  },
-  '&.cm-focused': { outline: 'none' },
-})
-
-function insertTemplate(view: EditorView, snippet: string) {
-  const insert = appendSnippet(view.state.doc.toString(), snippet)
-  view.dispatch({
-    changes: { from: view.state.doc.length, insert },
-    selection: { anchor: 0 },
-    scrollIntoView: true,
-  })
-  view.focus()
+  typesLib?: { path: string; content: string }
 }
 
 /**
- * One rule's script. The base editor only understands JSON, so a script gets
- * a JavaScript editor of its own with the Hook contract offered as
- * completions and ready-made templates beside it.
+ * One rule's script. The editor loads Monaco only when the Hook setting is
+ * opened and completes against the declaration the gateway serves.
  */
 export function HookScriptEditor(props: HookScriptEditorProps) {
-  const mountRef = useRef<HTMLDivElement>(null)
-  const viewRef = useRef<EditorView | null>(null)
-  const latestRef = useRef(props)
-  latestRef.current = props
-
-  useEffect(() => {
-    const mount = mountRef.current
-    if (!mount) {
-      return
-    }
-    const handleEditorUpdate = (update: ViewUpdate) => {
-      if (update.docChanged) {
-        latestRef.current.onChange(update.state.doc.toString())
-      }
-    }
-    const view = new EditorView({
-      parent: mount,
-      state: EditorState.create({
-        doc: latestRef.current.value,
-        extensions: [
-          lineNumbers(),
-          highlightActiveLine(),
-          closeBrackets(),
-          javascript(),
-          autocompletion({ override: [hookCompletionSource] }),
-          keymap.of([...closeBracketsKeymap, ...completionKeymap]),
-          EditorView.lineWrapping,
-          editorTheme,
-          EditorView.contentAttributes.of({
-            'aria-label': latestRef.current.ariaLabel,
-            spellcheck: 'false',
-          }),
-          // The listener is created once but reads the callbacks through
-          // latestRef, so it reports the current rule rather than its first
-          // render's onChange.
-          EditorView.updateListener.of(handleEditorUpdate),
-          EditorView.domEventHandlers({
-            blur: () => latestRef.current.onBlur?.(),
-          }),
-        ],
-      }),
-    })
-    viewRef.current = view
-    return () => {
-      view.destroy()
-      viewRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view || view.state.doc.toString() === props.value) {
-      return
-    }
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: props.value },
-    })
-  }, [props.value])
+  const editorRef = useRef<MonacoEditorHandle | null>(null)
 
   const insertSnippet = (snippet: string) => {
-    const view = viewRef.current
-    if (view) {
-      insertTemplate(view, snippet)
-      return
-    }
-    latestRef.current.onChange(appendSnippet(props.value, snippet))
+    props.onChange(appendSnippet(props.value, snippet))
+    editorRef.current?.focus()
   }
 
   return (
@@ -180,11 +73,20 @@ export function HookScriptEditor(props: HookScriptEditorProps) {
           </Button>
         ))}
       </div>
-      <div
-        ref={mountRef}
-        className='text-foreground px-2 py-1 font-mono text-xs'
-        data-testid='hook-script-editor'
-      />
+      <div data-testid='hook-script-editor'>
+        <MonacoEditor
+          value={props.value}
+          language='javascript'
+          typesLib={props.typesLib}
+          onChange={props.onChange}
+          onMount={(handle) => {
+            editorRef.current = handle
+          }}
+          className='text-foreground rounded-none border-0 font-mono text-xs focus-within:outline-hidden'
+          minHeight='9rem'
+          ariaLabel={`hook-other:${props.ariaLabel}`}
+        />
+      </div>
       {props.placeholder && !props.value ? (
         <p className='text-muted-foreground px-2 pb-1 text-xs'>
           {props.placeholder}

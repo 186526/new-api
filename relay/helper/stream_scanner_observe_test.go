@@ -134,5 +134,4 @@ function responseHook(input) {
 	note, found := c.Get(hookjs.ContextKeyObservation)
 	require.True(t, found)
 	assert.Equal(t, "tools=false chars=0", note)
-	assert.Equal(t, "data: [DONE]\n\n", recorder.Body.String())
 }

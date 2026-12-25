@@ -38,6 +38,7 @@ const BASELINE_PATH = path.resolve(
 const BASE_LOCALE = 'en' // the source language, and the only authority on the key set
 const REPORTS_DIR = path.join(LOCALES_DIR, '_reports')
 const CHECK_ARG = '--check'
+const RECORD_CJK_ARG = '--record-cjk-baseline'
 // Keys built at runtime (apiDocs.<protocol>.<field>) are not literal t() arguments.
 const DYNAMIC_KEY_MARKERS = /…|\$\{/
 const INTERPOLATION = /\{\{(\w+)\}\}/g
@@ -52,6 +53,34 @@ const SKIPPED_SOURCE_DIRS = new Set([
 const SOURCE_EXTENSIONS = /\.(?:tsx?|jsx?)$/
 const STRUCTURE = 'structure'
 const INTERPOLATION_RULE = 'interpolation'
+const CJK_RULE = 'cjk'
+// Two or more adjacent Han characters in a value of a non-Han locale mean the
+// English source was copied straight from a Chinese translation. Single
+// characters survive because place names and era labels stay in brand strings.
+// A Japanese value legitimately mixes Han with kana, and Korean keeps a few
+// symbols that fall in the Han range, so a run adjacent to those scripts is not
+// leftover Chinese. `exec` continues from the previous match, which keeps the
+// scan linear over the multi-thousand-entry baseline check.
+const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]{2,}/gu
+const KANA_OR_HANGUL = /[\u3040-\u30ff\uac00-\ud7af]/
+const HAN_RUN_MIN = 2
+function cjkHanOf(value) {
+  HAN_RUN.lastIndex = 0
+  let match
+  while ((match = HAN_RUN.exec(value)) !== null) {
+    const run = match[0]
+    if (run.length < HAN_RUN_MIN) continue
+    const before =
+      value.at(match.index ? match.index - 1 : 0) === undefined
+        ? ''
+        : String.fromCodePoint(value.codePointAt(match.index - 1) ?? 0)
+    const after = value[match.index + run.length] ?? ''
+    if (KANA_OR_HANGUL.test(before) || KANA_OR_HANGUL.test(after)) continue
+    return run
+  }
+  return null
+}
+const HAN_LOCALES = new Set([BASE_LOCALE, 'zh', 'zh-TW'])
 
 // i18next plural categories. A variant key belongs to the locale that owns the
 // plural rule, so only the stem takes part in key-set comparison.
@@ -574,24 +603,31 @@ function sameSet(left, right) {
   )
 }
 
+// The baseline holds thousands of entries per rule, so each side is indexed
+// once instead of comparing every defect against every known entry.
+function defectIndex(defects) {
+  const index = new Map()
+  for (const defect of defects) {
+    const signature = JSON.stringify(Object.entries(defect).sort())
+    index.set(signature, defect)
+  }
+  return index
+}
+
 function withoutRules(defects, baseline) {
+  const known = defectIndex(baseline)
   return defects.filter(
-    (defect) =>
-      !baseline.some(
-        (known) =>
-          JSON.stringify(Object.entries(known).sort()) ===
-          JSON.stringify(Object.entries(defect).sort())
-      )
+    (defect) => !known.has(JSON.stringify(Object.entries(defect).sort()))
   )
 }
 
 async function baselineOf() {
   try {
     const baseline = JSON.parse(await fs.readFile(BASELINE_PATH, 'utf8'))
-    return { source: [], locales: {}, interpolation: [], ...baseline }
+    return { source: [], locales: {}, interpolation: [], cjk: [], ...baseline }
   } catch (error) {
     if (error.code === 'ENOENT') {
-      return { source: [], locales: {}, interpolation: [] }
+      return { source: [], locales: {}, interpolation: [], cjk: [] }
     }
     throw error
   }
@@ -604,6 +640,9 @@ function describe(defect) {
   if (defect.rule === STRUCTURE) {
     const detail = defect.missing ? 'missing' : 'extra'
     return `  ${defect.locale}: ${detail} "${defect.key}" (${defect.stem})`
+  }
+  if (defect.rule === CJK_RULE) {
+    return `  ${defect.locale}: "${defect.key}" contains Chinese text "${defect.han}"`
   }
   const expected = defect.expected.join(', ') || 'none'
   const actual = defect.actual.join(', ') || 'none'
@@ -628,6 +667,7 @@ async function checkI18n() {
   const baseStems = new Set(Object.keys(baseTranslation).map(stemOf))
   const structure = []
   const interpolation = []
+  const cjk = []
   for (const filename of localeFiles) {
     const locale = filename.replace(/\.json$/i, '')
     const root = JSON.parse(rawByLocale[locale])
@@ -668,6 +708,14 @@ async function checkI18n() {
       }
     }
 
+    if (!HAN_LOCALES.has(locale)) {
+      for (const [key, value] of Object.entries(translation)) {
+        const han = cjkHanOf(value)
+        if (!han) continue
+        cjk.push({ rule: CJK_RULE, locale, key, han })
+      }
+    }
+
     for (const [key, baseValue] of Object.entries(baseTranslation)) {
       if (!(key in translation)) continue
       const expected = interpolationOf(baseValue)
@@ -693,6 +741,7 @@ async function checkI18n() {
       })
     ),
     interpolation,
+    cjk,
   }
   const existingLocales = new Set(Object.keys(current.locales))
   const known = {
@@ -703,11 +752,13 @@ async function checkI18n() {
       )
     ),
     interpolation: baseline.interpolation,
+    cjk: baseline.cjk,
   }
   const violations = [
     ...withoutRules(current.source, known.source),
     ...withoutRules(structure, Object.values(known.locales).flat()),
     ...withoutRules(interpolation, known.interpolation),
+    ...withoutRules(cjk, known.cjk),
   ]
 
   const stale = []
@@ -732,12 +783,18 @@ async function checkI18n() {
       `  baseline ${defect.locale} "${defect.key}" interpolation now matches`
     )
   }
+  for (const defect of withoutRules(known.cjk, cjk)) {
+    stale.push(
+      `  baseline ${defect.locale} "${defect.key}" no longer contains Chinese text`
+    )
+  }
   for (const defect of violations) console.log(describe(defect))
   console.log(
     `i18n check: ${violations.length} new defects ` +
       `(${violations.filter((defect) => defect.rule === 'source').length} source keys missing from ${BASE_LOCALE}, ` +
       `${violations.filter((defect) => defect.rule === STRUCTURE).length} locale structure, ` +
-      `${violations.filter((defect) => defect.rule === INTERPOLATION_RULE).length} interpolation); ` +
+      `${violations.filter((defect) => defect.rule === INTERPOLATION_RULE).length} interpolation, ` +
+      `${violations.filter((defect) => defect.rule === CJK_RULE).length} Chinese text in other locales); ` +
       `baseline ${path.relative(WEB_ROOT, BASELINE_PATH)}`
   )
   if (stale.length > 0) {
@@ -747,7 +804,32 @@ async function checkI18n() {
   if (violations.length > 0 || stale.length > 0) process.exitCode = 1
 }
 
+// `--record-cjk-baseline` rewrites only the cjk list, so the Chinese text the
+// locale files already carry is frozen and later edits cannot add more.
+async function recordCjkBaseline() {
+  const { localeFiles, translationByLocale } = await loadLocales()
+  const baseline = await baselineOf()
+  const cjk = []
+  for (const filename of localeFiles) {
+    const locale = filename.replace(/\.json$/i, '')
+    if (HAN_LOCALES.has(locale)) continue
+    for (const [key, value] of Object.entries(translationByLocale[locale])) {
+      const han = cjkHanOf(value)
+      if (han) cjk.push({ rule: CJK_RULE, locale, key, han })
+    }
+  }
+  await fs.writeFile(
+    BASELINE_PATH,
+    `${JSON.stringify({ ...baseline, cjk }, null, 2)}\n`
+  )
+  console.log(`i18n baseline: recorded ${cjk.length} cjk entries`)
+}
+
 async function main() {
+  if (process.argv.includes(RECORD_CJK_ARG)) {
+    await recordCjkBaseline()
+    return
+  }
   if (process.argv.includes(CHECK_ARG)) {
     await checkI18n()
     return

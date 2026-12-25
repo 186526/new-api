@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -21,6 +22,7 @@ var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterResponsesWebSocket,
+	dto.FilterChannelTags,
 	dto.FilterExcludedChannels,
 }
 
@@ -149,6 +151,11 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		}
 	case dto.FilterExcludedChannels:
 		return !slices.Contains(filter.ExcludedChannelIDs, ch.Id)
+	case dto.FilterChannelTags:
+		listed := slices.ContainsFunc(filter.ChannelTags, func(tag string) bool {
+			return strings.TrimSpace(tag) == ch.GetTag()
+		})
+		return listed == filter.MatchChannelTags
 	default:
 		return true
 	}

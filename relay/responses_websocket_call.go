@@ -108,7 +108,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		info.ImageCompression.ObserveOutboundJSON(payload, types.RelayFormatOpenAIResponses)
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
-		for ; retry.GetRetry() <= common.RetryTimes; retry.IncreaseRetry() {
+		retryLimit := common.RetryTimes
+		if policy, found := middleware.HookPolicyOf(c); found && policy.MaxRetries != nil {
+			retryLimit = *policy.MaxRetries
+		}
+		for ; retry.GetRetry() <= retryLimit; retry.IncreaseRetry() {
 			if info != nil {
 				ResetRequestAttemptObservations(info)
 			}

@@ -141,7 +141,7 @@ describe('UploadDialog layout', () => {
   test('does not steal focus into the mid-dialog source editor on open', () => {
     renderDialog()
 
-    expect(document.querySelector('.cm-content')).not.toHaveFocus()
+    expect(sourceEditor()).not.toHaveFocus()
   })
 })
 
@@ -159,9 +159,7 @@ describe('UploadDialog file selection', () => {
 
     expect(await screen.findByText('plugin.js')).toBeInTheDocument()
     await waitFor(() =>
-      expect(document.querySelector('.cm-content')?.textContent).toContain(
-        'export const meta = {}'
-      )
+      expect(sourceEditor()).toHaveValue('export const meta = {}')
     )
     expect(
       screen.getByRole('button', { name: 'Choose another file' })
@@ -248,11 +246,7 @@ describe('UploadDialog URL import', () => {
     expect(screen.getByRole('button', { name: 'Fetch' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Fetch' }))
 
-    await waitFor(() =>
-      expect(document.querySelector('.cm-content')?.textContent).toContain(
-        'const fetched = 1'
-      )
-    )
+    await waitFor(() => expect(sourceEditor()).toHaveValue('const fetched = 1'))
     // Fetching must never upload on its own.
     expect(uploadTaskPlugin).not.toHaveBeenCalled()
   })

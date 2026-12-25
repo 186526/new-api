@@ -198,7 +198,6 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
               code={rawResponse}
               language='json'
               maxExpandedLines={24}
-              showLineNumbers
               title={t('Upstream JSON response')}
             >
               <CodeBlockCopyButton />

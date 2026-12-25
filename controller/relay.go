@@ -169,13 +169,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		Retry:       common.GetPointer(0),
 	}
 	relayInfo.LastError = nil
+	// A request Hook may tighten the retry budget for this request; the
+	// middleware keeps the smaller of the script's choice and the gateway's.
+	retryLimit := common.RetryTimes
+	if policy, found := middleware.HookPolicyOf(c); found && policy.MaxRetries != nil {
+		retryLimit = *policy.MaxRetries
+	}
 	// attemptIndex counts the attempts of this request. The retry counter of
 	// retryParam restarts inside every Auto group, so it cannot size the header
 	// wait of a retry that crossed into the next group.
 	attemptIndex := 0
 
 relayAttempts:
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	for ; retryParam.GetRetry() <= retryLimit; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0

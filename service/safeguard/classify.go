@@ -220,6 +220,18 @@ func FlaggedAction() string {
 	return safeguard_setting.Get().FlaggedAction
 }
 
+// Ready reports whether the policy can judge at all: it is enabled and names a
+// judge model. A caller that must answer a refusal instead of an unjudged
+// verdict checks this first, because Classify treats a disabled policy as an
+// unavailable result rather than an error.
+func Ready(policy safeguard_setting.Policy) bool {
+	if !policy.Enabled {
+		return false
+	}
+	model, _ := policy.Selected()
+	return strings.TrimSpace(model) != ""
+}
+
 // ClassifyWithPolicy is Classify with an explicit policy, for a caller that
 // holds the policy it wants and must not read the process-wide option group
 // another goroutine may be reloading. The relay's own tests use it; the

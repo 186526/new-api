@@ -31,13 +31,15 @@ type Token struct {
 	AutoGroups         string         `json:"-" gorm:"type:text"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
-	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
-	SafeguardClassifier bool   `json:"safeguard_classifier"`
-	RedactionEnabled    bool   `json:"-" gorm:"not null;default:false"`
-	RedactionConfig     string `json:"-" gorm:"type:text"`
-	RedactionRevision   int64  `json:"-" gorm:"not null;default:0"`
-	CacheExpiresAt      int64  `json:"-" gorm:"-"`
-	CacheMAC            string `json:"-" gorm:"-"`
+	AllowUserQuotaQuery   bool   `json:"allow_user_quota_query"`
+	SafeguardClassifier   bool   `json:"safeguard_classifier"`
+	HookUserScriptId      int    `json:"hook_user_script_id" gorm:"not null;default:0"`
+	HookUserScriptEnabled bool   `json:"hook_user_script_enabled" gorm:"not null;default:false"`
+	RedactionEnabled      bool   `json:"-" gorm:"not null;default:false"`
+	RedactionConfig       string `json:"-" gorm:"type:text"`
+	RedactionRevision     int64  `json:"-" gorm:"not null;default:0"`
+	CacheExpiresAt        int64  `json:"-" gorm:"-"`
+	CacheMAC              string `json:"-" gorm:"-"`
 }
 
 func (token *Token) GetAutoGroups() ([]string, error) {
@@ -359,6 +361,23 @@ func (token *Token) Update() error {
 	return token.UpdateWithRedaction(false)
 }
 
+// ServerToolAccess answers the internal tools a token's model limit names:
+// tools-search, tools-fetch and tools-safeguard. A key that names none may call
+// every tool, so the caller reads an empty list as unrestricted.
+func (token *Token) ServerToolAccess() []string {
+	limits := token.GetModelLimitsMap()
+	tools := make([]string, 0, 3)
+	for _, name := range []string{"tools-search", "tools-fetch", "tools-safeguard"} {
+		if limits[name] {
+			tools = append(tools, name)
+		}
+	}
+	if len(tools) == 0 {
+		return nil
+	}
+	return tools
+}
+
 func (token *Token) UpdateWithRedaction(policySubmitted bool) error {
 	if policySubmitted {
 		return token.updateRedactionPolicy(true)
@@ -369,7 +388,8 @@ func (token *Token) UpdateWithRedaction(policySubmitted bool) error {
 	}
 	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
-		"allow_user_quota_query", "safeguard_classifier").Updates(token).Error
+		"allow_user_quota_query", "safeguard_classifier",
+		"hook_user_script_id", "hook_user_script_enabled").Updates(token).Error
 }
 
 func (token *Token) SelectUpdate() (err error) {

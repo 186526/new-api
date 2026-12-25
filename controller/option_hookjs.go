@@ -30,7 +30,7 @@ const hookJSSaveBodyLimit = 1 << 20
 
 // GetHookJSScripts answers the stored `global.hookjs` value.
 func GetHookJSScripts(c *gin.Context) {
-	common.ApiSuccess(c, gin.H{"hookjs": json.RawMessage(model_setting.GetGlobalSettings().HookJS)})
+	common.ApiSuccess(c, gin.H{"hookjs": json.RawMessage(model_setting.GetGlobalSettings().HookJSValue())})
 }
 
 // hookJSSaveRequest carries the whole `global.hookjs` value as the editor holds
@@ -132,7 +132,10 @@ type hookJSTestRequest struct {
 	Group   string              `json:"group"`
 	Headers map[string][]string `json:"headers"`
 	// Mode selects the sample: request (the default), response or redact.
-	Mode   string          `json:"mode"`
+	Mode string `json:"mode"`
+	// Script is a draft source a user test runs under the key "user", instead
+	// of the administrator setting HookJS carries.
+	Script string          `json:"script"`
 	HookJS json.RawMessage `json:"hookjs"`
 }
 
@@ -211,8 +214,8 @@ func readHookJSTestRequest(c *gin.Context) (hookJSTestRequest, error) {
 	if err := common.Unmarshal(body, &request); err != nil {
 		return request, err
 	}
-	if len(bytes.TrimSpace(request.HookJS)) == 0 {
-		request.HookJS = model_setting.GetGlobalSettings().HookJS
+	if len(bytes.TrimSpace(request.HookJS)) == 0 && request.Script == "" {
+		request.HookJS = json.RawMessage(model_setting.GetGlobalSettings().HookJSValue())
 	}
 	if len(bytes.TrimSpace(request.Body)) == 0 {
 		request.Body = json.RawMessage(`{}`)
@@ -227,9 +230,13 @@ func readHookJSTestRequest(c *gin.Context) (hookJSTestRequest, error) {
 }
 
 func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
-	sources, err := hookjs.ParseScripts(string(request.HookJS))
-	if err != nil {
-		return hookJSTestResult{Status: hookJSTestInvalid, Message: err.Error()}
+	sources := map[string]string{"user": request.Script}
+	if request.Script == "" {
+		parsed, err := hookjs.ParseScripts(string(request.HookJS))
+		if err != nil {
+			return hookJSTestResult{Status: hookJSTestInvalid, Message: err.Error()}
+		}
+		sources = parsed
 	}
 	if err := hookjs.Compile(sources); err != nil {
 		key, line := locateDraftFailure(sources, err)
@@ -338,8 +345,15 @@ func requestBodyStreams(body []byte) bool {
 // dashboard, so the copy a customer opens in an IDE and the copy the editor
 // completes from do not drift.
 func GetHookJSTypes(c *gin.Context) {
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(hookJSTypesDeclaration))
+	declaration := hookJSTypesDeclaration
+	if c.Query("scope") == "user" {
+		declaration = hookjsUserTypesDeclaration
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(declaration))
 }
 
 //go:embed types.d.ts
 var hookJSTypesDeclaration string
+
+//go:embed types.user.d.ts
+var hookjsUserTypesDeclaration string

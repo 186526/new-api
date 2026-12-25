@@ -32,6 +32,9 @@ const (
 const (
 	ToolsSearchModel = "tools-search"
 	ToolsFetchModel  = "tools-fetch"
+	// ToolsSafeguardModel names the safeguard classifier as a server tool, so a
+	// key's access limit can grant or refuse it beside search and fetch.
+	ToolsSafeguardModel = "tools-safeguard"
 )
 
 // IsInternalCapabilityModel reports whether name is a gateway-internal virtual

@@ -2,15 +2,19 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service/redaction"
 	"github.com/QuantumNous/new-api/setting/redaction_setting"
@@ -63,6 +67,10 @@ func enforceRequestRedaction(ctx *gin.Context, authenticated *model.Token) bool 
 		// The request runner rechecks policy and rewrites the JSON on every create.
 		return true
 	}
+	hookScriptKey, err = ownedRedactionScript(ctx, authenticated, hookScriptKey)
+	if err != nil {
+		return rejectRequestRedaction(ctx, http.StatusForbidden, "The selected redaction script is not available.")
+	}
 	session, err := policy.NewSession(stored.RedactionFingerprintKey())
 	if err != nil {
 		return rejectRequestRedaction(ctx, http.StatusServiceUnavailable, "Request redaction is unavailable.")
@@ -73,6 +81,31 @@ func enforceRequestRedaction(ctx *gin.Context, authenticated *model.Token) bool 
 		TokenID:    stored.Id,
 	}))
 	return rewriteProtectedRequest(ctx, session, format)
+}
+
+// ownedRedactionScript checks a "user:<id>" redaction script belongs to the
+// token's owner and installs it for this process, so the detector runs the
+// script the token bound. An administrator key passes through unchanged.
+func ownedRedactionScript(ctx *gin.Context, token *model.Token, key string) (string, error) {
+	scope := hookjs.ParseScope(key)
+	if !scope.IsUser() {
+		return key, nil
+	}
+	hook, err := model.GetUserHook(token.UserId, parseIntOrZero(scope.Key))
+	if err != nil || hook.Mode != model.UserHookModeRedact {
+		return "", fmt.Errorf("redaction script %s is not the token owner's redaction script", scope.String())
+	}
+	timeout, cancel := context.WithTimeout(ctx.Request.Context(), time.Second)
+	defer cancel()
+	if err := hookjs.ProcessUserRegistry().Install(timeout, hook.Id, hook.Name, hook.Script); err != nil {
+		return "", err
+	}
+	return scope.String(), nil
+}
+
+func parseIntOrZero(text string) int {
+	id, _ := strconv.Atoi(text)
+	return id
 }
 
 func requestRedactionFormat(ctx *gin.Context) redaction.Format {

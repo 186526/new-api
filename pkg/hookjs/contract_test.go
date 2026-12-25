@@ -44,6 +44,8 @@ func TestScriptCallContract(t *testing.T) {
 		"stream":        false,
 		"hook":          "redact",
 		"has_tools":     false,
+		"has_images":    false,
+		"has_audio":     false,
 		"context_chars": float64(0),
 	}, decoded["info"])
 }
@@ -64,6 +66,8 @@ func TestHookInfoCarriesTheReadOnlyRequestFacts(t *testing.T) {
 		"token_group":   "vip",
 		"token_id":      float64(42),
 		"has_tools":     true,
+		"has_images":    false,
+		"has_audio":     false,
 		"context_chars": float64(7),
 	}, decoded.Info)
 }
@@ -352,4 +356,20 @@ func TestDecodeObserveResultAcceptsTagsWithoutANote(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ResponseActionAnnotate, empty.Action)
 	assert.Nil(t, empty.Tags)
+}
+
+func TestDecodeUpstreamRequestResultKeepsOnlyTheAddressMembers(t *testing.T) {
+	result, err := decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"host":"alt.example.com","path":"/v1/messages","query":"b=2"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"host": "alt.example.com", "path": "/v1/messages", "query": "b=2"}, result.TargetMap)
+	assert.Empty(t, result.Headers)
+
+	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"scheme":"http"}}`))
+	require.ErrorIs(t, err, ErrInvalidResult)
+
+	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite","target":{"method":"DELETE"}}`))
+	require.ErrorIs(t, err, ErrInvalidResult)
+
+	_, err = decodeUpstreamRequestResult([]byte(`{"action":"rewrite"}`))
+	require.ErrorIs(t, err, ErrInvalidResult)
 }

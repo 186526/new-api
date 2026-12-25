@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,9 @@ import (
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/hookjs"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -455,7 +458,32 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
+// DoApiRequest sends one built request to the channel. A JSON body passes
+// through the channel-bound upstream_request Hook after the adaptor finished
+// the request, so a script may repair a non-standard member or add an X-*
+// header; credential headers the adaptor wrote are never offered to it.
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	if _, ok := requestBody.(*bytes.Reader); !ok {
+		return doApiRequest(a, c, info, requestBody, nil)
+	}
+	raw, err := io.ReadAll(requestBody)
+	if err != nil {
+		return nil, fmt.Errorf("read request body failed: %w", err)
+	}
+	return doApiRequest(a, c, info, bytes.NewReader(raw), raw)
+}
+
+// DoApiRequestWithBody hands a built JSON body to DoApiRequest.
+func DoApiRequestWithBody(a Adaptor, c *gin.Context, info *common.RelayInfo, jsonBody []byte) (*http.Response, error) {
+	if len(jsonBody) == 0 {
+		return nil, errors.New("upstream request body is empty")
+	}
+	return DoApiRequest(a, c, info, bytes.NewReader(jsonBody))
+}
+
+// doApiRequest builds the upstream request. hookBody holds the JSON bytes a
+// script may rewrite; nil sends the body unchanged.
+func doApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader, hookBody []byte) (*http.Response, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
@@ -477,6 +505,17 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	// 这样可以覆盖默认的 Authorization header 设置
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
+	}
+	if hookBody != nil {
+		repaired, target := middleware.ApplyUpstreamRequestHook(c, req, info.ChannelId, hookBody)
+		if len(repaired) > 0 && !bytes.Equal(repaired, hookBody) {
+			req.Body = io.NopCloser(bytes.NewReader(repaired))
+			req.ContentLength = int64(len(repaired))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(repaired)), nil }
+		}
+		if target != nil {
+			req.URL = target
+		}
 	}
 	req = attachUpstreamTrace(req)
 	body.Hand()
@@ -585,6 +624,12 @@ func toWebSocketURL(raw string) string {
 	default:
 		return raw
 	}
+}
+
+// UpstreamErrorHook is re-exported so the relay retry loop reaches the
+// channel-bound error classifier without importing the middleware package.
+func UpstreamErrorHook(c *gin.Context, channelId int, status int, body []byte) (hookjs.UpstreamErrorResult, bool) {
+	return middleware.UpstreamErrorHook(c, channelId, status, body)
 }
 
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {

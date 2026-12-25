@@ -188,11 +188,9 @@ test('first install shows source on demand and disables repeat submission until 
       screen.getByRole('button', { name: 'Install and enable' })
     ).toBeEnabled()
   )
-  expect(screen.getByText('const')).toHaveClass('tok-keyword')
-  expect(screen.getByText('"demo"')).toHaveClass('tok-string')
-  expect(screen.getByText('// comment')).toHaveClass('tok-comment')
-  expect(screen.getByText('42')).toHaveClass('tok-number')
-  expect(screen.getByText('run')).toHaveClass('tok-definition')
+  expect(screen.getByRole('textbox', { name: 'Plugin source' })).toHaveValue(
+    source
+  )
   await user.click(screen.getByRole('button', { name: 'Install and enable' }))
   expect(
     await screen.findByRole('button', { name: 'Installing...' })

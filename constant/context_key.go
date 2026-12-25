@@ -26,6 +26,11 @@ const (
 	ContextKeyTokenModelLimit        ContextKey = "token_model_limit"
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
 	ContextKeyTokenAutoGroups        ContextKey = "token_auto_groups"
+	// ContextKeyTokenHookScriptId names the caller's gateway script the token
+	// bound, and ContextKeyTokenHookScriptEnabled whether that binding runs. A
+	// token that bound none carries the zero values.
+	ContextKeyTokenHookScriptId      ContextKey = "token_hook_user_script_id"
+	ContextKeyTokenHookScriptEnabled ContextKey = "token_hook_user_script_enabled"
 
 	/* channel related keys */
 	ContextKeyChannelId                ContextKey = "channel_id"
@@ -66,6 +71,10 @@ const (
 
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 
+	// ContextKeyServerToolAccess carries the server tools an API key may call
+	// (tools-search, tools-fetch, tools-safeguard). A request without it may call
+	// every tool.
+	ContextKeyServerToolAccess     ContextKey = "server_tool_access"
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
 
 	// ContextKeyFileSourcesToCleanup stores file sources that need cleanup when request ends

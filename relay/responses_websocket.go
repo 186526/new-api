@@ -24,9 +24,41 @@ import (
 
 const responsesWSEventTypeResponseCreate = "response.create"
 
+// ResponsesWSFrameMessage is the websocket message one response.create frame
+// answers with. A terminal message carries the frame's terminal event; an empty
+// Body leaves the relay's own event in place.
+type ResponsesWSFrameMessage struct {
+	Kind int
+	Body []byte
+}
+
+// newResponsesWSCompletedFrame wraps the body a request Hook answered with in
+// the response.completed event the upstream would have sent for this frame,
+// and answers the terminal message the socket writes for it.
+func newResponsesWSCompletedFrame(requestID string, body []byte) ([]byte, ResponsesWSFrameMessage, error) {
+	var answer map[string]any
+	if err := common.Unmarshal(body, &answer); err != nil {
+		return nil, ResponsesWSFrameMessage{}, fmt.Errorf("request Hook answered with an unreadable Responses body: %w", err)
+	}
+	if object, _ := answer["object"].(string); object != "response" {
+		return nil, ResponsesWSFrameMessage{}, errors.New("request Hook answered with a body that is not a Responses object")
+	}
+	// The answer replaces the frame's terminal event, keyword arguments and a
+	// sequence number included, because the request Hook's response has none.
+	if _, ok := answer["id"].(string); !ok {
+		answer["id"] = "resp_hook_" + requestID
+	}
+	terminal := ResponsesWSFrameMessage{Kind: websocket.TextMessage, Body: body}
+	frame, err := common.Marshal(map[string]any{"type": "response.completed", "response": answer})
+	if err != nil {
+		return nil, ResponsesWSFrameMessage{}, err
+	}
+	return frame, terminal, nil
+}
+
 // ResponsesWSRequestRunner executes the existing authentication and rate-limit
 // middleware around one complete request, without a second HTTP connection.
-type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) *types.NewAPIError
+type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) (ResponsesWSFrameMessage, *types.NewAPIError)
 
 type responsesWSMessage struct {
 	kind int
@@ -148,6 +180,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 
 func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
 	var apiErr *types.NewAPIError
+	var terminal ResponsesWSFrameMessage
 	var upstreamURLs []string
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -159,7 +192,15 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		// the current request's release. A failing request also shuts down
 		// before that release, so a concurrent upstream close cannot report it
 		// as a normal closure; shutdown itself takes neither lock.
+		//
+		// A terminal message the request path recorded runs the same way a
+		// request Hook's synthetic answer does: the path already wrote it and
+		// answered the frame with success, so it replaces the upstream event.
 		outgoing := state.terminal
+		if terminal.Body != nil {
+			outgoing = &responsesWSMessage{kind: terminal.Kind, body: terminal.Body}
+			apiErr = nil
+		}
 		if apiErr != nil {
 			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
 				outgoing = &responsesWSMessage{kind: websocket.TextMessage, body: body}
@@ -186,7 +227,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
-	apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
+	terminal, apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
 		protected := redaction.IsProtectedRequest(c.Request.Context())
 		if protected {
 			var err error

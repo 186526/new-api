@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/toolsauth"
 	"github.com/QuantumNous/new-api/service/websearch/abstract"
 	"github.com/QuantumNous/new-api/service/websearch/request"
 	"github.com/QuantumNous/new-api/service/websearch/response"
@@ -133,6 +134,9 @@ func AuthorizeServerToolOn(c *gin.Context, surface request.Surface, name string,
 		if !middleware.TokenModelLimitAllows(allowed, modelName) {
 			return nil, types.NewErrorWithStatusCode(errors.New("token cannot use this tool model"), types.ErrorCodeInvalidRequest, http.StatusForbidden)
 		}
+	}
+	if !toolsauth.Allowed(c, modelName) {
+		return nil, types.NewErrorWithStatusCode(errors.New("this API key cannot call this tool"), types.ErrorCodeInvalidRequest, http.StatusForbidden)
 	}
 	policy := service.WebSearchPolicyForContract(c, query.Contract)
 	toolContext := serverToolContext(c, path, query.Raw)

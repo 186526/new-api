@@ -15,6 +15,12 @@ import (
 )
 
 func TestSafeguardToolPublishesTextAndStructuredResult(t *testing.T) {
+	previous := safeguard_setting.Get()
+	safeguard_setting.Activate(safeguard_setting.Policy{
+		Enabled: true, Backend: safeguard_setting.BackendLLM, LLMModel: "judge-mini", Timeout: 30,
+		AutoTimeout: 5, FlaggedAction: safeguard_setting.ActionAnnotate,
+	})
+	t.Cleanup(func() { safeguard_setting.Activate(previous) })
 	safeguard.SetTransports(
 		func(_ context.Context, _ *gin.Context, _ safeguard_setting.Policy, request *dto.GeneralOpenAIRequest) ([]byte, error) {
 			answer := `{"choices":[{"message":{"content":"{\"verdicts\":{\"call_test\":{\"flagged\":true,\"explanation\":\"network access\"}}}"}}]}`

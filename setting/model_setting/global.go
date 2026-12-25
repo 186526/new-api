@@ -55,7 +55,7 @@ type GlobalSettings struct {
 	// HookJS holds the administrator's named JavaScript hooks, keyed by the
 	// model or group they are meant for. An empty key is the fallback a request
 	// without a match uses.
-	HookJS json.RawMessage `json:"hookjs"`
+	HookJS *json.RawMessage `json:"hookjs"`
 }
 
 // 默认配置
@@ -81,7 +81,7 @@ var defaultOpenaiSettings = GlobalSettings{
 		Enabled:     false,
 		AllChannels: true,
 	},
-	HookJS: json.RawMessage(`{"fields":[]}`),
+	HookJS: newHookJSRaw(`{"fields":[]}`),
 }
 
 // 全局实例
@@ -97,6 +97,21 @@ func init() {
 
 func GetGlobalSettings() *GlobalSettings {
 	return &globalSettings
+}
+
+// HookJSValue answers the stored Hook setting as text. The member is a pointer
+// so a saved value is decoded by the option loader instead of copied into a
+// raw JSON field, which the loader cannot write.
+func (g *GlobalSettings) HookJSValue() string {
+	if g.HookJS == nil {
+		return ""
+	}
+	return string(*g.HookJS)
+}
+
+func newHookJSRaw(text string) *json.RawMessage {
+	raw := json.RawMessage(text)
+	return &raw
 }
 
 const thinkingBlacklistRegexPrefix = "re:"

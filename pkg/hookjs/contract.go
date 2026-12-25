@@ -56,6 +56,13 @@ type HookInfo struct {
 	TokenID      int    `json:"token_id,omitempty"`
 	HasTools     bool   `json:"has_tools"`
 	ContextChars int    `json:"context_chars"`
+	// Read-only request shape: the protocol the route relays, whether the body
+	// carried images or audio, the tool names it declared and the token's name.
+	Protocol  string   `json:"protocol,omitempty"`
+	HasImages bool     `json:"has_images"`
+	HasAudio  bool     `json:"has_audio"`
+	ToolNames []string `json:"tool_names,omitempty"`
+	TokenName string   `json:"token_name,omitempty"`
 }
 
 // RequestHookInput is the request-side contract. Headers use canonical
@@ -64,6 +71,20 @@ type RequestHookInput struct {
 	Headers map[string][]string `json:"headers"`
 	Body    json.RawMessage     `json:"body"`
 	Info    HookInfo            `json:"info"`
+	// ScopeLevel says whether the answering script belongs to the administrator
+	// (global) or to a user, so the host applies the matching capability.
+	ScopeLevel ScopeLevel `json:"scope,omitempty"`
+	// Config is the administrator's read-only JSON exposed as __hookConfig.
+	Config json.RawMessage `json:"config,omitempty"`
+	// Policy carries the classifier state a policy override may read: whether
+	// the global classifier is enabled and whether the request declared tools.
+	Policy *HookPolicyState `json:"policy,omitempty"`
+}
+
+// HookPolicyState is the gateway policy a script may read before overriding it.
+type HookPolicyState struct {
+	SafeguardEnabled bool `json:"safeguard_enabled"`
+	HasTools         bool `json:"has_tools"`
 }
 
 // RequestHookResult describes an allowed request rewrite. An empty Action is
@@ -76,6 +97,23 @@ type RequestHookResult struct {
 	Headers map[string][]string `json:"headers,omitempty"`
 	Status  int                 `json:"status,omitempty"`
 	Message string              `json:"message,omitempty"`
+	// Routing hints narrow the channel a request may reach without naming a
+	// channel: a preferred model or group and tag/exclusion filters.
+	PreferModel     string   `json:"prefer_model,omitempty"`
+	PreferGroup     string   `json:"prefer_group,omitempty"`
+	ChannelTags     []string `json:"channel_tags,omitempty"`
+	ExcludeChannels []int    `json:"exclude_channels,omitempty"`
+	// Policy overrides gateway behaviour for this attempt only.
+	Policy *PolicyOverride `json:"policy,omitempty"`
+}
+
+// PolicyOverride is a request-scoped change to the gateway's own policies.
+// Safeguard forces or skips the tool-call classifier; MaxRetries and TimeoutMs
+// tighten the retry count and the upstream timeout.
+type PolicyOverride struct {
+	Safeguard  string `json:"safeguard,omitempty"`
+	MaxRetries *int   `json:"max_retries,omitempty"`
+	TimeoutMs  *int   `json:"timeout_ms,omitempty"`
 }
 
 // RequestAction is the request-side script decision.
@@ -85,6 +123,9 @@ const (
 	RequestActionPass    RequestAction = "pass"
 	RequestActionRewrite RequestAction = "rewrite"
 	RequestActionReject  RequestAction = "reject"
+	// RequestActionRespond answers the client from the gateway with a complete
+	// protocol body and never selects a channel.
+	RequestActionRespond RequestAction = "respond"
 )
 
 // ResponseHookInput is sent once after a complete non-streaming response or
@@ -96,6 +137,8 @@ type ResponseHookInput struct {
 	StatusCode int                 `json:"status_code"`
 	Stream     bool                `json:"stream"`
 	Terminal   string              `json:"terminal,omitempty"`
+	// ScopeLevel lets the host apply the matching capability to a user script.
+	ScopeLevel ScopeLevel `json:"scope,omitempty"`
 }
 
 // ResponseHookResult describes a response rewrite. Reject is available for
@@ -126,8 +169,9 @@ const (
 // Hook as, once the relay has parsed it. The observation is read-only: its
 // answer can only pass or annotate, never rewrite the bytes already sent.
 type ObserveInput struct {
-	Terminal ObserveTerminal
-	Info     HookInfo
+	Terminal   ObserveTerminal
+	Info       HookInfo
+	ScopeLevel ScopeLevel
 }
 
 // ObserveTerminal summarizes the end of a stream.
@@ -164,6 +208,18 @@ type ScriptCall struct {
 	// Items carries the request strings a kind=="redact" call may locate spans
 	// in. The script answers only spans; the host replaces the text.
 	Items []RedactItem `json:"items,omitempty"`
+	// Scope says whether the administrator or a user owns the answering script.
+	ScopeLevel ScopeLevel `json:"scope,omitempty"`
+	// Config and Policy carry the administrator's read-only JSON and the
+	// gateway policy a request Hook may consult.
+	Config json.RawMessage  `json:"config,omitempty"`
+	Policy *HookPolicyState `json:"policy,omitempty"`
+	// TargetMap and HeaderNames describe the outbound request an
+	// upstream_request call may change; Upstream describes a failed attempt an
+	// upstream_error call may classify.
+	TargetMap   map[string]string   `json:"target,omitempty"`
+	HeaderNames []string            `json:"header_names,omitempty"`
+	Upstream    *upstreamErrorFacts `json:"upstream,omitempty"`
 }
 
 // ScriptResult is the single output object read from globalThis.__hookResult.
@@ -179,9 +235,19 @@ type ScriptResult struct {
 	Message string              `json:"message,omitempty"`
 	Note    string              `json:"note,omitempty"`
 	Tags    map[string]string   `json:"tags,omitempty"`
+	// Routing hints and policy overrides of a request answer.
+	PreferModel     string          `json:"prefer_model,omitempty"`
+	PreferGroup     string          `json:"prefer_group,omitempty"`
+	ChannelTags     []string        `json:"channel_tags,omitempty"`
+	ExcludeChannels []int           `json:"exclude_channels,omitempty"`
+	Policy          *PolicyOverride `json:"policy,omitempty"`
 	// Matches is the answer to a kind=="redact" call: spans in UTF-16 code
-	// units over the item the ID names.
-	Matches []RedactMatch `json:"matches,omitempty"`
+	// units over the item the ID names. MatchesFrom names the kind the spans
+	// belong to, so a merge can tell a user script's spans from a global one.
+	Matches     []RedactMatch `json:"matches,omitempty"`
+	MatchesFrom string        `json:"matches_from,omitempty"`
+	// TargetMap is the address an upstream_request answer asks for.
+	TargetMap map[string]string `json:"target,omitempty"`
 }
 
 // RedactItem is one request string a redaction script may locate spans in.
@@ -209,14 +275,69 @@ type RedactHookInput struct {
 	Info  HookInfo
 }
 
+// UpstreamErrorInput is what the administrator's kind=="upstream_error" call
+// carries: the attempt's target path, model and channel, the upstream status
+// and a bounded excerpt of the answer the relay refused.
+type UpstreamErrorInput struct {
+	Info       HookInfo `json:"info"`
+	ChannelId  int      `json:"channel_id,omitempty"`
+	Upstream   string   `json:"upstream,omitempty"`
+	StatusCode int      `json:"status_code"`
+	Body       string   `json:"body,omitempty"`
+}
+
+// UpstreamErrorAction is the relay's decision after the error Hook answered.
+type UpstreamErrorAction string
+
+const (
+	UpstreamErrorRetry UpstreamErrorAction = "retry"
+	UpstreamErrorPass  UpstreamErrorAction = "pass"
+	UpstreamErrorFail  UpstreamErrorAction = "fail"
+)
+
+// UpstreamErrorResult is the upstream_error answer: retry the attempt on
+// another channel, pass the error unchanged, or fail with a rewritten message.
+type UpstreamErrorResult struct {
+	Action  UpstreamErrorAction `json:"action"`
+	Message string              `json:"message,omitempty"`
+}
+
+// UpstreamRequestInput is what a kind=="upstream_request" call may change on the
+// request about to be sent: the target path and method, the names of the
+// headers that will be sent (never their values, and never the credentials) and
+// the body. The host applies only the body and appended X-* headers.
+type UpstreamRequestInput struct {
+	Info        HookInfo          `json:"info"`
+	TargetMap   map[string]string `json:"target,omitempty"`
+	HeaderNames []string          `json:"header_names,omitempty"`
+	Body        json.RawMessage   `json:"body,omitempty"`
+}
+
+// UpstreamRequestResult is the upstream_request answer. Body, the X-* members
+// of Headers and the host, path and query of Target are applied; every
+// credential header and the scheme stay as the Go layer wrote them.
+type UpstreamRequestResult struct {
+	Action    RequestAction       `json:"action,omitempty"`
+	Body      json.RawMessage     `json:"body,omitempty"`
+	Headers   map[string][]string `json:"headers,omitempty"`
+	TargetMap map[string]string   `json:"target,omitempty"`
+}
+
 func requestScriptCall(input RequestHookInput) ScriptCall {
+	config := input.Config
+	if !json.Valid(config) {
+		config = nil
+	}
 	return ScriptCall{
-		Kind:    "request",
-		Side:    "request",
-		Headers: input.Headers,
-		Body:    input.Body,
-		Info:    input.Info,
-		Stream:  input.Info.Stream,
+		Kind:       "request",
+		Side:       "request",
+		Headers:    input.Headers,
+		Body:       input.Body,
+		Info:       input.Info,
+		Stream:     input.Info.Stream,
+		ScopeLevel: input.ScopeLevel,
+		Config:     config,
+		Policy:     input.Policy,
 	}
 }
 
@@ -224,14 +345,15 @@ func responseScriptCall(input ResponseHookInput) ScriptCall {
 	info := input.Info
 	info.Stream = input.Stream
 	return ScriptCall{
-		Kind:     "response",
-		Side:     "response",
-		Headers:  input.Headers,
-		Body:     input.Body,
-		Info:     info,
-		Status:   input.StatusCode,
-		Stream:   input.Stream,
-		Terminal: input.Terminal,
+		Kind:       "response",
+		Side:       "response",
+		Headers:    input.Headers,
+		Body:       input.Body,
+		Info:       info,
+		Status:     input.StatusCode,
+		Stream:     input.Stream,
+		Terminal:   input.Terminal,
+		ScopeLevel: input.ScopeLevel,
 	}
 }
 
@@ -240,26 +362,69 @@ func observeScriptCall(input ObserveInput) ScriptCall {
 	info.Stream = true
 	terminal := input.Terminal
 	return ScriptCall{
-		Kind:     "observe",
-		Side:     "response",
-		Headers:  map[string][]string{},
-		Body:     json.RawMessage(`null`),
-		Info:     info,
-		Status:   terminal.Status,
-		Stream:   true,
-		Terminal: terminal.Format,
-		Observe:  &terminal,
+		Kind:       "observe",
+		Side:       "response",
+		Headers:    map[string][]string{},
+		Body:       json.RawMessage(`null`),
+		Info:       info,
+		Status:     terminal.Status,
+		Stream:     true,
+		Terminal:   terminal.Format,
+		Observe:    &terminal,
+		ScopeLevel: input.ScopeLevel,
 	}
 }
 
 func redactScriptCall(input RedactHookInput) ScriptCall {
 	return ScriptCall{
-		Kind:  "redact",
-		Side:  "request",
-		Body:  json.RawMessage(`null`),
-		Info:  input.Info,
-		Items: input.Items,
+		Kind:       "redact",
+		Side:       "request",
+		Body:       json.RawMessage(`null`),
+		Info:       input.Info,
+		Items:      input.Items,
+		ScopeLevel: ScopeUser,
 	}
+}
+
+func upstreamRequestScriptCall(input UpstreamRequestInput) ScriptCall {
+	info := input.Info
+	return ScriptCall{
+		Kind:        "upstream_request",
+		Side:        "request",
+		Headers:     map[string][]string{},
+		Body:        input.Body,
+		Info:        info,
+		ScopeLevel:  ScopeGlobal,
+		TargetMap:   input.TargetMap,
+		HeaderNames: input.HeaderNames,
+	}
+}
+
+func upstreamErrorScriptCall(input UpstreamErrorInput) ScriptCall {
+	info := input.Info
+	return ScriptCall{
+		Kind:       "upstream_error",
+		Side:       "response",
+		Headers:    map[string][]string{},
+		Body:       json.RawMessage(`null`),
+		Info:       info,
+		Status:     input.StatusCode,
+		ScopeLevel: ScopeGlobal,
+		Upstream: &upstreamErrorFacts{
+			ChannelId: input.ChannelId,
+			Target:    input.Upstream,
+			Status:    input.StatusCode,
+			Body:      input.Body,
+		},
+	}
+}
+
+// upstreamErrorFacts is the upstream_error member of the call.
+type upstreamErrorFacts struct {
+	ChannelId int    `json:"channel_id,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Status    int    `json:"status_code"`
+	Body      string `json:"body,omitempty"`
 }
 
 func encodeScriptCall(call ScriptCall) ([]byte, error) {
@@ -282,12 +447,17 @@ func decodeRequestResult(encoded []byte) (RequestHookResult, error) {
 		return RequestHookResult{}, fmt.Errorf("%w: request rewrite has no changes", ErrInvalidResult)
 	}
 	return RequestHookResult{
-		Action:  RequestAction(result.Action),
-		Body:    result.Body,
-		Model:   result.Model,
-		Headers: result.Headers,
-		Status:  result.Status,
-		Message: result.Message,
+		Action:          RequestAction(result.Action),
+		Body:            result.Body,
+		Model:           result.Model,
+		Headers:         result.Headers,
+		Status:          result.Status,
+		Message:         result.Message,
+		PreferModel:     strings.TrimSpace(result.PreferModel),
+		PreferGroup:     strings.TrimSpace(result.PreferGroup),
+		ChannelTags:     normalizeRoutingTags(result.ChannelTags),
+		ExcludeChannels: normalizeExcludeChannels(result.ExcludeChannels),
+		Policy:          normalizePolicyOverride(result.Policy),
 	}, nil
 }
 
@@ -296,8 +466,17 @@ func decodeResponseResult(encoded []byte) (ResponseHookResult, error) {
 	if err != nil {
 		return ResponseHookResult{}, err
 	}
-	if result.Action == "rewrite" && len(result.Body) == 0 && result.Model == "" && len(result.Headers) == 0 {
-		return ResponseHookResult{}, fmt.Errorf("%w: response rewrite has no changes", ErrInvalidResult)
+	switch result.Action {
+	case "reject":
+		if result.Status < 400 || result.Status > 499 {
+			return ResponseHookResult{}, fmt.Errorf("%w: a response rejection answers 4xx, got %d", ErrInvalidResult, result.Status)
+		}
+	case "respond", "annotate":
+		return ResponseHookResult{}, fmt.Errorf("%w: a response hook cannot answer %q", ErrInvalidResult, result.Action)
+	default:
+		if result.Action == "rewrite" && len(result.Body) == 0 && result.Model == "" && len(result.Headers) == 0 {
+			return ResponseHookResult{}, fmt.Errorf("%w: response rewrite has no changes", ErrInvalidResult)
+		}
 	}
 	return ResponseHookResult{
 		Action:  ResponseAction(result.Action),
@@ -332,10 +511,119 @@ func decodeRedactResult(encoded []byte) ([]RedactMatch, error) {
 	} else if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
 	}
-	if result.Action != "" || carriesBody(result.Body) || result.Model != "" || len(result.Headers) > 0 || result.Status != 0 || result.Message != "" || result.Note != "" || len(result.Tags) > 0 {
+	if result.Action != "" || carriesBody(result.Body) || result.Model != "" || len(result.Headers) > 0 || result.Status != 0 || result.Message != "" || result.Note != "" || len(result.Tags) > 0 || result.PreferModel != "" || result.PreferGroup != "" || len(result.ChannelTags) > 0 || len(result.ExcludeChannels) > 0 || result.Policy != nil {
 		return nil, fmt.Errorf("%w: a redaction script may only answer matches", ErrInvalidResult)
 	}
 	return result.Matches, nil
+}
+
+// decodeUpstreamRequestResult reads an upstream_request answer. Only the body
+// and appended X-* headers are ever applied, so any other member is refused
+// rather than half honoured.
+func decodeUpstreamRequestResult(encoded []byte) (UpstreamRequestResult, error) {
+	result, err := decodeScriptResult(encoded)
+	if err != nil {
+		return UpstreamRequestResult{}, err
+	}
+	switch result.Action {
+	case "pass":
+		return UpstreamRequestResult{Action: RequestActionPass}, nil
+	case "rewrite":
+	default:
+		return UpstreamRequestResult{}, fmt.Errorf("%w: an upstream request hook may only pass or rewrite, got %q", ErrInvalidResult, result.Action)
+	}
+	if result.Model != "" || result.Status != 0 || result.Message != "" || result.Note != "" || len(result.Tags) > 0 || result.PreferModel != "" || result.PreferGroup != "" || len(result.ChannelTags) > 0 || len(result.ExcludeChannels) > 0 || result.Policy != nil {
+		return UpstreamRequestResult{}, fmt.Errorf("%w: an upstream request hook may change only body, X-* headers and target", ErrInvalidResult)
+	}
+	target, err := upstreamTarget(result.TargetMap)
+	if err != nil {
+		return UpstreamRequestResult{}, err
+	}
+	if !carriesBody(result.Body) && len(result.Headers) == 0 && len(target) == 0 {
+		return UpstreamRequestResult{}, fmt.Errorf("%w: upstream request rewrite has no changes", ErrInvalidResult)
+	}
+	headers := make(map[string][]string, len(result.Headers))
+	for name, values := range result.Headers {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "x-") || isCredentialHeader(name) {
+			return UpstreamRequestResult{}, fmt.Errorf("%w: upstream request header %q is not an X-* header", ErrInvalidResult, name)
+		}
+		headers[name] = values
+	}
+	body := result.Body
+	if carriesBody(body) && len(body) > SyntheticBodyLimit {
+		return UpstreamRequestResult{}, fmt.Errorf("%w: upstream request body exceeds 1 MiB", ErrInvalidResult)
+	}
+	return UpstreamRequestResult{Action: RequestActionRewrite, Body: body, Headers: headers, TargetMap: target}, nil
+}
+
+// upstreamTarget keeps the address members a script may change. The scheme and
+// the method are the Go layer's; a script reaches neither.
+func upstreamTarget(target map[string]string) (map[string]string, error) {
+	if len(target) == 0 {
+		return nil, nil
+	}
+	kept := make(map[string]string, len(target))
+	for key, value := range target {
+		switch key {
+		case "host", "path", "query":
+			kept[key] = value
+		default:
+			return nil, fmt.Errorf("%w: an upstream request target may change only host, path and query, got %q", ErrInvalidResult, key)
+		}
+	}
+	return kept, nil
+}
+
+// credentialHeaderPrefixes names the headers the Go layer keeps and a script
+// never changes: sending them from a script would let a channel binding
+// impersonate the gateway's own credentials.
+var credentialHeaderPrefixes = []string{"authorization", "x-api-key", "api-key", "proxy-authorization", "x-forwarded-", "x-real-ip", "host", "cookie"}
+
+func isCredentialHeader(name string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range credentialHeaderPrefixes {
+		if strings.HasPrefix(lowered, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCredentialHeader reports whether the Go layer owns a header, so the
+// upstream_request input omits its value.
+func IsCredentialHeader(name string) bool {
+	return isCredentialHeader(name)
+}
+
+// decodeUpstreamErrorResult reads an upstream_error answer.
+func decodeUpstreamErrorResult(encoded []byte) (UpstreamErrorResult, error) {
+	var result struct {
+		Action  string `json:"action,omitempty"`
+		Message string `json:"message,omitempty"`
+	}
+	trimmed := bytes.TrimSpace(repairWTF8Surrogates(encoded))
+	if len(trimmed) == 0 {
+		return UpstreamErrorResult{}, fmt.Errorf("%w: empty output", ErrInvalidResult)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil {
+		return UpstreamErrorResult{}, fmt.Errorf("%w: %v", ErrInvalidResult, err)
+	}
+	switch result.Action {
+	case "", "pass":
+		return UpstreamErrorResult{Action: UpstreamErrorPass}, nil
+	case "retry":
+		return UpstreamErrorResult{Action: UpstreamErrorRetry}, nil
+	case "fail":
+		message := strings.TrimSpace(result.Message)
+		if message == "" || len([]rune(message)) > 512 {
+			return UpstreamErrorResult{}, fmt.Errorf("%w: an upstream error fail needs a message of at most 512 characters", ErrInvalidResult)
+		}
+		return UpstreamErrorResult{Action: UpstreamErrorFail, Message: message}, nil
+	default:
+		return UpstreamErrorResult{}, fmt.Errorf("%w: unknown upstream error action %q", ErrInvalidResult, result.Action)
+	}
 }
 
 func carriesBody(body json.RawMessage) bool {
@@ -371,9 +659,15 @@ func decodeScriptResult(encoded []byte) (ScriptResult, error) {
 		result.Action = "pass"
 	}
 	switch result.Action {
-	case "pass", "rewrite", "reject", "annotate":
+	case "pass", "rewrite", "reject", "respond", "annotate":
 	default:
 		return ScriptResult{}, fmt.Errorf("%w: unknown action %q", ErrInvalidResult, result.Action)
+	}
+	if result.Action == "respond" && !carriesBody(result.Body) {
+		return ScriptResult{}, fmt.Errorf("%w: respond carries no body", ErrInvalidResult)
+	}
+	if result.Action == "respond" && result.Status != 0 && result.Status != 200 {
+		return ScriptResult{}, fmt.Errorf("%w: respond answers only 200, got %d", ErrInvalidResult, result.Status)
 	}
 	if result.Action == "reject" && (result.Status < 0 || result.Status > 599) {
 		return ScriptResult{}, fmt.Errorf("%w: invalid rejection status %d", ErrInvalidResult, result.Status)
@@ -476,24 +770,91 @@ func validObserveTagKey(key string) bool {
 // characters of every string under messages, input and system. A body that is
 // not a JSON object has neither.
 func BodyFacts(body []byte) (bool, int) {
+	return BodyFactsFor(body).filters()
+}
+
+// BodyFactsFor reads the read-only request facts a Hook may consult: the tool
+// names a body declares, whether it carries images or audio and how many text
+// characters it holds.
+func BodyFactsFor(body []byte) RequestFacts {
+	var facts RequestFacts
 	var document map[string]json.RawMessage
 	if json.Unmarshal(body, &document) != nil {
-		return false, 0
+		return facts
 	}
-	hasTools := false
 	for _, member := range []string{"tools", "functions"} {
 		if raw, found := document[member]; found && isJSONArray(raw) {
-			hasTools = true
+			facts.HasTools = true
+			facts.ToolNames = append(facts.ToolNames, declaredToolNames(raw)...)
 			break
 		}
 	}
-	chars := 0
-	for _, member := range []string{"messages", "input", "system"} {
+	for _, member := range []string{"messages", "input", "system", "contents", "prompt", "parts", "content"} {
 		if raw, found := document[member]; found {
-			chars += stringRunes(raw)
+			facts.ContextChars += stringRunes(raw)
+			images, audio := mediaParts(raw)
+			facts.HasImages = facts.HasImages || images
+			facts.HasAudio = facts.HasAudio || audio
 		}
 	}
-	return hasTools, chars
+	facts.ToolNames = NormalizeToolNames(facts.ToolNames)
+	return facts
+}
+
+// RequestFacts is the shape BodyFactsFor answers. HasTools and ContextChars keep
+// their historical meaning; the other members are the newer read-only facts.
+type RequestFacts struct {
+	HasTools     bool
+	ContextChars int
+	HasImages    bool
+	HasAudio     bool
+	ToolNames    []string
+}
+
+func (facts RequestFacts) filters() (bool, int) {
+	return facts.HasTools, facts.ContextChars
+}
+
+// declaredToolNames reads a tool array's declared names. OpenAI-style members
+// nest the name under function, Claude and Responses carry it at the top.
+func declaredToolNames(raw json.RawMessage) []string {
+	var entries []struct {
+		Name     string `json:"name"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			name = strings.TrimSpace(entry.Function.Name)
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func mediaParts(raw json.RawMessage) (bool, bool) {
+	hasImages := bytes.Contains(raw, []byte(`"image_url"`)) ||
+		bytes.Contains(raw, []byte(`"input_image"`)) ||
+		bytes.Contains(raw, []byte(`"image_source"`))
+	hasAudio := bytes.Contains(raw, []byte(`"input_audio"`)) ||
+		bytes.Contains(raw, []byte(`"audio_url"`)) ||
+		bytes.Contains(raw, []byte(`"inline_audio"`))
+	if bytes.Contains(raw, []byte(`"inline_data"`)) || bytes.Contains(raw, []byte(`"inlineData"`)) {
+		if bytes.Contains(raw, []byte(`"audio/`)) {
+			hasAudio = true
+		} else {
+			hasImages = true
+		}
+	}
+	return hasImages, hasAudio
 }
 
 func isJSONArray(raw json.RawMessage) bool {
@@ -556,4 +917,106 @@ func cloneHeaders(headers map[string][]string) map[string][]string {
 		cloned[name] = append([]string(nil), values...)
 	}
 	return cloned
+}
+
+// Routing hint bounds. A tag or a channel hint beyond them would turn the hint
+// into an unbounded filter, so both lists are cut to a fixed length.
+const (
+	routingTagLimit         = 16
+	routingTagLength        = 64
+	routingExcludeLimit     = 32
+	policyMaxRetriesLimit   = 3
+	policyMinTimeoutMs      = 5000
+	policyMaxTimeoutMs      = 300000
+	hookToolNameLimit       = 32
+	hookToolNameLengthLimit = 128
+)
+
+func normalizeRoutingTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(tags))
+	kept := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || len(tag) > routingTagLength {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		kept = append(kept, tag)
+		if len(kept) == routingTagLimit {
+			break
+		}
+	}
+	return kept
+}
+
+func normalizeExcludeChannels(channels []int) []int {
+	if len(channels) == 0 {
+		return nil
+	}
+	kept := make([]int, 0, len(channels))
+	for _, channel := range channels {
+		if channel <= 0 {
+			continue
+		}
+		kept = append(kept, channel)
+		if len(kept) == routingExcludeLimit {
+			break
+		}
+	}
+	return kept
+}
+
+// normalizePolicyOverride drops a policy the gateway would never apply, so a
+// malformed value cannot silently change gateway behaviour.
+func normalizePolicyOverride(policy *PolicyOverride) *PolicyOverride {
+	if policy == nil {
+		return nil
+	}
+	normalized := PolicyOverride{}
+	switch policy.Safeguard {
+	case "force", "skip":
+		normalized.Safeguard = policy.Safeguard
+	}
+	if policy.MaxRetries != nil && *policy.MaxRetries >= 0 && *policy.MaxRetries <= policyMaxRetriesLimit {
+		retries := *policy.MaxRetries
+		normalized.MaxRetries = &retries
+	}
+	if policy.TimeoutMs != nil && *policy.TimeoutMs >= policyMinTimeoutMs && *policy.TimeoutMs <= policyMaxTimeoutMs {
+		timeout := *policy.TimeoutMs
+		normalized.TimeoutMs = &timeout
+	}
+	if normalized.Safeguard == "" && normalized.MaxRetries == nil && normalized.TimeoutMs == nil {
+		return nil
+	}
+	return &normalized
+}
+
+// NormalizeToolNames keeps the declared tool names a script may read, cut to
+// the length and count limits so a long tool list cannot grow the input
+// unboundedly.
+func NormalizeToolNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	kept := make([]string, 0, min(len(names), hookToolNameLimit))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if len(name) > hookToolNameLengthLimit {
+			name = name[:hookToolNameLengthLimit]
+		}
+		kept = append(kept, name)
+		if len(kept) == hookToolNameLimit {
+			break
+		}
+	}
+	return kept
 }

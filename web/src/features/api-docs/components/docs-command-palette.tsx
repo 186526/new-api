@@ -49,6 +49,8 @@ type DocsCommandPaletteProps = {
    * section exists.
    */
   onOpenSection: (anchor: ApiProtocolId) => void
+  /** Opens the Hook guide section, which the page scrolls to below the protocols. */
+  onOpenGuide?: () => void
   supportedEndpoint?: SupportedEndpointMap
 }
 
@@ -151,6 +153,10 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
                   command={command}
                   onOpen={() => {
                     onOpenChange(false)
+                    if (command.to === 'hooks') {
+                      props.onOpenGuide?.()
+                      return
+                    }
                     props.onOpenSection(command.anchor)
                     highlightSection(command.anchor)
                   }}

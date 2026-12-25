@@ -350,17 +350,15 @@ test('mounts sandbox on first visit and preserves input when switching tabs', as
   ).toBeNull()
   await user.click(screen.getByRole('tab', { name: 'Plugin sandbox' }))
   const editor = screen.getByRole('textbox', { name: 'Arguments JSON' })
-  const editable = editor.querySelector<HTMLElement>('[contenteditable=true]')
-  if (!editable) throw new Error('Missing editable sandbox input')
-  act(() => editable.focus())
-  await user.paste('42')
-  expect(editor).toHaveTextContent('42')
+  await user.clear(editor)
+  await user.type(editor, '42')
+  expect(editor).toHaveValue('42')
   await user.click(screen.getByRole('tab', { name: 'Overview' }))
   expect(editor).not.toBeVisible()
   await user.click(screen.getByRole('tab', { name: 'Plugin sandbox' }))
-  expect(
-    screen.getByRole('textbox', { name: 'Arguments JSON' })
-  ).toHaveTextContent('42')
+  expect(screen.getByRole('textbox', { name: 'Arguments JSON' })).toHaveValue(
+    '42'
+  )
 })
 
 test('closing and reopening resets navigation and restores focus to the opener', async () => {

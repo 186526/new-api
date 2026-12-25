@@ -38,6 +38,27 @@ function getHttpStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined
 }
 
+// A rate limit or a gateway restart answers the boot refresh with no usable
+// session, and the route reports the status it read. Retrying the page is the
+// whole recovery, so both outcomes get the same wait-then-retry wording.
+function isRetryable(status: number | undefined): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504
+}
+
+function getErrorTitle(
+  error: unknown,
+  status: number | undefined,
+  t: (key: string) => string
+): string {
+  if (status === 429) {
+    return t('Too many requests')
+  }
+  if (isRetryable(status) && error instanceof Error) {
+    return error.message
+  }
+  return `${t('Oops! Something went wrong')} ${`:')`}`
+}
+
 export function GeneralError({
   className,
   minimal = false,
@@ -69,11 +90,8 @@ export function GeneralError({
   }, [error])
 
   const status = getHttpStatus(error)
-  const isRateLimited = status === 429
-  const title = isRateLimited
-    ? t('Too many requests')
-    : `${t('Oops! Something went wrong')} ${`:')`}`
-  const description = isRateLimited
+  const title = getErrorTitle(error, status, t)
+  const description = isRetryable(status)
     ? t('Please wait a moment before trying again.')
     : t('Please try again later.')
 
