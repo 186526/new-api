@@ -102,6 +102,15 @@ func authorLine(err error) int {
 	return line
 }
 
+// scriptProblemMessage keeps the sentence a user reads and answers the
+// compiler's location beside it, so a dialog never shows the sandbox's stack.
+func scriptProblemMessage(err error) string {
+	if line := authorLine(err); line > 0 {
+		return fmt.Sprintf("The script does not compile (line %d)", line)
+	}
+	return "The script does not compile"
+}
+
 func answerScriptProblem(c *gin.Context, draft json.RawMessage, err error) {
 	message := err.Error()
 	scriptKey, line := locatingScriptFailure(draft, message)

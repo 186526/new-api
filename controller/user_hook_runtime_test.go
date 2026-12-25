@@ -96,4 +96,11 @@ func TestUserHookTestAndPlaygroundReportAUserScope(t *testing.T) {
 			assert.Contains(t, recorder.Body.String(), `"user"`, recorder.Body.String())
 		})
 	}
+	// A draft the user runtime refuses answers the line, not a bare 400.
+	body, err := json.Marshal(map[string]any{"script": "function requestHook("})
+	require.NoError(t, err)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/pg/hookjs/test", string(body), 7)
+	TestUserHookJs(c)
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "does not compile", recorder.Body.String())
 }

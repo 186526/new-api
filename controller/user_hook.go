@@ -115,13 +115,7 @@ func CreateUserHook(c *gin.Context) {
 	if !ok {
 		return
 	}
-	count, err := model.CountUserHooks(userId)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if count >= int64(user_hook.Get().MaxScriptsPerUser) {
-		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("You have reached the script limit"))
+	if !userHookHasRoom(c, userId) {
 		return
 	}
 	enabled := request.Enabled == nil || *request.Enabled
@@ -284,13 +278,28 @@ func bindUserHookSave(c *gin.Context) (userHookSaveRequest, bool) {
 	return request, true
 }
 
+// userHookHasRoom answers whether the user may add one more script, after the
+// draft it adds has been checked.
+func userHookHasRoom(c *gin.Context, userId int) bool {
+	count, err := model.CountUserHooks(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	if count >= int64(user_hook.Get().MaxScriptsPerUser) {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("You have reached the script limit"))
+		return false
+	}
+	return true
+}
+
 func saveUserHookSource(c *gin.Context, source string) bool {
 	if len(source) > user_hook.MaxScriptBytes() {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
 		return false
 	}
 	if err := hookjs.CompileUserSource(source, ""); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script does not compile"), gin.H{"line": authorLine(err)})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(scriptProblemMessage(err)), gin.H{"line": authorLine(err)})
 		return false
 	}
 	return true

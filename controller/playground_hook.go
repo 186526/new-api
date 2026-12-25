@@ -45,18 +45,10 @@ func TestUserHookJs(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
 		return
 	}
-	if len(request.Script) > user_hook.MaxScriptBytes() {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
-		return
-	}
-	if err := hookjs.CompileUserSource(request.Script, ""); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script does not compile"), gin.H{"line": authorLine(err)})
-		return
-	}
 	started := time.Now()
 	result, err := runPlaygroundHook(request)
 	if err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()), gin.H{"line": authorLine(err)})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(scriptProblemMessage(err)), gin.H{"line": authorLine(err)})
 		return
 	}
 	common.ApiSuccess(c, gin.H{"result": result, "duration_ms": time.Since(started).Milliseconds()})
@@ -94,7 +86,7 @@ func readPlaygroundHookTest(c *gin.Context) (playgroundHookTestRequest, error) {
 func runPlaygroundHook(request playgroundHookTestRequest) (any, error) {
 	scripts, err := hookjs.CompileUserSet(map[string]string{"user": request.Script})
 	if err != nil {
-		return nil, err
+		return nil, errors.New(scriptProblemMessage(err))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), user_hook.Timeout())
 	defer cancel()
