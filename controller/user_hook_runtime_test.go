@@ -5,6 +5,7 @@ package controller
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,4 +115,16 @@ func TestPlaygroundHookTestRunsAResponseDraftAtTheUserScope(t *testing.T) {
 	TestUserHookJs(c)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), "seen user", recorder.Body.String())
+}
+
+func TestPlaygroundHookTestRefusesADraftOverTheConfiguredLimit(t *testing.T) {
+	setupUserHookTestDB(t)
+	publishUserHookLimits(true, 10, 100, 100)
+	script := `function requestHook() { return { action: "pass" }; }` + strings.Repeat(";", 1000)
+	body, err := json.Marshal(map[string]any{"script": script})
+	require.NoError(t, err)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/pg/hookjs/test", string(body), 7)
+	TestUserHookJs(c)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "too large", recorder.Body.String())
 }

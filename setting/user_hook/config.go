@@ -101,7 +101,8 @@ func available(current Setting, group string) bool {
 
 // MaxScriptBytes returns the per-script source limit the controller enforces.
 func MaxScriptBytes() int {
-	return min(max(setting.MaxScriptBytes, MinScriptBytes), DefaultMaxScriptBytes)
+	current := active.Load().(Setting)
+	return min(max(current.MaxScriptBytes, MinScriptBytes), DefaultMaxScriptBytes)
 }
 
 // Timeout bounds one user Hook call.

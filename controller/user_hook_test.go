@@ -52,8 +52,12 @@ func setupUserHookTestDB(t *testing.T) {
 // publishUserHookSetting pins the switch for tests that do not want to write
 // the process-wide option group.
 func publishUserHookSetting(enabled bool, maxScripts, timeoutMs int) {
+	publishUserHookLimits(enabled, maxScripts, 32768, timeoutMs)
+}
+
+func publishUserHookLimits(enabled bool, maxScripts, maxBytes, timeoutMs int) {
 	user_hook.Publish(user_hook.Setting{
-		Enabled: enabled, MaxScriptsPerUser: maxScripts, MaxScriptBytes: 32768, TimeoutMs: timeoutMs,
+		Enabled: enabled, MaxScriptsPerUser: maxScripts, MaxScriptBytes: maxBytes, TimeoutMs: timeoutMs,
 	})
 }
 
