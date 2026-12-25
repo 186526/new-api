@@ -104,3 +104,14 @@ func TestUserHookTestAndPlaygroundReportAUserScope(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), "does not compile", recorder.Body.String())
 }
+
+func TestPlaygroundHookTestRunsAResponseDraftAtTheUserScope(t *testing.T) {
+	setupUserHookTestDB(t)
+	script := `function responseHook(input) { return { action: "rewrite", model: "seen " + String(input.scope) }; }`
+	body, err := json.Marshal(map[string]any{"script": script, "mode": "response", "body": map[string]any{"choices": []any{}}})
+	require.NoError(t, err)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/pg/hookjs/test", string(body), 7)
+	TestUserHookJs(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "seen user", recorder.Body.String())
+}

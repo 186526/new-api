@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -48,10 +50,22 @@ func TestUserHookJs(c *gin.Context) {
 	started := time.Now()
 	result, err := runPlaygroundHook(request)
 	if err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(scriptProblemMessage(err)), gin.H{"line": authorLine(err)})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(playgroundHookFailure(err)), gin.H{"line": authorLine(err)})
 		return
 	}
 	common.ApiSuccess(c, gin.H{"result": result, "duration_ms": time.Since(started).Milliseconds()})
+}
+
+// playgroundHookFailure answers what the user reads: a draft that does not
+// compile is named as such, a draft that threw keeps its own message.
+func playgroundHookFailure(err error) string {
+	if line := authorLine(err); line > 0 {
+		return fmt.Sprintf("The script does not compile (line %d)", line)
+	}
+	if strings.Contains(err.Error(), "quickjs compile failed") {
+		return "The script does not compile"
+	}
+	return err.Error()
 }
 
 func playgroundHookAvailable(c *gin.Context) bool {
@@ -86,7 +100,7 @@ func readPlaygroundHookTest(c *gin.Context) (playgroundHookTestRequest, error) {
 func runPlaygroundHook(request playgroundHookTestRequest) (any, error) {
 	scripts, err := hookjs.CompileUserSet(map[string]string{"user": request.Script})
 	if err != nil {
-		return nil, errors.New(scriptProblemMessage(err))
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), user_hook.Timeout())
 	defer cancel()
