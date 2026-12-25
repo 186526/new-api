@@ -120,7 +120,7 @@ func locatingScriptFailure(draft json.RawMessage, message string) (string, int) 
 	if err != nil {
 		return "", 0
 	}
-	return locateDraftFailure(sources, errors.New(message))
+	return locateDraftFailure(sources, errors.New(message), hookjs.CompileSources)
 }
 
 // TestHookJSScript answers one question: does the setting or a draft compile,
@@ -240,11 +240,23 @@ func runHookJSTest(request hookJSTestRequest, userScope bool) hookJSTestResult {
 		sources = parsed
 	}
 	check := hookjs.Compile
+	compileOne := hookjs.CompileSources
 	if userScope {
-		check = func(sources map[string]string) error { return hookjs.CompileUserSource(sources["user"], "") }
+		check = func(sources map[string]string) error {
+			for _, source := range sources {
+				return hookjs.CompileUserSource(source, "")
+			}
+			return nil
+		}
+		compileOne = func(sources map[string]string) error {
+			for _, source := range sources {
+				return hookjs.CompileUserSource(source, "")
+			}
+			return nil
+		}
 	}
 	if err := check(sources); err != nil {
-		key, line := locateDraftFailure(sources, err)
+		key, line := locateDraftFailure(sources, err, compileOne)
 		return hookJSTestResult{Status: hookJSTestInvalid, Field: key, Line: line, Message: err.Error()}
 	}
 	if request.Key == "" && request.Model == "" {
@@ -352,9 +364,9 @@ func runHookJSRedactSample(ctx context.Context, scripts *hookjs.ScriptSet, key s
 
 // locateDraftFailure compiles each source on its own to name the one that does
 // not compile.
-func locateDraftFailure(sources map[string]string, compileErr error) (string, int) {
+func locateDraftFailure(sources map[string]string, compileErr error, compileOne func(map[string]string) error) (string, int) {
 	for key, source := range sources {
-		if err := hookjs.CompileSources(map[string]string{key: source}); err != nil {
+		if err := compileOne(map[string]string{key: source}); err != nil {
 			return key, authorLine(err)
 		}
 	}

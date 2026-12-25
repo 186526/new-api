@@ -49,3 +49,32 @@ func TestPlaygroundHookTestRedactsTextTheDraftNames(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), `"label":"ticket"`)
 }
+
+func TestUserHookCreateRefusesAScriptThatDoesNotCompile(t *testing.T) {
+	setupUserHookTestDB(t)
+	body, err := json.Marshal(map[string]any{"name": "broken", "mode": "gateway", "script": "function requestHook("})
+	require.NoError(t, err)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks", string(body), 7)
+	CreateUserHook(c)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "does not compile")
+}
+
+func TestUserHookTestAndPlaygroundReportAUserScope(t *testing.T) {
+	setupUserHookTestDB(t)
+	script := `function requestHook(input) { return { action: "reject", status: 403, message: String(input.scope) }; }`
+	for _, path := range []string{"/api/user/hooks/test", "/pg/hookjs/test"} {
+		t.Run(path, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"script": script, "body": map[string]any{"model": "gpt-4o-mini"}})
+			require.NoError(t, err)
+			c, recorder := userHookTestContext(t, http.MethodPost, path, string(body), 7)
+			if path == "/pg/hookjs/test" {
+				TestUserHookJs(c)
+			} else {
+				TestUserHook(c)
+			}
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), `"user"`, recorder.Body.String())
+		})
+	}
+}

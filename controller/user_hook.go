@@ -273,7 +273,7 @@ func saveUserHookSource(c *gin.Context, source string) bool {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
 		return false
 	}
-	if err := hookjs.CompileSources(map[string]string{"user": source}); err != nil {
+	if err := hookjs.CompileUserSource(source, ""); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script does not compile"), gin.H{"line": authorLine(err)})
 		return false
 	}

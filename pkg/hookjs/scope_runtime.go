@@ -31,6 +31,14 @@ func newScriptRuntimeForScope(ctx context.Context, source string, name string, f
 	if err != nil {
 		return nil, err
 	}
+	if compileOnly {
+		if checker, ok := runtime.factory.(scriptCompiler); ok {
+			if err := checker.checkScript(ctx, source); err != nil {
+				_ = runtime.Close(ctx)
+				return nil, err
+			}
+		}
+	}
 	if named, ok := runtime.factory.(scriptNamer); ok {
 		runtime.factory = named.withScriptName(name)
 	}

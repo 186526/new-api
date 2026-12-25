@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 )
 
 // Compile reports whether every source compiles, naming the failing script and
@@ -13,9 +12,6 @@ import (
 func Compile(sources map[string]string) error {
 	for _, key := range sortedScriptKeys(sources) {
 		source := sources[key]
-		if strings.TrimSpace(source) == "" {
-			continue
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), scriptLoadTimeout)
 		err := checkScript(ctx, source, key)
 		cancel()
