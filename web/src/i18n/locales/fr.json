@@ -3383,7 +3383,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "Projets liés",
     "footer.defaultCopyright": "Tous droits réservés.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
+    "footer.newapi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "Pour les canaux personnalisés avancés, ceci ne s’applique qu’aux routes /v1/responses sans conversion de protocole.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Pour les canaux ajoutés après le 10 mai 2025, pas besoin de supprimer \".\" des noms de modèles lors du déploiement",
     "For private deployments, format: https://fastgpt.run/api/openapi": "Pour les déploiements privés, format : https://fastgpt.run/api/openapi",
@@ -8486,6 +8486,10 @@
     "Enter a model name": "Saisissez un nom de modèle",
     "Enter a group name": "Saisissez un nom de groupe",
     "Hook script for extra matches": "Script Hook pour les correspondances supplémentaires",
-    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "Les correspondances signalées par ce script Hook sont masquées avec le reste de la requête. Un script en échec bloque la requête."
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "Les correspondances signalées par ce script Hook sont masquées avec le reste de la requête. Un script en échec bloque la requête.",
+    "Group or model": "Groupe ou modèle",
+    "Match": "Correspondance",
+    "Add a rule, then write or insert a script.": "Ajoutez une règle, puis écrivez ou insérez un script.",
+    "Write a script or insert a template": "Écrivez un script ou insérez un modèle"
   }
 }

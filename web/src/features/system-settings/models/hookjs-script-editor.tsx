@@ -43,6 +43,7 @@ import {
 
 export type HookScriptEditorProps = {
   label: string
+  placeholder?: string
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -184,6 +185,11 @@ export function HookScriptEditor(props: HookScriptEditorProps) {
         className='text-foreground px-2 py-1 font-mono text-xs'
         data-testid='hook-script-editor'
       />
+      {props.placeholder ? (
+        <p className='text-muted-foreground px-2 pb-1 text-xs'>
+          {props.placeholder}
+        </p>
+      ) : null}
     </div>
   )
 }

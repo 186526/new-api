@@ -3377,7 +3377,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "相關項目",
     "footer.defaultCopyright": "版權所有。",
-    "footer.new\u0061pi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
+    "footer.newapi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "進階自訂渠道僅對 /v1/responses 且不做協定轉換的路由生效。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "對於 2025 年 5 月 10 日之後新增的渠道，在部署時無需從模型名稱中移除 \".\"",
     "For private deployments, format: https://fastgpt.run/api/openapi": "對於私有部署，格式為：https://fastgpt.run/api/openapi",
@@ -8480,6 +8480,10 @@
     "Enter a model name": "輸入模型名稱",
     "Enter a group name": "輸入分組名稱",
     "Hook script for extra matches": "附加匹配的 Hook 腳本",
-    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "此 Hook 腳本回報的匹配會和請求的其餘內容一起脫敏。腳本執行失敗時，請求會被拒絕。"
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "此 Hook 腳本回報的匹配會和請求的其餘內容一起脫敏。腳本執行失敗時，請求會被拒絕。",
+    "Group or model": "分組或模型",
+    "Match": "比對方式",
+    "Add a rule, then write or insert a script.": "新增規則後填寫或插入腳本。",
+    "Write a script or insert a template": "撰寫腳本或插入範本"
   }
 }

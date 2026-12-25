@@ -80,8 +80,26 @@ export type HookScriptRule = {
   script: string
 }
 
+// A rule names where its script runs; the three names and the script itself are
+// the only members the gateway reads.
+export type HookScriptField = {
+  key: string
+  path: string
+  mode: string
+  script: string
+}
+
+export type HookScriptName = 'key' | 'path' | 'mode'
+
+export const hookScriptModes = [
+  { value: 'exact', label: 'Exact' },
+  { value: 'model', label: 'Model' },
+] as const
+
+export type HookScriptMode = (typeof hookScriptModes)[number]['value']
+
 // A script only lives on a rule whose key, path and mode already name where it
-// runs; a blank array entry is left for the JSON editor to show.
+// runs.
 export function isHookScriptField(rule: unknown): rule is RawHookField {
   if (typeof rule !== 'object' || rule === null) {
     return false
@@ -110,6 +128,63 @@ export function readHookScriptFields(raw: string): HookScriptRule[] {
       },
     ]
   })
+}
+
+type HookDocument = { fields?: unknown[] }
+
+function readDocument(raw: string): HookDocument | null {
+  const parsed: unknown = JSON.parse(raw)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null
+  }
+  const document = parsed as HookDocument
+  if (document.fields !== undefined && !Array.isArray(document.fields)) {
+    return null
+  }
+  return document
+}
+
+function writeDocument(document: HookDocument, fields: unknown[]) {
+  return JSON.stringify({ ...document, fields }, null, 2)
+}
+
+// appendHookScriptField answers the setting with one more rule, written to the
+// document even when it still held no "fields" member.
+export function appendHookScriptField(
+  raw: string,
+  rule: HookScriptField
+): string {
+  const document = readDocument(raw) ?? {}
+  const fields = Array.isArray(document.fields) ? document.fields : []
+  return writeDocument(document, [...fields, rule])
+}
+
+export function removeHookScriptField(raw: string, index: number): string {
+  const document = readDocument(raw)
+  if (!document || !Array.isArray(document.fields)) {
+    return raw
+  }
+  return writeDocument(
+    document,
+    document.fields.filter((_, position) => position !== index)
+  )
+}
+
+export function updateHookScriptName(
+  raw: string,
+  index: number,
+  patch: Partial<Record<HookScriptName, string>>
+): string {
+  const document = readDocument(raw)
+  if (!document || !Array.isArray(document.fields)) {
+    return raw
+  }
+  const fields = document.fields.map((rule, position) =>
+    position === index && typeof rule === 'object' && rule !== null
+      ? { ...rule, ...patch }
+      : rule
+  )
+  return writeDocument(document, fields)
 }
 
 export function replaceHookScriptFields(

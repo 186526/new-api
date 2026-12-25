@@ -3377,7 +3377,7 @@
     "footer.columns.related.links.oneApi": "1つのAPI",
     "footer.columns.related.title": "関連プロジェクト",
     "footer.defaultCopyright": "すべての権利を留保します。",
-    "footer.new\u0061pi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
+    "footer.newapi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "高度なカスタムチャネルでは、プロトコル変換を行わない /v1/responses ルートにのみ適用されます。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "2025 年 5 月 10 日以降に追加されたチャネルの場合、デプロイ時にモデル名から「.」を削除する必要はありません",
     "For private deployments, format: https://fastgpt.run/api/openapi": "プライベートデプロイメントの場合、形式: https://fastgpt.run/api/openapi",
@@ -8480,6 +8480,10 @@
     "Enter a model name": "モデル名を入力",
     "Enter a group name": "グループ名を入力",
     "Hook script for extra matches": "追加一致検出用の Hook スクリプト",
-    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "この Hook スクリプトが報告した一致はリクエストの残りの内容とまとめてマスクされます。スクリプトが失敗した場合、リクエストは拒否されます。"
+    "Matches reported by this Hook script are redacted with the rest of the request. A script that fails blocks the request.": "この Hook スクリプトが報告した一致はリクエストの残りの内容とまとめてマスクされます。スクリプトが失敗した場合、リクエストは拒否されます。",
+    "Group or model": "グループまたはモデル",
+    "Match": "照合",
+    "Add a rule, then write or insert a script.": "ルールを追加し、スクリプトを記述するかテンプレートを挿入してください。",
+    "Write a script or insert a template": "スクリプトを記述するかテンプレートを挿入します"
   }
 }

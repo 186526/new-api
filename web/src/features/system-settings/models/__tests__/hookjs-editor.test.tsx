@@ -34,11 +34,11 @@ afterEach(() => {
 type FormValues = { hookjs: string }
 
 function renderEditor(hookjs: string) {
-  let current = hookjs
+  const current = { value: hookjs }
 
   function Harness() {
     const form = useForm<FormValues>({ defaultValues: { hookjs } })
-    current = form.getValues('hookjs')
+    current.value = form.watch('hookjs')
     return (
       <Form {...form}>
         <HookJSEditor<FormValues>
@@ -53,7 +53,7 @@ function renderEditor(hookjs: string) {
 
   render(<Harness />)
   return {
-    value: () => current,
+    value: () => current.value,
   }
 }
 
@@ -128,4 +128,46 @@ it('inserts the redactHook template into the rule the field is editing', async (
   expect(parseHookSetting(textarea.value).valid).toBe(true)
   expect(() => new Function(expected)).not.toThrow()
   expect(expected).toContain('function redactHook(input)')
+})
+
+it('adds a rule to an empty setting and edits its names', async () => {
+  const user = userEvent.setup()
+  const editor = renderEditor('{"fields": []}')
+
+  await user.click(screen.getByRole('button', { name: 'Add rule' }))
+  expect(parseHookSetting(editor.value()).fields).toHaveLength(1)
+
+  await user.type(
+    screen.getByRole('textbox', { name: 'Group or model' }),
+    'gpt-4o-mini'
+  )
+  expect(parseHookSetting(editor.value()).fields[0]).toMatchObject({
+    key: 'gpt-4o-mini',
+  })
+
+  await user.type(
+    screen.getByRole('textbox', { name: 'Path' }),
+    '/v1/chat/completions'
+  )
+  expect(parseHookSetting(editor.value()).fields[0]).toMatchObject({
+    path: '/v1/chat/completions',
+  })
+})
+
+it('deletes a rule and keeps the others', async () => {
+  const user = userEvent.setup()
+  const editor = renderEditor(
+    JSON.stringify({
+      fields: [
+        { key: 'first', path: '', mode: 'exact', script: 'function hook(){}' },
+        { key: 'second', path: '', mode: 'exact', script: 'function hook(){}' },
+      ],
+    })
+  )
+
+  await user.click(screen.getAllByRole('button', { name: 'Delete rule' })[0])
+  const remaining = parseHookSetting(editor.value()).fields
+  expect(remaining).toHaveLength(1)
+  expect(remaining[0]).toMatchObject({ key: 'second' })
+  expect(editor.value()).not.toContain('"first"')
 })
