@@ -8494,6 +8494,7 @@
     "Group or model": "Группа или модель",
     "Match": "Совпадение",
     "Add a rule, then write or insert a script.": "Добавьте правило, затем напишите или вставьте скрипт.",
-    "Write a script or insert a template": "Напишите скрипт или вставьте шаблон"
+    "Write a script or insert a template": "Напишите скрипт или вставьте шаблон",
+    "No script matches this rule.": "Ни один скрипт не соответствует этому правилу."
   }
 }

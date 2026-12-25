@@ -252,6 +252,9 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 	if request.Mode == hookJSTestModeRedact {
 		return runHookJSRedactSample(ctx, scripts, key, request)
 	}
+	if request.Mode == hookJSTestModeResponse {
+		return runHookJSResponseSample(ctx, scripts, key, request)
+	}
 	answer, err := scripts.Request(ctx, key, hookjs.RequestHookInput{
 		Headers: request.Headers,
 		Body:    request.Body,
@@ -273,6 +276,32 @@ func runHookJSTest(request hookJSTestRequest) hookJSTestResult {
 	return hookJSTestResult{
 		Status: hookJSTestOK, Key: key, Action: action, Message: answer.Message,
 		Body: answer.Body, Model: answer.Model, Headers: answer.Headers, Mode: request.Mode,
+	}
+}
+
+// hookJSResponseSample stands in for the answer a relayed request receives,
+// so a rule that only defines responseHook is run instead of its request side.
+var hookJSResponseSample = json.RawMessage(`{"id":"chatcmpl-sample","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}`)
+
+// runHookJSResponseSample runs the draft's responseHook against the sample
+// answer and reports the action it answered.
+func runHookJSResponseSample(ctx context.Context, scripts *hookjs.ScriptSet, key string, request hookJSTestRequest) hookJSTestResult {
+	answer, err := scripts.Response(ctx, key, hookjs.ResponseHookInput{
+		Headers:    request.Headers,
+		Body:       hookJSResponseSample,
+		Info:       hookjs.HookInfo{Model: request.Model, Group: request.Group, Path: request.Path, Method: http.MethodPost},
+		StatusCode: http.StatusOK,
+	})
+	if err != nil {
+		return hookJSTestResult{Status: hookJSTestError, Key: key, Mode: hookJSTestModeResponse, Message: err.Error()}
+	}
+	action := string(answer.Action)
+	if action == "" {
+		action = string(hookjs.ResponseActionPass)
+	}
+	return hookJSTestResult{
+		Status: hookJSTestOK, Key: key, Action: action, Message: answer.Message,
+		Body: answer.Body, Model: answer.Model, Headers: answer.Headers, Mode: hookJSTestModeResponse,
 	}
 }
 

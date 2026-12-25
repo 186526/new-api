@@ -392,6 +392,19 @@ func (s *ScriptSet) Request(ctx context.Context, key string, input RequestHookIn
 	return runtime.Request(ctx, cloneRequestHookInput(input))
 }
 
+// Response runs the response Hook of this set under key, on a process-local
+// copy so a test never reaches the published set's runtime pool.
+func (s *ScriptSet) Response(ctx context.Context, key string, input ResponseHookInput) (ResponseHookResult, error) {
+	if s == nil || s.scripts == nil {
+		return ResponseHookResult{}, errors.New("hookjs script set is closed")
+	}
+	runtime, ok := s.scripts.runtimes[key]
+	if !ok {
+		return ResponseHookResult{}, errors.New("hookjs script is not in this set")
+	}
+	return runtime.Response(ctx, cloneResponseHookInput(input))
+}
+
 // Redact runs the redaction Hook of this set under key.
 func (s *ScriptSet) Redact(ctx context.Context, key string, input RedactHookInput) ([]RedactMatch, error) {
 	if s == nil || s.scripts == nil {

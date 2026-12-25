@@ -8488,6 +8488,7 @@
     "Group or model": "Group or model",
     "Match": "Match",
     "Add a rule, then write or insert a script.": "Add a rule, then write or insert a script.",
-    "Write a script or insert a template": "Write a script or insert a template"
+    "Write a script or insert a template": "Write a script or insert a template",
+    "No script matches this rule.": "No script matches this rule."
   }
 }

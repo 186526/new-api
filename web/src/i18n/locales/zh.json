@@ -8484,6 +8484,7 @@
     "Group or model": "分组或模型",
     "Match": "匹配方式",
     "Add a rule, then write or insert a script.": "添加规则后填写或插入脚本。",
-    "Write a script or insert a template": "编写脚本或插入模板"
+    "Write a script or insert a template": "编写脚本或插入模板",
+    "No script matches this rule.": "没有脚本匹配这条规则。"
   }
 }

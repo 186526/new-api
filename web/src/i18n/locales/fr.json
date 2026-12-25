@@ -8490,6 +8490,7 @@
     "Group or model": "Groupe ou modèle",
     "Match": "Correspondance",
     "Add a rule, then write or insert a script.": "Ajoutez une règle, puis écrivez ou insérez un script.",
-    "Write a script or insert a template": "Écrivez un script ou insérez un modèle"
+    "Write a script or insert a template": "Écrivez un script ou insérez un modèle",
+    "No script matches this rule.": "Aucun script ne correspond à cette règle."
   }
 }

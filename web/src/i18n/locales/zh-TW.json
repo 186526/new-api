@@ -8484,6 +8484,7 @@
     "Group or model": "分組或模型",
     "Match": "比對方式",
     "Add a rule, then write or insert a script.": "新增規則後填寫或插入腳本。",
-    "Write a script or insert a template": "撰寫腳本或插入範本"
+    "Write a script or insert a template": "撰寫腳本或插入範本",
+    "No script matches this rule.": "沒有腳本符合這條規則。"
   }
 }

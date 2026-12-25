@@ -8484,6 +8484,7 @@
     "Group or model": "グループまたはモデル",
     "Match": "照合",
     "Add a rule, then write or insert a script.": "ルールを追加し、スクリプトを記述するかテンプレートを挿入してください。",
-    "Write a script or insert a template": "スクリプトを記述するかテンプレートを挿入します"
+    "Write a script or insert a template": "スクリプトを記述するかテンプレートを挿入します",
+    "No script matches this rule.": "このルールに一致するスクリプトはありません。"
   }
 }

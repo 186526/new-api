@@ -185,7 +185,7 @@ export function HookScriptEditor(props: HookScriptEditorProps) {
         className='text-foreground px-2 py-1 font-mono text-xs'
         data-testid='hook-script-editor'
       />
-      {props.placeholder ? (
+      {props.placeholder && !props.value ? (
         <p className='text-muted-foreground px-2 pb-1 text-xs'>
           {props.placeholder}
         </p>

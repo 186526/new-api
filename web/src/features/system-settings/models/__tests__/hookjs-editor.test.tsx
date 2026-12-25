@@ -162,6 +162,7 @@ it('deletes a rule and keeps the others', async () => {
         { key: 'first', path: '', mode: 'exact', script: 'function hook(){}' },
         { key: 'second', path: '', mode: 'exact', script: 'function hook(){}' },
       ],
+      size: 2,
     })
   )
 
@@ -170,4 +171,30 @@ it('deletes a rule and keeps the others', async () => {
   expect(remaining).toHaveLength(1)
   expect(remaining[0]).toMatchObject({ key: 'second' })
   expect(editor.value()).not.toContain('"first"')
+  expect(JSON.parse(editor.value()).size).toBe(1)
+
+  // The panel left behind must show the rule that is still there, or the
+  // next keystroke would write the deleted rule's name onto it.
+  const input = screen.getByRole('textbox', { name: 'Group or model' })
+  expect((input as HTMLInputElement).value).toBe('second')
+  await user.type(input, '-2')
+  expect(parseHookSetting(editor.value()).fields[0]).toMatchObject({
+    key: 'second-2',
+  })
+})
+
+it('adds a rule to an empty setting left as a blank editor', async () => {
+  const user = userEvent.setup()
+  const editor = renderEditor('')
+
+  await user.click(screen.getByRole('button', { name: 'Add rule' }))
+  expect(parseHookSetting(editor.value()).fields).toHaveLength(1)
+})
+
+it('adds no rule while the setting is not valid JSON', async () => {
+  renderEditor('{"fields": [')
+
+  expect(
+    screen.getByRole('button', { name: 'Add rule' }).hasAttribute('disabled')
+  ).toBe(true)
 })

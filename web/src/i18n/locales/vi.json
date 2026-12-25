@@ -8484,6 +8484,7 @@
     "Group or model": "Nhóm hoặc mô hình",
     "Match": "Khớp",
     "Add a rule, then write or insert a script.": "Thêm quy tắc, sau đó viết hoặc chèn script.",
-    "Write a script or insert a template": "Viết script hoặc chèn mẫu"
+    "Write a script or insert a template": "Viết script hoặc chèn mẫu",
+    "No script matches this rule.": "Không có tập lệnh nào khớp với quy tắc này."
   }
 }

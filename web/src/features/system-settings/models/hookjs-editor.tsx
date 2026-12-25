@@ -34,6 +34,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -149,34 +150,26 @@ function HookRulePanel(props: {
   onBlur?: () => void
 }) {
   const { t } = useTranslation()
-  const [names, setNames] = useState(() => ({
-    key: props.rule.key,
-    path: props.rule.path,
-  }))
-  const changeName = (name: 'key' | 'path', value: string) => {
-    props.onChange({ [name]: value })
-    setNames((previous) => ({ ...previous, [name]: value }))
-  }
   const ariaName = props.rule.key || String(props.rule.index + 1)
   return (
     <div className='space-y-2'>
       <div className='flex flex-wrap items-end gap-2'>
         <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
           <span className='text-muted-foreground'>{t('Group or model')}</span>
-          <input
-            className='border-input bg-background h-8 w-full rounded-md border px-2 text-xs'
-            value={names.key}
+          <Input
+            className='h-8 text-xs'
+            value={props.rule.key}
             aria-label={t('Group or model')}
-            onChange={(event) => changeName('key', event.target.value)}
+            onChange={(event) => props.onChange({ key: event.target.value })}
           />
         </label>
         <label className='flex min-w-40 flex-1 flex-col gap-1 text-xs'>
           <span className='text-muted-foreground'>{t('Path')}</span>
-          <input
-            className='border-input bg-background h-8 w-full rounded-md border px-2 text-xs'
-            value={names.path}
+          <Input
+            className='h-8 text-xs'
+            value={props.rule.path}
             aria-label={t('Path')}
-            onChange={(event) => changeName('path', event.target.value)}
+            onChange={(event) => props.onChange({ path: event.target.value })}
           />
         </label>
         <div className='flex flex-col gap-1 text-xs'>
@@ -243,7 +236,9 @@ export function HookJSEditor<T extends FieldValues>(
       return
     }
     const setting = parseHookSetting(draft)
-    const rules = readHookScriptFields(draft)
+    const rules = readHookScriptFields(draft).filter(
+      (rule) => rule.script.trim() !== ''
+    )
     if (!setting.valid || rules.length === 0) {
       setCompileError({
         message: t('Add a script before you check it.'),
@@ -259,6 +254,7 @@ export function HookJSEditor<T extends FieldValues>(
             hookjs: document,
             key: rule.key,
             model: rule.mode === 'model' ? rule.key : '',
+            path: rule.path,
             mode: hookModeFor(rule.script),
             body: syntheticBody,
           }
@@ -266,9 +262,16 @@ export function HookJSEditor<T extends FieldValues>(
         const result = requireServerSuccess(response.data).data
         if (result?.status === 'invalid' || result?.status === 'error') {
           setCompileError({
-            field: rule.key || String(rule.index + 1),
+            field: result.field || rule.key || String(rule.index + 1),
             line: result.line,
             message: result.message ?? t('Compilation failed'),
+          })
+          return
+        }
+        if (result?.status === 'skipped') {
+          setCompileError({
+            field: rule.key || String(rule.index + 1),
+            message: t('No script matches this rule.'),
           })
           return
         }
@@ -315,6 +318,7 @@ export function HookJSEditor<T extends FieldValues>(
                   type='button'
                   variant='outline'
                   size='sm'
+                  disabled={!parsed.valid}
                   onClick={() => {
                     const next = appendHookScriptField(draft, {
                       key: '',

@@ -133,7 +133,15 @@ export function readHookScriptFields(raw: string): HookScriptRule[] {
 type HookDocument = { fields?: unknown[] }
 
 function readDocument(raw: string): HookDocument | null {
-  const parsed: unknown = JSON.parse(raw)
+  if (!raw.trim()) {
+    return {}
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return null
   }
@@ -144,8 +152,14 @@ function readDocument(raw: string): HookDocument | null {
   return document
 }
 
+// A stored "size" counts the rules the save last wrote, and the gateway refuses
+// a size above the list it reads, so a rewrite carries the new count along.
 function writeDocument(document: HookDocument, fields: unknown[]) {
-  return JSON.stringify({ ...document, fields }, null, 2)
+  const next: HookDocument & { size?: number } = { ...document, fields }
+  if (typeof next.size === 'number') {
+    next.size = fields.length
+  }
+  return JSON.stringify(next, null, 2)
 }
 
 // appendHookScriptField answers the setting with one more rule, written to the
@@ -154,7 +168,10 @@ export function appendHookScriptField(
   raw: string,
   rule: HookScriptField
 ): string {
-  const document = readDocument(raw) ?? {}
+  const document = readDocument(raw)
+  if (!document) {
+    return raw
+  }
   const fields = Array.isArray(document.fields) ? document.fields : []
   return writeDocument(document, [...fields, rule])
 }
