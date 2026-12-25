@@ -52,7 +52,7 @@ func enforceRequestRedaction(ctx *gin.Context, authenticated *model.Token) bool 
 		stored = *authenticated
 	}
 	stored.Key = authenticated.Key
-	policy, restoreRequested, err := compileTokenRedaction(stored, guardrails)
+	policy, restoreRequested, hookScriptKey, err := compileTokenRedaction(stored, guardrails)
 	if err != nil {
 		return rejectRequestRedaction(ctx, http.StatusServiceUnavailable, "Request redaction settings are invalid.")
 	}
@@ -67,6 +67,11 @@ func enforceRequestRedaction(ctx *gin.Context, authenticated *model.Token) bool 
 	if err != nil {
 		return rejectRequestRedaction(ctx, http.StatusServiceUnavailable, "Request redaction is unavailable.")
 	}
+	session.UseDetector(redaction.NewHookSpanDetector(redaction.HookDetectorRequest{
+		ScriptKey:  hookScriptKey,
+		TokenGroup: stored.Group,
+		TokenID:    stored.Id,
+	}))
 	return rewriteProtectedRequest(ctx, session, format)
 }
 
@@ -131,7 +136,7 @@ func rewriteProtectedRequest(ctx *gin.Context, session *redaction.Session, forma
 	if err != nil {
 		return rejectRequestRedaction(ctx, http.StatusBadRequest, "Request redaction could not read the body.")
 	}
-	rewritten, err := session.RewriteJSON(body, format)
+	rewritten, err := session.RewriteJSONContext(request.Context(), body, format)
 	if errors.Is(err, redaction.ErrLimit) {
 		return rejectRequestRedaction(ctx, http.StatusRequestEntityTooLarge, "Request exceeds the redaction processing limit.")
 	}

@@ -285,6 +285,7 @@ func SetApiRouter(router *gin.Engine) {
 		tokenRoute.Use(middleware.UserAuth())
 		tokenRedactionRoute := apiRouter.Group("/token/redaction", middleware.UserAuth(), middleware.DisableCache())
 		tokenRedactionRoute.GET("/guardrails", controller.GetTokenRedactionGuardrails)
+		tokenRedactionRoute.GET("/hook-scripts", controller.GetTokenRedactionHookScripts)
 		tokenRedactionRoute.POST("/preview", controller.PreviewTokenRedaction)
 		tokenRoute.Use(middleware.TokenOperationAudit())
 		{

@@ -68,3 +68,70 @@ func TestHookResponseWriterGetsItsOwnDeadline(t *testing.T) {
 	writer.finish(expired)
 	assert.JSONEq(t, `{"answer":"ok"}`, recorder.Body.String())
 }
+
+// The request hook and the response hook read the same read-only facts: the
+// token that paid, whether tools were declared and how much text was sent.
+func TestHookFactsReachTheRequestAndTheResponseHook(t *testing.T) {
+	tests := []struct {
+		name         string
+		body         string
+		hasTools     bool
+		contextChars int
+	}{
+		{
+			name:         "tools and chat messages",
+			body:         `{"model":"chat","tools":[],"messages":[{"role":"user","content":"你好"}]}`,
+			hasTools:     true,
+			contextChars: 6,
+		},
+		{
+			name:         "no tools and responses input",
+			body:         `{"model":"chat","input":[{"role":"user","content":[{"type":"input_text","text":"abc"}]}]}`,
+			hasTools:     false,
+			contextChars: 17,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := hookTestContext(t, test.body)
+			c.Set(string(constant.ContextKeyUserGroup), "vip")
+			c.Set(string(constant.ContextKeyTokenId), 42)
+
+			body, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			raw, err := body.Bytes()
+			require.NoError(t, err)
+			request := requestHookInfo(c, "chat", "vip", raw)
+			assert.Equal(t, "vip", request.TokenGroup)
+			assert.Equal(t, 42, request.TokenID)
+			assert.Equal(t, test.hasTools, request.HasTools)
+			assert.Equal(t, test.contextChars, request.ContextChars)
+
+			writer := &hookResponseWriter{ResponseWriter: c.Writer, key: "chat", model: "chat", group: "vip"}
+			facts, cached := readHookFacts(c)
+			require.True(t, cached, "the body is readable, so the facts are cached")
+			_, found := c.Get(hookFactsKey)
+			require.True(t, found, "the request hook caches the facts for later phases")
+			response := facts.fill(hookjs.HookInfo{Model: "chat", Group: "vip"})
+			assert.Equal(t, request.TokenGroup, response.TokenGroup)
+			assert.Equal(t, request.TokenID, response.TokenID)
+			assert.Equal(t, request.HasTools, response.HasTools)
+			assert.Equal(t, request.ContextChars, response.ContextChars)
+			assert.Equal(t, writer.model, response.Model)
+		})
+	}
+}
+
+func hookTestContextWithRecorder(t *testing.T, body string) (*httptest.ResponseRecorder, *gin.Context) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(body))
+	storage, err := common.CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	c.Set(common.KeyBodyStorage, storage)
+	c.Set(common.KeyRawBodyStorage, storage)
+	return recorder, c
+}

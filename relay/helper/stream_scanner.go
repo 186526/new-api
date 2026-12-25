@@ -497,15 +497,23 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), streamObserveTimeout)
 	defer cancel()
+	hookInfo := hookjs.HookInfo{
+		Model:     info.OriginModelName,
+		Group:     info.UsingGroup,
+		Path:      info.RequestURLPath,
+		Method:    http.MethodPost,
+		Stream:    true,
+		RequestID: c.GetString(common.RequestIdKey),
+	}
+	hookInfo.TokenGroup = c.GetString(string(constant.ContextKeyUserGroup))
+	hookInfo.TokenID = c.GetInt(string(constant.ContextKeyTokenId))
+	if storage, err := common.GetBodyStorage(c); err == nil {
+		if body, err := storage.Bytes(); err == nil {
+			hookInfo.HasTools, hookInfo.ContextChars = hookjs.BodyFacts(body)
+		}
+	}
 	result, called := hookjs.RunObserve(ctx, hookKey, hookjs.ObserveInput{
-		Info: hookjs.HookInfo{
-			Model:     info.OriginModelName,
-			Group:     info.UsingGroup,
-			Path:      info.RequestURLPath,
-			Method:    http.MethodPost,
-			Stream:    true,
-			RequestID: c.GetString(common.RequestIdKey),
-		},
+		Info: hookInfo,
 		Terminal: hookjs.ObserveTerminal{
 			Format:       string(info.GetFinalRequestRelayFormat()),
 			Status:       c.Writer.Status(),
@@ -520,10 +528,15 @@ func observeStreamTerminal(c *gin.Context, info *relaycommon.RelayInfo) {
 			},
 		},
 	})
-	if !called || result.Action != hookjs.ResponseActionAnnotate || result.Note == "" {
+	if !called || result.Action != hookjs.ResponseActionAnnotate {
 		return
 	}
-	c.Set(hookjs.ContextKeyObservation, result.Note)
+	if result.Note != "" {
+		c.Set(hookjs.ContextKeyObservation, result.Note)
+	}
+	if len(result.Tags) > 0 {
+		c.Set(hookjs.ContextKeyObservationTags, result.Tags)
+	}
 }
 
 // countingReadCloser counts the bytes read through it. The scanner wraps the

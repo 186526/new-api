@@ -64,6 +64,11 @@ const ContextKeyHookKey = "gateway_hook_key"
 // request with, so the consume log can publish it as newapi_hook_observation.
 const ContextKeyObservation = "gateway_hook_observation"
 
+// ContextKeyObservationTags carries the admin-only tags a stream observation
+// annotate answered. It is separate from the note so the consume log can keep
+// tags out of the public fields.
+const ContextKeyObservationTags = "gateway_hook_observation_tags"
+
 // Epoch answers the current scripts epoch.
 func Epoch() uint64 {
 	return scriptsEpoch.Load()
@@ -233,7 +238,7 @@ func RunObserve(ctx context.Context, key string, input ObserveInput) (ObserveRes
 		common.SysError(fmt.Sprintf("hookjs stream observation %q failed: %s", key, err.Error()))
 		return ObserveResult{}, false
 	}
-	if result.Action != ResponseActionAnnotate || result.Note == "" {
+	if result.Action != ResponseActionAnnotate || (result.Note == "" && len(result.Tags) == 0) {
 		return ObserveResult{}, false
 	}
 	return result, true
@@ -310,6 +315,27 @@ func RunResponse(ctx context.Context, key string, input ResponseHookInput) (Resp
 	return result, true
 }
 
+// RunRedact offers the request strings to the redaction Hook and answers its
+// spans. false means no script was selected, the key names no loaded script,
+// or the call failed: request redaction treats that as a failed check.
+func RunRedact(ctx context.Context, key string, input RedactHookInput) ([]RedactMatch, bool) {
+	// Redaction never falls back: the token named this script, so a missing or
+	// renamed key must block the request instead of handing it to another one.
+	runtime := exactRuntime(key)
+	if runtime == nil {
+		return nil, false
+	}
+	result, err := runtime.Redact(ctx, input)
+	if errors.Is(err, ErrRuntimeNotBundled) {
+		return nil, false
+	}
+	if err != nil {
+		common.SysError(fmt.Sprintf("hookjs redaction hook %q failed: %s", key, err.Error()))
+		return nil, false
+	}
+	return result, true
+}
+
 // compileScripts publishes the set the gateway serves.
 // CompileSet builds an unpublished set a test run may use, so a draft neither
 // replaces nor interrupts the scripts the gateway serves.
@@ -366,6 +392,31 @@ func (s *ScriptSet) Request(ctx context.Context, key string, input RequestHookIn
 	return runtime.Request(ctx, cloneRequestHookInput(input))
 }
 
+// Response runs the response Hook of this set under key, on a process-local
+// copy so a test never reaches the published set's runtime pool.
+func (s *ScriptSet) Response(ctx context.Context, key string, input ResponseHookInput) (ResponseHookResult, error) {
+	if s == nil || s.scripts == nil {
+		return ResponseHookResult{}, errors.New("hookjs script set is closed")
+	}
+	runtime, ok := s.scripts.runtimes[key]
+	if !ok {
+		return ResponseHookResult{}, errors.New("hookjs script is not in this set")
+	}
+	return runtime.Response(ctx, cloneResponseHookInput(input))
+}
+
+// Redact runs the redaction Hook of this set under key.
+func (s *ScriptSet) Redact(ctx context.Context, key string, input RedactHookInput) ([]RedactMatch, error) {
+	if s == nil || s.scripts == nil {
+		return nil, errors.New("hookjs script set is closed")
+	}
+	runtime, ok := s.scripts.runtimes[key]
+	if !ok {
+		return nil, errors.New("hookjs script is not in this set")
+	}
+	return runtime.Redact(ctx, input)
+}
+
 // compileHookScripts builds one runtime per source. compileOnly checks the
 // script's syntax without running a call, which answers a syntax error when the
 // administrator saves the setting.
@@ -393,6 +444,16 @@ func compileHookScripts(sources map[string]string, compileOnly bool) (*scriptSet
 		compiled.runtimes[key] = runtime
 	}
 	return compiled, nil
+}
+
+// exactRuntime answers the runtime of key without falling back to the model
+// or empty-key script.
+func exactRuntime(key string) *Runtime {
+	scripts := activeScripts.Load()
+	if scripts == nil {
+		return nil
+	}
+	return scripts.runtimes[key]
 }
 
 func runtimeForKey(key string) *Runtime {

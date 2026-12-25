@@ -95,6 +95,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: i18n check
+        run: bun run i18n:check
+
       - name: Typecheck
         run: bun check -b
 

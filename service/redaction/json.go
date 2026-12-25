@@ -2,6 +2,7 @@ package redaction
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,7 +46,14 @@ const (
 	toolSchemaMapScope
 )
 
+// RewriteJSON redacts a request body without a detector.
 func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
+	return s.RewriteJSONContext(context.Background(), raw, format)
+}
+
+// RewriteJSONContext redacts a request body and hands the texts that change to
+// the installed detector. Without a detector it walks the body once.
+func (s *Session) RewriteJSONContext(ctx context.Context, raw []byte, format Format) ([]byte, error) {
 	switch format {
 	case Chat, Responses, Claude, Gemini, Search, Fetch:
 	default:
@@ -84,24 +92,14 @@ func (s *Session) RewriteJSON(raw []byte, format Format) ([]byte, error) {
 		}
 		return raw, nil
 	}
-	rewritten, err := s.walk(document, format, noScope, "", 0)
+	if s.detectors != nil {
+		return s.rewriteDetected(ctx, raw, document, format)
+	}
+	rewritten, err := s.walkNode(document, format, noScope, "", 0)
 	if err != nil {
 		return nil, err
 	}
-	if len(s.counts) == 0 {
-		return raw, nil
-	}
-	if document, ok := rewritten.(map[string]any); ok {
-		dropRewrittenSafeguards(document, format)
-	}
-	out, err := json.Marshal(rewritten)
-	if err != nil {
-		return nil, ErrInvalidDocument
-	}
-	if len(out) > MaxBodyBytes {
-		return nil, ErrLimit
-	}
-	return out, nil
+	return s.finishRewritten(raw, rewritten, format)
 }
 
 // dropRewrittenSafeguards removes the top-level Anthropic safeguards member
@@ -117,7 +115,7 @@ func dropRewrittenSafeguards(document map[string]any, format Format) {
 	delete(document, "safeguards")
 }
 
-func (s *Session) walk(node any, format Format, active scope, key string, depth int) (any, error) {
+func (s *Session) walkNode(node any, format Format, active scope, key string, depth int) (any, error) {
 	if depth > 80 {
 		return nil, ErrLimit
 	}
@@ -135,7 +133,7 @@ func (s *Session) walk(node any, format Format, active scope, key string, depth 
 		}
 	case []any:
 		for i, item := range value {
-			result, err := s.walk(item, format, active, key, depth+1)
+			result, err := s.walkNode(item, format, active, key, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -154,16 +152,30 @@ func (s *Session) walk(node any, format Format, active scope, key string, depth 
 			folded := strings.ToLower(field)
 			next := fieldScope(format, active, key, folded)
 			if next == toolScope && (folded == "arguments" || folded == "output" || folded == "input") {
-				if text, ok := item.(string); ok && json.Valid([]byte(text)) && (strings.HasPrefix(strings.TrimSpace(text), "{") || strings.HasPrefix(strings.TrimSpace(text), "[")) {
+				if text, ok := item.(string); ok && !isDetectorMarker(text) && json.Valid([]byte(text)) && (strings.HasPrefix(strings.TrimSpace(text), "{") || strings.HasPrefix(strings.TrimSpace(text), "[")) {
+					if collector := s.collector; collector != nil && collector.collecting {
+						result, err := s.collectEmbedded(collector, text, format, depth+1)
+						if err != nil {
+							return nil, err
+						}
+						value[field] = result
+						continue
+					}
 					result, err := s.rewriteEmbedded(text, format, depth+1)
 					if err != nil {
 						return nil, err
+					}
+					if collector := s.collector; collector != nil {
+						result, err = collector.embeddedText(text, result)
+						if err != nil {
+							return nil, err
+						}
 					}
 					value[field] = result
 					continue
 				}
 			}
-			result, err := s.walk(item, format, next, folded, depth+1)
+			result, err := s.walkNode(item, format, next, folded, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -186,11 +198,38 @@ func (s *Session) rewriteEmbedded(text string, format Format, depth int) (string
 	if err := decoder.Decode(&object); err != nil {
 		return "", ErrInvalidDocument
 	}
-	result, err := s.walk(object, format, toolScope, "arguments", depth)
+	return s.encodeWalked(s.walkNode(object, format, toolScope, "arguments", depth))
+}
+
+// collectEmbedded is the collecting walk of an embedded tool payload: it is
+// charged once and keeps the walk's markers, which the applying walk hands
+// back here to encode its result.
+func (s *Session) collectEmbedded(collector *detectorCollector, text string, format Format, depth int) (string, error) {
+	if !s.enabled(toolScope) {
+		if !s.chargeScan(text) {
+			return "", ErrLimit
+		}
+		return collector.record(text), nil
+	}
+	if !s.chargeScan(text) {
+		return "", ErrLimit
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	var object any
+	if err := decoder.Decode(&object); err != nil {
+		return "", ErrInvalidDocument
+	}
+	return s.encodeWalked(s.walkNode(object, format, toolScope, "arguments", depth))
+}
+
+// encodeWalked marshals a walked embedded payload, keeping the markers a
+// collecting walk left as they are.
+func (s *Session) encodeWalked(walked any, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	encoded, err := json.Marshal(result)
+	encoded, err := json.Marshal(walked)
 	if err != nil {
 		return "", ErrInvalidDocument
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const MaxPolicyBytes = 24 << 10
@@ -22,6 +23,10 @@ type Config struct {
 	Allowlist    []string     `json:"allowlist"`
 	CustomRules  []CustomRule `json:"custom_rules"`
 	RestorePII   bool         `json:"restore_pii_in_response"`
+	// HookScriptKey names the Hook script that may report extra spans. Existence
+	// is checked at run time, because a script may be removed after the key was
+	// saved.
+	HookScriptKey string `json:"hook_script_key,omitempty"`
 }
 
 type Scopes struct {
@@ -83,12 +88,13 @@ type rule struct {
 	replacement string
 }
 type Policy struct {
-	strategy   string
-	scopes     Scopes
-	rules      []rule
-	literals   map[string]bool
-	exceptions []*regexp.Regexp
-	restore    bool
+	strategy      string
+	scopes        Scopes
+	rules         []rule
+	literals      map[string]bool
+	exceptions    []*regexp.Regexp
+	restore       bool
+	hookScriptKey string
 }
 
 var ruleLabel = regexp.MustCompile(`^[A-Z0-9_]{2,24}$`)
@@ -112,7 +118,10 @@ func Compile(cfg Config, maxRules int, allowRestore bool) (*Policy, error) {
 	if len(cfg.Allowlist) > 50 {
 		return invalid("allowlist", "too_many_allowlist_entries", "too many entries")
 	}
-	policy := &Policy{strategy: cfg.Strategy, scopes: cfg.Scopes, literals: map[string]bool{}, restore: cfg.RestorePII && allowRestore && cfg.Strategy == "typed_placeholder"}
+	if len(cfg.HookScriptKey) > 128 || strings.ContainsFunc(cfg.HookScriptKey, unicode.IsControl) {
+		return invalid("hook_script_key", "invalid_hook_script_key", "use at most 128 bytes without control characters")
+	}
+	policy := &Policy{strategy: cfg.Strategy, scopes: cfg.Scopes, literals: map[string]bool{}, restore: cfg.RestorePII && allowRestore && cfg.Strategy == "typed_placeholder", hookScriptKey: cfg.HookScriptKey}
 	seen := map[string]bool{}
 	for _, id := range cfg.BuiltinRules {
 		if seen[id] || !builtinIDs[id] {
@@ -173,5 +182,6 @@ func compilePattern(pattern string, limit int) (*regexp.Regexp, error) {
 	return compiled, nil
 }
 
-func (p *Policy) Scopes() Scopes    { return p.scopes }
-func (p *Policy) RestoresPII() bool { return p.restore }
+func (p *Policy) Scopes() Scopes        { return p.scopes }
+func (p *Policy) HookScriptKey() string { return p.hookScriptKey }
+func (p *Policy) RestoresPII() bool     { return p.restore }

@@ -20,6 +20,12 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 请求结果的动作有 `pass`、`rewrite` 与 `reject`。空动作按 `pass` 处理。`rewrite` 必须至少修改请求体、模型或请求头之一。`reject` 可以给出 0 到 599 的状态码与说明，状态码为零时由调用方选择默认拒绝状态（`pkg/hookjs/contract.go`）。`middleware.applyRequestRewrite` 替换请求体与请求头，并把 Hook 结果中的 `model` 写入请求体顶层 `model`，分发按改写后的模型选择渠道（`middleware/hook.go`）。
 
+## 请求脱敏接口
+
+令牌的请求脱敏策略设置 `hook_script_key` 后，`middleware.RequestRedaction` 把 Hook 脚本安装为 `service/redaction.Session` 的 `SpanDetector`。脚本定义 `redactHook(input)`，从 `input.items` 读取请求里需要检查的字符串，每个字符串带稳定的 `id`、`scope` 与 JSON `path`。脚本只能返回 `{ matches }`：每项的 `start` 含首、`end` 不含尾，均按 JavaScript 的 UTF-16 码元计数，`label` 由 2 到 64 个大写字母、数字或下划线组成。内置规则始终先行，与之重叠的 Hook 范围沿用内置规则的标签；`restorable` 只对 typed placeholder 策略生效，凭据范围不可恢复。
+
+`hookjs.RunRedact` 在脚本未加载、超时、抛出异常或返回非法范围时返回失败，`session.RewriteJSONContext` 随即以 `redaction.ErrLimit` 拒绝本次请求，避免把未经脚本检查的正文发往上游。一次检测按 1 MiB 分块调用，总耗时上限 300 ms。非流式请求在两次遍历之间运行一次检测，内嵌的工具参数也作为独立字符串传给脚本，替换后的正文在 `middleware.RequestRedaction` 恢复控制字段标识符后发往上游（`service/redaction/detect.go`）。
+
 ## 响应侧接口
 
 `responseHook(input)` 在完整非流式回答产生后调用一次，可以改写正文与响应头，也可以拒绝；`middleware.GatewayHook` 把非流式回答缓冲到 4 MiB，超过上限的响应的原样透传给客户端。

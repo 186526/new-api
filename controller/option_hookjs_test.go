@@ -60,6 +60,53 @@ func TestHookJSTestAnswersInvalidWhenTheRuntimeIsNotBundled(t *testing.T) {
 	assert.NotEmpty(t, payload.Data.Message)
 }
 
+func hookJSTestResponseDraft(t *testing.T, script string) hookJSTestResult {
+	t.Helper()
+	draft, err := json.Marshal(map[string]any{
+		"hookjs": map[string]any{
+			"fields": []map[string]any{{"key": "chat", "path": "", "mode": "exact", "script": script}},
+			"size":   1,
+		},
+		"key":  "chat",
+		"mode": "response",
+	})
+	require.NoError(t, err)
+	c, recorder := hookJSTestContext(t, string(draft))
+	TestHookJSScript(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var payload struct {
+		Data hookJSTestResult
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+	return payload.Data
+}
+
+func TestHookJSTestRunsAResponseHookAgainstTheSampleAnswer(t *testing.T) {
+	result := hookJSTestResponseDraft(t, `function responseHook(input) {
+  return { action: 'rewrite', model: 'seen ' + input.body.choices[0].message.content }
+}`)
+	if !hookjs.Bundled() {
+		assert.Equal(t, hookJSTestInvalid, result.Status)
+		return
+	}
+	require.Equal(t, hookJSTestOK, result.Status, result.Message)
+	assert.Equal(t, hookJSTestModeResponse, result.Mode)
+	assert.Equal(t, "rewrite", result.Action)
+	assert.Equal(t, "seen pong", result.Model)
+}
+
+func TestHookJSTestReportsAResponseHookThatThrows(t *testing.T) {
+	result := hookJSTestResponseDraft(t, `function responseHook(input) {
+  throw new Error('boom')
+}`)
+	if !hookjs.Bundled() {
+		assert.Equal(t, hookJSTestInvalid, result.Status)
+		return
+	}
+	require.Equal(t, hookJSTestError, result.Status, result.Message)
+	assert.Contains(t, result.Message, "boom")
+}
+
 func TestHookJSTestRefusesAnEmptyRequest(t *testing.T) {
 	c, recorder := hookJSTestContext(t, ``)
 	TestHookJSScript(c)

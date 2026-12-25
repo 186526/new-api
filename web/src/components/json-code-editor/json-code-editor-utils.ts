@@ -196,3 +196,28 @@ function getLineIndent(value: string, cursor: number): string {
 
   return value.slice(lineStart, cursor).match(/^\s*/)?.[0] ?? ''
 }
+
+// Inside one JSON string a line break is always an escaped `\n`, so Enter can
+// keep the caret's indentation without leaving an unescaped line in the draft.
+export function newlineInString(): Plugin {
+  return (props, event) => {
+    if (event.type !== 'keydown') {
+      return undefined
+    }
+    const keyboardEvent = event as KeyboardEvent
+    if (keyboardEvent.key !== 'Enter' || keyboardEvent.shiftKey) {
+      return undefined
+    }
+    const indent = getLineIndent(props.value, props.selectionStart)
+    const insert = `\\n${indent}`
+    event.preventDefault()
+    return {
+      value:
+        props.value.slice(0, props.selectionStart) +
+        insert +
+        props.value.slice(props.selectionEnd),
+      selectionStart: props.selectionStart + insert.length,
+      selectionEnd: props.selectionStart + insert.length,
+    }
+  }
+}

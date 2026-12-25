@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
@@ -104,24 +106,48 @@ describe('safeguard classifier settings', () => {
       'safeguard_setting.llm_group': 'vip',
     })
 
-    const systemOneSelect = await screen.findByRole('combobox', {
-      name: 'System One judge model',
-    })
-    await waitFor(() =>
-      expect(within(systemOneSelect).getAllByRole('option')).toHaveLength(2)
+    const systemOneSelect = await screen.findByLabelText(
+      'System One judge model'
     )
     expect(systemOneSelect).toHaveValue('decision-model')
-    expect(
-      screen.getByRole('combobox', { name: 'LLM judge model' })
-    ).toHaveValue('chat-model')
+    expect(screen.getByLabelText('LLM judge model')).toHaveValue('chat-model')
     expect(screen.queryByLabelText('Custom policy prompt')).toBeNull()
 
     await user.click(screen.getByRole('radio', { name: 'LLM' }))
 
     expect(screen.getByLabelText('Custom policy prompt')).toBeVisible()
+    expect(screen.getByLabelText('System One judge model')).toHaveValue(
+      'decision-model'
+    )
+  })
+
+  it('accepts a judge model missing from the model catalog', async () => {
+    mockCatalog()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue(jsonResponse({ success: true }))
+    const user = renderSection({
+      'safeguard_setting.backend': 'systemone',
+      'safeguard_setting.enabled': true,
+      'safeguard_setting.sysone_model': 'jev-latest',
+      'safeguard_setting.sysone_group': 'default',
+    })
+
+    const model = await screen.findByLabelText('System One judge model')
+    expect(model).toHaveValue('jev-latest')
     expect(
-      screen.getByRole('combobox', { name: 'System One judge model' })
-    ).toHaveValue('decision-model')
+      within(model.closest('div') ?? document.body).queryByRole('option')
+    ).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const [, body] = put.mock.calls[0]
+    const saved = (body as { options: Array<{ key: string; value: unknown }> })
+      .options
+    expect(saved).toContainEqual({
+      key: 'safeguard_setting.sysone_model',
+      value: 'jev-latest',
+    })
   })
 
   it('accepts the LLM backend with its own model', async () => {
@@ -443,5 +469,37 @@ describe('safeguard classifier settings', () => {
     const [, payload] = post.mock.calls[0]
     const cases = (payload as { cases: Array<{ expected: string }> }).cases
     expect(cases.map((item) => item.expected)).toEqual(['flagged', 'clean'])
+  })
+
+  it('renders the section in Chinese after switching to zhCN', async () => {
+    mockCatalog()
+    await act(async () => {
+      await i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+      await i18next.changeLanguage('zhCN')
+    })
+    try {
+      renderSection({
+        'safeguard_setting.backend': 'systemone',
+        'safeguard_setting.sysone_model': 'decision-model',
+        'safeguard_setting.sysone_group': 'default',
+      })
+
+      expect(
+        await screen.findByText(
+          '使用 System One 或 LLM 判定工具调用，并以 newapi_safeguard_classifier 返回结果。不会改写 Anthropic 的 safeguards。'
+        )
+      ).toBeVisible()
+      expect(screen.getByText('启用安全分类器')).toBeVisible()
+      expect(screen.getByRole('button', { name: '运行自检' })).toBeVisible()
+      expect(
+        screen.queryByText(
+          'Judges tool calls with System One or an LLM and reports the verdict as newapi_safeguard_classifier. Anthropic safeguards are never rewritten.'
+        )
+      ).toBeNull()
+    } finally {
+      await act(async () => {
+        await i18next.changeLanguage('en')
+      })
+    }
   })
 })

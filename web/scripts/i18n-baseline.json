@@ -1,0 +1,39 @@
+{
+  "interpolation": [
+    {
+      "rule": "interpolation",
+      "locale": "ja",
+      "key": "Failed to parse JSON file: {{name}}",
+      "expected": ["name"],
+      "actual": ["(placeholder)"]
+    },
+    {
+      "rule": "interpolation",
+      "locale": "ja",
+      "key": "Model pull failed: {{msg}}",
+      "expected": ["msg"],
+      "actual": ["(placeholder)"]
+    },
+    {
+      "rule": "interpolation",
+      "locale": "ja",
+      "key": "New API &lt;noreply@example.com&gt;",
+      "expected": [],
+      "actual": ["(placeholder)"]
+    },
+    {
+      "rule": "interpolation",
+      "locale": "ja",
+      "key": "Parsed {{count}} service account file(s)",
+      "expected": ["count"],
+      "actual": ["(placeholder)"]
+    },
+    {
+      "rule": "interpolation",
+      "locale": "vi",
+      "key": "Minimum LinuxDO trust level required",
+      "expected": [],
+      "actual": ["LinuxDO"]
+    }
+  ]
+}
