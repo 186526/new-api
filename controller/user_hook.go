@@ -209,16 +209,8 @@ func DeleteUserHook(c *gin.Context) {
 
 // TestUserHook runs a draft under the user limits without storing it.
 func TestUserHook(c *gin.Context) {
-	if !userHookAvailable(userHookGroup(c)) {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Hook scripts are not available for your account"))
-		return
-	}
-	request, err := readUserHookTestRequest(c)
-	if err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
-		return
-	}
-	if !saveUserHookSource(c, request.Script) {
+	request, ok := readUserHookTestDraft(c)
+	if !ok {
 		return
 	}
 	started := time.Now()
@@ -227,6 +219,26 @@ func TestUserHook(c *gin.Context) {
 	result.ElapsedMs = time.Since(started).Milliseconds()
 	result.Elapsed = result.ElapsedMs
 	common.ApiSuccess(c, result)
+}
+
+// readUserHookTestDraft reads a user draft to run. Unlike a save, the draft is
+// not compiled here: a draft that does not compile answers an invalid result
+// with the line the editor marks, not a plain error.
+func readUserHookTestDraft(c *gin.Context) (hookJSTestRequest, bool) {
+	if !userHookAvailable(userHookGroup(c)) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Hook scripts are not available for your account"))
+		return hookJSTestRequest{}, false
+	}
+	request, err := readUserHookTestRequest(c)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
+		return request, false
+	}
+	if len(request.Script) > user_hook.MaxScriptBytes() {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is too large"))
+		return request, false
+	}
+	return request, true
 }
 
 // readUserHookTestRequest reads a user draft, which has no setting to fall back
@@ -251,6 +263,10 @@ func bindUserHookSave(c *gin.Context) (userHookSaveRequest, bool) {
 	var request userHookSaveRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return request, false
+	}
+	if strings.TrimSpace(request.Script) == "" {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The script is empty"))
 		return request, false
 	}
 	request.Name = strings.TrimSpace(request.Name)

@@ -552,6 +552,9 @@ func CompileUserSetLike(sources map[string]string, raw string) (*ScriptSet, erro
 // CompileUserSource checks a draft at the user scope, so the editor reports what
 // the user's own runtime would refuse. It answers the line of a syntax error.
 func CompileUserSource(source string, raw string) error {
+	if strings.TrimSpace(source) == "" {
+		return errors.New("hookjs source is empty")
+	}
 	compiled, err := compileHookScriptsAt(map[string]string{"user": source}, raw, ScopeUser, true)
 	if err != nil {
 		return err

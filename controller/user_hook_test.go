@@ -181,7 +181,7 @@ func TestUserHookCreateRefusesWhenTheScriptCountIsReached(t *testing.T) {
 	setupUserHookTestDB(t)
 	publishUserHookSetting(true, 1, 100)
 	createUserHookThroughHandler(t, 7, "first", model.UserHookModeGateway, userHookTestScript)
-	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks", `{"name":"second","mode":"gateway","script":""}`, 7)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks", `{"name":"second","mode":"gateway","script":"function requestHook() { return { action: \"pass\" }; }"}`, 7)
 	CreateUserHook(c)
 	assert.Equal(t, http.StatusConflict, recorder.Code, recorder.Body.String())
 }

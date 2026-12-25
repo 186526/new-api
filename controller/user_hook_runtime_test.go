@@ -52,12 +52,31 @@ func TestPlaygroundHookTestRedactsTextTheDraftNames(t *testing.T) {
 
 func TestUserHookCreateRefusesAScriptThatDoesNotCompile(t *testing.T) {
 	setupUserHookTestDB(t)
-	body, err := json.Marshal(map[string]any{"name": "broken", "mode": "gateway", "script": "function requestHook("})
+	for _, script := range []string{"function requestHook(", "   "} {
+		body, err := json.Marshal(map[string]any{"name": "broken", "mode": "gateway", "script": script})
+		require.NoError(t, err)
+		c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks", string(body), 7)
+		CreateUserHook(c)
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestUserHookTestReportsAnEmptyDraftAsInvalid(t *testing.T) {
+	setupUserHookTestDB(t)
+	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks/test", `{"script":"   "}`, 7)
+	TestUserHook(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), `"status":"invalid"`, recorder.Body.String())
+}
+
+func TestUserHookTestLocatesASyntaxErrorAtTheUserScope(t *testing.T) {
+	setupUserHookTestDB(t)
+	body, err := json.Marshal(map[string]any{"script": "function requestHook("})
 	require.NoError(t, err)
-	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks", string(body), 7)
-	CreateUserHook(c)
-	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), "does not compile")
+	c, recorder := userHookTestContext(t, http.MethodPost, "/api/user/hooks/test", string(body), 7)
+	TestUserHook(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), `"status":"invalid"`, recorder.Body.String())
 }
 
 func TestUserHookTestAndPlaygroundReportAUserScope(t *testing.T) {
