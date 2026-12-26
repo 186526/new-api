@@ -1,11 +1,13 @@
 package oairesponses
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/186526/new-api/relaykit/dto"
+	sharedopenai "github.com/186526/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -45,7 +47,7 @@ func ResponsesFinishReasonFromStatus(resp *dto.OpenAIResponsesResponse) (string,
 		return "", false
 	}
 
-	status := responseStatusString(resp)
+	status := resp.StatusString()
 	if status != "incomplete" {
 		return "", false
 	}
@@ -64,7 +66,7 @@ func ResponsesFinishReasonFromStatus(resp *dto.OpenAIResponsesResponse) (string,
 // Chat's finish_reason is a closed enum that has no "failed" member, so the
 // failure is delivered as the assistant text while finish_reason stays "stop".
 func responsesFailureMessage(resp *dto.OpenAIResponsesResponse) string {
-	if resp == nil || responseStatusString(resp) != "failed" {
+	if resp == nil || resp.StatusString() != "failed" {
 		return ""
 	}
 	if oaiError := resp.GetOpenAIError(); oaiError != nil {
@@ -80,7 +82,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 		return nil, nil, errors.New("response is nil")
 	}
 
-	text := ExtractOutputTextFromResponses(resp)
+	text := ExtractAssistantTextFromResponses(resp)
 	if text == "" {
 		// A failed response carries its explanation in `error`, not in output.
 		// Chat has no error field on the message, so the message becomes the
@@ -99,20 +101,18 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if !isResponsesToolOutputType(out.Type) {
 				continue
 			}
-			name := strings.TrimSpace(out.Name)
-			if name == "" {
+			arguments, ok := validToolInput(&out)
+			if !ok || resp.FailureType() != "" {
 				continue
 			}
-			callId := strings.TrimSpace(out.CallId)
-			if callId == "" {
-				callId = strings.TrimSpace(out.ID)
-			}
+			name := strings.TrimSpace(out.Name)
+			callId := responsesToolCallID(out.CallId, out.ID)
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
 				Type: "function",
 				Function: dto.FunctionResponse{
 					Name:      name,
-					Arguments: out.ArgumentsString(),
+					Arguments: arguments,
 				},
 			})
 		}
@@ -281,7 +281,18 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	return usage
 }
 
+// ExtractAssistantTextFromResponses excludes reasoning, which can have its own deltas.
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, false)
+}
+
+// ExtractOutputTextFromResponses keeps the full fallback for callers that
+// estimate usage when the upstream omits it.
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, true)
+}
+
+func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool) string {
 	if resp == nil || len(resp.Output) == 0 {
 		return ""
 	}
@@ -290,7 +301,7 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 
 	// Prefer assistant message outputs.
 	for _, out := range resp.Output {
-		if out.Type != "message" {
+		if out.Type != responsesOutputTypeMessage {
 			continue
 		}
 		if out.Role != "" && out.Role != "assistant" {
@@ -298,7 +309,9 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 		}
 		var outputText strings.Builder
 		for _, c := range out.Content {
-			outputText.WriteString(responsesContentText(c))
+			if c.Type == "output_text" || c.Type == "refusal" {
+				outputText.WriteString(responsesContentText(c))
+			}
 		}
 		appendSeparatedText(&sb, outputText.String())
 	}
@@ -306,9 +319,19 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 		return sb.String()
 	}
 	for _, out := range resp.Output {
+		if out.Type == responsesOutputTypeReasoning {
+			if includeReasoning {
+				// Empty terminal streams are reconstructed as summaries. Prefer
+				// reasoning content when both forms describe the same output.
+				appendSeparatedText(&sb, reasoningOutputText(&out))
+			}
+			continue
+		}
 		var outputText strings.Builder
 		for _, c := range out.Content {
-			outputText.WriteString(responsesContentText(c))
+			if includeReasoning || c.Type != "reasoning_text" {
+				outputText.WriteString(responsesContentText(c))
+			}
 		}
 		appendSeparatedText(&sb, outputText.String())
 	}
@@ -393,23 +416,16 @@ func appendSeparatedText(builder *strings.Builder, text string) {
 	builder.WriteString(text)
 }
 
-func responseStatusString(resp *dto.OpenAIResponsesResponse) string {
-	if resp == nil || len(resp.Status) == 0 {
-		return ""
-	}
-	var status string
-	_ = kitutil.Unmarshal(resp.Status, &status)
-	return strings.TrimSpace(status)
-}
-
 func ensureIncompleteResponse(resp *dto.OpenAIResponsesResponse) *dto.OpenAIResponsesResponse {
 	if resp == nil {
 		resp = &dto.OpenAIResponsesResponse{}
 	}
-	if len(resp.Status) == 0 {
-		resp.Status = []byte(`"incomplete"`)
-	}
+	resp.MarkIncomplete()
 	return resp
+}
+
+func responsesToolCallID(callID, itemID string) string {
+	return cmp.Or(strings.TrimSpace(callID), strings.TrimSpace(itemID))
 }
 
 func isResponsesToolOutputType(outputType string) bool {
@@ -441,31 +457,13 @@ func fallbackToolKey(itemID string, callID string, outputIndex *int) string {
 	return ""
 }
 
-func fallbackCallID(event *dto.ResponsesStreamResponse) string {
-	if event == nil {
-		return ""
+func validToolInput(out *dto.ResponsesOutput) (string, bool) {
+	if strings.TrimSpace(out.Name) == "" || responsesToolCallID(out.CallId, out.ID) == "" || (out.Status != "" && out.Status != "completed") {
+		return "", false
 	}
-	if strings.TrimSpace(event.ItemID) != "" {
-		return strings.TrimSpace(event.ItemID)
+	if out.Type == responsesOutputTypeCustomToolCall {
+		return customToolInput(out)
 	}
-	if event.OutputIndex != nil {
-		return fmt.Sprintf("call_output_%d", *event.OutputIndex)
-	}
-	return ""
-}
-
-// fallbackCallIDForKey derives a client-visible call id from the internal
-// stream key of a tool that never carried one. The key itself ("output:3",
-// "item:fc_1", "call:c1") is a dedup marker and must not reach the client.
-func fallbackCallIDForKey(key string) string {
-	if after, ok := strings.CutPrefix(key, "output:"); ok {
-		return "call_output_" + after
-	}
-	if after, ok := strings.CutPrefix(key, "item:"); ok {
-		return after
-	}
-	if after, ok := strings.CutPrefix(key, "call:"); ok {
-		return after
-	}
-	return key
+	args := out.ArgumentsString()
+	return args, sharedopenai.IsToolArgumentObject(args)
 }

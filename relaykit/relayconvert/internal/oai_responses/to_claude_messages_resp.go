@@ -53,16 +53,17 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 				claudeResponse.Content = append(claudeResponse.Content, block)
 			}
 		case responsesOutputTypeFunctionCall, responsesOutputTypeCustomToolCall:
-			sawToolCall = true
-			callID := strings.TrimSpace(output.CallId)
-			if callID == "" {
-				callID = strings.TrimSpace(output.ID)
+			args, ok := validToolInput(&output)
+			if !ok || resp.FailureType() != "" {
+				continue
 			}
+			sawToolCall = true
+			callID := responsesToolCallID(output.CallId, output.ID)
 			claudeResponse.Content = append(claudeResponse.Content, dto.ClaudeMediaMessage{
 				Type:  "tool_use",
 				Id:    callID,
 				Name:  output.Name,
-				Input: responsesArgumentsToClaudeInput(output.ArgumentsString()),
+				Input: responsesArgumentsToClaudeInput(args),
 			})
 		}
 	}

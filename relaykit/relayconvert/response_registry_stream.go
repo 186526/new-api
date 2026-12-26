@@ -10,6 +10,7 @@ import (
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/ir"
 	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	oaichat "github.com/186526/new-api/relaykit/relayconvert/internal/oai_chat"
 	"github.com/186526/new-api/relaykit/relayconvert/internal/toolconv"
 	"github.com/186526/new-api/relaykit/types"
 )
@@ -154,6 +155,11 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 	values := make([]any, 0)
 	var usage *dto.Usage
 	for i, spec := range state.specs {
+		// A closed tool can be delivered at EOF, but an open or malformed
+		// Claude block must never become a Gemini function call.
+		if source, ok := state.stepStates[i].(*ClaudeToChatStreamState); ok && source.HasIncompleteTool() && state.To == types.RelayFormatGemini {
+			return nil, nil
+		}
 		finalValues, stepUsage, err := finalizeResponseStreamStep(c, info, spec, state.stepStates[i])
 		if err != nil {
 			return nil, err
@@ -258,6 +264,9 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				gemini.RequireToolFinish = from == types.RelayFormatClaude || from == types.RelayFormatOpenAIResponses
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,

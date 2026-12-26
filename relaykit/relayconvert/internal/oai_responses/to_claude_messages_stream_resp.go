@@ -6,6 +6,7 @@ import (
 
 	"github.com/186526/new-api/relaykit/dto"
 	sharedclaude "github.com/186526/new-api/relaykit/relayconvert/internal/shared/claude"
+	sharedopenai "github.com/186526/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -19,6 +20,7 @@ type ResponsesToClaudeStreamState struct {
 	sentMessageStart bool
 	done             bool
 	sawToolCall      bool
+	invalidTool      bool
 	nextBlockIndex   int
 	blocks           []*responsesClaudeStreamBlock
 	byOutputIndex    map[int]*responsesClaudeStreamBlock
@@ -88,6 +90,14 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 	}
 
 	s.applyResponseMetadata(event.Response)
+	if failure := event.FailureType(); failure != "" {
+		s.done = true
+		message := strings.TrimSpace(event.Message)
+		if message == "" {
+			message = failure
+		}
+		return nil, s.Usage, fmt.Errorf("responses stream error: %s", message)
+	}
 	switch event.Type {
 	case responsesEventCreated:
 		return s.ensureMessageStart(estimatedInputTokens), s.Usage, nil
@@ -115,7 +125,7 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 			block.NeedsReasoningBreak = true
 		}
 		return responses, s.Usage, nil
-	case responsesEventOutputTextDelta:
+	case responsesEventOutputTextDelta, responsesEventRefusalDelta:
 		block, err := s.ensureBlock(event, "text")
 		if err != nil {
 			return nil, s.Usage, err
@@ -159,14 +169,12 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 		}
 		return s.mergeFinalValue(block, *event.Arguments, estimatedInputTokens), s.Usage, nil
 	case responsesEventCompleted, responsesEventDone, responsesEventIncomplete:
-		responses, err := s.finish(event.Response, estimatedInputTokens)
-		return responses, s.Usage, err
-	case responsesEventFailed, responsesEventError:
-		message := strings.TrimSpace(event.Message)
-		if message == "" {
-			message = event.Type
+		response := event.Response
+		if event.Type == responsesEventIncomplete {
+			response = ensureIncompleteResponse(response)
 		}
-		return nil, s.Usage, fmt.Errorf("responses stream error: %s", message)
+		responses, err := s.finish(response, estimatedInputTokens)
+		return responses, s.Usage, err
 	default:
 		return nil, s.Usage, nil
 	}
@@ -291,7 +299,7 @@ func (s *ResponsesToClaudeStreamState) startBlock(block *responsesClaudeStreamBl
 		// dto.ClaudeMediaMessage.Signature.
 		content = dto.ClaudeMediaMessage{Type: "thinking", Thinking: kitutil.GetPointer("")}
 	case "tool_use":
-		if block.Name == "" {
+		if block.Name == "" || (block.CallID == "" && block.ItemID == "") {
 			return nil
 		}
 		callID := block.CallID
@@ -367,6 +375,11 @@ func (s *ResponsesToClaudeStreamState) stopBlock(block *responsesClaudeStreamBlo
 	if block == nil || block.Stopped {
 		return nil
 	}
+	if block.Kind == "tool_use" && !sharedopenai.IsToolArgumentObject(block.Value.String()) {
+		s.invalidTool = true
+		block.Stopped = true
+		return nil
+	}
 	responses := s.flushBlock(block, estimatedInputTokens)
 	responses = append(responses, s.startBlock(block, estimatedInputTokens)...)
 	if !block.Started {
@@ -408,10 +421,10 @@ func (s *ResponsesToClaudeStreamState) applyOutputItem(event *dto.ResponsesStrea
 		var text strings.Builder
 		var annotations []any
 		for _, content := range item.Content {
-			if content.Type != "output_text" {
+			if content.Type != "output_text" && content.Type != "refusal" {
 				continue
 			}
-			text.WriteString(content.Text)
+			text.WriteString(responsesContentText(content))
 			annotations = append(annotations, content.Annotations...)
 		}
 		responses = append(responses, s.mergeFinalValue(block, text.String(), estimatedInputTokens)...)
@@ -466,6 +479,15 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 			index := outputIndex
 			item := response.Output[outputIndex]
 			event := &dto.ResponsesStreamResponse{OutputIndex: &index, ItemID: item.ID, Item: &item}
+			// The terminal snapshot may omit earlier items and shift indexes.
+			if item.ID != "" {
+				event.OutputIndex = nil
+			}
+			if isResponsesToolOutputType(item.Type) {
+				if _, ok := validToolInput(&item); !ok || response.StatusString() == "incomplete" {
+					continue
+				}
+			}
 			itemResponses, err := s.applyOutputItem(event, estimatedInputTokens, true)
 			if err != nil {
 				return nil, err
@@ -478,6 +500,9 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 	}
 	responses = append(responses, s.ensureMessageStart(estimatedInputTokens)...)
 	stopReason := responsesClaudeStopReason(response, s.sawToolCall)
+	if s.invalidTool && stopReason == "tool_use" {
+		stopReason = "max_tokens"
+	}
 	usage := sharedclaude.UsageFromOpenAI(s.Usage)
 	responses = append(responses,
 		&dto.ClaudeResponse{

@@ -256,7 +256,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if _, sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
 			return deliveredFrameFailure(info, sendErr)
 		}
-		markWrittenConclusion(info, carriesConclusion)
+		markWrittenConclusion(info, carriesConclusion && len(results) > 0)
 	}
 	return nil
 }

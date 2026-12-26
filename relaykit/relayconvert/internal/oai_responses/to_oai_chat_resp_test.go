@@ -549,7 +549,7 @@ func TestResponsesStreamEventToChatChunksDoesNotResendToolOnTerminalOutput(t *te
 	assert.Equal(t, "tool_calls", finishReason)
 }
 
-func TestFinalizeResponsesToChatStreamFlushesPendingDeltaOnlyArguments(t *testing.T) {
+func TestFinalizeResponsesToChatStreamDoesNotInventDeltaOnlyTool(t *testing.T) {
 	state := newTestResponsesStreamState()
 	outputIndex := 2
 	_, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{
@@ -560,12 +560,15 @@ func TestFinalizeResponsesToChatStreamFlushesPendingDeltaOnlyArguments(t *testin
 	require.NoError(t, err)
 
 	chunks := FinalizeResponsesToChatStream(state)
-	require.Len(t, chunks, 3)
-	tool := chunks[1].Choices[0].Delta.ToolCalls[0]
-	assert.Equal(t, "call_output_2", tool.ID)
-	assert.Equal(t, `{"pending":true}`, tool.Function.Arguments)
-	require.NotNil(t, chunks[2].Choices[0].FinishReason)
-	assert.Equal(t, "tool_calls", *chunks[2].Choices[0].FinishReason)
+	require.NotEmpty(t, chunks)
+	for _, chunk := range chunks {
+		for _, choice := range chunk.Choices {
+			assert.Empty(t, choice.Delta.ToolCalls)
+			if choice.FinishReason != nil {
+				assert.NotEqual(t, "tool_calls", *choice.FinishReason)
+			}
+		}
+	}
 }
 
 func TestResponsesStreamEventToChatChunksFailedEventReturnsError(t *testing.T) {
@@ -649,8 +652,8 @@ func TestResponsesBufferedAccumulatorDoesNotDuplicatePendingArgsWithOutputIndexA
 	toolCalls := chat.Choices[0].Message.ParseToolCalls()
 	require.Len(t, toolCalls, 1)
 	assert.Equal(t, `{"q":"x"}`, toolCalls[0].Function.Arguments)
-	assert.Empty(t, acc.pendingByOutputIndex)
-	assert.Empty(t, acc.pendingByItemID)
+	assert.Empty(t, acc.pendingArgsByOutputIndex)
+	assert.Empty(t, acc.pendingArgsByItemID)
 }
 
 func TestResponsesBufferedAccumulatorPreservesInterleavedReasoningAndTextItems(t *testing.T) {
@@ -796,7 +799,7 @@ func TestResponsesStreamRefusalDeltaReachesChatText(t *testing.T) {
 }
 
 func TestFinalizeResponsesToChatStreamCallIDIsNotAnInternalKey(t *testing.T) {
-	t.Run("pending arguments flushed at finalize", func(t *testing.T) {
+	t.Run("pending arguments associated with a stable item", func(t *testing.T) {
 		state := newTestResponsesStreamState()
 		outputIndex := 3
 		_, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{
@@ -806,10 +809,12 @@ func TestFinalizeResponsesToChatStreamCallIDIsNotAnInternalKey(t *testing.T) {
 		}, state)
 		require.NoError(t, err)
 
-		chunks := FinalizeResponsesToChatStream(state)
+		chunks := mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: &outputIndex, Item: &dto.ResponsesOutput{Type: "function_call", ID: "fc_stable", Name: "lookup"}})
+		chunks = append(chunks, FinalizeResponsesToChatStream(state)...)
 		require.Len(t, chunks, 3)
 		tool := chunks[1].Choices[0].Delta.ToolCalls[0]
-		assert.Equal(t, "call_output_3", tool.ID)
+		assert.Equal(t, "fc_stable", tool.ID)
+		assert.Equal(t, `{"pending":true}`, tool.Function.Arguments)
 		assert.NotContains(t, tool.ID, "output:")
 	})
 
@@ -835,8 +840,7 @@ func TestFinalizeResponsesToChatStreamCallIDIsNotAnInternalKey(t *testing.T) {
 				}
 			}
 		}
-		require.NotEmpty(t, toolIDs)
-		assert.Equal(t, "call_output_7", toolIDs[0])
+		require.Empty(t, toolIDs)
 	})
 }
 
