@@ -18,6 +18,11 @@ import (
 )
 
 func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIResponsesRequest, info convmeta.Meta) (*dto.GeminiChatRequest, error) {
+	return FromInputToGemini(c, info, Input{DTO: req})
+}
+
+func FromInputToGemini(c context.Context, info convmeta.Meta, input Input) (*dto.GeminiChatRequest, error) {
+	req := input.DTO
 	opts := convmeta.OptionsOf(info)
 	if req == nil {
 		return nil, fmt.Errorf("request is nil")
@@ -116,7 +121,7 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 		}
 	}
 
-	inputItems, err := InputItems(req.Input)
+	inputItems, err := input.messages()
 	if err != nil {
 		return nil, err
 	}

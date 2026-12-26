@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/ir"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -193,6 +194,9 @@ func LookupResponseConverter(converter string) (ResponseConverterSpec, bool) {
 }
 
 func ConvertResponse(c context.Context, info convmeta.Meta, target types.RelayFormat, response any) (*ResponseResult, error) {
+	if source, ok := response.(*ir.Response); ok && source != nil {
+		return convertIntermediateResponse(c, info, target, source)
+	}
 	from, err := inferResponseRelayFormat(response)
 	if err != nil {
 		return nil, err

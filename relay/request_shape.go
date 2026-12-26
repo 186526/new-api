@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strings"
@@ -1016,8 +1017,8 @@ func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept 
 	}
 }
 
-// chatRequestNeedsResponsesRoundTrip reports whether a Chat request must be
-// serialized and decoded again before the Responses converter reads it.
+// chatRequestNeedsResponsesRoundTrip reports whether the Chat request needs
+// pre-conversion handling. A simple temperature assignment is handled on a copy.
 //
 // The round trip is not an identity: MarshalJSON drops thinking_budget on a
 // non-Qwen model and the Kimi K3 tool-loading content key, and decoding drops
@@ -1027,7 +1028,7 @@ func stripDanglingResponsesToolControls(typed *dto.OpenAIResponsesRequest, kept 
 // request carrying it keeps the round trip. A channel parameter override is
 // applied to the serialized Chat body before conversion, which is a different
 // point in the pipeline than applying it to the Responses body after, so those
-// requests keep the round trip too.
+// requests must complete their override before the conversion.
 func chatRequestNeedsResponsesRoundTrip(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) bool {
 	if request == nil || info == nil {
 		return true
@@ -1036,6 +1037,26 @@ func chatRequestNeedsResponsesRoundTrip(request *dto.GeneralOpenAIRequest, info 
 		return true
 	}
 	return request.ReasoningConversion != nil
+}
+
+// chatTemperatureOverride is only valid when the filter, the reasoning
+// synchronizer and the model-specific marshal rules have no work to do.
+func chatTemperatureOverride(request *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (float64, bool) {
+	if request == nil || len(info.ParamOverride) != 1 {
+		return 0, false
+	}
+	value, numeric := info.ParamOverride["temperature"].(float64)
+	if !numeric || math.IsInf(value, 0) || math.IsNaN(value) {
+		return 0, false
+	}
+	if request.ReasoningConversion != nil || request.ReasoningEffort != "" || len(request.Reasoning) != 0 || len(request.ThinkingBudget) != 0 {
+		return 0, false
+	}
+	if chatRequestHasDisabledField(request, info.ChannelOtherSettings) || request.PromptCacheKey != "" ||
+		len(request.PromptCacheOptions) != 0 || len(request.PromptCacheRetention) != 0 {
+		return 0, false
+	}
+	return value, true
 }
 
 // responsesRequestHasDisabledField reports whether the typed request carries a

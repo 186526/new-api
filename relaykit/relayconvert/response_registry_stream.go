@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/ir"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/toolconv"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -30,8 +31,7 @@ type ResponseStreamState struct {
 
 	specs              []ResponseConverterSpec
 	stepStates         []any
-	usage              *dto.Usage
-	diagnostics        []types.ConversionDiagnostic
+	outcome            ir.Outcome
 	pendingDiagnostics []types.ConversionDiagnostic
 	seenDiagnostics    map[conversionDiagnosticKey]struct{}
 	fallbackInfo       *convmeta.Values
@@ -99,6 +99,9 @@ func NewResponseStreamStateByID(converter string, options ResponseStreamOptions)
 func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *ResponseStreamState, response any) ([]ResponseResult, error) {
 	if state == nil {
 		return nil, errors.New("response stream state is required")
+	}
+	if event, ok := response.(*ir.Event); ok && event != nil {
+		return convertIntermediateEvent(c, info, state, event)
 	}
 	if info == nil {
 		if state.fallbackInfo == nil {
@@ -179,8 +182,8 @@ func (s *ResponseStreamState) Usage() *dto.Usage {
 	if s == nil {
 		return nil
 	}
-	if s.usage != nil {
-		return s.usage
+	if s.outcome.Usage != nil {
+		return s.outcome.Usage
 	}
 	for _, state := range s.stepStates {
 		carrier, ok := state.(responseStreamUsageCarrier)
@@ -198,7 +201,7 @@ func (s *ResponseStreamState) SetUsage(usage *dto.Usage) {
 	if s == nil || usage == nil {
 		return
 	}
-	s.usage = usage
+	s.outcome.Usage = usage
 	for _, state := range s.stepStates {
 		if carrier, ok := state.(responseStreamUsageCarrier); ok {
 			carrier.SetStreamUsage(usage)
@@ -239,10 +242,10 @@ func (s *ResponseStreamState) UsageText() string {
 // Diagnostics returns every conversion-loss diagnostic observed so far. This
 // remains available even when a source event produces no target stream chunk.
 func (s *ResponseStreamState) Diagnostics() []types.ConversionDiagnostic {
-	if s == nil || len(s.diagnostics) == 0 {
+	if s == nil || len(s.outcome.Diagnostics) == 0 {
 		return nil
 	}
-	return append([]types.ConversionDiagnostic{}, s.diagnostics...)
+	return append([]types.ConversionDiagnostic{}, s.outcome.Diagnostics...)
 }
 
 func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFormat, options ResponseStreamOptions, spec ResponseConverterSpec) (*ResponseStreamState, error) {
@@ -335,7 +338,7 @@ func finalizeResponseStreamStep(c context.Context, info convmeta.Meta, spec Resp
 
 func (s *ResponseStreamState) rememberUsage(usage *dto.Usage) {
 	if s != nil && usage != nil {
-		s.usage = dto.MergeUsageNonZero(s.usage, usage)
+		s.outcome.Usage = dto.MergeUsageNonZero(s.outcome.Usage, usage)
 	}
 }
 
@@ -358,7 +361,7 @@ func (s *ResponseStreamState) rememberDiagnostics(diagnostics []types.Conversion
 			continue
 		}
 		s.seenDiagnostics[key] = struct{}{}
-		s.diagnostics = append(s.diagnostics, diagnostic)
+		s.outcome.Diagnostics = append(s.outcome.Diagnostics, diagnostic)
 		s.pendingDiagnostics = append(s.pendingDiagnostics, diagnostic)
 	}
 }

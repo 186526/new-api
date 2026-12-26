@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/ir"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/toolconv"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -20,27 +21,27 @@ func executeResponseSpec(c context.Context, info convmeta.Meta, from types.Relay
 }
 
 func executeResponseSteps(c context.Context, info convmeta.Meta, from types.RelayFormat, target types.RelayFormat, response any, converter string, quality ResponseConverterQuality, specs []ResponseConverterSpec) (*ResponseResult, error) {
-	diagnostics := toolconv.InspectResponse(from, target, response)
+	outcome := ir.Outcome{Diagnostics: toolconv.InspectResponse(from, target, response)}
 	current, hostedResponse, err := toolconv.ExtractHostedResponse(from, response)
 	if err != nil {
 		return nil, err
 	}
-	var usage *dto.Usage
+	answer := ir.ConversationResponse{Hosted: hostedResponse}
 	steps := make([]ResponseStep, 0, len(specs))
 	for _, spec := range specs {
 		var step ResponseStep
 		var err error
-		current, usage, step, err = executeResponseStep(c, info, spec, current)
+		current, outcome.Usage, step, err = executeResponseStep(c, info, spec, current)
 		if err != nil {
 			return nil, err
 		}
 		steps = append(steps, step)
 	}
-	current, hostedDiagnostics, err := toolconv.AttachHostedResponse(target, current, hostedResponse, convmeta.OptionsOf(info))
+	current, hostedDiagnostics, err := toolconv.AttachHostedResponse(target, current, answer.Hosted, convmeta.OptionsOf(info))
 	if err != nil {
 		return nil, err
 	}
-	diagnostics = append(diagnostics, hostedDiagnostics...)
+	outcome.Diagnostics = append(outcome.Diagnostics, hostedDiagnostics...)
 
 	converters := make([]string, 0, len(steps))
 	for _, step := range steps {
@@ -51,14 +52,14 @@ func executeResponseSteps(c context.Context, info convmeta.Meta, from types.Rela
 	}
 	return &ResponseResult{
 		Value:       current,
-		Usage:       usage,
+		Usage:       outcome.Usage,
 		From:        from,
 		To:          target,
 		Converter:   converter,
 		Quality:     quality,
 		Steps:       steps,
 		Stream:      false,
-		Diagnostics: diagnostics,
+		Diagnostics: outcome.Diagnostics,
 	}, nil
 }
 

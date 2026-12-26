@@ -253,10 +253,12 @@ func ResponsesInputItems(raw json.RawMessage) ([]map[string]any, bool, error) {
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, false, fmt.Errorf("invalid responses input array: %w", err)
 	}
-	return expandResponsesItems(items)
+	return ExpandResponsesItems(items)
 }
 
-func expandResponsesItems(items []map[string]any) ([]map[string]any, bool, error) {
+// ExpandResponsesItems accepts the same immutable maps already decoded by the
+// tool classifier. Only the result slice and local summary messages are new.
+func ExpandResponsesItems(items []map[string]any) ([]map[string]any, bool, error) {
 	existing := ""
 	existingCollected := false
 	inserted := make(map[string]bool, 2)

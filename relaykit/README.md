@@ -4,6 +4,16 @@ RelayKit 是一个 Go 模块，在 OpenAI Chat Completions、OpenAI Responses、
 
 它从 [new-api](https://github.com/QuantumNous/new-api) 中拆出，模块路径是 `github.com/QuantumNous/new-api/relaykit`，运行时依赖是 uuid、lo、gjson 和 sjson 四个包。它做协议数据的建模和转换，HTTP 收发、SSE 读写、渠道选择、鉴权和计费由宿主程序完成，所以可以嵌进其他 Go 网关或代理。
 
+## 统一协议保留原始内容
+
+`ir.RouteForPath` 依据请求路径返回 `family`、`operation`、`protocol`。家族包括 `conversation`、`image`、`audio`、`embedding`、`rerank`、`moderation`、`realtime`、`task`、`decision` 和 `tool`。宿主可以为插件动态路由提供对应的操作。
+
+同协议且没有改写时，将原始字节作为 `&ir.Request{Route: route, Raw: raw}` 传给 `relayconvert.ConvertRequest`。调用方在转发结束前须保持原始字节有效。需要修改字段时使用 `ir.DecodeRequest` 取得对应家族的类型化正文，修改后调用 `Encode`。脚本使用 `HookView` 与 `ApplyHookView`。媒体引用指向原始请求，本地改写保留未知成员。
+
+响应和事件分别由 `ir.DecodeResponse` 与 `ir.DecodeEvent` 读取。`ConvertResponse` 和 `ConvertStreamResponseChunk` 接受对应中间类型，流结束时调用 `FinalizeStreamResponse`。事件阶段包括开始、增量、完成与失败。用量、错误和转换诊断由宿主消费。
+
+`relayconvert/wire.go` 复用下表四种对话协议的转换器。跨协议遇到不能表示的顶层扩展字段会报告 `unknown_field_omitted`，严格策略可以拒绝有损转换。没有注册对应业务语义的转换会返回错误。
+
 ## 支持矩阵
 
 四种协议两两之间都能转换，请求、非流式响应和流式响应覆盖同一张表：

@@ -12,36 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-type HostedResponseItem struct {
-	Kind              Kind
-	NativeType        string
-	ID                string
-	CallID            string
-	Name              string
-	Status            string
-	Position          int
-	Action            json.RawMessage
-	Results           json.RawMessage
-	Sources           json.RawMessage
-	Caller            json.RawMessage
-	Arguments         json.RawMessage
-	Output            json.RawMessage
-	Error             json.RawMessage
-	ServerName        string
-	IsError           *bool
-	ApprovalRequestID string
-	Tools             json.RawMessage
-	ErrorCode         string
-	Raw               json.RawMessage
-}
-
-type HostedResponseSet struct {
-	Source           types.RelayFormat
-	Items            []HostedResponseItem
-	SourceLength     int
-	RegularPositions []int
-}
-
 type positionedResponsesOutput struct {
 	position int
 	output   dto.ResponsesOutput
@@ -50,10 +20,6 @@ type positionedResponsesOutput struct {
 type positionedClaudeBlocks struct {
 	position int
 	blocks   []dto.ClaudeMediaMessage
-}
-
-func (s HostedResponseSet) Empty() bool {
-	return len(s.Items) == 0
 }
 
 // ExtractHostedResponse removes server-executed tool artifacts before a

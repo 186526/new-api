@@ -27,6 +27,11 @@ func convertOpenAIResponsesRequestToClaudeMessages(c context.Context, info convm
 }
 
 func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Meta, req *dto.OpenAIResponsesRequest) (*dto.ClaudeRequest, error) {
+	return FromInputToClaude(c, info, Input{DTO: req})
+}
+
+func FromInputToClaude(c context.Context, info convmeta.Meta, input Input) (*dto.ClaudeRequest, error) {
+	req := input.DTO
 	if req == nil {
 		return nil, fmt.Errorf("request is nil")
 	}
@@ -92,7 +97,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		}
 	}
 
-	inputItems, err := InputItems(req.Input)
+	inputItems, err := input.messages()
 	if err != nil {
 		return nil, err
 	}

@@ -38,6 +38,11 @@ func clientInputError(err error) error {
 }
 
 func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
+	return FromInputToChat(ctx, Input{DTO: req})
+}
+
+func FromInputToChat(ctx context.Context, input Input) (*dto.GeneralOpenAIRequest, error) {
+	req := input.DTO
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
@@ -48,7 +53,7 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 		return nil, err
 	}
 
-	messages, err := responsesRequestMessagesToChat(ctx, req)
+	messages, err := responsesRequestMessagesToChat(ctx, input)
 	if err != nil {
 		return nil, err
 	}

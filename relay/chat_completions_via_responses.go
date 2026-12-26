@@ -87,29 +87,11 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 func prepareResponsesRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request any) (*dto.OpenAIResponsesRequest, bool, *types.NewAPIError) {
 	paramOverrideApplied := false
 	if chatRequest, ok := request.(*dto.GeneralOpenAIRequest); ok && chatRequestNeedsResponsesRoundTrip(chatRequest, info) {
-		chatJSON, err := common.Marshal(chatRequest)
-		if err != nil {
-			return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		var apiErr *types.NewAPIError
+		request, paramOverrideApplied, apiErr = prepareChatOverride(chatRequest, info)
+		if apiErr != nil {
+			return nil, false, apiErr
 		}
-
-		chatJSON, err = relaycommon.RemoveDisabledFields(chatJSON, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
-		if err != nil {
-			return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-		}
-
-		if len(info.ParamOverride) > 0 {
-			chatJSON, err = relaycommon.ApplyParamOverrideWithRelayInfo(chatJSON, info)
-			if err != nil {
-				return nil, false, newAPIErrorFromParamOverride(err)
-			}
-			paramOverrideApplied = true
-		}
-
-		var overriddenChatReq dto.GeneralOpenAIRequest
-		if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
-			return nil, false, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
-		}
-		request = &overriddenChatReq
 	}
 
 	result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAIResponses, request)
@@ -121,6 +103,42 @@ func prepareResponsesRequestBody(c *gin.Context, info *relaycommon.RelayInfo, re
 		return nil, false, types.NewError(fmt.Errorf("expected OpenAI responses request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	return responsesReq, paramOverrideApplied, nil
+}
+
+func prepareChatOverride(chatRequest *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, bool, *types.NewAPIError) {
+	if temperature, eligible := chatTemperatureOverride(chatRequest, info); eligible {
+		// The override runner also updates header and audit state. With no
+		// conditions or reasoning inputs, an empty object has the same effects.
+		if _, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte("{}"), info); err != nil {
+			return nil, false, newAPIErrorFromParamOverride(err)
+		}
+		copied := *chatRequest
+		copied.Temperature = &temperature
+		return &copied, true, nil
+	}
+
+	chatJSON, err := common.Marshal(chatRequest)
+	if err != nil {
+		return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	chatJSON, err = relaycommon.RemoveDisabledFields(chatJSON, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled, relaycommon.TargetRequestFieldsFor(info))
+	if err != nil {
+		return nil, false, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	if len(info.ParamOverride) > 0 {
+		chatJSON, err = relaycommon.ApplyParamOverrideWithRelayInfo(chatJSON, info)
+		if err != nil {
+			return nil, false, newAPIErrorFromParamOverride(err)
+		}
+	}
+
+	var overriddenChatReq dto.GeneralOpenAIRequest
+	if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
+		return nil, false, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
+	}
+	return &overriddenChatReq, len(info.ParamOverride) > 0, nil
 }
 
 func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, responsesReq *dto.OpenAIResponsesRequest, paramOverrideApplied bool) (*dto.Usage, *types.NewAPIError) {

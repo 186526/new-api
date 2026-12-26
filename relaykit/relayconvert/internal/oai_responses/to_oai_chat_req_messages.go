@@ -11,7 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {
+func responsesRequestMessagesToChat(ctx context.Context, input Input) ([]dto.Message, error) {
+	req := input.DTO
 	messages := make([]dto.Message, 0)
 	if rawJSONPresent(req.Instructions) {
 		instructions, err := responsesJSONString(req.Instructions)
@@ -39,9 +40,9 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// A compaction item this relay wrote holds its summary in the blob, which
 		// no message converter reads. Expand it here so this path drops nothing
 		// even when the body did not pass the HTTP validators.
-		items, _, err := dto.ResponsesInputItems(req.Input)
+		items, err := input.messages()
 		if err != nil {
-			return nil, clientInputError(err)
+			return nil, err
 		}
 		// Chat Completions keeps one assistant turn as one message carrying both
 		// its text and its tool_calls, with that turn's tool messages directly

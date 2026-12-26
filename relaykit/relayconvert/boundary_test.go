@@ -21,6 +21,7 @@ const modulePrefix = "github.com/QuantumNous/new-api/"
 var kitDirs = []string{
 	"relayconvert",
 	"dto",
+	"ir",
 	"types",
 	"reasonmap",
 }

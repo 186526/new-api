@@ -9,6 +9,7 @@ import (
 
 	"context"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/ir"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	claudemessages "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/claude_messages"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
@@ -155,6 +156,9 @@ func LookupRequestConverter(converter string) (RequestConverterSpec, bool) {
 }
 
 func ConvertRequest(c context.Context, info convmeta.Meta, target types.RelayFormat, request any) (*RequestResult, error) {
+	if source, ok := request.(*ir.Request); ok && source != nil {
+		return convertIntermediateRequest(c, info, target, source)
+	}
 	from, err := inferRequestRelayFormat(request)
 	if err != nil {
 		return nil, err
@@ -243,9 +247,14 @@ func executeRequestSpec(c context.Context, info convmeta.Meta, from types.RelayF
 
 func executeRequestSteps(c context.Context, info convmeta.Meta, from types.RelayFormat, target types.RelayFormat, request any, converter string, quality RequestConverterQuality, specs []RequestConverterSpec) (*RequestResult, error) {
 	c, diagnosticCollector := convdiag.WithCollector(c)
-	current, tools, err := toolconv.ExtractRequest(from, request)
+	body, err := toolconv.DecodeConversation(from, request)
 	if err != nil {
 		return nil, err
+	}
+	tools := body.Declarations
+	var current any = body.Source
+	if body.ResponsesItems != nil {
+		current = body
 	}
 	steps := make([]RequestStep, 0, len(specs))
 	for _, spec := range specs {
@@ -501,30 +510,25 @@ func convertOpenAIRequestToGemini(c context.Context, info convmeta.Meta, request
 }
 
 func convertOpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Meta, request any) (any, error) {
-	responsesRequest, err := oairesponses.OpenAIResponsesRequestFromAny(request)
+	responsesRequest, err := oairesponses.InputFromRequest(request)
 	if err != nil {
 		return nil, err
 	}
-	return oairesponses.OpenAIResponsesRequestToClaudeMessages(c, info, responsesRequest)
+	return oairesponses.FromInputToClaude(c, info, responsesRequest)
 }
 
 func convertOpenAIResponsesRequestToGeminiChat(c context.Context, info convmeta.Meta, request any) (any, error) {
-	responsesRequest, err := oairesponses.OpenAIResponsesRequestFromAny(request)
+	responsesRequest, err := oairesponses.InputFromRequest(request)
 	if err != nil {
 		return nil, err
 	}
-	return oairesponses.OpenAIResponsesRequestToGeminiChat(c, responsesRequest, info)
+	return oairesponses.FromInputToGemini(c, info, responsesRequest)
 }
 
 func convertResponsesRequestToChat(c context.Context, _ convmeta.Meta, request any) (any, error) {
-	responsesRequest, ok := request.(*dto.OpenAIResponsesRequest)
-	if !ok {
-		if value, ok := request.(dto.OpenAIResponsesRequest); ok {
-			responsesRequest = &value
-		}
+	input, err := oairesponses.InputFromRequest(request)
+	if err != nil {
+		return nil, err
 	}
-	if responsesRequest == nil {
-		return nil, fmt.Errorf("expected OpenAI responses request, got %T", request)
-	}
-	return oairesponses.ResponsesRequestToChatCompletionsRequest(c, responsesRequest)
+	return oairesponses.FromInputToChat(c, input)
 }
