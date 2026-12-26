@@ -50,6 +50,7 @@ func Distribute() func(c *gin.Context) {
 				return
 			}
 		}
+		service.CaptureGatewayBudget(c)
 		// A System One request arrived under the contract prefix but is sent to
 		// the upstream under its own path, so channel route declarations are
 		// matched against the path the request will use.
@@ -63,6 +64,18 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
+		if verified := c.GetString(hookModelVerifiedKey); verified != "" && c.GetString("resolved_task_model") != "" {
+			modelRequest.Model = verified
+		}
+		if modelRequest.Model, err = ResolveVirtualHTTP(c, modelRequest.Model); err != nil {
+			status := invalidRequestStatus(err)
+			if errors.Is(err, errVirtualDenied) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgGatewayVirtualDenied))
+				return
+			}
+			abortWithOpenAiMessage(c, status, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			return
+		}
 		// A decision model is served by the System One contract alone. Asking
 		// for one over a chat endpoint would fail in channel selection with a
 		// message that names no reachable path, so it is refused here with the
@@ -72,6 +85,10 @@ func Distribute() func(c *gin.Context) {
 				fmt.Sprintf("model %s is served by the System One contract; send it to %s/systemone instead",
 					modelRequest.Model, relayconstant.SystemOneContractPathPrefix),
 				types.ErrorCodeInvalidRequest)
+			return
+		}
+		if relayconstant.IsPlaygroundPath(c.Request.URL.Path) && !selectPlaygroundChannel(c, modelRequest.Model) {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
 			return
 		}
 		_, pinned, _ := constraints.ResolvedPin()

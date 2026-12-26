@@ -39,7 +39,7 @@ func PlaygroundAPIPath(path string) string {
 	}
 	first, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
 	switch first {
-	case "v1", "moonshot.service", "systemone":
+	case "v1", "v1beta", "moonshot.service", "systemone":
 		return rest
 	}
 	return "/v1" + rest

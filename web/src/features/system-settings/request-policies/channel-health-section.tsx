@@ -60,6 +60,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import type { HealthSettings } from './defaults'
+import { GatewayHealth } from './gateway-health'
 import { useSavePolicy } from './use-save-policy'
 
 const numericString = z.string().refine((value) => {
@@ -292,6 +293,7 @@ export function ChannelHealthSection({
 
   return (
     <SettingsSection title={t('Channel health')}>
+      <GatewayHealth />
       <div className='text-muted-foreground space-y-1 text-sm'>
         <p>{t('Source: global settings. Changes take effect after saving.')}</p>
         <p>

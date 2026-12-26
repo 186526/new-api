@@ -8,6 +8,9 @@ import (
 
 func TestPlaygroundAPIPathMapsEveryConsoleNamespace(t *testing.T) {
 	cases := map[string]string{
+		"/pg/responses": "/v1/responses",
+		"/pg/messages":  "/v1/messages",
+		"/pg/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
 		"/pg/chat/completions":           "/v1/chat/completions",
 		"/pg/chat/completions?trace=1":   "/v1/chat/completions?trace=1",
 		"/pg/tools/search":               "/v1/tools/search",

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/hookjs"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/upstreamhealth"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -358,6 +359,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	})
 
 	// Scanner goroutine with improved error handling
+	observeOutput := upstreamhealth.StreamObserver(c)
 	wg.Add(1)
 	common.RelayCtxGo(ctx, func() {
 		defer func() {
@@ -399,6 +401,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			// frame twice.
 			status.ObserveFrame(data)
 			if data != "[DONE]" {
+				if observeOutput != nil {
+					observeOutput(data)
+				}
 				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
 					info.SetFirstResponseTime()
 				}

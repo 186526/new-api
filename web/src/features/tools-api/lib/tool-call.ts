@@ -44,6 +44,7 @@ export type ToolCallValues = {
   maxChars?: number
   /** Whether the answer keeps the page's link appendix; `tools/fetch` only. */
   includeLinks?: boolean
+  summary?: boolean
 }
 
 /** An answered tool call, read the same way by both callers. */
@@ -104,8 +105,12 @@ export function buildToolPayload(values: ToolCallValues): unknown {
  */
 function fetchPayload(values: ToolCallValues): Record<string, unknown> {
   const range: Record<string, unknown> = {}
-  if (values.offset !== undefined) range.offset = values.offset
-  if (values.maxChars !== undefined) range.max_chars = values.maxChars
+  if (values.summary) {
+    range.summary = true
+  } else {
+    if (values.offset !== undefined) range.offset = values.offset
+    if (values.maxChars !== undefined) range.max_chars = values.maxChars
+  }
   if (values.includeLinks !== undefined) {
     range.include_links = values.includeLinks
   }

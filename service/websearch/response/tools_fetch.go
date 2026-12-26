@@ -22,12 +22,16 @@ func (toolsFetchRenderer) ContentType() string {
 	return "application/json"
 }
 
-// toolsFetchPage carries the two members this contract defines. Both are always
-// written, because an empty title or body is a value the client shows rather
-// than an unknown member.
+// Title and content are always written, including on an empty result.
+// Only a client that opted into a summary receives its generation status.
 type toolsFetchPage struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
+	Summary string `json:"summary,omitempty"`
+}
+
+func MarshalFetchSummary(title, content, state string) ([]byte, error) {
+	return marshalFetchPage(toolsFetchPage{Title: title, Content: content, Summary: state})
 }
 
 func (renderer toolsFetchRenderer) RenderSearch(abstract.Search) ([]byte, error) {

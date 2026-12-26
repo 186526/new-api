@@ -236,6 +236,7 @@ relayAttempts:
 			break
 		}
 		attemptStart := time.Now()
+		health := beginChannelHealth(c, channel.Id, attemptStart)
 		newAPIError = func() *types.NewAPIError {
 			var attemptErr *types.NewAPIError
 			defer restoreRequest()
@@ -257,16 +258,18 @@ relayAttempts:
 			return attemptErr
 		}()
 		if !relayInfo.IsChannelTest {
+			duration := time.Since(attemptStart)
 			appmetrics.ObserveUpstreamAttempt(appmetrics.UpstreamAttempt{
 				Model:       relayInfo.OriginModelName,
 				ChannelID:   channel.Id,
 				ChannelName: channel.Name,
-				Outcome:     string(perfmetrics.ClassifyRelayOutcome(c.Request.Context(), relayInfo, newAPIError)),
-				Duration:    time.Since(attemptStart),
+				Outcome:     string(health.finish(relayInfo, newAPIError)),
+				Duration:    duration,
 			})
 		}
 
 		if newAPIError == nil {
+			service.CompleteGatewayRequest(c, relayInfo, perfmetrics.ClassifyRelayOutcome(c.Request.Context(), relayInfo, nil) == perfmetrics.OutcomeSuccess)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return

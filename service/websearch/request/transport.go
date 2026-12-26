@@ -32,7 +32,7 @@ const (
 	// forwardCacheNamespace carries a version because forwardEntry is what the
 	// cache serializes: an entry written by a build whose forwardEntry had
 	// fewer fields would be read back with the new ones unset.
-	forwardCacheNamespace = "websearch:forward:v5"
+	forwardCacheNamespace = "websearch:forward:v6"
 	forwardCacheCapacity  = 5000
 	// forwardResponseLimit caps one upstream body. Every provider this package
 	// speaks to answers with a search result list or one extracted page, so 8
@@ -66,6 +66,9 @@ type forwardEntry struct {
 	// response that carried the address.
 	FinalURL string      `json:"final_url,omitempty"`
 	Header   http.Header `json:"header"`
+	// Local entries with validators outlive their freshness window.
+	FreshUntil  int64 `json:"fresh_until,omitempty"`
+	publication *localPublication
 }
 
 var (
@@ -521,10 +524,24 @@ func lookupForward(key string) (forwardEntry, bool) {
 		logger.LogWarn(context.Background(), "websearch: forward cache read failed: %v", err)
 		return forwardEntry{}, false
 	}
-	return entry, found
+	entry.publication = nil
+	return entry, found && (entry.FreshUntil == 0 || entry.FreshUntil > time.Now().UnixNano())
 }
 
 func storeForward(key string, entry forwardEntry, ttl time.Duration) {
+	if publication := entry.publication; publication != nil {
+		if publication.key == "" {
+			return
+		}
+		key, ttl = publication.key, publication.retention
+		if ttl <= 0 {
+			if _, err := getForwardCache().DeleteMany([]string{key}); err != nil {
+				logger.LogWarn(context.Background(), "websearch: local cache eviction failed: %v", err)
+			}
+			return
+		}
+		entry.publication = nil
+	}
 	if err := getForwardCache().SetWithTTL(key, entry, ttl); err != nil {
 		logger.LogWarn(context.Background(), "websearch: forward cache write failed: %v", err)
 	}

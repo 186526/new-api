@@ -143,6 +143,7 @@ func updateChannelCommandCodeBalance(channel *model.Channel) (float64, error) {
 		return 0, fmt.Errorf("invalid balance: %v", balance)
 	}
 	channel.UpdateBalance(balance)
+	publishCommandCodeWindows(channel, accounts)
 	appmetrics.ObserveChannelBalance(appmetrics.ChannelBalance{
 		Channel:      channel.Name,
 		RemainingUSD: balance,

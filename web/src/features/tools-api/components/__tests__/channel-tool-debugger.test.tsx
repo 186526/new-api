@@ -102,6 +102,28 @@ function answer(body: string, status = 200) {
 }
 
 describe('Channel Tools debugger', () => {
+  it('omits paging for summaries in a manual channel test', async () => {
+    show(42, 'tools/fetch')
+    await selectTrialKey()
+    fireEvent.change(screen.getByLabelText('URL'), {
+      target: { value: 'https://example.test/' },
+    })
+    fireEvent.change(screen.getByLabelText('Offset'), {
+      target: { value: '120' },
+    })
+    fireEvent.click(screen.getByLabelText('Summarize page'))
+    expect(screen.getByLabelText('Offset')).toBeDisabled()
+    answer('{"content":"Short answer"}')
+    fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+    await screen.findByText('HTTP 200')
+    expect(request.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({
+        url: 'https://example.test/',
+        summary: true,
+        include_links: false,
+      })
+    )
+  })
   it('pins an explicit saved-channel test only after the user sends it', async () => {
     show(42)
     await selectTrialKey()

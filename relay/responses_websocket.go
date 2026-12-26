@@ -225,19 +225,25 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	}()
 	request := s.request.Clone(s.ctx)
 	request.Body = io.NopCloser(bytes.NewReader(message))
+	frameBytes := message
+	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(frameBytes)), nil }
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
 	terminal, apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
 		protected := redaction.IsProtectedRequest(c.Request.Context())
-		if protected {
+		if _, stored := c.Get(common.KeyBodyStorage); protected || stored {
 			var err error
-			message, err = io.ReadAll(c.Request.Body)
+			storage, readErr := common.GetBodyStorage(c)
+			if readErr != nil {
+				return newResponsesWSInvalidRequestError(errors.New("could not read websocket request"))
+			}
+			message, err = storage.Bytes()
 			if err != nil {
-				return newResponsesWSInvalidRequestError(errors.New("could not read protected websocket request"))
+				return newResponsesWSInvalidRequestError(errors.New("could not read websocket request"))
 			}
 			envelope, streamID, err = parseResponsesWSEnvelope(message)
 			if err != nil {
-				return newResponsesWSInvalidRequestError(errors.New("invalid protected websocket event"))
+				return newResponsesWSInvalidRequestError(errors.New("invalid websocket event"))
 			}
 		}
 		create, err := normalizeResponsesWSCreateEvent(message, envelope, streamID)
@@ -255,8 +261,20 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 				return newResponsesWSInvalidRequestError(errors.New("response.create identifiers cannot be sent under the request protection policy"))
 			}
 		}
-		c.Request.Body = io.NopCloser(bytes.NewReader(create.Body))
-		c.Request.ContentLength = int64(len(create.Body))
+		member, body, err := middleware.ResolveVirtualBody(c, create.Request.Model, create.Body, s.lockedModel)
+		if err != nil {
+			return newResponsesWSInvalidRequestError(err)
+		}
+		if member != create.Request.Model {
+			create.Request = dto.OpenAIResponsesRequest{}
+			if err := common.Unmarshal(body, &create.Request); err != nil {
+				return newResponsesWSInvalidRequestError(err)
+			}
+			create.Body = body
+		}
+		if err := middleware.InstallGatewayBody(c, create.Body); err != nil {
+			return newResponsesWSInvalidRequestError(err)
+		}
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
 		return callErr

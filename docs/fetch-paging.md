@@ -10,6 +10,12 @@ which one it is about.
 
 ## Arguments
 
+`POST /v1/tools/fetch` also accepts `summary: true` for a structured summary
+of the full document before paging. Omit both `offset` and `max_chars` in that
+mode. The response retains `title` and `content` and reports `generated`,
+`cached` or `fallback` in `summary`. The [gateway guide](gateway-intelligence.md)
+describes conditional GET, public sharing, model selection and billing.
+
 The `web_fetch` tool published to the injected chat loop and to MCP takes four
 arguments. Only `url` is required.
 

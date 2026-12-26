@@ -2,11 +2,14 @@ package middleware
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	requestdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -19,6 +22,25 @@ import (
 // playground path; the JSON body's group field is read only for chat
 // completions, so a tools or System One body reaches its handler unmodified.
 const playgroundGroupHeader = "X-Playground-Group"
+
+// A console pin must satisfy the same group and model check as a random
+// channel. A comparison must never silently retry on a different channel.
+func selectPlaygroundChannel(c *gin.Context, modelName string) bool {
+	raw := c.GetHeader("X-Playground-Channel")
+	if raw == "" {
+		return true
+	}
+	if c.GetInt("role") < common.RoleAdminUser || c.GetBool("use_access_token") {
+		return false
+	}
+	id, err := strconv.Atoi(raw)
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if err != nil || id < 1 || !model.IsChannelEnabledForGroupModel(group, modelName, id) {
+		return false
+	}
+	service.GetChannelConstraints(c).AddPin(requestdto.ChannelPin{ChannelId: id, Source: requestdto.PinSourceToken, Rank: requestdto.PinRankToken, RetryMode: requestdto.PinRetrySingleAttempt})
+	return true
+}
 
 // PlaygroundGroup resolves the group a console playground request names and
 // reports whether the caller may relay under it. The session and the body are

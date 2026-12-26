@@ -349,6 +349,16 @@ func SetPlaygroundRouter(router *gin.Engine) {
 		relay := playgroundRouter.Group("")
 		relay.Use(middleware.Distribute())
 		relay.POST("/chat/completions", controller.Playground)
+		relay.POST("/responses", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatOpenAIResponses) })
+		relay.POST("/messages", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatClaude) })
+		relay.POST("/v1beta/models/*path", func(c *gin.Context) {
+			path := c.Request.URL.Path
+			if !strings.HasSuffix(path, ":generateContent") && !strings.HasSuffix(path, ":streamGenerateContent") {
+				c.AbortWithStatus(404)
+				return
+			}
+			controller.PlaygroundRelay(c, types.RelayFormatGemini)
+		})
 		relay.POST("/tools/search", func(c *gin.Context) {
 			controller.PlaygroundRelay(c, types.RelayFormatDeepSeekTools)
 		})

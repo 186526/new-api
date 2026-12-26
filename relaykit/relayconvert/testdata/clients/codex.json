@@ -1,0 +1,186 @@
+{
+  "client": "Codex",
+  "format": "openai_responses",
+  "origin": "captured",
+  "version": "0.179.0",
+  "source": "Isolated CLI, empty HOME, network disabled except loopback. The second request follows a mock tool call reading a fixture file.",
+  "notes": "Removed client metadata, developer and environment messages, unrelated tools and descriptions. Replaced item IDs, cache key and command chunk ID. The loopback call_id is unchanged.",
+  "tool": "exec_command",
+  "call_id": "call_palette",
+  "plain": {
+    "model": "gpt-5.4",
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "id": "item_0",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What is two plus two?"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "exec_command",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string"
+            },
+            "justification": {
+              "type": "string"
+            },
+            "login": {
+              "type": "boolean"
+            },
+            "max_output_tokens": {
+              "type": "number"
+            },
+            "prefix_rule": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sandbox_permissions": {
+              "type": "string",
+              "enum": [
+                "use_default",
+                "require_escalated"
+              ]
+            },
+            "shell": {
+              "type": "string"
+            },
+            "tty": {
+              "type": "boolean"
+            },
+            "workdir": {
+              "type": "string"
+            },
+            "yield_time_ms": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+      "effort": "high",
+      "summary": "auto"
+    },
+    "store": false,
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "palette-fixture"
+  },
+  "multi_turn": {
+    "model": "gpt-5.4",
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "id": "item_0",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Read palette.txt and report its color."
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "status": "completed",
+        "id": "item_1",
+        "name": "exec_command",
+        "arguments": "{\"cmd\": \"cat palette.txt\"}",
+        "call_id": "call_palette"
+      },
+      {
+        "type": "function_call_output",
+        "id": "item_2",
+        "call_id": "call_palette",
+        "output": "Chunk ID: fixture\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nBlue.\n"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "exec_command",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string"
+            },
+            "justification": {
+              "type": "string"
+            },
+            "login": {
+              "type": "boolean"
+            },
+            "max_output_tokens": {
+              "type": "number"
+            },
+            "prefix_rule": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sandbox_permissions": {
+              "type": "string",
+              "enum": [
+                "use_default",
+                "require_escalated"
+              ]
+            },
+            "shell": {
+              "type": "string"
+            },
+            "tty": {
+              "type": "boolean"
+            },
+            "workdir": {
+              "type": "string"
+            },
+            "yield_time_ms": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+      "effort": "high",
+      "summary": "auto"
+    },
+    "store": false,
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "palette-fixture"
+  }
+}

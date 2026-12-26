@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
 	"github.com/QuantumNous/new-api/setting/image_compression_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
@@ -25,6 +26,7 @@ import (
 // settings API. It is rebuilt from the option map on every option write, so
 // the runtime globals updated by the same write never disagree with it.
 type RequestPolicySnapshot struct {
+	Gateway          gatewaypolicy.Policy
 	Affinity         operation_setting.ChannelAffinitySetting
 	RetryTimes       int
 	RetryCodes       []operation_setting.StatusCodeRange
@@ -64,6 +66,8 @@ func requestPolicyDefaultOptions() map[string]string {
 		panic(err)
 	}
 	defaults[reasoning.AutoEffortOptionKey] = string(autoEffort)
+	gateway, _ := json.Marshal(gatewaypolicy.Defaults())
+	defaults[gatewaypolicy.OptionKey] = string(gateway)
 	defaults["RetryTimes"] = strconv.Itoa(common.RetryTimes)
 	defaults["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	defaults["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
@@ -78,7 +82,7 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func isRequestPreprocessingOption(key string) bool {
-	return strings.HasPrefix(key, image_compression_setting.Prefix) ||
+	return key == gatewaypolicy.OptionKey || strings.HasPrefix(key, image_compression_setting.Prefix) ||
 		strings.HasPrefix(key, "redaction_setting.") || key == reasoning.AutoEffortOptionKey
 }
 
@@ -240,6 +244,10 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	if _, err := reasoning.ParseAutoEffortOption(raw[reasoning.AutoEffortOptionKey]); err != nil {
 		return nil, err
 	}
+	snapshot.Gateway, err = gatewaypolicy.Parse(raw[gatewaypolicy.OptionKey])
+	if err != nil {
+		return nil, err
+	}
 	return snapshot, nil
 }
 
@@ -267,6 +275,7 @@ func publishRequestPolicy(snapshot *RequestPolicySnapshot) error {
 		}
 	}
 	requestPolicySnapshot.Store(snapshot)
+	gatewaypolicy.Publish(snapshot.Gateway)
 	return nil
 }
 

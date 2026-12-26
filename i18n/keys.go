@@ -22,6 +22,12 @@ const (
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 
+	MsgGatewayBudgetExceeded        = "gateway.budget_exceeded"
+	MsgGatewayBudgetSessionRequired = "gateway.budget_session_required"
+	MsgGatewayBudgetUnavailable     = "gateway.budget_unavailable"
+	MsgGatewayBudgetUnbounded       = "gateway.budget_unbounded"
+	MsgGatewayVirtualDenied         = "gateway.virtual_denied"
+
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"
 	MsgDistributorChannelDisabled              = "distributor.channel_disabled"

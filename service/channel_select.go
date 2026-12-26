@@ -184,9 +184,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, err = policy.selectChannel(
+			channel, err = policy.selectForRequest(
+				param,
 				autoGroup,
-				param.ModelName,
 				priorityRetry,
 				filters,
 			)
@@ -236,9 +236,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			return nil, disabledGroup, ErrWebSearchGroupDisabled
 		}
 	} else {
-		channel, err = policy.selectChannel(
+		channel, err = policy.selectForRequest(
+			param,
 			param.TokenGroup,
-			param.ModelName,
 			max(param.GetRetry()-affinityRetryOffset, 0),
 			filters,
 		)

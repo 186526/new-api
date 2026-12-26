@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/modelpath"
 	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/user_hook"
@@ -122,6 +124,9 @@ func GatewayHook() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		finishObservation := service.BeginGatewayObservation(c, IsResponsesWSFrame(c))
+		defer finishObservation()
+		service.CaptureGatewayBudget(c)
 		refreshHookScripts()
 		chain := resolveHookChain(c)
 		if len(chain) == 0 {
@@ -497,7 +502,7 @@ func modelRewriteRejected(c *gin.Context, modelName string) string {
 	if group == "" {
 		group = c.GetString(string(constant.ContextKeyUserGroup))
 	}
-	if !modelNameOfferedInGroup(group, modelName) {
+	if !slices.Contains(VirtualModels(c, currentGroups(c)), modelName) && !modelNameOfferedInGroup(group, modelName) {
 		return "the gateway's request hook selected a model this group does not offer"
 	}
 	if common.IsSystemOneModel(modelName) && !relayconstant.IsSystemOnePath(c.Request.URL.Path) {

@@ -39,6 +39,12 @@ import { playgroundSearchSchema } from '../lib/search-schema'
 // mounts and touches no network.
 const mounts = { tools: 0, systemone: 0 }
 
+vi.mock('@/features/playground/components/replay/replay-workbench', () => ({
+  ReplayWorkbench: ({ snapshotId }: { snapshotId?: string }) => (
+    <p>replay panel {snapshotId}</p>
+  ),
+}))
+
 vi.mock('@/features/playground/components/chat/playground-chat', () => ({
   PlaygroundChat: () => <p>chat panel</p>,
 }))
@@ -155,6 +161,28 @@ beforeEach(() => {
 })
 
 describe('Playground shell', () => {
+  it('keeps an imported snapshot mounted for admins when switching modes', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 9, username: 'tester', role: 10 },
+      },
+    })
+    const user = userEvent.setup()
+    renderShell('mode=replay&replay_id=abc')
+    const replay = await screen.findByText('replay panel abc')
+    expect(replay).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Tools' }))
+    expect(replay).toBeInTheDocument()
+    expect(replay).not.toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Replay' }))
+    expect(replay).toBeVisible()
+  })
+  it('keeps replay links out of the workbench for ordinary users', async () => {
+    renderShell('mode=replay&replay_id=abc')
+    expect(await screen.findByText('chat panel')).toBeVisible()
+    expect(screen.queryByRole('tab', { name: 'Replay' })).toBeNull()
+  })
   it('renders the three mode triggers', async () => {
     renderShell()
 

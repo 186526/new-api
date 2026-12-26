@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
@@ -29,6 +30,7 @@ import { PlaygroundHookPanel } from './components/hook/playground-hook-panel'
 import { PlaygroundInput } from './components/input/playground-input'
 import { PlaygroundSystemOne } from './components/playground-systemone'
 import { PlaygroundTools } from './components/playground-tools'
+import { ReplayWorkbench } from './components/replay/replay-workbench'
 import {
   useChatHandler,
   usePlaygroundConversation,
@@ -44,16 +46,26 @@ export function Playground() {
   const navigate = useNavigate()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const options = playgroundRoute.useSearch()
+  const admin = useIsAdmin()
+  const active = options.mode === 'replay' && !admin ? 'chat' : options.mode
+  const [openedReplay, setOpenedReplay] = useState(active === 'replay')
   const endpoint = options.endpoint ?? 'moonshot/search'
   const group = options.group ?? ''
 
   return (
     <Tabs
-      value={options.mode ?? 'chat'}
+      value={active ?? 'chat'}
       className='size-full min-h-0'
       onValueChange={(mode) => {
+        if (admin && (mode === 'replay' || active === 'replay')) {
+          setOpenedReplay(true)
+        }
         const nextMode =
-          mode === 'tools' || mode === 'systemone' ? mode : undefined
+          mode === 'tools' ||
+          mode === 'systemone' ||
+          (admin && mode === 'replay')
+            ? mode
+            : undefined
         void navigate({
           to: '/playground',
           search: { ...options, mode: nextMode },
@@ -62,12 +74,25 @@ export function Playground() {
     >
       <TabsList
         aria-label={t('Playground mode')}
-        className='mx-auto mt-3 shrink-0'
+        className='mx-auto mt-3 max-w-full shrink-0 overflow-x-auto'
       >
         <TabsTrigger value='chat'>{t('Chat')}</TabsTrigger>
         <TabsTrigger value='tools'>{t('Tools')}</TabsTrigger>
         <TabsTrigger value='systemone'>System One</TabsTrigger>
+        {admin && <TabsTrigger value='replay'>{t('Replay')}</TabsTrigger>}
       </TabsList>
+      {admin && userId != null && (openedReplay || active === 'replay') && (
+        <TabsContent
+          value='replay'
+          keepMounted
+          className='min-h-0 overflow-y-auto'
+        >
+          <ReplayWorkbench
+            key={`${userId}:${options.replay_id ?? ''}`}
+            snapshotId={options.replay_id}
+          />
+        </TabsContent>
+      )}
       <TabsContent value='chat' keepMounted className='min-h-0'>
         <ChatPlayground />
       </TabsContent>

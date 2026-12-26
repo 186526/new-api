@@ -1,6 +1,6 @@
 package relayconvert
 
-// golden_test.go pins the byte-level output of selected public conversion
+// golden_test.go pins the byte-level output of all public text conversion
 // routes. Run with -update to regenerate testdata/golden.
 //
 // Volatile values (generated UUID-based ids, unix timestamps) are normalized
@@ -80,30 +80,10 @@ func checkGolden(t *testing.T, name string, got []byte) {
 	require.Equal(t, string(want), string(got), "conversion output drifted from golden snapshot %s", path)
 }
 
-func checkStreamEventsGolden(t *testing.T, name string, events []any) {
-	t.Helper()
-	got := marshalGolden(t, map[string]any{"events": events})
-	path := filepath.Join(goldenDir, name+".golden.json")
-	if *updateGolden {
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, got, 0o644))
-		return
-	}
-
-	wantData, err := os.ReadFile(path)
-	require.NoError(t, err, "golden file missing, run: cd relaykit && GOWORK=off go test ./relayconvert -run TestGolden -update")
-	var wantSnapshot map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(wantData, &wantSnapshot))
-	wantEvents, ok := wantSnapshot["events"]
-	require.True(t, ok, "stream golden snapshot %s has no events", path)
-	want := marshalGolden(t, map[string]json.RawMessage{"events": wantEvents})
-	require.Equal(t, string(want), string(got), "conversion events drifted from golden snapshot %s", path)
-}
-
 // goldenInfo mirrors the host's default converter options (new-api's
 // model_setting defaults at the time the snapshots were recorded) so the
 // golden files stay comparable across the extraction.
-func goldenInfo() convmeta.Meta {
+func goldenInfo() *convmeta.Values {
 	return &convmeta.Values{
 		ChannelMetaAttached: true,
 		UpstreamModelName:   "upstream-model",
@@ -124,7 +104,7 @@ func goldenInfo() convmeta.Meta {
 // Fixtures: one representative rich request per source format
 // ---------------------------------------------------------------------------
 
-// Fixtures are built by unmarshalling wire-format JSON into the dto types —
+// Synthetic fixtures are built by unmarshalling wire-format JSON into the dto types —
 // the same path production requests take — so they stay valid as struct
 // internals evolve.
 func fixtureRequests() map[types.RelayFormat]any {
@@ -167,7 +147,50 @@ func fixtureRequests() map[types.RelayFormat]any {
 	return map[types.RelayFormat]any{
 		types.RelayFormatOpenAI:          openai,
 		types.RelayFormatOpenAIResponses: responses,
+		types.RelayFormatClaude:          fixtureClaudeRequest(),
+		types.RelayFormatGemini:          fixtureGeminiRequest(),
 	}
+}
+
+func fixtureClaudeRequest() *dto.ClaudeRequest {
+	request := &dto.ClaudeRequest{}
+	mustUnmarshalFixture(`{
+		"model": "claude-sonnet-4-6",
+		"max_tokens": 4096,
+		"stream": true,
+		"thinking": {"type":"enabled","budget_tokens":2048},
+		"system": [{"type":"text","text":"Report temperatures in Celsius.","cache_control":{"type":"ephemeral"}}],
+		"messages": [
+			{"role":"user","content":"What is the weather in Paris?"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"toolu_paris","name":"get_weather","input":{"city":"Paris"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_paris","content":"15 degrees","cache_control":{"type":"ephemeral"}}]}
+		],
+		"tools": [{"name":"get_weather","description":"Get weather by city","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]
+	}`, request)
+	return request
+}
+
+// Results arrive in reverse order for the same function. Pairing by name
+// alone would silently swap the temperatures.
+func fixtureGeminiRequest() *dto.GeminiChatRequest {
+	request := &dto.GeminiChatRequest{}
+	mustUnmarshalFixture(`{
+		"systemInstruction":{"parts":[{"text":"Report temperatures in Celsius."}]},
+		"contents":[
+			{"role":"user","parts":[{"text":"Compare Paris and Rome."}]},
+			{"role":"model","parts":[
+				{"functionCall":{"id":"call_paris","name":"get_weather","args":{"city":"Paris"}}},
+				{"functionCall":{"id":"call_rome","name":"get_weather","args":{"city":"Rome"}}}
+			]},
+			{"role":"user","parts":[
+				{"functionResponse":{"id":"call_rome","name":"get_weather","response":{"temperature":22}}},
+				{"functionResponse":{"id":"call_paris","name":"get_weather","response":{"temperature":15}}}
+			]}
+		],
+		"generationConfig":{"maxOutputTokens":4096,"thinkingConfig":{"thinkingBudget":2048,"includeThoughts":true}},
+		"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Get weather by city","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING"}},"required":["city"]}}]}]
+	}`, request)
+	return request
 }
 
 // ---------------------------------------------------------------------------
@@ -295,89 +318,91 @@ func allFormats() []types.RelayFormat {
 	}
 }
 
-func TestGoldenRequestConversionMatrix(t *testing.T) {
-	requests := fixtureRequests()
-	fromFormats := []types.RelayFormat{
-		types.RelayFormatOpenAI,
-		types.RelayFormatOpenAIResponses,
-	}
-	toFormats := []types.RelayFormat{
-		types.RelayFormatOpenAI,
-		types.RelayFormatClaude,
-		types.RelayFormatOpenAIResponses,
-	}
-	for _, from := range fromFormats {
-		for _, to := range toFormats {
+type goldenRoute struct {
+	from, to types.RelayFormat
+	name     string
+}
+
+func runGoldenMatrix(t *testing.T, kind string, check func(*testing.T, goldenRoute)) {
+	t.Helper()
+	routes := make(map[string]bool)
+	for _, from := range allFormats() {
+		for _, to := range allFormats() {
 			if from == to {
 				continue
 			}
-			if _, ok := lookupRequestRoute(from, to); !ok {
-				t.Fatalf("request route %s -> %s is no longer registered", from, to)
-			}
-			name := fmt.Sprintf("request/%s_to_%s", from, to)
+			name := fmt.Sprintf("%s/%s_to_%s", kind, from, to)
+			routes[name] = true
 			t.Run(name, func(t *testing.T) {
-				result, err := ConvertRequest(nil, goldenInfo(), to, deepCopyFixture(t, requests[from]))
-				require.NoError(t, err)
-				checkGolden(t, name, marshalGolden(t, result.Value))
+				check(t, goldenRoute{from: from, to: to, name: name})
 			})
 		}
 	}
+	require.Len(t, routes, 12)
+}
+
+func TestGoldenRequestConversionMatrix(t *testing.T) {
+	requests := fixtureRequests()
+	runGoldenMatrix(t, "request", func(t *testing.T, route goldenRoute) {
+		result, err := ConvertRequest(t.Context(), goldenInfo(), route.to, deepCopyFixture(t, requests[route.from]))
+		require.NoError(t, err)
+		require.Equal(t, route.from, result.From)
+		require.Equal(t, route.to, result.To)
+		require.NotEmpty(t, result.Steps)
+		checkGolden(t, route.name, marshalGolden(t, result.Value))
+	})
 }
 
 func TestGoldenResponseConversionMatrix(t *testing.T) {
 	responses := fixtureResponses()
-	for _, from := range allFormats() {
-		for _, to := range allFormats() {
-			if from == to || to == types.RelayFormatGemini ||
-				(from == types.RelayFormatOpenAI && to == types.RelayFormatClaude) {
-				continue
-			}
-			name := fmt.Sprintf("response/%s_to_%s", from, to)
-			t.Run(name, func(t *testing.T) {
-				result, err := ConvertResponse(nil, goldenInfo(), to, deepCopyFixture(t, responses[from]))
-				require.NoError(t, err)
-				checkGolden(t, name, marshalGolden(t, result.Value))
-			})
-		}
-	}
+	runGoldenMatrix(t, "response", func(t *testing.T, route goldenRoute) {
+		result, err := ConvertResponse(t.Context(), goldenInfo(), route.to, deepCopyFixture(t, responses[route.from]))
+		require.NoError(t, err)
+		require.Equal(t, route.from, result.From)
+		require.Equal(t, route.to, result.To)
+		require.NotNil(t, result.Usage)
+		got := marshalGolden(t, result.Value)
+		require.Contains(t, string(got), "get_weather")
+		require.Contains(t, string(got), "Paris")
+		checkGolden(t, route.name, got)
+	})
 }
 
 func TestGoldenStreamConversionMatrix(t *testing.T) {
 	chunkSets := fixtureStreamChunks()
-	for _, from := range allFormats() {
-		for _, to := range allFormats() {
-			if from == to {
-				continue
-			}
-			name := fmt.Sprintf("stream/%s_to_%s", from, to)
-			t.Run(name, func(t *testing.T) {
-				info := goldenInfo()
-				state, err := NewResponseStreamState(from, to, ResponseStreamOptions{
-					ID:    "stream_fixed",
-					Model: "stream-model",
-				})
-				require.NoError(t, err)
+	runGoldenMatrix(t, "stream", func(t *testing.T, route goldenRoute) {
+		events, state := replayGoldenStream(t, route, chunkSets[route.from])
+		checkGolden(t, route.name, marshalGolden(t, map[string]any{"events": events}))
+		require.Empty(t, state.Diagnostics())
+		require.NotNil(t, state.Usage())
+		require.Equal(t, 4, state.Usage().PromptTokens)
+		require.Equal(t, 2, state.Usage().CompletionTokens)
+		require.Equal(t, 6, state.Usage().TotalTokens)
+	})
+}
 
-				var outputs []any
-				for _, chunk := range chunkSets[from] {
-					results, err := ConvertStreamResponseChunk(nil, info, state, deepCopyFixture(t, chunk))
-					require.NoError(t, err)
-					for _, r := range results {
-						outputs = append(outputs, r.Value)
-					}
-				}
-				finals, err := FinalizeStreamResponse(nil, info, state)
-				require.NoError(t, err)
-				for _, r := range finals {
-					outputs = append(outputs, r.Value)
-				}
-
-				// Billing usage has private, cross-module acceptance coverage. Keep
-				// the public golden focused on client-visible stream events.
-				checkStreamEventsGolden(t, name, outputs)
-			})
+func replayGoldenStream(t *testing.T, route goldenRoute, chunks []any) ([]any, *ResponseStreamState) {
+	t.Helper()
+	info := goldenInfo()
+	state, err := NewResponseStreamState(route.from, route.to, ResponseStreamOptions{
+		ID: "stream_fixed", Model: "stream-model", Created: 1700000000,
+	})
+	require.NoError(t, err)
+	var events []any
+	for _, chunk := range chunks {
+		results, err := ConvertStreamResponseChunk(t.Context(), info, state, deepCopyFixture(t, chunk))
+		require.NoError(t, err)
+		for _, result := range results {
+			events = append(events, result.Value)
 		}
 	}
+	finals, err := FinalizeStreamResponse(t.Context(), info, state)
+	require.NoError(t, err)
+	for _, result := range finals {
+		events = append(events, result.Value)
+	}
+	require.NotEmpty(t, events)
+	return events, state
 }
 
 // ---------------------------------------------------------------------------

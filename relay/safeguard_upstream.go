@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/safeguard"
+	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,10 @@ import (
 // billing session, exactly as relayconvert takes its media resolver.
 func init() {
 	safeguard.SetTransports(relaySafeguardChat, relaySafeguardSystemOne)
+	middleware.RegisterIntentTransport(func(ctx context.Context, c *gin.Context, policy gatewaypolicy.Policy, raw []byte) ([]byte, error) {
+		judge := safeguard_setting.Policy{Backend: safeguard_setting.BackendSystemOne, SysoneModel: policy.IntentModel, SysoneGroup: policy.IntentGroup}
+		return relaySystemOneDecision(ctx, c, judge, raw)
+	})
 }
 
 // relaySafeguardChat runs the LLM judge's Chat completion on the channel that
@@ -55,6 +60,10 @@ func relaySafeguardChat(ctx context.Context, ginCtx *gin.Context, policy safegua
 // validated with relay.ValidateSystemOneBody before the upstream sees it, so a
 // malformed judge request is reported here rather than as a distant 422.
 func relaySafeguardSystemOne(ctx context.Context, ginCtx *gin.Context, policy safeguard_setting.Policy, body []byte) ([]byte, error) {
+	return relaySystemOneDecision(ctx, ginCtx, policy, body)
+}
+
+func relaySystemOneDecision(ctx context.Context, ginCtx *gin.Context, policy safeguard_setting.Policy, body []byte) ([]byte, error) {
 	if problems := ValidateSystemOneBody(body, false, false); len(problems) > 0 {
 		return nil, fmt.Errorf("safeguard: systemone body rejected: %s", systemOneValidationSummary(problems))
 	}
@@ -89,6 +98,7 @@ func enterSafeguardUpstream(ctx context.Context, ginCtx *gin.Context, policy saf
 	original := ginCtx.Request
 	callCtx := ginCtx.Copy()
 	callCtx.Request = original.Clone(ctx)
+	service.BeginGatewayBudgetChild(callCtx)
 	// The copy inherits the caller's keys, and the ones the distributor set for
 	// the request being judged — the pinned channel above all — would make the
 	// judge land on that channel instead of one serving the judge's model.

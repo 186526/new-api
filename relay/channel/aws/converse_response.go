@@ -127,13 +127,17 @@ func converseReasoningToClaude(content bedrockruntimeTypes.ReasoningContentBlock
 // emits. It returns once messageStop has been bridged, then closes the SDK
 // stream; metadata is held until then because message_delta needs it as usage.
 func BridgeConverseStream(stream *bedrockruntime.ConverseStreamEventStream, messageID, model string, write func(string, any) error) (*dto.ClaudeUsage, error) {
+	return bridgeConverseStream(stream, messageID, model, nil, write)
+}
+
+func bridgeConverseStream(stream *bedrockruntime.ConverseStreamEventStream, messageID, model string, cacheRead func(*int32), write func(string, any) error) (*dto.ClaudeUsage, error) {
 	if stream == nil {
 		return nil, fmt.Errorf("Converse stream is nil")
 	}
 	defer stream.Close()
 	usage := &dto.ClaudeUsage{}
 	stopReason := "end_turn"
-	started := false
+	started, stopped := false, false
 	activeToolBlocks := make(map[int]bool)
 	for event := range stream.Events() {
 		switch value := event.(type) {
@@ -171,8 +175,12 @@ func BridgeConverseStream(stream *bedrockruntime.ConverseStreamEventStream, mess
 				return usage, err
 			}
 		case *bedrockruntimeTypes.ConverseStreamOutputMemberMessageStop:
+			stopped = true
 			stopReason = converseToClaudeStopReason(value.Value.StopReason)
 		case *bedrockruntimeTypes.ConverseStreamOutputMemberMetadata:
+			if cacheRead != nil && value.Value.Usage != nil {
+				cacheRead(value.Value.Usage.CacheReadInputTokens)
+			}
 			usage = converseUsageToClaude(value.Value.Usage)
 		case *bedrockruntimeTypes.UnknownUnionMember:
 			return usage, fmt.Errorf("unknown Converse stream event %q", value.Tag)
@@ -185,6 +193,9 @@ func BridgeConverseStream(stream *bedrockruntime.ConverseStreamEventStream, mess
 	}
 	if !started {
 		return usage, fmt.Errorf("Converse stream ended before messageStart")
+	}
+	if !stopped {
+		return usage, fmt.Errorf("Converse stream ended before messageStop")
 	}
 	if err := write("message_delta", map[string]any{
 		"type":  "message_delta",

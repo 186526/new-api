@@ -97,6 +97,8 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	token := &model.Token{UserId: user.Id, Key: "responseswstoken", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100}
 	require.NoError(t, db.Create(token).Error)
 	t.Cleanup(func() {
+		pending, finished := model.WaitDetachedQuotaWork(5 * time.Second)
+		require.True(t, finished, "%d pending quota operations at WebSocket cleanup", pending)
 		require.NoError(t, db.Unscoped().Delete(token).Error)
 		require.NoError(t, db.Unscoped().Delete(user).Error)
 	})

@@ -115,7 +115,11 @@ func updateChannelMistralBalance(channel *model.Channel) (float64, error) {
 		RefreshedAt: quota.FetchedAt,
 		Status:      channel.Status,
 	})
-	return applyMistralChannelBalance(channel, quota)
+	balance, err := applyMistralChannelBalance(channel, quota)
+	if err == nil {
+		publishMistralWindows(channel, quota)
+	}
+	return balance, err
 }
 
 // mistralChannelKey returns the key a channel calls the upstream with, or an

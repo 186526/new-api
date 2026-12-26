@@ -178,6 +178,11 @@ func GetChannel(
 	filters []dto.ChannelFilter,
 	accept ...func(*Channel) bool,
 ) (*Channel, error) {
+	return ChannelWeighting(nil).chooseDatabase(group, model, retry, filters, accept...)
+}
+
+func (weighting ChannelWeighting) chooseDatabase(group, model string, retry int, filters []dto.ChannelFilter, accept ...func(*Channel) bool) (*Channel, error) {
+	var candidates map[int]*Channel
 	eligible := func(name string) ([]Ability, error) {
 		var abilities []Ability
 		err := DB.Where(clause.Eq{Column: clause.Column{Name: "group"}, Value: group}).
@@ -186,7 +191,7 @@ func GetChannel(
 		if err != nil {
 			return nil, err
 		}
-		abilities = filterAbilitiesByConstraints(abilities, model, filters)
+		abilities, candidates = filterAbilityCandidates(abilities, model, filters)
 		if len(accept) == 0 || len(abilities) == 0 {
 			return abilities, nil
 		}
@@ -233,26 +238,14 @@ func GetChannel(
 			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
 		})
 	}
-	channel := Channel{}
-	if len(abilities) > 0 {
-		// Randomly choose one
-		weightSum := uint(0)
-		for _, ability_ := range abilities {
-			weightSum += ability_.Weight + 10
-		}
-		// Randomly choose one
-		weight := common.GetRandomInt(int(weightSum))
-		for _, ability_ := range abilities {
-			weight -= int(ability_.Weight) + 10
-			//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
-			if weight <= 0 {
-				channel.Id = ability_.ChannelId
-				break
-			}
-		}
-	} else {
+	if len(abilities) == 0 {
 		return nil, nil
 	}
+	routes := make([]ChannelRouteAbility, len(abilities))
+	for index, ability := range abilities {
+		routes[index] = ability.ChannelRoute(candidates[ability.ChannelId], false)
+	}
+	channel := Channel{Id: abilities[weighting.draw(routes, false)].ChannelId}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
 }
@@ -261,8 +254,13 @@ func GetChannel(
 // predicate used by the memory-cache path. A failed channel lookup fails
 // closed when a task-plugin identity is required and fails open otherwise.
 func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
+	filtered, _ := filterAbilityCandidates(abilities, modelName, filters)
+	return filtered
+}
+
+func filterAbilityCandidates(abilities []Ability, modelName string, filters []dto.ChannelFilter) ([]Ability, map[int]*Channel) {
 	if len(abilities) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	channelIds := make([]int, 0, len(abilities))
@@ -278,9 +276,9 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
 		if identityFilterRequiresKey(filters) {
-			return nil
+			return nil, nil
 		}
-		return abilities
+		return abilities, nil
 	}
 
 	channelsByID := make(map[int]*Channel, len(channels))
@@ -295,7 +293,7 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 			filtered = append(filtered, ability)
 		}
 	}
-	return filtered
+	return filtered, channelsByID
 }
 
 func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {

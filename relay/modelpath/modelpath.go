@@ -21,6 +21,10 @@ const (
 // the action (/v1/models/{model}:{action}), and the legacy engines routes name
 // it as a path segment. /v1beta/openai names no model.
 func ModelPath(path string) (model string, start, end int, ok bool) {
+	if strings.HasPrefix(path, "/pg/v1beta/models/") {
+		model, start, end, ok = ModelPath(path[len("/pg"):])
+		return model, start + len("/pg"), end + len("/pg"), ok
+	}
 	switch {
 	case strings.HasPrefix(path, geminiModelsPrefix):
 		start = len(geminiModelsPrefix)

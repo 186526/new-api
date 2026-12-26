@@ -104,9 +104,6 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	if ctx == nil || relayInfo == nil || apiErr == nil {
 		return false
 	}
-	//if relayInfo.IsPlayground {
-	//	return false
-	//}
 	if !shouldChargeViolationFee(apiErr) {
 		return false
 	}
@@ -117,18 +114,29 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	}
 
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	feeQuota := calcViolationFeeQuota(settings.ViolationDeductionAmount, groupRatio)
+	baseAmount := settings.ViolationDeductionAmount
+	feeQuota := calcViolationFeeQuota(baseAmount, groupRatio)
 	if feeQuota <= 0 {
 		return false
 	}
 
-	if err := PostConsumeQuota(relayInfo, feeQuota, 0, true); err != nil {
-		logger.LogError(ctx, common.LogText("failed to charge violation fee: %s", err.Error()))
+	hold, err := reserveViolationFee(ctx, relayInfo, feeQuota)
+	if err != nil {
 		return false
 	}
+	debit, err := postConsumeQuotaWithResult(relayInfo, feeQuota, 0, true)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("failed to charge violation fee: %s", err.Error()))
+	}
+	if !debit.FundingApplied {
+		hold.finish(0)
+		return false
+	}
+	// A failed token update does not undo a committed wallet or subscription debit.
+	hold.finish(feeQuota)
 
 	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
-	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
+	model.UpdateChannelUsedQuota(relayInfo.GetChannelID(), feeQuota)
 
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 	tokenName := ctx.GetString("token_name")
@@ -139,7 +147,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"violation_fee":        true,
 		"violation_fee_code":   string(types.ErrorCodeViolationFeeGrokCSAM),
 		"fee_quota":            feeQuota,
-		"base_amount":          settings.ViolationDeductionAmount,
+		"base_amount":          baseAmount,
 		"group_ratio":          groupRatio,
 		"status_code":          apiErr.StatusCode,
 		"upstream_error_type":  oai.Type,
@@ -148,7 +156,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	})
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
-		ChannelId:      relayInfo.ChannelId,
+		ChannelId:      relayInfo.GetChannelID(),
 		ModelName:      relayInfo.OriginModelName,
 		TokenName:      tokenName,
 		Quota:          feeQuota,

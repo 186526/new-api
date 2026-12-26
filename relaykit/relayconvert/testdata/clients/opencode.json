@@ -1,0 +1,119 @@
+{
+  "client": "OpenCode",
+  "format": "openai",
+  "origin": "captured",
+  "version": "1.18.32",
+  "source": "Isolated CLI, empty HOME, network disabled except loopback. The second request follows a mock tool call reading a fixture file.",
+  "notes": "Used the OpenAI-compatible provider. Removed the built-in system prompt, unrelated tools and descriptions. Retained quoted user text and the complete read result.",
+  "tool": "read",
+  "call_id": "call_palette",
+  "plain": {
+    "model": "local-model",
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "role": "user",
+        "content": "\"What is two plus two?\""
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "parameters": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "filePath": {
+                "type": "string"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "filePath"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "multi_turn": {
+    "model": "local-model",
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "role": "user",
+        "content": "\"Read palette.txt and report its color.\""
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_palette",
+            "type": "function",
+            "function": {
+              "name": "read",
+              "arguments": "{\"filePath\":\"/sandbox/project/palette.txt\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_palette",
+        "content": "<path>/sandbox/project/palette.txt</path>\n<type>file</type>\n<content>\n1: Blue.\n\n(End of file - total 1 lines)\n</content>"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "parameters": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "filePath": {
+                "type": "string"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "filePath"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}

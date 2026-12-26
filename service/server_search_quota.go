@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service/gatewaybudget"
 	"github.com/gin-gonic/gin"
 )
 
@@ -16,6 +17,7 @@ type ServerSearchQuota struct {
 	rounds []textCharge
 	tools  []serverToolCharge
 	calls  []ServerToolCall
+	limits gatewaybudget.Limits
 	// backfilled keeps the text each query a client-owned search tool asked for
 	// was answered with, so a retried attempt writes the same search from here
 	// instead of running and paying for it again.
@@ -123,9 +125,6 @@ func (q *ServerSearchQuota) Post(ctx *gin.Context, info *relaycommon.RelayInfo) 
 		accumulated.Quota = addSearchQuota(info, accumulated.Quota, prior.Quota)
 	}
 	accumulated.ToolSurchargeItems = mergeToolSurchargeItems(accumulated.ToolSurchargeItems)
-	for _, tool := range q.tools {
-		accumulated.Quota = addSearchQuota(info, accumulated.Quota, tool.Quota)
-	}
 	postTextCharge(ctx, info, charge, nil, q)
 	info.PerformanceOutputTokens = int64(q.rounds[len(q.rounds)-1].summary.CompletionTokens)
 }

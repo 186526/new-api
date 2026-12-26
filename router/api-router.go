@@ -30,6 +30,12 @@ func SetApiRouter(router *gin.Engine) {
 	}
 	RegisterToolsAdminRoutes(apiRouter)
 	RegisterQuotaReconciliationRoutes(apiRouter)
+	replays := apiRouter.Group("/replays", middleware.AdminAuth(), middleware.DisableCache())
+	replays.GET("", controller.ListGatewayReplays)
+	replays.GET("/:id", controller.GetGatewayReplay)
+	replays.POST("/runs", controller.StartGatewayReplay)
+	replays.GET("/runs/:id", controller.GetGatewayRun)
+	replays.DELETE("/runs/:id", controller.StopGatewayRun)
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
@@ -206,6 +212,7 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			optionRoute.GET("/", controller.GetOptions)
 			optionRoute.GET("/request_policy", controller.GetRequestPolicy)
+			optionRoute.GET("/gateway_health", controller.GatewayHealth)
 			optionRoute.PATCH("/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.PUT("/batch", controller.UpdateOptions)

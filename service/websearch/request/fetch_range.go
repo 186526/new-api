@@ -9,13 +9,12 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// FetchRange is the paging part of a /v1/tools/fetch body. The contract's own
-// document is the URL and its answer; these three members describe how much of the
-// answer to show, which this server applies after the fetch rather than forwards.
+// FetchRange holds gateway-only presentation options for /v1/tools/fetch.
 type FetchRange struct {
 	Offset       int
 	MaxChars     int
 	IncludeLinks *bool
+	Summary      bool
 }
 
 // ErrInvalidFetchRange reports a paging member a client wrote with a value the
@@ -66,6 +65,14 @@ func ReadFetchRange(body []byte) (FetchRange, error) {
 	if hasLinks {
 		page.IncludeLinks = &links
 	}
+	summary, _, err := boolMember(members, "summary")
+	if err != nil {
+		return FetchRange{}, err
+	}
+	if summary && (hasOffset || hasLength) {
+		return FetchRange{}, fmt.Errorf("%w: summary cannot be combined with offset or max_chars", ErrInvalidFetchRange)
+	}
+	page.Summary = summary
 	if page.Offset > 0 && page.MaxChars == 0 {
 		// An offset with no length is a caller reading on from a page it started, so
 		// it gets one page-sized answer rather than an unbounded one.
@@ -77,7 +84,7 @@ func ReadFetchRange(body []byte) (FetchRange, error) {
 // WithoutFetchRange removes the paging members from a fetch body, so the request
 // an upstream receives is the document it publishes.
 func WithoutFetchRange(body []byte) []byte {
-	for _, member := range []string{"offset", "max_chars", "include_links"} {
+	for _, member := range []string{"offset", "max_chars", "include_links", "summary"} {
 		body, _ = sjson.DeleteBytes(body, member)
 	}
 	return body
@@ -104,7 +111,7 @@ func repeatedFetchRangeMember(body []byte) (string, error) {
 		}
 		name, _ := token.(string)
 		switch name {
-		case "offset", "max_chars", "include_links":
+		case "offset", "max_chars", "include_links", "summary":
 			if seen[name] {
 				return name, nil
 			}

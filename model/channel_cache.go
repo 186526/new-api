@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -160,10 +159,74 @@ func GetRandomSatisfiedChannel(
 	filters []dto.ChannelFilter,
 	accept ...func(*Channel) bool,
 ) (*Channel, error) {
-	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters, accept...)
-	}
+	return ChannelWeighting(nil).Choose(group, model, retry, filters, accept...)
+}
 
+// ChannelWeighting receives only candidates approved by every filter and the
+// current retry priority. Its output cannot introduce a new candidate.
+type ChannelWeighting func([]*Channel) map[int]float64
+
+func (weighting ChannelWeighting) Choose(group, model string, retry int, filters []dto.ChannelFilter, accept ...func(*Channel) bool) (*Channel, error) {
+	if !common.MemoryCacheEnabled {
+		return weighting.chooseDatabase(group, model, retry, filters, accept...)
+	}
+	routes, err := memoryCandidates(group, model, retry, filters, accept...)
+	if err != nil || len(routes) == 0 {
+		return nil, err
+	}
+	// The health snapshot may need a Redis round trip; never hold channelSyncLock across it.
+	return routes[weighting.draw(routes, true)].Channel, nil
+}
+
+// ChannelBaseWeight keeps the database path's historical +10 and gives equal
+// starting weights to an all-zero memory bucket.
+func ChannelBaseWeight(weight uint, memory, allZero bool) float64 {
+	if !memory {
+		return float64(weight) + 10
+	}
+	if allZero {
+		return 100
+	}
+	return float64(weight)
+}
+
+func (weighting ChannelWeighting) draw(routes []ChannelRouteAbility, memory bool) int {
+	if len(routes) == 1 {
+		return 0
+	}
+	channels := make([]*Channel, len(routes))
+	allZero := true
+	for index, route := range routes {
+		channels[index] = route.Channel
+		allZero = allZero && route.Weight == 0
+	}
+	var factors map[int]float64
+	if weighting != nil {
+		factors = weighting(channels)
+	}
+	weights := make([]float64, len(routes))
+	total := 0.0
+	for index, route := range routes {
+		weight := ChannelBaseWeight(route.Weight, memory, allZero)
+		if route.Channel != nil {
+			if factor := factors[route.Channel.Id]; factor > 0 {
+				weight *= factor
+			}
+		}
+		weights[index] = weight
+		total += weight
+	}
+	draw := rand.Float64() * total
+	for index, weight := range weights {
+		draw -= weight
+		if draw < 0 {
+			return index
+		}
+	}
+	return len(routes) - 1
+}
+
+func memoryCandidates(group, model string, retry int, filters []dto.ChannelFilter, accept ...func(*Channel) bool) ([]ChannelRouteAbility, error) {
 	channelSyncLock.RLock()
 	defer channelSyncLock.RUnlock()
 
@@ -189,13 +252,6 @@ func GetRandomSatisfiedChannel(
 		return nil, nil
 	}
 
-	if len(channels) == 1 {
-		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
-		}
-		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
-	}
-
 	uniquePriorities := make(map[int]bool)
 	for _, channelId := range channels {
 		if channel, ok := channelsIDM[channelId]; ok {
@@ -215,53 +271,14 @@ func GetRandomSatisfiedChannel(
 	}
 	targetPriority := int64(sortedUniquePriorities[retry])
 
-	// get the priority for the given retry number
-	var sumWeight = 0
-	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
+	var routes []ChannelRouteAbility
+	for _, id := range channels {
+		channel := channelsIDM[id]
+		if channel.GetPriority() == targetPriority {
+			routes = append(routes, (Ability{Model: model}).ChannelRoute(channel, true))
 		}
 	}
-
-	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
-	}
-
-	// smoothing factor and adjustment
-	smoothingFactor := 1
-	smoothingAdjustment := 0
-
-	if sumWeight == 0 {
-		// when all channels have weight 0, set sumWeight to the number of channels and set smoothing adjustment to 100
-		// each channel's effective weight = 100
-		sumWeight = len(targetChannels) * 100
-		smoothingAdjustment = 100
-	} else if sumWeight/len(targetChannels) < 10 {
-		// when the average weight is less than 10, set smoothing factor to 100
-		smoothingFactor = 100
-	}
-
-	// Calculate the total weight of all channels up to endIdx
-	totalWeight := sumWeight * smoothingFactor
-
-	// Generate a random value in the range [0, totalWeight)
-	randomWeight := rand.Intn(totalWeight)
-
-	// Find a channel based on its weight
-	for _, channel := range targetChannels {
-		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
-		if randomWeight < 0 {
-			return channel, nil
-		}
-	}
-	// return null if no channel is not found
-	return nil, errors.New("channel not found")
+	return routes, nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {

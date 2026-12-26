@@ -124,6 +124,30 @@ describe('playgroundToolPath', () => {
 })
 
 describe('Tools workbench', () => {
+  it('sends a page summary without range controls and only for tools/fetch', async () => {
+    show('?mode=tools&endpoint=tools/fetch')
+    fireEvent.change(screen.getByLabelText('Offset'), {
+      target: { value: '12' },
+    })
+    fireEvent.change(screen.getByLabelText('Max chars'), {
+      target: { value: '55' },
+    })
+    fireEvent.click(screen.getByLabelText('Summarize page'))
+    expect(screen.getByLabelText('Offset')).toBeDisabled()
+    expect(screen.getByLabelText('Max chars')).toBeDisabled()
+    answer('{"content":"Short answer","summary":"generated"}')
+    await send('https://example.test/', 'URL')
+    expect(request.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ url: 'https://example.test/', summary: true })
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'cURL' }))
+    expect(await screen.findByText(/"summary": true/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Endpoint'), {
+      target: { value: 'moonshot/fetch' },
+    })
+    expect(screen.queryByLabelText('Summarize page')).toBeNull()
+    expect(screen.queryByText(/"summary": true/)).toBeNull()
+  })
   it.each([
     ['trial', 'Billed to the trial group and may incur charges.'],
     ['', 'Billed to your user group and may incur charges.'],

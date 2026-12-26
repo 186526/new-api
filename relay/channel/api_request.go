@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/QuantumNous/new-api/service/upstreamhealth"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -529,7 +530,19 @@ func doApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	if hookBody != nil {
 		repaired, target := middleware.ApplyUpstreamRequestHook(c, req, info.ChannelId, hookBody)
-		if len(repaired) > 0 && !bytes.Equal(repaired, hookBody) {
+		rewriteBody := len(repaired) > 0 && !bytes.Equal(repaired, hookBody)
+		if rewriteBody || target != nil {
+			before := service.GatewayTarget{Path: req.URL.Path, Body: hookBody}
+			after := service.GatewayTarget{Path: req.URL.Path, Body: repaired}
+			if target != nil {
+				after.Path = target.Path
+			}
+			if refusal := service.GuardGatewayHookModel(c, info, before, after); refusal != nil {
+				return nil, refusal
+			}
+			upstreamhealth.ObserveRequestModel(c, after.Model())
+		}
+		if rewriteBody {
 			req.Body = io.NopCloser(bytes.NewReader(repaired))
 			req.ContentLength = int64(len(repaired))
 			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(repaired)), nil }
@@ -538,6 +551,7 @@ func doApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 			req.URL = target
 		}
 	}
+	service.ObserveGatewayHTTP(c, info, req, hookBody)
 	req = attachUpstreamTrace(req)
 	body.Hand()
 	resp, err := doRequest(c, req, info)
@@ -654,6 +668,7 @@ func UpstreamErrorHook(c *gin.Context, channelId int, status int, body []byte) (
 }
 
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	service.ObserveGatewayHTTP(c, info, req, nil)
 	return doRequest(c, req, info)
 }
 
@@ -670,6 +685,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// in this function, the proxy client that failed to build.
 	body := HandOverBody(req)
 	defer body.Close()
+	if refusal := service.GuardGatewayBudgetHTTP(c, info, req); refusal != nil {
+		return nil, refusal
+	}
 	// A handler may rewrite info.IsStream from the answer's media type once this
 	// call returns (chat_completions_via_responses, gemini_handler, image_handler),
 	// so the release decision below is taken on the flag the request was sent with.
@@ -713,6 +731,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		return nil, errors.New("resp is nil")
 	}
 	info.UpstreamHeaderTime = time.Now()
+	service.ObserveGatewayHTTPResponse(c, resp)
+	upstreamhealth.ObserveHTTP(c, resp)
 	commitUpstreamTrace(req, info, resp.Proto)
 	info.UpstreamResponseHeaders = diagnosticUpstreamHeaders(resp.Header)
 	info.AutoReasoning.ObserveHTTPBody(req)

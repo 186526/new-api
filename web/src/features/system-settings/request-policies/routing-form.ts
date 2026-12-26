@@ -3,8 +3,16 @@ import { z } from 'zod'
 
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
+import { gatewayDraft, gatewayOption, policyError } from './gateway-policy'
+
 export function createRoutingPolicySchema(t: TFunction) {
   return z.object({
+    gateway_policy: z.object({
+      rules: z.string().superRefine((value, context) => {
+        const message = policyError(value, t)
+        if (message) context.addIssue({ code: 'custom', message })
+      }),
+    }),
     RetryTimes: z.number().int().min(0).max(99),
     AutomaticRetryStatusCodes: z
       .string()
@@ -47,6 +55,7 @@ export function routingPolicyFormValues(
   options: Record<string, string>
 ): RoutingPolicyFormValues {
   return {
+    gateway_policy: { rules: gatewayDraft(options[gatewayOption]) },
     RetryTimes: Number(options.RetryTimes),
     AutomaticRetryStatusCodes: options.AutomaticRetryStatusCodes,
     channel_affinity_setting: {
@@ -70,6 +79,7 @@ export function routingPolicyOptions(
   values: RoutingPolicyFormValues
 ): Record<string, string> {
   return {
+    [gatewayOption]: values.gateway_policy.rules,
     RetryTimes: String(values.RetryTimes),
     AutomaticRetryStatusCodes: values.AutomaticRetryStatusCodes,
     ...Object.fromEntries(

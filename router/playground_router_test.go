@@ -100,6 +100,9 @@ func TestPlaygroundRequiresTheDashboardSession(t *testing.T) {
 	engine := newPlaygroundEngine(t)
 	for _, path := range []string{
 		"/pg/chat/completions",
+		"/pg/responses",
+		"/pg/messages",
+		"/pg/v1beta/models/gemini-2.5-flash:generateContent",
 		"/pg/tools/search",
 		"/pg/alpha/search",
 		"/pg/moonshot.service/v1/search",

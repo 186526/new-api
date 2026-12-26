@@ -2,6 +2,11 @@
 # 中文（简体）翻译文件
 
 # Errors returned to AI clients
+gateway.budget_unbounded: "无法确定本次请求的最高费用。"
+gateway.budget_exceeded: "本次请求将超出费用上限。"
+gateway.budget_unavailable: "共享预算服务暂时不可用，请稍后重试。"
+gateway.budget_session_required: "当前费用限制要求提供会话标识。"
+gateway.virtual_denied: "当前没有符合请求条件且可用的模型。"
 common.database_error: "数据库出错，请联系管理员"
 auth.user_banned: "用户已被封禁"
 token.get_info_failed: "获取令牌信息失败，请稍后重试"

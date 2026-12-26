@@ -96,6 +96,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		Offset:       page.Offset,
 		MaxChars:     page.MaxChars,
 		IncludeLinks: page.IncludeLinks,
+		Summary:      page.Summary,
 		Raw:          jsonData,
 	}
 	if apiErr := prepareWebsearchAttempt(c, info, &query); apiErr != nil {
@@ -106,7 +107,11 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 	websearch.LogCandidates(c.Request.Context(), channel, contract)
 
 	var answer websearch.Answer
+	var summary fetchSummary
 	if fetch {
+		if query.Summary {
+			summary = prepareFetchSummary(c, query.URL, channel.Settings.WebSearchFetchCacheTTLSeconds)
+		}
 		answer, err = websearch.Fetch(c.Request.Context(), channel, query)
 	} else {
 		answer, err = websearch.Search(c.Request.Context(), channel, query)
@@ -126,7 +131,12 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		}
 		return websearchExecutionError(err)
 	}
-	if fetch && websearchOK(answer.StatusCode) {
+	if query.Summary && websearchOK(answer.StatusCode) {
+		answer, err = summary.render(c, answer)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
+		}
+	} else if fetch && websearchOK(answer.StatusCode) {
 		// The range is cut out of the rendered answer, so every provider that
 		// answered with a page is read the same way. The local fetcher has already
 		// cut its own page and reports the range it chose instead.

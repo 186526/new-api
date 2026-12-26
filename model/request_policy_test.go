@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +46,7 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
 			previousDB, previousType, previousSnapshot := DB, common.MainDatabaseType(), CurrentRequestPolicy()
+			t.Cleanup(func() { gatewaypolicy.Publish(previousSnapshot.Gateway) })
 			common.OptionMapRWMutex.Lock()
 			previousOptions := maps.Clone(common.OptionMap)
 			common.OptionMap = maps.Clone(previousSnapshot.Options)
@@ -78,6 +80,12 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "2", "channel_affinity_setting.rules": rules}))
 			assert.Equal(t, 2, CurrentRequestPolicy().RetryTimes)
 			assert.Equal(t, 2, common.RetryTimes, "the runtime global follows the same write")
+			const gatewayRules = `{"sample_percent":7,"limits":[{"token_id":23,"round":1200}]}`
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{gatewaypolicy.OptionKey: gatewayRules}))
+			require.Equal(t, 7, gatewaypolicy.Get().SamplePercent)
+			require.Error(t, UpdateRequestPolicyOptions(map[string]string{gatewaypolicy.OptionKey: `{"sample_percent":111}`, "RetryTimes": "8"}))
+			require.Equal(t, 2, CurrentRequestPolicy().RetryTimes)
+			require.Equal(t, 7, gatewaypolicy.Get().SamplePercent)
 			require.NoError(t, UpdateOption("AutomaticRetryStatusCodes", "429,500-503"))
 			assert.Equal(t, "429,500-503", CurrentRequestPolicy().Options["AutomaticRetryStatusCodes"])
 			assert.Equal(t, "429,500-503", operation_setting.AutomaticRetryStatusCodesToString())
@@ -91,6 +99,8 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			loadOptionsFromDatabase()
 			loadOptionsFromDatabase()
 			assert.Equal(t, "strict", CurrentRequestPolicy().Affinity.SessionMode)
+			assert.Equal(t, gatewayRules, CurrentRequestPolicy().Options[gatewaypolicy.OptionKey])
+			assert.Equal(t, 7, gatewaypolicy.Get().SamplePercent)
 			assert.Equal(t, rules, CurrentRequestPolicy().Options["channel_affinity_setting.rules"], "a global mode never rewrites rule fields")
 			snapshot := CurrentRequestPolicy()
 			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"channel_affinity_setting.session_mode": "unknown"}))
@@ -109,7 +119,8 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 					tx.AddError(errors.New("save rejected"))
 				}
 			}))
-			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "8", "channel_affinity_setting.session_mode": "off"}))
+			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "8", "channel_affinity_setting.session_mode": "off", gatewaypolicy.OptionKey: `{"enabled":false}`}))
+			require.True(t, gatewaypolicy.Get().Enabled)
 			assert.Same(t, snapshot, CurrentRequestPolicy())
 			require.NoError(t, db.Callback().Update().Remove("policy_fail"))
 			option = Option{}

@@ -23,6 +23,10 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	budgetInput, refusal := service.GatewayBudgetInput(c, info)
+	if refusal != nil {
+		return refusal
+	}
 	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
 	if info.Request != nil && (needSensitiveCheck || constant.CountToken) {
@@ -60,6 +64,12 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 	}
+	if budgetInput != nil {
+		if !helper.HasPriceOrRatioEntry(info.GetBillingModelName()) {
+			return service.GatewayUnboundedPrice(c)
+		}
+		return service.PreConsumeGatewayBilling(c, info, budgetInput)
+	}
 	if priceData.FreeModel {
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
@@ -71,6 +81,9 @@ func prepareServerToolBilling(c *gin.Context, tool, chat *relaycommon.RelayInfo,
 	price, err := helper.ModelPriceHelper(c, tool, 0, &types.TokenCountMeta{})
 	if err != nil {
 		return searchPricingError(err)
+	}
+	if refusal := service.GuardGatewayBudgetTool(c, chat, tool, quota); refusal != nil {
+		return refusal
 	}
 	if price.FreeModel || price.QuotaToPreConsume == 0 {
 		return nil
@@ -108,11 +121,9 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 		return nil
 	}
 	apiErr = service.NormalizeViolationFeeError(apiErr)
-	if settleCanceledRequestBilling(c, info) {
-		service.ChargeViolationFeeIfNeeded(c, info, apiErr)
-		return apiErr
+	if !settleCanceledRequestBilling(c, info) {
+		service.RefundRequestBilling(c, info)
 	}
-	service.RefundRequestBilling(c, info)
 	service.ChargeViolationFeeIfNeeded(c, info, apiErr)
 	return apiErr
 }

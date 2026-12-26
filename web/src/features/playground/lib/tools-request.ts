@@ -39,8 +39,16 @@ export const toolsFormSchema = z
       FETCH_RANGE.maxCharsMax
     ),
     includeLinks: z.boolean().optional(),
+    summary: z.boolean().optional(),
   })
   .superRefine((values, context) => {
+    if (
+      values.endpoint === 'tools/fetch' &&
+      values.summary &&
+      (values.offset !== undefined || values.maxChars !== undefined)
+    ) {
+      context.addIssue({ code: 'custom', path: ['summary'] })
+    }
     if (values.endpoint === 'alpha/search' && !values.model) {
       context.addIssue({ code: 'custom', path: ['model'] })
     }

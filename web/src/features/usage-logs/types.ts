@@ -22,6 +22,10 @@ For commercial licensing, please contact support@quantumnous.com
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 
+import type {
+  CacheBreak,
+  VirtualRoute,
+} from './components/dialogs/gateway-diagnostics'
 import type { UsageLog } from './data/schema'
 // ============================================================================
 // Log Category Types
@@ -230,6 +234,9 @@ export interface LogOtherData {
     reject_reason?: string
     // How this attempt built its upstream body (admin only)
     request_shape?: RequestShapeInfo
+    virtual_model?: VirtualRoute
+    cache_break?: CacheBreak
+    replay_id?: string
     task_plugin?: TaskPluginInfo
   }
   root_info?: {

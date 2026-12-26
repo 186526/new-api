@@ -1,0 +1,97 @@
+{
+  "client": "Gemini CLI",
+  "format": "gemini",
+  "origin": "synthetic",
+  "notes": "Hand-built generateContent bodies for explicit caching. The cached content resource and signature are placeholders. The separate captured fixture does not use explicit caching.",
+  "tool": "read_file",
+  "call_id": "gemini_palette",
+  "plain": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "What is two plus two?"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "thinkingConfig": {
+        "includeThoughts": true,
+        "thinkingBudget": 2048
+      },
+      "maxOutputTokens": 8192
+    },
+    "cachedContent": "cachedContents/palette"
+  },
+  "multi_turn": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Read palette.txt and report its color."
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "gemini_palette",
+              "name": "read_file",
+              "args": {
+                "file_path": "palette.txt"
+              }
+            },
+            "thoughtSignature": "Zmlyc3Q="
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "gemini_palette",
+              "name": "read_file",
+              "response": {
+                "output": "Blue."
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "read_file",
+            "description": "Read one file.",
+            "parameters": {
+              "type": "OBJECT",
+              "properties": {
+                "file_path": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "file_path"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "thinkingConfig": {
+        "includeThoughts": true,
+        "thinkingBudget": 2048
+      },
+      "maxOutputTokens": 8192
+    }
+  }
+}

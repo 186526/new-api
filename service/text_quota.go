@@ -407,7 +407,16 @@ type textCharge struct {
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
-	postTextCharge(ctx, relayInfo, priceTextCharge(ctx, relayInfo, usage), extraContent, ClientSearchBackfill(ctx))
+	charge := priceTextCharge(ctx, relayInfo, usage)
+	search := ClientSearchBackfill(ctx)
+	if search != nil {
+		// Keep the retry ledger tool-only. Channel accounting needs the model
+		// charge before the common settlement adds the tools.
+		ledger := *search
+		ledger.rounds = []textCharge{charge}
+		search = &ledger
+	}
+	postTextCharge(ctx, relayInfo, charge, extraContent, search)
 }
 
 // ClientSearchBackfill is the ledger of the searches this gateway ran for a
@@ -512,6 +521,27 @@ func reportsCacheUsageFields(usage *dto.Usage) bool {
 
 func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {
 	summary := charge.summary
+	if search != nil {
+		for _, tool := range search.tools {
+			summary.Quota = addSearchQuota(relayInfo, summary.Quota, tool.Quota)
+		}
+	}
+	authorized, budgetErr := gatewayBoundCharge(ctx, relayInfo, summary.Quota)
+	if budgetErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", budgetErr.Error()))
+		return
+	}
+	summary.Quota = authorized
+	budgeted := false
+	if session, ok := relayInfo.Billing.(*BillingSession); ok && session.budget != nil {
+		budgeted = true
+		if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
+			logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+			if !session.settled {
+				return
+			}
+		}
+	}
 	originUsage, billingUsage := charge.originUsage, charge.billingUsage
 	if search != nil {
 		billingUsage = nil // The final round's input count is not the request total.
@@ -549,8 +579,10 @@ func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge t
 		}
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	if !budgeted {
+		if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
+			logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+		}
 	}
 
 	logModel := summary.ModelName

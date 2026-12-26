@@ -33,6 +33,8 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { ChannelAffinitySection } from '../general/channel-affinity'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { getPolicyConfig, type PolicyConfig } from './api'
+import { gatewayDraft, gatewayOption } from './gateway-policy'
+import { GatewayPolicyEditor } from './gateway-policy-editor'
 import { policyLabel } from './policy-label'
 import { RetrySection } from './retry-section'
 import {
@@ -92,6 +94,9 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
     const delta = Object.fromEntries(
       Object.entries(next).filter(([key, value]) => {
         const previous = props.config.options[key]
+        if (key === gatewayOption) {
+          return gatewayDraft(value) !== gatewayDraft(previous)
+        }
         if (key === 'channel_affinity_setting.rules') {
           return (
             JSON.stringify(JSON.parse(value)) !==
@@ -146,6 +151,7 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
             )}
           />
           <RetrySection />
+          <GatewayPolicyEditor />
           {mutation.isError ? (
             <p role='alert' className='text-destructive text-sm'>
               {mutation.error.message}

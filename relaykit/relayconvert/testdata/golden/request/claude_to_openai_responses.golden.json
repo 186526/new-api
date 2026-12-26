@@ -1,0 +1,45 @@
+{
+  "model": "claude-sonnet-4-6",
+  "input": [
+    {
+      "content": "What is the weather in Paris?",
+      "role": "user"
+    },
+    {
+      "arguments": "{\"city\":\"Paris\"}",
+      "call_id": "toolu_paris",
+      "name": "get_weather",
+      "type": "function_call"
+    },
+    {
+      "call_id": "toolu_paris",
+      "output": "15 degrees",
+      "type": "function_call_output"
+    }
+  ],
+  "instructions": "Report temperatures in Celsius.",
+  "max_output_tokens": 4096,
+  "reasoning": {
+    "effort": "medium",
+    "summary": "detailed"
+  },
+  "stream": true,
+  "tools": [
+    {
+      "description": "Get weather by city",
+      "name": "get_weather",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "type": "function"
+    }
+  ]
+}

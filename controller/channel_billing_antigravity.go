@@ -31,6 +31,7 @@ func refreshAntigravityChannelQuotas() {
 			continue
 		}
 		appmetrics.ObserveUpstreamQuota(antigravityQuota(channel, usage))
+		publishAntigravityWindows(channel, usage)
 		time.Sleep(common.RequestInterval)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/safeguard"
 
 	"github.com/gin-gonic/gin"
@@ -125,6 +126,8 @@ func runClaudeSummaryRound(c *gin.Context, info *relaycommon.RelayInfo, request 
 	// The round runs inside this request, so its own quota settlement is
 	// replaced by the one the request settles with after folding this usage in.
 	savedHTTPRequest := c.Request
+	finishBudget := service.BeginGatewayCompaction(c, info)
+	defer finishBudget()
 	c.Request = savedHTTPRequest.WithContext(safeguard.WithNoBilling(savedHTTPRequest.Context()))
 	defer func() { c.Request = savedHTTPRequest }()
 	restoreBody, err := installRequestBody(c, body)

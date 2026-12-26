@@ -1,0 +1,56 @@
+{
+  "model": "upstream-model",
+  "input": [
+    {
+      "content": "Compare Paris and Rome.",
+      "role": "user"
+    },
+    {
+      "arguments": "{\"city\":\"Paris\"}",
+      "call_id": "call_paris",
+      "name": "get_weather",
+      "type": "function_call"
+    },
+    {
+      "arguments": "{\"city\":\"Rome\"}",
+      "call_id": "call_rome",
+      "name": "get_weather",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_rome",
+      "output": "{\"temperature\":22}",
+      "type": "function_call_output"
+    },
+    {
+      "call_id": "call_paris",
+      "output": "{\"temperature\":15}",
+      "type": "function_call_output"
+    }
+  ],
+  "instructions": "Report temperatures in Celsius.",
+  "max_output_tokens": 4096,
+  "reasoning": {
+    "effort": "medium",
+    "summary": "detailed"
+  },
+  "stream": false,
+  "tools": [
+    {
+      "description": "Get weather by city",
+      "name": "get_weather",
+      "parameters": {
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "type": "object"
+      },
+      "type": "function"
+    }
+  ]
+}

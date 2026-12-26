@@ -41,6 +41,7 @@ import {
   sendDebugToolRequest,
   type DebugToolResponse,
 } from '../lib/tool-debug'
+import { FetchSummarySwitch } from './fetch-summary-switch'
 
 /**
  * The channel administrator's live Tools test.
@@ -69,6 +70,7 @@ export function ChannelToolDebugger(props: {
   const [offset, setOffset] = useState('')
   const [maxChars, setMaxChars] = useState('')
   const [includeLinks, setIncludeLinks] = useState(false)
+  const [summary, setSummary] = useState(false)
   const [keyId, setKeyId] = useState('')
   const [isSending, setIsSending] = useState(false)
   const [errors, setErrors] = useState<{
@@ -156,6 +158,7 @@ export function ChannelToolDebugger(props: {
                 offset: readWholeNumber(offset),
                 maxChars: readWholeNumber(maxChars),
                 includeLinks,
+                summary,
               }
             : {}),
         },
@@ -336,6 +339,22 @@ export function ChannelToolDebugger(props: {
           </Field>
           {toolsFetch && (
             <>
+              <FetchSummarySwitch
+                disabled={isSending}
+                checked={summary}
+                onChange={(checked) => {
+                  setSummary(checked)
+                  if (checked) {
+                    setOffset('')
+                    setMaxChars('')
+                    setErrors((previous) => ({
+                      ...previous,
+                      offset: false,
+                      maxChars: false,
+                    }))
+                  }
+                }}
+              />
               <Field data-invalid={!!errors.offset}>
                 <FieldLabel htmlFor={`${id}-offset`}>{t('Offset')}</FieldLabel>
                 <Input
@@ -343,7 +362,7 @@ export function ChannelToolDebugger(props: {
                   inputMode='numeric'
                   placeholder='0'
                   value={offset}
-                  disabled={isSending}
+                  disabled={isSending || summary}
                   aria-invalid={!!errors.offset}
                   aria-describedby={
                     errors.offset ? `${id}-offset-error` : undefined
@@ -365,7 +384,7 @@ export function ChannelToolDebugger(props: {
                   inputMode='numeric'
                   placeholder='24000'
                   value={maxChars}
-                  disabled={isSending}
+                  disabled={isSending || summary}
                   aria-invalid={!!errors.maxChars}
                   aria-describedby={
                     errors.maxChars ? `${id}-max-chars-error` : undefined

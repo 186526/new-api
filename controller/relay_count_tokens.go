@@ -107,6 +107,12 @@ func CountGeminiTokens(c *gin.Context) {
 		writeGeminiCountTokensError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "model name is required")
 		return
 	}
+	member, resolveErr := middleware.ResolveVirtualHTTP(c, modelName)
+	if resolveErr != nil {
+		writeGeminiCountTokensError(c, http.StatusForbidden, "PERMISSION_DENIED", i18n.T(c, i18n.MsgGatewayVirtualDenied))
+		return
+	}
+	modelName = member
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
 
 	if message := geminiCountTokensTokenForbidden(c, modelName); message != "" {

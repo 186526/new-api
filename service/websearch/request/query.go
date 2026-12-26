@@ -53,6 +53,8 @@ type Query struct {
 	// argument is told from an explicit false; both drop the appendix, and only an
 	// explicit true keeps it.
 	IncludeLinks *bool
+	// Summary needs the complete extracted document, including for source files.
+	Summary bool
 	// Model is the mapped upstream model used only to rebuild a request.
 	Model string
 	// Raw is the client's own body. A provider whose Native() covers Contract
@@ -101,6 +103,8 @@ type FetchMeta struct {
 	TotalChars int
 	NextOffset int
 	Outline    []OutlineEntry
+	// NoStore also applies to any summary derived from the page.
+	NoStore bool `json:"-"`
 }
 
 // Upstream is one raw answer. Family names the parser that reads Body; it is the

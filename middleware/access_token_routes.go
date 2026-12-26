@@ -333,6 +333,15 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/deployments/:id":                       accessTokenScopeRule("deployment:write"),
 
 	// router/relay-router.go
+	"GET /api/replays":                    accessTokenSessionRule,
+	"GET /api/replays/:id":                accessTokenSessionRule,
+	"GET /api/replays/runs/:id":           accessTokenSessionRule,
+	"POST /api/replays/runs":              accessTokenSessionRule,
+	"DELETE /api/replays/runs/:id":        accessTokenSessionRule,
+	"GET /api/option/gateway_health":      accessTokenSessionRule,
+	"POST /pg/messages":                   accessTokenSessionRule,
+	"POST /pg/responses":                  accessTokenSessionRule,
+	"POST /pg/v1beta/models/*path":        accessTokenSessionRule,
 	"POST /pg/chat/completions":           accessTokenSessionRule,
 	"POST /pg/tools/search":               accessTokenSessionRule,
 	"POST /pg/tools/fetch":                accessTokenSessionRule,

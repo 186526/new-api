@@ -176,6 +176,14 @@ func (scope *cacheGenerations) invalidate(ctx context.Context, client *redis.Cli
 // Capture before sending so responses that finish after eviction can never
 // repopulate the active generation. A Redis outage bypasses cache and merging.
 func (scope *cacheGenerations) key(ctx context.Context, client *redis.Client, target, key string) (string, error) {
+	prefix, err := scope.prefix(ctx, client, target)
+	if err != nil {
+		return "", err
+	}
+	return prefix + CacheKeyFor(scope.scope, key), nil
+}
+
+func (scope *cacheGenerations) prefix(ctx context.Context, client *redis.Client, target string) (string, error) {
 	var global, exact string
 	if client == nil {
 		scope.mu.RLock()
@@ -191,5 +199,5 @@ func (scope *cacheGenerations) key(ctx context.Context, client *redis.Client, ta
 		global, _ = values[0].(string)
 		exact, _ = values[1].(string)
 	}
-	return "g" + global + ":" + target + ":" + exact + ":" + CacheKeyFor(scope.scope, key), nil
+	return "g" + global + ":" + target + ":" + exact + ":", nil
 }

@@ -2,6 +2,11 @@
 # 中文（繁體）翻譯檔案
 
 # Errors returned to AI clients
+gateway.budget_unbounded: "無法確定本次請求的最高費用。"
+gateway.budget_exceeded: "本次請求將超出費用上限。"
+gateway.budget_unavailable: "共用預算服務暫時無法使用，請稍後再試。"
+gateway.budget_session_required: "目前的費用限制要求提供工作階段識別碼。"
+gateway.virtual_denied: "目前沒有符合請求條件且可用的模型。"
 common.database_error: "資料庫出錯，請聯繫管理員"
 auth.user_banned: "使用者已被封禁"
 token.get_info_failed: "獲取令牌資訊失敗，請稍後重試"

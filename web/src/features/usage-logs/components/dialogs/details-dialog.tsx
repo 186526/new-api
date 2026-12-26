@@ -51,6 +51,7 @@ import { TieredPricingPanel } from './details/tiered-pricing-panel'
 import { TokenBreakdownPanel } from './details/token-breakdown-panel'
 import { TopupAuditPanel } from './details/topup-audit-panel'
 import { ViolationFeePanel } from './details/violation-fee-panel'
+import { GatewayDiagnostics } from './gateway-diagnostics'
 import { RequestObservationDetails } from './request-observation-details'
 import { RequestShapeDetails } from './request-shape-details'
 
@@ -124,6 +125,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
         <RequestObservationDetails other={other} isAdmin={props.isAdmin} />
         <RequestShapeDetails other={other} isAdmin={props.isAdmin} />
+        <GatewayDiagnostics other={other} isAdmin={props.isAdmin} />
 
         <SafeguardVerdictPanel other={other} />
         <PolicyPanel other={other} isAdmin={props.isAdmin} />

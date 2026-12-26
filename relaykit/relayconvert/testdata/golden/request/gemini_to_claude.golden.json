@@ -1,0 +1,78 @@
+{
+  "model": "upstream-model",
+  "system": [
+    {
+      "type": "text",
+      "text": "Report temperatures in Celsius."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Compare Paris and Rome."
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "..."
+        },
+        {
+          "type": "tool_use",
+          "id": "call_paris",
+          "name": "get_weather",
+          "input": {
+            "city": "Paris"
+          }
+        },
+        {
+          "type": "tool_use",
+          "id": "call_rome",
+          "name": "get_weather",
+          "input": {
+            "city": "Rome"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "content": "{\"temperature\":22}",
+          "tool_use_id": "call_rome"
+        },
+        {
+          "type": "tool_result",
+          "content": "{\"temperature\":15}",
+          "tool_use_id": "call_paris"
+        }
+      ]
+    }
+  ],
+  "max_tokens": 4096,
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Get weather by city",
+      "input_schema": {
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 2048,
+    "display": "summarized"
+  }
+}

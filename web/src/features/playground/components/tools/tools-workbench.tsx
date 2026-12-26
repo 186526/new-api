@@ -34,6 +34,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { FetchSummarySwitch } from '@/features/tools-api/components/fetch-summary-switch'
 import {
   TOOL_CONTRACTS,
   TOOL_ENDPOINTS,
@@ -90,6 +91,7 @@ function previewPayload(values: ToolsFormInput): unknown {
     offset: numberOrUndefined(values.offset),
     maxChars: numberOrUndefined(values.maxChars),
     includeLinks: values.includeLinks,
+    summary: values.summary,
   })
 }
 
@@ -184,6 +186,7 @@ export function ToolsWorkbench(props: {
    */
   async function readRange(offset: number, maxChars: number): Promise<void> {
     if (!answered) return
+    form.setValue('summary', false)
     form.setValue('offset', String(offset))
     form.setValue('maxChars', String(maxChars))
     const url =
@@ -305,6 +308,18 @@ export function ToolsWorkbench(props: {
             </Field>
             {toolsFetch && (
               <>
+                <FetchSummarySwitch
+                  disabled={pendingRequest}
+                  checked={!!values.summary}
+                  onChange={(checked) => {
+                    form.setValue('summary', checked)
+                    if (checked) {
+                      form.setValue('offset', '')
+                      form.setValue('maxChars', '')
+                      form.clearErrors(['offset', 'maxChars'])
+                    }
+                  }}
+                />
                 <Field data-invalid={!!errors.offset}>
                   <FieldLabel htmlFor={`${id}-offset`}>
                     {t('Offset')}
@@ -314,7 +329,7 @@ export function ToolsWorkbench(props: {
                     inputMode='numeric'
                     placeholder='0'
                     aria-invalid={!!errors.offset}
-                    disabled={pendingRequest}
+                    disabled={pendingRequest || values.summary}
                     aria-describedby={
                       errors.offset ? `${id}-offset-error` : `${id}-offset-hint`
                     }
@@ -339,7 +354,7 @@ export function ToolsWorkbench(props: {
                     inputMode='numeric'
                     placeholder='24000'
                     aria-invalid={!!errors.maxChars}
-                    disabled={pendingRequest}
+                    disabled={pendingRequest || values.summary}
                     aria-describedby={
                       errors.maxChars
                         ? `${id}-max-chars-error`

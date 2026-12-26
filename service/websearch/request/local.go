@@ -125,37 +125,19 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		userAgent: localUserAgent(),
 		keepLinks: query.WantsLinks(),
 	}
-	target := localFetchTarget(query.URL)
-	key := CacheKeyFor(websearch_setting.ProviderLocal, mode.cacheKey(target))
-	entry, cached, err := forwardCached(ctx, forwardSubject("", target), key, CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds), func(ctx context.Context) (forwardEntry, error) {
-		page, err := r.extractMode(ctx, target, strings.TrimSpace(query.URL), mode)
-		if err != nil {
-			return forwardEntry{}, err
-		}
-		// The title, the outline mode and the language are stored beside the body,
-		// so a cache hit answers with what the page was read with instead of losing
-		// it: the response header that named the document is gone by then.
-		return forwardEntry{
-			StatusCode:  http.StatusOK,
-			ContentType: "text/markdown; charset=utf-8",
-			Body:        []byte(page.Content),
-			Title:       page.Title,
-			Outline:     string(page.Outline),
-			Language:    page.Language,
-			FinalURL:    page.FinalURL,
-		}, nil
-	})
+	ttl := CacheTTL(false, channel.Settings.WebSearchFetchCacheTTLSeconds)
+	entry, cached, err := r.cachedPage(ctx, query.URL, mode, ttl)
 	if err != nil {
 		return Upstream{}, err
 	}
 	// The address the fetch finished at is stored with the body, so a range read
 	// back from the cache reports the same address the first read did.
-	meta := FetchMeta{FinalURL: entry.FinalURL}
+	meta := FetchMeta{FinalURL: entry.FinalURL, NoStore: entry.publication != nil && entry.publication.noStore}
 	// The Moonshot route reads one range out of the rendered markdown itself, so
 	// this requester hands it the whole page: slicing here would cut a range of a
 	// range, and the renderer still has to write the title over it.
 	slicesHere := query.Offset > 0 || query.MaxChars > 0 || localAnswersWithOutline(entry, query)
-	if query.Contract == abstract.ContractMoonshotFetch {
+	if query.Contract == abstract.ContractMoonshotFetch || query.Summary {
 		slicesHere = false
 	}
 	if !slicesHere {
@@ -179,12 +161,8 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		// page default, which is one answer's worth.
 		maxChars = DefaultPagingMaxChars
 	}
-	sliced := pagedPage(localPage{
-		Title:    entry.Title,
-		Content:  string(entry.Body),
-		Outline:  localOutlineMode(entry.Outline),
-		Language: entry.Language,
-	}, pagingRange{offset: offset, maxChars: maxChars, surface: query.Surface})
+	sliced := pagedPage(entry.localPage(), pagingRange{offset: offset, maxChars: maxChars, surface: query.Surface})
+	sliced.Meta.NoStore = meta.NoStore
 	meta = sliced.Meta
 	meta.FinalURL = entry.FinalURL
 	return Upstream{
@@ -323,9 +301,26 @@ func (r localRequester) extract(ctx context.Context, target string, limit int64)
 // so a target's own refusal is reported against the address that was asked for
 // rather than against the host the fetch was sent to.
 func (r localRequester) extractMode(ctx context.Context, target, requested string, mode localFetchMode) (localPage, error) {
+	download := localDownload{target: target, requested: requested, mode: mode}
+	entry, err := download.read(ctx, r.httpClient(), forwardEntry{})
+	if err != nil {
+		return localPage{}, err
+	}
+	return entry.localPage(), nil
+}
+
+func (entry forwardEntry) localPage() localPage {
+	return localPage{
+		Title: entry.Title, Content: string(entry.Body), FinalURL: entry.FinalURL,
+		Outline: localOutlineMode(entry.Outline), Language: entry.Language,
+	}
+}
+
+func (download localDownload) read(ctx context.Context, client *http.Client, previous forwardEntry) (forwardEntry, error) {
+	target, mode := download.target, download.mode
 	parsed, err := url.Parse(strings.TrimSpace(target))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return localPage{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
+		return forwardEntry{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, localFetchTimeout)
@@ -333,7 +328,7 @@ func (r localRequester) extractMode(ctx context.Context, target, requested strin
 
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return localPage{}, notSent(err)
+		return forwardEntry{}, notSent(err)
 	}
 	for _, header := range localRequestHeaders {
 		req.Header.Set(header[0], header[1])
@@ -342,24 +337,29 @@ func (r localRequester) extractMode(ctx context.Context, target, requested strin
 	// page that is stored is the page this mode's key names.
 	req.Header.Set("User-Agent", mode.userAgent)
 
-	resp, err := r.httpClient().Do(req)
+	if download.revalidate && previous.FinalURL == target {
+		setLocalValidators(req, previous.Header)
+		client = conditionalFetchClient(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return localPage{}, err
+		return forwardEntry{}, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// The status is carried as a typed value rather than folded into the
-		// message: a caller tells "this page does not exist" from "this host
-		// cannot be reached" only by the status, and both used to read as one
-		// gateway error. The address named is the one the client asked for, so a
-		// rewritten GitHub blob address is reported as pasted.
-		return localPage{}, localFetchStatusError{URL: requested, StatusCode: resp.StatusCode}
+	if resp.StatusCode == http.StatusNotModified && validLocalConfirmation(req, resp, previous) {
+		return download.validated(previous, resp, true), nil
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return forwardEntry{}, localFetchStatusError{URL: download.requested, StatusCode: resp.StatusCode}
+	}
+	return download.extract(resp, parsed)
+}
 
-	body, err := readLocalBody(resp, int64(mode.limit))
+func (download localDownload) extract(resp *http.Response, parsed *url.URL) (forwardEntry, error) {
+	body, err := readLocalBody(resp, int64(download.mode.limit))
 	if err != nil {
-		return localPage{}, err
+		return forwardEntry{}, err
 	}
 
 	// A redirect moves the document somewhere else, and its own relative links,
@@ -372,7 +372,16 @@ func (r localRequester) extractMode(ctx context.Context, target, requested strin
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL
 	}
-	return localReadResponse(body, resp.Header.Get("Content-Type"), parsed, finalURL, mode)
+	page, err := localReadResponse(body, resp.Header.Get("Content-Type"), parsed, finalURL, download.mode)
+	if err != nil {
+		return forwardEntry{}, err
+	}
+	entry := forwardEntry{
+		StatusCode: http.StatusOK, ContentType: "text/markdown; charset=utf-8",
+		Body: []byte(page.Content), Title: page.Title, Outline: string(page.Outline),
+		Language: page.Language, FinalURL: page.FinalURL,
+	}
+	return download.validated(entry, resp, false), nil
 }
 
 // localPage is one page the in-process fetcher read: its body rendered as

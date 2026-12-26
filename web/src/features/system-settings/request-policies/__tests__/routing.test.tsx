@@ -22,6 +22,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import { gatewayExample, gatewayOption } from '../gateway-policy'
 import { RoutingPolicySection } from '../routing-section'
 
 const options = {
@@ -118,6 +119,30 @@ function show() {
     </QueryClientProvider>
   )
 }
+it('validates the gateway policy and patches only its JSON option', async () => {
+  currentOptions[gatewayOption] = '{"sample_percent":15}'
+  show()
+  const editor = await screen.findByRole('textbox', {
+    name: 'Gateway policy JSON',
+  })
+  expect(editor).toHaveValue(JSON.stringify({ sample_percent: 15 }, null, 2))
+  const save = screen.getByRole('button', { name: 'Save Changes' })
+  fireEvent.input(editor, { target: { value: '{"sample_percent":101}' } })
+  await userEvent.click(save)
+  expect(
+    await screen.findByText('Check the gateway policy field sample_percent.')
+  ).toBeVisible()
+  expect(api.patch).not.toHaveBeenCalled()
+  const value = JSON.stringify(gatewayExample)
+  fireEvent.input(editor, { target: { value } })
+  await userEvent.click(save)
+  await waitFor(() =>
+    expect(api.patch).toHaveBeenCalledWith('/api/option/request_policy', {
+      options: { [gatewayOption]: value },
+    })
+  )
+})
+
 it('opens global affinity settings and the complete rules table without switching views', async () => {
   show()
   expect(await screen.findByRole('table')).toBeVisible()

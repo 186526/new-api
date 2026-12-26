@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/QuantumNous/new-api/service/upstreamhealth"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -31,6 +32,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	modelName := create.Request.Model
 	started := time.Now()
 	var info *relaycommon.RelayInfo
+	var health service.HealthObservation
+	beginHealth := func() {
+		health = service.HealthObservation{Context: c, Attempt: upstreamhealth.Begin(c, time.Now()), ChannelID: info.GetChannelID(), Protocol: types.RelayFormatOpenAIResponses}
+	}
 	billingPrepared := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -40,6 +45,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if info == nil && modelName != "" {
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
 		}
+		if health.Attempt != nil && info != nil {
+			health.Finish(info, apiErr)
+		}
+		service.CompleteGatewayRequest(c, info, apiErr == nil && perfmetrics.ClassifyRelayOutcome(c.Request.Context(), info, apiErr) == perfmetrics.OutcomeSuccess)
 		perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr, perfmetrics.RequestLabels{
 			Username:         c.GetString("username"),
 			ChannelID:        common.GetContextKeyInt(c, appconstant.ContextKeyChannelId),
@@ -73,7 +82,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return nil, err
 		}
 		defer restore()
-		return buildResponsesWSCreatePayload(c, info, *info.Request.(*dto.OpenAIResponsesRequest), create.Generate, create.StreamID)
+		payload, buildErr := buildResponsesWSCreatePayload(c, info, *info.Request.(*dto.OpenAIResponsesRequest), create.Generate, create.StreamID)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		if refusal := service.GuardGatewayBudgetPayload(c, info, payload); refusal != nil {
+			return nil, refusal
+		}
+		return payload, nil
 	}
 	prepareBilling := func() *types.NewAPIError {
 		info = relaycommon.GenRelayInfoResponses(c, &create.Request)
@@ -100,6 +116,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr != nil {
 			return apiErr
 		}
+		beginHealth()
+		service.ObserveGatewayPayload(c, info, payload, false)
 		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 			state.closeCode = websocket.CloseInternalServerErr
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -142,10 +160,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			adaptor := GetAdaptor(info.ApiType)
 			adaptor.Init(info)
+			beginHealth()
 			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
 			if dialErr != nil {
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
+				health.Finish(info, apiErr)
+				health = service.HealthObservation{}
 				info.LastError = apiErr
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
@@ -158,6 +179,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if !s.setTarget(target) {
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
+			service.ObserveGatewayPayload(c, info, payload, false)
 			if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -205,6 +227,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	var pendingControl *responsesWSControl
 	var sentControl []byte
 	var responseID string
+	observeOutput := upstreamhealth.StreamObserver(c)
 	for {
 		select {
 		case incoming := <-state.inbox:
@@ -281,6 +304,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					return rejected
 				}
 				if strings.HasPrefix(event.Type, "response.") {
+					service.ObserveGatewayFrame(c, incoming.body)
+					if observeOutput != nil {
+						observeOutput(string(incoming.body))
+					}
 					if !accepted {
 						// Like HTTP, bind the session only once upstream accepted the request.
 						service.RecordChannelAffinity(c, s.lockedChannelID)

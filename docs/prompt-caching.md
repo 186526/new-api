@@ -8,6 +8,11 @@ gateway does with each, and why a wrong default is worse than no cache.
 
 ## Breakpoints on the Anthropic side
 
+Administrators can inspect the first changed block, model, channel and key
+changes in `other.admin_info.cache_break`. See the [gateway guide](gateway-intelligence.md)
+for session identity, retention and the distinction between a missing cache
+usage field and a reported zero.
+
 Anthropic caches the prompt prefix up to every block that carries a
 `cache_control` marker and rejects a request with more than four markers with a
 400. `relaykit/relayconvert/internal/cachebreak` owns the rules:

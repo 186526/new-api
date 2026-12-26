@@ -52,7 +52,7 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
-func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) (outcome testResult) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -416,6 +416,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+	health := beginChannelHealth(c, channel.Id, time.Now())
+	defer func() {
+		if ctx.Err() == nil && health.observer != nil {
+			health.finish(info, outcome.newAPIError)
+		}
+	}()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return testResult{
@@ -471,7 +477,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
 		}
 	}
-	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
+	bodyErr := validateTestResponseBody(respBody, isStream)
+	if bodyErr == nil {
+		bodyErr = health.validate(info, w.Body.Bytes(), isStream)
+	}
+	if bodyErr != nil {
 		return testResult{
 			context:     c,
 			localErr:    bodyErr,

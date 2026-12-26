@@ -1,6 +1,11 @@
 # English translations
 
 # Errors returned to AI clients
+gateway.budget_unbounded: "Cannot determine the maximum charge for this request."
+gateway.budget_exceeded: "The request would exceed the configured spending limit."
+gateway.budget_unavailable: "The shared budget service is unavailable. Please retry later."
+gateway.budget_session_required: "A session identifier is required for this spending limit."
+gateway.virtual_denied: "No permitted model can handle this request."
 common.database_error: "Database error, please contact the administrator"
 auth.user_banned: "User has been banned"
 token.get_info_failed: "Failed to get token info, please try again later"

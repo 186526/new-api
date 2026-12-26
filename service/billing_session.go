@@ -16,6 +16,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service/gatewaybudget"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -29,6 +30,7 @@ import (
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
 	relayInfo        *relaycommon.RelayInfo
+	budget           *gatewayHold
 	funding          FundingSource
 	preConsumedQuota int    // 实际预扣额度（信任用户可能为 0）
 	tokenConsumed    int    // 令牌额度实际扣减量
@@ -43,7 +45,7 @@ type BillingSession struct {
 	mu               sync.Mutex
 }
 
-func (s *BillingSession) Settle(actualQuota int) error {
+func (s *BillingSession) Settle(actualQuota int) (result error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settled {
@@ -51,6 +53,30 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	if s.refunded {
 		return model.ErrQuotaOperationDecided
+	}
+	if s.budget != nil {
+		if s.budget.decided && actualQuota != s.budget.actual {
+			return gatewaybudget.ErrConflict
+		}
+		actualQuota = s.boundCharge(actualQuota)
+		if actualQuota > 0 && s.funding == nil {
+			return gatewaybudget.ErrConflict
+		}
+		if actualQuota > s.preConsumedQuota {
+			if err := s.budget.reservation.Verify(actualQuota); err != nil {
+				// No new debit is authorized. Retire the unused hold even if
+				// the response writer never calls Settle again.
+				if errors.Is(err, gatewaybudget.ErrUnavailable) {
+					s.budget.finish(s.preConsumedQuota)
+				}
+				return err
+			}
+		}
+		defer func() {
+			if s.settled {
+				result = errors.Join(result, s.budget.finish(actualQuota))
+			}
+		}()
 	}
 	if s.sqlSubscription != nil {
 		applied, err := s.sqlSubscription.Settle(actualQuota)
@@ -108,6 +134,19 @@ func (s *BillingSession) Settle(actualQuota int) error {
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
 	s.mu.Lock()
+	// Internal paid calls can arrive here without RefundFailedRequestBilling.
+	if s.budget != nil && !s.refunded && s.relayInfo.ClientCanceledUpstream && s.preConsumedQuota > 0 {
+		quota := s.preConsumedQuota
+		s.mu.Unlock()
+		if err := s.Settle(quota); err != nil {
+			logger.LogError(c, common.LogText("error settling billing: %s", err.Error()))
+		}
+		return
+	}
+	if s.budget != nil && !s.settled && !s.refunded && !s.fundingSettled && !s.needsRefundLocked() {
+		s.refunded = true
+		s.budget.finish(0)
+	}
 	if s.settled || s.refunded || !s.needsRefundLocked() {
 		s.mu.Unlock()
 		return
@@ -135,7 +174,15 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			common.SysError("failed to persist quota refund decision: " + err.Error())
 			return
 		}
-		applySQLRefund(debit.ApplyRefund, persistOutcome)
+		applySQLRefund(func(ctx context.Context) (string, error) {
+			status, err := debit.ApplyRefund(ctx)
+			retained := s.preConsumedQuota
+			if err == nil && status == model.RefundCompleted {
+				retained = 0
+			}
+			s.finishRefund(retained)
+			return status, err
+		}, persistOutcome)
 		return
 	}
 	var receipts map[string]model.QuotaRefundReceipt
@@ -174,9 +221,16 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	// 否则借记被 flush 写入、退款却还排在队列里，失败请求会真实扣费。
 	model.GoDetachedQuotaWork(func() {
 		// 1) 退还资金来源
+		retained := 0
 		status, err := refundFunding(funding, receipts[model.RefundPartWallet])
 		observeRefundFailure(receipts[model.RefundPartWallet], status)
 		observeRefundFailure(receipts[model.RefundPartSubscription], status)
+		if err != nil || status == model.RefundFailed {
+			retained = s.preConsumedQuota
+			if funding.Source() == BillingSourceSubscription {
+				retained -= extraReserved
+			}
+		}
 		if err != nil {
 			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
 		}
@@ -186,9 +240,11 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			observeRefundFailure(receipts[model.RefundPartSubscriptionExtra], extraStatus)
 			status = mergeRefundResult(status, extraStatus)
 			if err != nil {
+				retained += extraReserved
 				common.SysLog(common.LogText("error refunding subscription extra reserved quota: %s", err.Error()))
 			}
 		}
+		s.finishRefund(retained)
 		// 2) 退还令牌额度
 		if tokenConsumed > 0 && !isPlayground {
 			tokenStatus, err := refundToken(receipts[model.RefundPartToken], tokenId, tokenKey, tokenConsumed)
@@ -200,6 +256,15 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		}
 		persistOutcome(status)
 	})
+}
+
+func (s *BillingSession) finishRefund(retained int) {
+	if s.budget == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.budget.finish(retained)
 }
 
 // NeedsRefund 返回是否存在需要退还的预扣状态。
@@ -244,7 +309,18 @@ func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
 func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reserveLocked(targetQuota, requireAvailableQuota)
+}
 
+func (s *BillingSession) reserveLocked(targetQuota int, requireAvailableQuota bool) error {
+	if s.budget != nil && s.funding == nil && targetQuota > 0 {
+		return gatewaybudget.ErrConflict
+	}
+	if s.budget != nil && !s.settled && !s.refunded && targetQuota > s.budget.amount {
+		if err := s.budget.reserve(context.Background(), targetQuota); err != nil {
+			return gatewayRefusal(nil, err)
+		}
+	}
 	if s.relayInfo != nil {
 		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
 		requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0

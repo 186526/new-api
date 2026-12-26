@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/upstreamhealth"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/pkg/errors"
 
@@ -213,6 +214,14 @@ func doAwsConverseRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adapto
 	if err := common.DecodeJson(requestBody, converted); err != nil {
 		return nil, types.NewError(errors.Wrap(err, "decode Converse request"), types.ErrorCodeBadRequestBody)
 	}
+	logical, err := common.Marshal(converted)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed)
+	}
+	if refusal := service.GuardGatewayBudgetPayload(c, info, logical); refusal != nil {
+		return nil, refusal
+	}
+	service.ObserveGatewayPayload(c, info, logical, true)
 
 	if info.IsStream {
 		input, err := BuildConverseStreamInput(converted, modelID)
@@ -260,10 +269,14 @@ func handleAwsConverseResponse(c *gin.Context, info *relaycommon.RelayInfo, a *A
 	if err != nil {
 		return nil, types.NewError(errors.Wrap(err, "convert Converse response"), types.ErrorCodeBadResponseBody)
 	}
+	if response.Usage != nil {
+		service.ObserveGatewayCacheRead(c, response.Usage.CacheReadInputTokens)
+	}
 	body, err := common.Marshal(converted)
 	if err != nil {
 		return nil, types.NewError(errors.Wrap(err, "marshal Converse response"), types.ErrorCodeJsonMarshalFailed)
 	}
+	upstreamhealth.ObservePayload(c, body)
 	claudeInfo := newAwsClaudeResponseInfo(c, info)
 	if handlerErr := claude.HandleClaudeResponseData(c, info, claudeInfo, nil, body); handlerErr != nil {
 		return nil, handlerErr
@@ -288,8 +301,9 @@ func handleConverseStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, a
 	common.SetContextKey(streamContext, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.FinalRequestRelayFormat = types.RelayFormatClaude
 	claudeInfo := newAwsClaudeResponseInfo(streamContext, info)
+	observeOutput := upstreamhealth.StreamObserver(c)
 	firstFrame := true
-	_, bridgeErr := BridgeConverseStream(response.GetStream(), claudeInfo.ResponseId, info.UpstreamModelName, func(event string, payload any) error {
+	_, bridgeErr := bridgeConverseStream(response.GetStream(), claudeInfo.ResponseId, info.UpstreamModelName, func(count *int32) { service.ObserveGatewayCacheRead(c, count) }, func(event string, payload any) error {
 		data, err := common.Marshal(payload)
 		if err != nil {
 			return err
@@ -297,6 +311,9 @@ func handleConverseStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, a
 		if firstFrame {
 			info.SetFirstResponseTime()
 			firstFrame = false
+		}
+		if observeOutput != nil {
+			observeOutput(string(data))
 		}
 		info.StreamStatus.ObserveFrame(string(data))
 		handlerErr := claude.HandleStreamResponseData(streamContext, info, claudeInfo, string(data), nil)

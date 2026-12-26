@@ -23,7 +23,14 @@ import {
   TOOL_ENDPOINTS,
 } from '@/features/tools-api/lib/group-policies'
 
-export const PLAYGROUND_MODES = ['chat', 'tools', 'systemone'] as const
+import { replayId } from './replay-api'
+
+export const PLAYGROUND_MODES = [
+  'chat',
+  'tools',
+  'systemone',
+  'replay',
+] as const
 
 export type PlaygroundMode = (typeof PLAYGROUND_MODES)[number]
 
@@ -44,6 +51,7 @@ const endpointSchema = z
 export const playgroundSearchSchema = z
   .object({
     mode: z.enum(PLAYGROUND_MODES).optional().catch(undefined),
+    replay_id: replayId.optional().catch(undefined),
     endpoint: endpointSchema,
     group: z.string().trim().max(255).optional().catch(undefined),
     model: z.string().trim().min(1).max(255).optional().catch(undefined),

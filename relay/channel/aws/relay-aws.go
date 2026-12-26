@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/upstreamhealth"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -139,6 +140,10 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "marshal nova request"), types.ErrorCodeBadResponseBody)
 		}
+		if refusal := service.GuardGatewayBudgetPayload(c, info, reqBody); refusal != nil {
+			return nil, refusal
+		}
+		service.ObserveGatewayPayload(c, info, reqBody, true)
 		awsReq.Body = reqBody
 		a.AwsReq = awsReq
 		return nil, nil
@@ -158,6 +163,10 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			if err != nil {
 				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
 			}
+			if refusal := service.GuardGatewayBudgetPayload(c, info, awsReq.Body); refusal != nil {
+				return nil, refusal
+			}
+			service.ObserveGatewayPayload(c, info, awsReq.Body, true)
 			a.AwsReq = awsReq
 			return nil, nil
 		} else {
@@ -170,6 +179,10 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			if err != nil {
 				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
 			}
+			if refusal := service.GuardGatewayBudgetPayload(c, info, awsReq.Body); refusal != nil {
+				return nil, refusal
+			}
+			service.ObserveGatewayPayload(c, info, awsReq.Body, true)
 			a.AwsReq = awsReq
 			return nil, nil
 		}
@@ -255,6 +268,8 @@ func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types
 		c.Writer.Header().Set("Content-Type", *awsResp.ContentType)
 	}
 
+	service.ObserveGatewayFrame(c, awsResp.Body)
+	upstreamhealth.ObservePayload(c, awsResp.Body)
 	handlerErr := claude.HandleClaudeResponseData(c, info, claudeInfo, nil, awsResp.Body)
 	if handlerErr != nil {
 		return handlerErr, nil
@@ -300,6 +315,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	// error it carries is the result, so the handling failure is recorded where
 	// the decision is made, not here. This only keeps a path that returns
 	// without either from looking like a stream the upstream finished.
+	observeOutput := upstreamhealth.StreamObserver(c)
 	stream := awsResp.GetStream()
 	defer stream.Close()
 	defer func() {
@@ -338,6 +354,10 @@ streamLoop:
 				// stream still records the bytes it received, the last event
 				// and the terminal and usage the upstream reported.
 				info.StreamStatus.ObserveReceivedBytes(int64(len(v.Value.Bytes)))
+				service.ObserveGatewayFrame(c, v.Value.Bytes)
+				if observeOutput != nil {
+					observeOutput(string(v.Value.Bytes))
+				}
 				info.StreamStatus.ObserveFrame(string(v.Value.Bytes))
 				// An invocation stream answers no HTTP status of its own, so an
 				// error event it carries is raised the way it always was.

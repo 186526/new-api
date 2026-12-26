@@ -368,7 +368,8 @@ func publishHookScripts(sources map[string]string, raw string) error {
 // already compiled. It is the second half of publishHookScripts and of
 // LoadSettingChecked.
 func publishHookScriptsChecked(sources map[string]string, raw string) error {
-	compiled, err := compileHookScripts(sources, false)
+	// Keep the channel bindings and modes used by the settings preview.
+	compiled, err := compileHookScriptsAt(sources, raw, ScopeGlobal, false)
 	if err != nil {
 		return err
 	}

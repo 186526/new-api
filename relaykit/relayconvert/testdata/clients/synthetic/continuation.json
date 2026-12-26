@@ -1,0 +1,11 @@
+{
+  "origin": "synthetic",
+  "source": "Protocol examples adapted to the captured palette.txt tool exchange. All opaque values are placeholders, not provider credentials or real reasoning state.",
+  "claude-code": {"type": "redacted_thinking", "data": "opaque-palette"},
+  "codex": {"type": "reasoning", "id": "rs_palette", "summary": [], "encrypted_content": "opaque-palette"},
+  "opencode": {
+    "prompt_cache_key": "palette-session",
+    "reasoning_details": [{"type": "reasoning.encrypted", "data": "newapi:v2:opaque-palette"}]
+  },
+  "gemini-cli": {"thought": true, "text": "Check the file."}
+}

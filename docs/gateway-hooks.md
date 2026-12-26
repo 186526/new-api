@@ -4,6 +4,8 @@
 
 ## 运行环境
 
+用户和管理员请求脚本执行后，网关根据[请求策略](gateway-intelligence.md)解析虚拟模型。脚本指定的成员仍受原始别名权限和费用上限约束。受硬预算限制的请求应在用户或管理员请求脚本中选择模型。计价后，渠道脚本若更改请求正文或 Gemini 路径中的模型，网关会在发送前拒绝请求。网关按最终出站正文再次核对预算，并为管理员记录脱敏结构和实际出站模型。
+
 Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，生产镜像与 CI 的 `hookjs_wasi` 测试任务都带该标签（`Dockerfile`，`.github/workflows/ci.yml`）。默认构建返回 `ErrRuntimeNotBundled`，其他网关功能不受影响（`pkg/hookjs/embed_stub.go`，`pkg/hookjs/embed_wasi.go`）。带标签的构建通过 `pkg/hookjs/runtime_wasi.go` 嵌入 `pkg/hookjs/quickjs.wasm`，用 wazero 创建运行时、加载 WASI preview1，并编译一次模块后复用编译缓存。
 
 全局脚本的每个实例线性内存上限为 1,024 个 64 KiB 页（64 MiB）；用户脚本使用独立运行时，每个实例 256 页（16 MiB），进程内最多 64 段用户脚本驻留、8 个并发执行，空闲 15 秒回收。运行时配置启用 `WithCloseOnContextDone(true)`，调用上下文结束后关闭正在执行的操作。WASI preview1 只加载标准 imported module；`memoryPipe` 只提供内存缓冲区，QuickJS 的 stdin、stdout 与 stderr 都由它承载，未挂载宿主机目录，也未提供 socket 或命令执行函数。脚本只能读取输入 JSON 并返回结果 JSON。
