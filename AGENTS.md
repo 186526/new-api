@@ -35,7 +35,7 @@ Languages: Go backend with English comments; React/TypeScript dashboard. The fro
 
 ## Build and test
 
-Prerequisites: Go 1.26.10 (`go.mod`), Bun 1.4.4 (`packageManager` in `web/package.json`), and Node (`web/.node-version` pins 24.10.0) for the Node-based scripts under `web/scripts/`.
+Prerequisites: Go 1.26.12 (`go.mod`), Bun 1.4.4 (`packageManager` in `web/package.json`), and Node (`web/.node-version` pins 24.10.0) for the Node-based scripts under `web/scripts/`.
 
 Backend, from the repository root:
 
