@@ -31,7 +31,9 @@ jobs:
 
       - name: Resolve image tag
         id: version
-        run: echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "sha-${GITHUB_SHA}" > VERSION
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
