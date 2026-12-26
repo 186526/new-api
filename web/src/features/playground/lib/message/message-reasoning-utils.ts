@@ -16,55 +16,134 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { MessageVersion } from '../../types'
+
+const OPEN = '<think>'
+const CLOSE = '</think>'
+
 interface ParsedThinkTags {
   visibleContent: string
   reasoning: string
   hasUnclosedTag: boolean
 }
 
-/**
- * Parse content to separate thinking from visible text.
- * Handles both complete and incomplete <think> tags.
- */
+interface ThinkStream extends ParsedThinkTags {
+  hasTag: boolean
+  partialTag: string
+  visibleWhitespace: string
+  reasoningWhitespace: string
+}
+
+const emptyStream: ThinkStream = {
+  visibleContent: '',
+  reasoning: '',
+  hasUnclosedTag: false,
+  hasTag: false,
+  partialTag: '',
+  visibleWhitespace: '',
+  reasoningWhitespace: '',
+}
+
+// Each immutable version owns its parse state without persisting it in chat history.
+const streams = new WeakMap<MessageVersion, ThinkStream>()
+
+function partialMarker(text: string, marker: string): string {
+  const suffix = text.slice(1 - marker.length)
+  const start = suffix.lastIndexOf('<')
+  if (start === -1) return ''
+  const partial = suffix.slice(start)
+  return marker.startsWith(partial) ? partial : ''
+}
+
+function appendText(state: ThinkStream, text: string): void {
+  if (!text) return
+  if (!state.hasTag) {
+    state.visibleContent += text
+    return
+  }
+
+  // Trim only the new text. Whitespace becomes internal when more content arrives.
+  const target = state.hasUnclosedTag ? 'reasoning' : 'visibleContent'
+  const pending = state.hasUnclosedTag
+    ? 'reasoningWhitespace'
+    : 'visibleWhitespace'
+  const addition = state[target] ? text : text.trimStart()
+  const trimmed = addition.trimEnd()
+  if (!trimmed) {
+    state[pending] += addition
+    return
+  }
+  state[target] += state[pending] + trimmed
+  state[pending] = addition.slice(trimmed.length)
+}
+
+function enterReasoning(state: ThinkStream): void {
+  if (state.hasTag) {
+    appendText(state, '\n\n')
+    return
+  }
+
+  // A message with no tags must retain the original leading and trailing spaces.
+  state.hasTag = true
+  const prefix = state.visibleContent.trimStart()
+  state.visibleContent = prefix.trimEnd()
+  state.visibleWhitespace = prefix.slice(state.visibleContent.length)
+}
+
+function consume(
+  previous: ThinkStream,
+  chunk: string,
+  final: boolean
+): ThinkStream {
+  const text = previous.partialTag + chunk
+  const state = { ...previous, partialTag: '' }
+  let position = 0
+  while (position < text.length) {
+    const marker = state.hasUnclosedTag ? CLOSE : OPEN
+    const index = text.indexOf(marker, position)
+    if (index === -1) {
+      const remaining = text.slice(position)
+      if (!final) state.partialTag = partialMarker(remaining, marker)
+      appendText(
+        state,
+        remaining.slice(0, remaining.length - state.partialTag.length)
+      )
+      break
+    }
+
+    appendText(state, text.slice(position, index))
+    state.hasUnclosedTag = !state.hasUnclosedTag
+    if (state.hasUnclosedTag) enterReasoning(state)
+    position = index + marker.length
+  }
+  return state
+}
+
+export function appendThinkTags(
+  previous: MessageVersion,
+  current: MessageVersion,
+  chunk: string
+): ParsedThinkTags {
+  const state =
+    streams.get(previous) ?? consume(emptyStream, previous.content, false)
+  const next = consume(state, chunk, false)
+  streams.set(current, next)
+  return next
+}
+
+export function getVisibleContent(
+  version: MessageVersion,
+  content: string
+): string {
+  const state = version.content === content ? streams.get(version) : undefined
+  return state?.visibleContent ?? parseThinkTags(content).visibleContent
+}
+
 export function parseThinkTags(content: string): ParsedThinkTags {
-  if (!content.includes('<think>')) {
-    return { visibleContent: content, reasoning: '', hasUnclosedTag: false }
-  }
-
-  const visibleParts: string[] = []
-  const reasoningParts: string[] = []
-  let currentPos = 0
-  let hasUnclosedTag = false
-
-  while (true) {
-    const openPos = content.indexOf('<think>', currentPos)
-
-    if (openPos === -1) {
-      if (currentPos < content.length) {
-        visibleParts.push(content.slice(currentPos))
-      }
-      break
-    }
-
-    if (openPos > currentPos) {
-      visibleParts.push(content.slice(currentPos, openPos))
-    }
-
-    const closePos = content.indexOf('</think>', openPos + 7)
-
-    if (closePos === -1) {
-      reasoningParts.push(content.slice(openPos + 7))
-      hasUnclosedTag = true
-      break
-    }
-
-    reasoningParts.push(content.slice(openPos + 7, closePos))
-    currentPos = closePos + 8
-  }
-
-  return {
-    visibleContent: visibleParts.join('').trim(),
-    reasoning: reasoningParts.join('\n\n').trim(),
-    hasUnclosedTag,
-  }
+  const { visibleContent, reasoning, hasUnclosedTag } = consume(
+    emptyStream,
+    content,
+    true
+  )
+  return { visibleContent, reasoning, hasUnclosedTag }
 }

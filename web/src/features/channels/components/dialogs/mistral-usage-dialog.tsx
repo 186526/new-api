@@ -16,32 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Dialog } from '@/components/dialog'
-import { ErrorState } from '@/components/error-state'
-import { LoadingState } from '@/components/loading-state'
-import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
-import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   getMistralUsage,
   type MistralUsageBudget,
   type MistralUsageData,
 } from '../../api'
-
-type MistralUsageDialogProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  channelId: number
-  channelName: string
-}
+import { formatAmount } from '../../lib/usage-amount'
+import {
+  ChannelUsageDialog,
+  type ChannelUsageDialogProps,
+  UsageEmptyState,
+  UsageRow,
+} from './channel-usage-dialog'
 
 function clampRatio(value: number | undefined): number {
   if (value === undefined || Number.isNaN(value)) return 0
@@ -52,25 +43,8 @@ function hasAmount(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value > 0
 }
 
-function formatAmount(value: number): string {
-  return formatCurrencyFromUSD(value, {
-    digitsLarge: 2,
-    digitsSmall: 4,
-    showSymbol: true,
-  })
-}
-
 function budgetLabelKey(scope: MistralUsageBudget['scope']): string {
   return scope === 'api' ? 'API allowance' : 'Vibe allowance'
-}
-
-function UsageRow(props: { label: string; value: string }) {
-  return (
-    <div className='flex items-baseline justify-between gap-2 text-sm'>
-      <span className='text-muted-foreground'>{props.label}</span>
-      <span className='font-medium'>{props.value}</span>
-    </div>
-  )
 }
 
 function BudgetSection(props: {
@@ -118,23 +92,21 @@ function BudgetSection(props: {
 
 function MistralUsageDetails(props: {
   usage: MistralUsageData
-  locale: string | undefined
+  percent: Intl.NumberFormat
 }) {
   const { t } = useTranslation()
-  const percent = new Intl.NumberFormat(props.locale, {
-    style: 'percent',
-    maximumFractionDigits: 1,
-  })
 
   return (
     <div className='space-y-5'>
       {props.usage.budgets.length === 0 ? (
-        <div className='text-muted-foreground text-sm'>
-          {t('No usage data')}
-        </div>
+        <UsageEmptyState />
       ) : (
         props.usage.budgets.map((budget) => (
-          <BudgetSection key={budget.scope} budget={budget} percent={percent} />
+          <BudgetSection
+            key={budget.scope}
+            budget={budget}
+            percent={props.percent}
+          />
         ))
       )}
       <div className='space-y-2'>
@@ -153,75 +125,18 @@ function MistralUsageDetails(props: {
   )
 }
 
-export function MistralUsageDialog(props: MistralUsageDialogProps) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const query = useQuery({
-    queryKey: ['channels', props.channelId, 'mistral-usage'],
-    queryFn: async ({ signal }) => {
-      const response = await getMistralUsage(props.channelId, signal)
-      signal.throwIfAborted()
-      if (!response.success) {
-        throw new Error(response.message || t('Failed to fetch usage'))
-      }
-      return response.data
-    },
-    enabled: props.open,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    retry: false,
-    gcTime: 0,
-    meta: { errorToast: false },
-  })
-
+export function MistralUsageDialog(props: ChannelUsageDialogProps) {
+  const { t } = useTranslation()
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
+    <ChannelUsageDialog
+      {...props}
       title={t('Mistral usage')}
-      description={props.channelName}
-      contentClassName='sm:max-w-lg'
-      bodyClassName='space-y-5'
-      footer={
-        <Button variant='outline' onClick={() => props.onOpenChange(false)}>
-          {t('Close')}
-        </Button>
-      }
+      queryKey='mistral-usage'
+      load={getMistralUsage}
     >
-      <div className='flex justify-end'>
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          <RefreshCw
-            className={
-              query.isFetching ? 'mr-2 h-4 w-4 animate-spin' : 'mr-2 h-4 w-4'
-            }
-          />
-          {t('Refresh')}
-        </Button>
-      </div>
-
-      {query.isLoading && <LoadingState />}
-      {query.isError && (
-        <ErrorState
-          description={getServerErrorMessage(
-            query.error,
-            t('Failed to fetch usage')
-          )}
-          onRetry={() => void query.refetch()}
-        />
+      {(usage, percent) => (
+        <MistralUsageDetails usage={usage} percent={percent} />
       )}
-      {!query.isLoading && !query.isError && !query.data && (
-        <div className='text-muted-foreground text-sm'>
-          {t('No usage data')}
-        </div>
-      )}
-      {!query.isLoading && !query.isError && query.data && (
-        <MistralUsageDetails usage={query.data} locale={locale} />
-      )}
-    </Dialog>
+    </ChannelUsageDialog>
   )
 }

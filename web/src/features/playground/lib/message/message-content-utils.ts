@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
 import type { Message } from '../../types'
-import { parseThinkTags } from './message-reasoning-utils'
+import { getVisibleContent } from './message-reasoning-utils'
+import { getCurrentVersion } from './message-utils'
 
 type MessageContentStateBase = {
   displayContent: string
@@ -70,11 +71,7 @@ function getDisplayContent(message: Message, versionContent: string): string {
     return versionContent
   }
 
-  if (!versionContent.includes('<think>')) {
-    return versionContent
-  }
-
-  return parseThinkTags(versionContent).visibleContent
+  return getVisibleContent(getCurrentVersion(message), versionContent)
 }
 
 export function getMessageContentState(

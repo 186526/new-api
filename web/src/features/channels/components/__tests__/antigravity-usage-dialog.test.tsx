@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { getAntigravityUsage } from '../../api'
@@ -76,6 +76,23 @@ describe('AntigravityUsageDialog', () => {
     expect(screen.getByText('Five Hour Limit Remaining')).toBeTruthy()
     expect(screen.getByText('95.5%')).toBeTruthy()
     expect(screen.getByText(/Reset at:/)).toBeTruthy()
+  })
+
+  test('retrying a business error allows a refresh after an empty result', async () => {
+    vi.mocked(getAntigravityUsage)
+      .mockResolvedValueOnce({ success: false, message: 'quota unavailable' })
+      .mockResolvedValueOnce({ success: true, data: { groups: [] } })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { groups: [{ display_name: 'New quota', buckets: [] }] },
+      })
+    renderDialog()
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+    expect(await screen.findByText('quota unavailable')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No usage data')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('New quota')).toBeTruthy()
   })
 
   test('shows the upstream error and a retry action', async () => {

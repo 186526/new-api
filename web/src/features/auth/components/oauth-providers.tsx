@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -31,13 +31,12 @@ import { cn } from '@/lib/utils'
 
 import { useOAuthLogin } from '../hooks/use-oauth-login'
 import type { SystemStatus } from '../types'
+import { WeChatLoginDialog } from './wechat-login-dialog'
 
 type OAuthProvidersProps = {
   status: SystemStatus | null
   disabled?: boolean
   className?: string
-  onWeChatLogin?: () => void
-  isWeChatLoading?: boolean
   redirectTo?: string
 }
 
@@ -53,11 +52,10 @@ export function OAuthProviders({
   status,
   disabled = false,
   className,
-  onWeChatLogin,
-  isWeChatLoading = false,
   redirectTo,
 }: OAuthProvidersProps) {
   const { t } = useTranslation()
+  const [wechatOpen, setWechatOpen] = useState(false)
   const {
     isLoading,
     githubButtonText,
@@ -72,13 +70,12 @@ export function OAuthProviders({
 
   const providerButtons: ProviderButton[] = []
 
-  if (status?.wechat_login && onWeChatLogin) {
+  if (status?.wechat_login) {
     providerButtons.push({
       key: 'wechat',
       label: t('Continue with WeChat'),
-      onClick: onWeChatLogin,
-      icon: <IconWeChat className='h-4 w-4' />,
-      disabled: isWeChatLoading,
+      onClick: () => setWechatOpen(true),
+      icon: <IconWeChat className='h-4 w-4' aria-hidden='true' />,
     })
   }
 
@@ -174,6 +171,15 @@ export function OAuthProviders({
           )
         )}
       </div>
+      {status?.wechat_login && (
+        <WeChatLoginDialog
+          open={wechatOpen}
+          onOpenChange={setWechatOpen}
+          status={status}
+          disabled={disabled || isLoading}
+          redirectTo={redirectTo}
+        />
+      )}
     </div>
   )
 }

@@ -17,28 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Plus, Trash2, Save } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
-import { StaticDataTable } from '@/components/data-table/static/static-data-table'
-import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Dialog } from '@/components/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
@@ -49,11 +35,10 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { handleServerError } from '@/lib/handle-server-error'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { ContentListTable } from './content-list-table'
+import { useContentList } from './use-content-list'
 
 type UptimeKumaGroup = {
   id: number
@@ -91,16 +76,15 @@ const UPTIME_KUMA_FORM_ID = 'uptime-kuma-form'
 
 export function UptimeKumaSection({ enabled, data }: UptimeKumaSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
   const uptimeKumaSchema = createUptimeKumaSchema(t)
-  const [groups, setGroups] = useState<UptimeKumaGroup[]>([])
-  const [isEnabled, setIsEnabled] = useState(enabled)
-  const [hasChanges, setHasChanges] = useState(false)
-  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const list = useContentList<UptimeKumaFormValues>({
+    data,
+    enabled,
+    dataKey: 'console_setting.uptime_kuma_groups',
+    enabledKey: 'console_setting.uptime_kuma_enabled',
+  })
   const [showDialog, setShowDialog] = useState(false)
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   const [editingGroup, setEditingGroup] = useState<UptimeKumaGroup | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<'single' | 'batch'>('single')
 
   const form = useForm<UptimeKumaFormValues>({
     resolver: zodResolver(uptimeKumaSchema),
@@ -110,39 +94,6 @@ export function UptimeKumaSection({ enabled, data }: UptimeKumaSectionProps) {
       slug: '',
     },
   })
-
-  useEffect(() => {
-    try {
-      const parsed = JSON.parse(data || '[]')
-      if (Array.isArray(parsed)) {
-        setGroups(
-          parsed.map((item, idx) => ({
-            ...item,
-            id: item.id || idx + 1,
-          }))
-        )
-      }
-    } catch {
-      setGroups([])
-    }
-  }, [data])
-
-  useEffect(() => {
-    setIsEnabled(enabled)
-  }, [enabled])
-
-  const handleToggleEnabled = async (checked: boolean) => {
-    try {
-      await updateOption.mutateAsync({
-        key: 'console_setting.uptime_kuma_enabled',
-        value: checked,
-      })
-      setIsEnabled(checked)
-      toast.success(t('Setting saved'))
-    } catch (error) {
-      handleServerError(error, t('Failed to update setting'))
-    }
-  }
 
   const handleAdd = () => {
     setEditingGroup(null)
@@ -164,178 +115,61 @@ export function UptimeKumaSection({ enabled, data }: UptimeKumaSectionProps) {
     setShowDialog(true)
   }
 
-  const handleDelete = (group: UptimeKumaGroup) => {
-    setEditingGroup(group)
-    setDeleteTarget('single')
-    setShowDeleteDialog(true)
-  }
-
-  const handleBatchDelete = () => {
-    if (selectedIds.length === 0) {
-      toast.error(t('Please select items to delete'))
-      return
-    }
-    setDeleteTarget('batch')
-    setShowDeleteDialog(true)
-  }
-
-  const confirmDelete = () => {
-    if (deleteTarget === 'single' && editingGroup) {
-      setGroups((prev) => prev.filter((item) => item.id !== editingGroup.id))
-      setHasChanges(true)
-      toast.success(t('Group deleted. Click "Save Settings" to apply.'))
-    } else if (deleteTarget === 'batch') {
-      setGroups((prev) => prev.filter((item) => !selectedIds.includes(item.id)))
-      setSelectedIds([])
-      setHasChanges(true)
-      toast.success(
-        t('{{count}} groups deleted. Click "Save Settings" to apply.', {
-          count: selectedIds.length,
-        })
-      )
-    }
-    setShowDeleteDialog(false)
-    setEditingGroup(null)
-  }
-
   const handleSubmitForm = (values: UptimeKumaFormValues) => {
-    if (editingGroup) {
-      setGroups((prev) =>
-        prev.map((item) =>
-          item.id === editingGroup.id ? { ...item, ...values } : item
-        )
-      )
-      toast.success(t('Group updated. Click "Save Settings" to apply.'))
-    } else {
-      const newId = Math.max(...groups.map((item) => item.id), 0) + 1
-      setGroups((prev) => [...prev, { id: newId, ...values }])
-      toast.success(t('Group added. Click "Save Settings" to apply.'))
-    }
-    setHasChanges(true)
-    setShowDialog(false)
-  }
-
-  const handleSaveAll = async () => {
-    try {
-      await updateOption.mutateAsync({
-        key: 'console_setting.uptime_kuma_groups',
-        value: JSON.stringify(groups),
-      })
-      setHasChanges(false)
-      toast.success(t('Uptime Kuma groups saved successfully'))
-    } catch (error) {
-      handleServerError(error, t('Failed to save Uptime Kuma groups'))
-    }
-  }
-
-  const toggleSelectAll = (checked: boolean) => {
-    setSelectedIds(checked ? groups.map((item) => item.id) : [])
-  }
-
-  const toggleSelectOne = (id: number, checked: boolean) => {
-    setSelectedIds((prev) =>
-      checked ? [...prev, id] : prev.filter((item) => item !== id)
+    list.upsert(values, editingGroup)
+    toast.success(
+      editingGroup
+        ? t('Group updated. Click "Save Settings" to apply.')
+        : t('Group added. Click "Save Settings" to apply.')
     )
+    setShowDialog(false)
   }
 
   return (
     <SettingsSection title={t('Uptime Kuma')}>
-      <div className='space-y-4'>
-        <div className='flex flex-wrap items-center justify-between gap-2'>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Button onClick={handleAdd} size='sm'>
-              <Plus className='mr-2 h-4 w-4' />
-              {t('Add Group')}
-            </Button>
-            <Button
-              onClick={handleBatchDelete}
-              size='sm'
-              variant='destructive'
-              disabled={selectedIds.length === 0}
-            >
-              <Trash2 className='mr-2 h-4 w-4' />
-              {t('Delete (')}
-              {selectedIds.length})
-            </Button>
-            <Button
-              onClick={handleSaveAll}
-              size='sm'
-              variant='secondary'
-              disabled={!hasChanges || updateOption.isPending}
-            >
-              <Save className='mr-2 h-4 w-4' />
-              {updateOption.isPending ? t('Saving...') : t('Save Settings')}
-            </Button>
-          </div>
-          <SettingsSwitchField
-            checked={isEnabled}
-            onCheckedChange={handleToggleEnabled}
-            label={t('Enabled')}
-            className='py-0'
-          />
-        </div>
-
-        <StaticDataTable
-          data={groups}
-          getRowKey={(group) => group.id}
-          emptyContent={t(
-            'No Uptime Kuma groups yet. Click "Add Group" to create one.'
-          )}
-          columns={[
-            {
-              id: 'select',
-              header: (
-                <Checkbox
-                  checked={
-                    selectedIds.length === groups.length && groups.length > 0
-                  }
-                  onCheckedChange={toggleSelectAll}
-                />
-              ),
-              className: 'w-12',
-              cell: (group) => (
-                <Checkbox
-                  checked={selectedIds.includes(group.id)}
-                  onCheckedChange={(checked) =>
-                    toggleSelectOne(group.id, checked as boolean)
-                  }
-                />
-              ),
-            },
-            {
-              id: 'category',
-              header: t('Category Name'),
-              cellClassName: 'font-medium',
-              cell: (group) => group.categoryName,
-            },
-            {
-              id: 'url',
-              header: t('Uptime Kuma URL'),
-              cellClassName: 'text-primary max-w-xs truncate font-mono text-sm',
-              cell: (group) => group.url,
-            },
-            {
-              id: 'slug',
-              header: t('Status Page Slug'),
-              cellClassName: 'text-muted-foreground font-mono text-sm',
-              cell: (group) => group.slug,
-            },
-            {
-              id: 'actions',
-              header: t('Actions'),
-              cell: (group) => (
-                <StaticRowActions
-                  editLabel={t('Edit')}
-                  deleteLabel={t('Delete')}
-                  menuLabel={t('Open menu')}
-                  onEdit={() => handleEdit(group)}
-                  onDelete={() => handleDelete(group)}
-                />
-              ),
-            },
-          ]}
-        />
-      </div>
+      <ContentListTable
+        list={list}
+        onAdd={handleAdd}
+        onEdit={handleEdit}
+        addLabel={t('Add Group')}
+        emptyContent={t(
+          'No Uptime Kuma groups yet. Click "Add Group" to create one.'
+        )}
+        deletePrompt={t(
+          'This Uptime Kuma group will be removed from the list.'
+        )}
+        batchPrompt={(count) =>
+          t('{{count}} Uptime Kuma groups will be removed from the list.', {
+            count,
+          })
+        }
+        deleted={t('Group deleted. Click "Save Settings" to apply.')}
+        batchDeleted={(count) =>
+          t('{{count}} groups deleted. Click "Save Settings" to apply.', {
+            count,
+          })
+        }
+        columns={[
+          {
+            id: 'category',
+            header: t('Category Name'),
+            cellClassName: 'font-medium',
+            cell: (group) => group.categoryName,
+          },
+          {
+            id: 'url',
+            header: t('Uptime Kuma URL'),
+            cellClassName: 'text-primary max-w-xs truncate font-mono text-sm',
+            cell: (group) => group.url,
+          },
+          {
+            id: 'slug',
+            header: t('Status Page Slug'),
+            cellClassName: 'text-muted-foreground font-mono text-sm',
+            cell: (group) => group.slug,
+          },
+        ]}
+      />
 
       <Dialog
         open={showDialog}
@@ -432,28 +266,6 @@ export function UptimeKumaSection({ enabled, data }: UptimeKumaSectionProps) {
           </form>
         </Form>
       </Dialog>
-
-      <AlertDialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('Are you sure?')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTarget === 'single'
-                ? t('This Uptime Kuma group will be removed from the list.')
-                : t(
-                    '{{count}} Uptime Kuma groups will be removed from the list.',
-                    { count: selectedIds.length }
-                  )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant='destructive' onClick={confirmDelete}>
-              {t('Delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </SettingsSection>
   )
 }

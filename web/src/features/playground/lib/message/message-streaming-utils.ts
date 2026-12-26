@@ -24,7 +24,7 @@ import type {
   Message,
   ServerToolCall,
 } from '../../types'
-import { parseThinkTags } from './message-reasoning-utils'
+import { appendThinkTags, parseThinkTags } from './message-reasoning-utils'
 import {
   completeAssistantTiming,
   completeReasoningTiming,
@@ -43,31 +43,23 @@ import {
  */
 export function processStreamingContent(
   message: Message,
-  contentChunk?: string
+  contentChunk = ''
 ): Message {
-  const currentVersion = getCurrentVersion(message)
-  const fullContent = contentChunk
-    ? currentVersion.content + contentChunk
-    : currentVersion.content
-
-  if (!message.reasoning && !fullContent.includes('<think>')) {
-    return {
-      ...updateCurrentVersionContent(message, fullContent),
-      isReasoningStreaming: false,
-    }
-  }
-
-  const { reasoning, hasUnclosedTag } = parseThinkTags(fullContent)
-  const finalReasoning = reasoning
-    ? {
-        ...startReasoningTiming(message),
-        content: reasoning,
-      }
-    : message.reasoning
-
+  const previous = getCurrentVersion(message)
+  const next = updateCurrentVersionContent(
+    message,
+    previous.content + contentChunk
+  )
+  const { reasoning, hasUnclosedTag } = appendThinkTags(
+    previous,
+    getCurrentVersion(next),
+    contentChunk
+  )
   return {
-    ...updateCurrentVersionContent(message, fullContent),
-    reasoning: finalReasoning,
+    ...next,
+    reasoning: reasoning
+      ? { ...startReasoningTiming(message), content: reasoning }
+      : message.reasoning,
     isReasoningStreaming: hasUnclosedTag,
   }
 }
@@ -127,16 +119,14 @@ export function finalizeMessage(
   apiReasoningContent?: string | null
 ): Message {
   const currentVersion = getCurrentVersion(message)
-  const parsedThinkTags = currentVersion.content.includes('<think>')
-    ? parseThinkTags(currentVersion.content)
-    : undefined
-  const visibleContent =
-    parsedThinkTags?.visibleContent ?? currentVersion.content
+  const { visibleContent, reasoning, hasUnclosedTag } = parseThinkTags(
+    currentVersion.content
+  )
   const finalReasoning =
     apiReasoningContent ||
+    (hasUnclosedTag && reasoning) ||
     message.reasoning?.content ||
-    parsedThinkTags?.reasoning ||
-    ''
+    reasoning
 
   const finalized = {
     ...updateCurrentVersionContent(message, visibleContent),
