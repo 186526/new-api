@@ -1,6 +1,8 @@
 package common
 
 import (
+	"strings"
+
 	"github.com/tidwall/gjson"
 )
 
@@ -44,6 +46,9 @@ func InspectStreamFrame(data string) StreamFrameFacts {
 	if len(data) < 2 || data[0] != '{' {
 		return StreamFrameFacts{}
 	}
+	if len(data) > 64<<10 {
+		data = compactObservationDelta(data)
+	}
 	frame := gjson.Parse(data)
 	if !frame.IsObject() {
 		return StreamFrameFacts{}
@@ -67,6 +72,24 @@ func InspectStreamFrame(data string) StreamFrameFacts {
 		return !facts.EventKnown || !facts.CarriesUsage
 	})
 	return facts
+}
+
+// Only the observation reads this short copy. The original delta is sent
+// unchanged. A literal comma followed by an unescaped key cannot occur in
+// JSON string content. Leave escaped deltas and large envelopes to gjson.
+func compactObservationDelta(data string) string {
+	const marker = `,"delta":"`
+	const limit = 1024
+	index := strings.Index(data[:limit], marker)
+	if index < 0 || strings.Contains(data[:index], `"usage`) {
+		return data
+	}
+	start := index + len(marker)
+	length := strings.IndexByte(data[start:], '"')
+	if length <= 0 || len(data)-length > limit || data[start+length-1] == '\\' {
+		return data
+	}
+	return data[:start] + data[start+length:]
 }
 
 func usageObjectCarriesTokens(usage gjson.Result) bool {

@@ -159,15 +159,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var responseTextBuilder strings.Builder
 	var toolCount int
 	var usage = &dto.Usage{}
-	var lastStreamData string
-	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	var lastFrame, previousFrame chatStreamFrame
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var refusal *types.NewAPIError
 	// toolRecovery reads the tool calls an answer writes into its text; it
 	// holds the text of a possible tag until the closing tag arrives.
 	toolRecovery := &streamToolRecovery{}
-	deliveryLog := &streamDeliveryLog{}
+	deliveryLog := newStreamDeliveryLog()
 	// streamWriteErr is the first downstream write failure. A client that can no
 	// longer read cannot receive the rest of the stream, so the handler stops
 	// reading the upstream instead of spending it on a connection that is gone.
@@ -181,11 +180,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// connection that just refused a write.
 	downstreamGone := false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := handleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent, toolRecovery); err != nil {
+		if lastFrame.raw != "" {
+			if err := handleStreamFormat(c, info, lastFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent, toolRecovery); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				downstreamGone = true
-				if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, lastStreamData) {
+				if info.StreamStatus.DeliveredTerminal() || helper.RefusalOfAClosingFrame(c, lastFrame.raw) {
 					// The chunk that ended the answer already reached the client,
 					// or the refused frame only closed an answer it had already
 					// read and the client is gone. Either way the failed write
@@ -204,34 +203,25 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		// not held back: it is returned to the controller, which writes the one
 		// error event of the relay after the chunks before it, and the stream
 		// stops there.
-		if refusalErr := ImageCeilingRefusalFor(data); refusalErr != nil {
-			refusal = refusalErr
-			sr.Stop(refusalErr)
+		if data == "" {
 			return
 		}
-		// An upstream that refuses a stream it already started writes the error
-		// in place of a chunk. Forwarding that frame hands the client whatever
-		// the upstream said, including the object a proxy then reports as a bare
-		// "openai_error"; the relay answers it with its own error document
-		// instead, and the stream stops there.
-		if streamErr := chatStreamError(data); streamErr != nil {
+		frame := decodeChatStreamFrame(data)
+		if streamErr := frame.refusal(); streamErr != nil {
 			refusal = streamErr
 			sr.Stop(streamErr)
 			return
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
-			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
-			deliveryLog.writeChunk(data)
-			releaseStreamToolFlush(c, info, &lastStreamData, data, toolRecovery)
-			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
-				sr.Error(err)
-			}
+		previousFrame, lastFrame = lastFrame, frame
+		if frame.err == nil {
+			chunk := &frame.chunk.ChatCompletionsStreamResponse
+			observeStreamChoices(info, chunk, seenStreamToolCalls, &streamFunctionCallNames)
+			deliveryLog.writeChunk(chunk)
+		}
+		releaseStreamToolFlush(c, info, frame, toolRecovery)
+		if err := processTokenData(info, frame, &responseTextBuilder, &toolCount); err != nil {
+			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+			sr.Error(err)
 		}
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithTerminalExpected())
 
@@ -249,6 +239,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// frame as the upstream sent it, the envelope the release writes into even
 	// when the recovery held every piece of its text; nothing of the frame is
 	// sent afterwards in that case.
+	lastStreamData := lastFrame.raw
 	closingTemplate := lastStreamData
 	if !downstreamGone && recoverableStreamFrame(info, lastStreamData, toolRecovery) {
 		rewritten, err := toolRecovery.recoverStreamToolDelta(lastStreamData)
@@ -257,12 +248,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			downstreamGone = true
 		} else {
 			lastStreamData = rewritten
+			if rewritten != lastFrame.raw {
+				lastFrame = decodeChatStreamFrame(rewritten)
+			}
 		}
 	}
 
 	// The answer ended, so the text still held for an unterminated tag is sent
 	// as prose: dropping it would silently cut the answer the client reads.
-	if !downstreamGone && !formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
+	if !downstreamGone && !lastFrame.concludes(info.RelayFormat, lastStreamData) {
 		if err := writeHeldStreamText(c, info, toolRecovery, closingTemplate); err != nil {
 			streamWriteErr = helper.WriteError(err)
 			downstreamGone = true
@@ -295,7 +289,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	// 处理最后的响应
 	shouldSendLastResp := true
-	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
+	if lastFrame.chunk == nil {
+		lastFrame = decodeChatStreamFrame(lastStreamData)
+	}
+	if err := handleLastResponse(lastFrame, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage, info, &shouldSendLastResp); err != nil {
 		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
 	}
@@ -303,17 +300,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
 	// 仅当最后一个事件没有有效usage时，回退到倒数第二个事件的完整快照。
 	usageFrame := lastStreamData
-	if !containStreamUsage && secondLastStreamData != "" {
-		var streamResp struct {
-			Usage *dto.Usage `json:"usage"`
-		}
-		err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
-		if err == nil && streamResp.Usage != nil &&
-			streamResp.Usage.PromptTokens > 0 &&
-			(streamResp.Usage.CompletionTokens > 0 || streamResp.Usage.TotalTokens > 0) {
-			usage = dto.MergeUsageNonZero(usage, streamResp.Usage)
+	if !containStreamUsage && previousFrame.raw != "" {
+		previousUsage := previousFrame.usage()
+		if previousUsage != nil && previousUsage.PromptTokens > 0 &&
+			(previousUsage.CompletionTokens > 0 || previousUsage.TotalTokens > 0) {
+			usage = dto.MergeUsageNonZero(usage, previousUsage)
 			containStreamUsage = true
-			usageFrame = secondLastStreamData
+			usageFrame = previousFrame.raw
 
 			if common.DebugEnabled {
 				logger.LogDebug(c, "usage extracted from second last SSE: PromptTokens=%d, CompletionTokens=%d, TotalTokens=%d, InputTokens=%d, OutputTokens=%d",
@@ -342,7 +335,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				common.SysLog(common.LogText("error sending the last stream chunk: %s", err.Error()))
 				streamWriteErr = helper.WriteError(err)
 				downstreamGone = true
-			} else if formatCarriesFinishReason(info.RelayFormat, lastStreamData) {
+			} else if lastFrame.concludes(info.RelayFormat, closingFrame) {
 				info.StreamStatus.MarkDownstreamTerminalFlushed()
 			}
 		}
@@ -386,11 +379,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
-	}
+func observeStreamChoices(info *relaycommon.RelayInfo, streamResponse *dto.ChatCompletionsStreamResponse, seen map[string]struct{}, names *[]string) {
 	for _, choice := range streamResponse.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			if *choice.FinishReason == constant.FinishReasonContentFilter {
@@ -607,11 +596,11 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 // releaseStreamToolFlush gives the recovery the frame that closes the answer:
 // the text it still holds is sent as prose before that frame, never after it.
-func releaseStreamToolFlush(c *gin.Context, info *relaycommon.RelayInfo, lastStreamData *string, data string, recovery *streamToolRecovery) {
-	if !formatCarriesFinishReason(info.RelayFormat, data) {
+func releaseStreamToolFlush(c *gin.Context, info *relaycommon.RelayInfo, frame chatStreamFrame, recovery *streamToolRecovery) {
+	if recovery.recovery == nil || !frame.concludes(info.RelayFormat, frame.raw) {
 		return
 	}
-	if err := writeHeldStreamText(c, info, recovery, *lastStreamData); err != nil {
+	if err := writeHeldStreamText(c, info, recovery, frame.raw); err != nil {
 		common.SysLog(common.LogText("error sending the text held for an unterminated tool call: %s", err.Error()))
 	}
 }

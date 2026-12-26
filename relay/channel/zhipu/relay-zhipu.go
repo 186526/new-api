@@ -216,8 +216,8 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
 				return true
 			}
-			if err := writeStreamFrame(c, string(jsonResponse)); err != nil {
-				writeErr = streamWriteError(c, err)
+			if err := helper.WriteStreamFrame(c, string(jsonResponse)); err != nil {
+				writeErr = helper.StreamWriteError(c, ChannelName, err)
 				return false
 			}
 			return true
@@ -235,14 +235,14 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 				return true
 			}
 			usage = zhipuUsage
-			if err := writeStreamFrame(c, string(jsonResponse)); err != nil {
-				writeErr = streamWriteError(c, err)
+			if err := helper.WriteStreamFrame(c, string(jsonResponse)); err != nil {
+				writeErr = helper.StreamWriteError(c, ChannelName, err)
 				return false
 			}
 			return true
 		case <-stopChan:
-			if err := writeStreamFrame(c, "[DONE]"); err != nil {
-				writeErr = streamWriteError(c, err)
+			if err := helper.WriteStreamFrame(c, "[DONE]"); err != nil {
+				writeErr = helper.StreamWriteError(c, ChannelName, err)
 			}
 			return false
 		}
@@ -255,30 +255,6 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return usage, writeErr
 	}
 	return usage, nil
-}
-
-// writeStreamFrame writes one SSE data frame and flushes it. A frame the
-// connection refused and a failed flush are both reported, so the caller can
-// stop instead of writing into a dead connection.
-func writeStreamFrame(c *gin.Context, payload string) error {
-	if err := (common.CustomEvent{Data: "data: " + payload}).Render(c.Writer); err != nil {
-		return err
-	}
-	return helper.FlushWriter(c)
-}
-
-// streamWriteError is the error a frame this adaptor could not deliver to the
-// client is raised as. It carries the channel name, because this write is the
-// only place the failure is seen, and it asks for no retry: the bytes the
-// client already read cannot be unsent. A client that left is not a failed
-// request: the loop still stops, nothing more is written, and the request
-// settles the way a delivered answer does, as every other lane settles it.
-func streamWriteError(c *gin.Context, err error) *types.NewAPIError {
-	common.SysLog(common.LogText("%s stream write failed: %s", ChannelName, err.Error()))
-	if c.Request != nil && c.Request.Context().Err() != nil {
-		return nil
-	}
-	return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 }
 
 func zhipuHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

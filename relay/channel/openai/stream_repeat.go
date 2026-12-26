@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -21,58 +20,90 @@ const (
 	streamRepeatMinCount = 4
 )
 
-// streamDeliveryLog keeps the tail of each answer's text, bounded to the
-// window the repeat check reads. Only delta content is kept: the SSE framing
-// around it repeats by itself and would read as a cycle. A stuck model repeats
-// at the end of its answer, so the window slides forward and the beginning is
-// dropped once it is full.
-type streamDeliveryLog struct {
-	mu      sync.Mutex
-	choices map[int]*strings.Builder
+// streamRepeatTail retains exactly the last window of bytes of one choice.
+// Once full, incoming deltas replace the oldest bytes without copying the rest.
+type streamRepeatTail struct {
+	buffer []byte
+	cursor int
 }
 
-func (log *streamDeliveryLog) writeChoice(index int, text string) {
+func (tail *streamRepeatTail) write(text string) {
+	if len(text) >= streamRepeatWindow {
+		tail.buffer = append(tail.buffer[:0], text[len(text)-streamRepeatWindow:]...)
+		tail.cursor = 0
+		return
+	}
+	if free := streamRepeatWindow - len(tail.buffer); free > 0 {
+		taken := min(free, len(text))
+		if needed := len(tail.buffer) + taken; cap(tail.buffer) < needed {
+			capacity := min(streamRepeatWindow, max(needed, 2*cap(tail.buffer)))
+			grown := make([]byte, len(tail.buffer), capacity)
+			copy(grown, tail.buffer)
+			tail.buffer = grown
+		}
+		tail.buffer = append(tail.buffer, text[:taken]...)
+		text = text[taken:]
+	}
 	if text == "" {
 		return
 	}
-	log.mu.Lock()
-	defer log.mu.Unlock()
-	if log.choices == nil {
-		log.choices = make(map[int]*strings.Builder)
-	}
-	buffer, found := log.choices[index]
-	if !found {
-		buffer = &strings.Builder{}
-		log.choices[index] = buffer
-	}
-	buffer.WriteString(text)
-	if excess := buffer.Len() - streamRepeatWindow; excess > 0 {
-		kept := buffer.String()[excess:]
-		buffer.Reset()
-		buffer.WriteString(kept)
-	}
+	written := copy(tail.buffer[tail.cursor:], text)
+	copy(tail.buffer, text[written:])
+	tail.cursor = (tail.cursor + len(text)) % streamRepeatWindow
 }
 
-// writeChunk records the delta content of one Chat chunk; a frame that carries
-// no text adds nothing.
-func (log *streamDeliveryLog) writeChunk(data string) {
-	var chunk dto.ChatCompletionsStreamResponse
-	if common.UnmarshalJsonStr(data, &chunk) != nil {
+func (tail *streamRepeatTail) answer() string {
+	if tail.cursor == 0 {
+		return string(tail.buffer)
+	}
+	var answer strings.Builder
+	answer.Grow(len(tail.buffer))
+	answer.Write(tail.buffer[tail.cursor:])
+	answer.Write(tail.buffer[:tail.cursor])
+	return answer.String()
+}
+
+type streamDeliveryLog struct {
+	mu      sync.Mutex
+	choices map[int]*streamRepeatTail
+}
+
+func newStreamDeliveryLog() *streamDeliveryLog {
+	if !operation_setting.GetGeneralSetting().StreamRepeatDetection {
+		return nil
+	}
+	return &streamDeliveryLog{choices: make(map[int]*streamRepeatTail)}
+}
+
+func (log *streamDeliveryLog) writeChunk(chunk *dto.ChatCompletionsStreamResponse) {
+	if log == nil {
 		return
 	}
-	for index := range chunk.Choices {
-		log.writeChoice(chunk.Choices[index].Index, chunk.Choices[index].Delta.GetContentString())
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	for _, choice := range chunk.Choices {
+		text := choice.Delta.GetContentString()
+		if text == "" {
+			continue
+		}
+		tail := log.choices[choice.Index]
+		if tail == nil {
+			tail = &streamRepeatTail{}
+			log.choices[choice.Index] = tail
+		}
+		tail.write(text)
 	}
 }
 
-// answers answers the text each choice delivered. The repeat check only asks
-// whether some answer got stuck, so the order of the choices does not matter.
 func (log *streamDeliveryLog) answers() []string {
+	if log == nil {
+		return nil
+	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	answers := make([]string, 0, len(log.choices))
-	for _, buffer := range log.choices {
-		answers = append(answers, buffer.String())
+	for _, tail := range log.choices {
+		answers = append(answers, tail.answer())
 	}
 	return answers
 }
@@ -81,7 +112,7 @@ func (log *streamDeliveryLog) answers() []string {
 // does. It only marks the stream: the answer is already delivered, so the
 // report goes to the stream status and the log, never to the client.
 func observeStreamRepeat(info *relaycommon.RelayInfo, delivered []string) {
-	if info == nil || !operation_setting.GetGeneralSetting().StreamRepeatDetection {
+	if info == nil {
 		return
 	}
 	for _, answer := range delivered {

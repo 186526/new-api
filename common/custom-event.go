@@ -5,32 +5,10 @@
 package common
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 )
-
-type stringWriter interface {
-	io.Writer
-	writeString(string) (int, error)
-}
-
-type stringWrapper struct {
-	io.Writer
-}
-
-func (w stringWrapper) writeString(str string) (int, error) {
-	return w.Writer.Write([]byte(str))
-}
-
-func checkWriter(writer io.Writer) stringWriter {
-	if w, ok := writer.(stringWriter); ok {
-		return w
-	} else {
-		return stringWrapper{writer}
-	}
-}
 
 // Server-Sent Events
 // W3C Working Draft 29 October 2009
@@ -39,42 +17,49 @@ func checkWriter(writer io.Writer) stringWriter {
 var writeContentType = []string{"text/event-stream"}
 var noCache = []string{"no-cache"}
 
-var fieldReplacer = strings.NewReplacer(
-	"\n", "\\n",
-	"\r", "\\r")
-
-var dataReplacer = strings.NewReplacer(
-	"\n", "\n",
-	"\r", "\\r")
-
 // CustomEvent does not synchronize writes to the response writer. Streaming
 // callers must serialize event writes at the stream level.
 type CustomEvent struct {
 	Event string
 	Id    string
 	Retry uint
-	Data  any
-}
-
-func encode(writer io.Writer, event CustomEvent) error {
-	w := checkWriter(writer)
-	return writeData(w, event.Data)
-}
-
-func writeData(w stringWriter, data any) error {
-	if _, err := dataReplacer.WriteString(w, fmt.Sprint(data)); err != nil {
-		return err
-	}
-	if strings.HasPrefix(data.(string), "data") {
-		_, err := w.writeString("\n\n")
-		return err
-	}
-	return nil
+	Data  string
 }
 
 func (r CustomEvent) Render(w http.ResponseWriter) error {
 	r.WriteContentType(w)
-	return encode(w, r)
+	return writeEvent(w, "", r.Data, strings.HasPrefix(r.Data, "data"))
+}
+
+// WriteEventData builds a data line directly in the buffer passed to Write.
+// WriteString would bypass middleware that intercepts only Write.
+func WriteEventData(w http.ResponseWriter, payload string) error {
+	CustomEvent{}.WriteContentType(w)
+	return writeEvent(w, "data: ", payload, true)
+}
+
+func writeEvent(writer io.Writer, prefix, data string, terminate bool) error {
+	if strings.Contains(data, "\r") {
+		data = strings.ReplaceAll(data, "\r", "\\r")
+	}
+	frame := make([]byte, 0, len(prefix)+len(data))
+	frame = append(frame, prefix...)
+	frame = append(frame, data...)
+	if err := writeEventBytes(writer, frame); err != nil {
+		return err
+	}
+	if terminate {
+		return writeEventBytes(writer, []byte("\n\n"))
+	}
+	return nil
+}
+
+func writeEventBytes(writer io.Writer, data []byte) error {
+	written, err := writer.Write(data)
+	if err == nil && written != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func (r CustomEvent) WriteContentType(w http.ResponseWriter) {

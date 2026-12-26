@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,7 +97,7 @@ func TestZhipuStreamWriteFailureIsLoggedInChinese(t *testing.T) {
 	output := captureSysLog(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	streamWriteError(c, io.ErrClosedPipe)
+	helper.StreamWriteError(c, ChannelName, io.ErrClosedPipe)
 
 	assert.Contains(t, output.String(), "zhipu 写入流失败: io: read/write on closed pipe")
 }

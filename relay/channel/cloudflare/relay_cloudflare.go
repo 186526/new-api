@@ -51,7 +51,7 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 
 	helper.SetEventStreamHeaders(c)
 	id := helper.GetResponseID(c)
-	var responseText string
+	var responseText strings.Builder
 	isFirst := true
 
 	for scanner.Scan() {
@@ -74,7 +74,7 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 		}
 		for _, choice := range response.Choices {
 			choice.Delta.Role = "assistant"
-			responseText += choice.Delta.GetContentString()
+			responseText.WriteString(choice.Delta.GetContentString())
 		}
 		response.Id = id
 		response.Model = info.UpstreamModelName
@@ -91,7 +91,7 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	if err := scanner.Err(); err != nil {
 		logger.LogError(c, common.LogText("error_scanning_stream_response: %s", err.Error()))
 	}
-	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	usage := service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	if info.ShouldIncludeUsage {
 		response := helper.GenerateFinalUsageResponse(id, info.StartTime.Unix(), info.UpstreamModelName, *usage)
 		err := helper.ObjectData(c, response)
@@ -130,11 +130,11 @@ func cfHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response)
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
 	response.Model = info.UpstreamModelName
-	var responseText string
+	var responseText strings.Builder
 	for _, choice := range response.Choices {
-		responseText += choice.Message.StringContent()
+		responseText.WriteString(choice.Message.StringContent())
 	}
-	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	usage := service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	response.Usage = *usage
 	response.Id = helper.GetResponseID(c)
 	jsonResponse, err := json.Marshal(response)
@@ -195,7 +195,7 @@ func cfCompletionsHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
 	id := helper.GetResponseID(c)
 	created := common.GetTimestamp()
-	var responseText string
+	var responseText strings.Builder
 	isFirst := true
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -205,7 +205,7 @@ func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, res
 			sr.Error(err)
 			return
 		}
-		responseText += chunk.Response
+		responseText.WriteString(chunk.Response)
 		if err := helper.ObjectData(c, CfTextCompletionResponse{
 			Id:      id,
 			Object:  "text_completion",
@@ -225,7 +225,7 @@ func cfCompletionsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, res
 		}
 	})
 
-	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	usage := service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	// Only a stream the upstream ended with [DONE] is a complete answer. A
 	// timeout or an EOF that cut the answer short must not be reported as
 	// finish_reason stop plus [DONE]: the client would take the partial text

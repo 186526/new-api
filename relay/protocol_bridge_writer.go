@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -386,21 +387,5 @@ func (w *bridgeResponseWriter) flushDelivery() error {
 		return nil
 	}
 	flusher.Flush()
-	var current http.ResponseWriter = w.ResponseWriter
-	for {
-		if stored, ok := current.(interface{ FlushError() error }); ok {
-			if err := stored.FlushError(); err != nil {
-				return err
-			}
-		}
-		unwrapper, ok := current.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return nil
-		}
-		next := unwrapper.Unwrap()
-		if next == nil || next == current {
-			return nil
-		}
-		current = next
-	}
+	return common.ResponseFlushError(w.ResponseWriter)
 }

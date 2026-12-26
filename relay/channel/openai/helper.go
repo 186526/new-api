@@ -1,8 +1,6 @@
 package openai
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -23,70 +21,58 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-type openAIStreamOutputProbe struct {
-	Choices []struct {
-		Text  json.RawMessage `json:"text"`
-		Delta struct {
-			Content          json.RawMessage `json:"content"`
-			ReasoningContent json.RawMessage `json:"reasoning_content"`
-			Reasoning        json.RawMessage `json:"reasoning"`
-			ReasoningDetails json.RawMessage `json:"reasoning_details"`
-			Refusal          json.RawMessage `json:"refusal"`
-			ToolCalls        json.RawMessage `json:"tool_calls"`
-			FunctionCall     json.RawMessage `json:"function_call"`
-			Audio            json.RawMessage `json:"audio"`
-			Annotations      json.RawMessage `json:"annotations"`
-			Images           json.RawMessage `json:"images"`
-		} `json:"delta"`
-	} `json:"choices"`
-}
-
-func hasNonEmptyJSONValue(raw json.RawMessage) bool {
-	b := bytes.TrimSpace(raw)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte(`""`)) {
+// The scanner asks only until the first generated token. Read the original
+// fields without decoding a second Chat DTO, including provider extensions
+// (audio, images, reasoning details) not represented by the standard DTO.
+func hasOpenAIStreamOutput(data string) bool {
+	if !gjson.Valid(data) {
 		return false
 	}
-	if len(b) >= 2 && ((b[0] == '[' && b[len(b)-1] == ']') || (b[0] == '{' && b[len(b)-1] == '}')) {
-		return len(bytes.TrimSpace(b[1:len(b)-1])) > 0
+	choices := gjson.Get(data, "choices")
+	if !choices.IsArray() {
+		return false
+	}
+	output := false
+	choices.ForEach(func(_, choice gjson.Result) bool {
+		if hasStreamOutputValue(choice.Get("text")) {
+			output = true
+			return false
+		}
+		choice.Get("delta").ForEach(func(key, value gjson.Result) bool {
+			switch key.String() {
+			case "content", "reasoning_content", "reasoning", "reasoning_details", "refusal",
+				"tool_calls", "function_call", "audio", "annotations", "images":
+				output = hasStreamOutputValue(value)
+			}
+			return !output
+		})
+		return !output
+	})
+	return output
+}
+
+func hasStreamOutputValue(value gjson.Result) bool {
+	switch value.Type {
+	case gjson.Null:
+		return false
+	case gjson.String:
+		return value.Str != ""
+	case gjson.JSON:
+		return strings.TrimSpace(value.Raw[1:len(value.Raw)-1]) != ""
 	}
 	return true
 }
 
-// hasOpenAIStreamOutput reports whether an OpenAI Chat Completions or
-// Completions SSE data payload carries generated output rather than role-only,
-// empty-content, keepalive, or usage-only metadata.
-func hasOpenAIStreamOutput(data string) bool {
-	var chunk openAIStreamOutputProbe
-	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
-		return false
-	}
-	for _, choice := range chunk.Choices {
-		if hasNonEmptyJSONValue(choice.Text) ||
-			hasNonEmptyJSONValue(choice.Delta.Content) ||
-			hasNonEmptyJSONValue(choice.Delta.ReasoningContent) ||
-			hasNonEmptyJSONValue(choice.Delta.Reasoning) ||
-			hasNonEmptyJSONValue(choice.Delta.ReasoningDetails) ||
-			hasNonEmptyJSONValue(choice.Delta.Refusal) ||
-			hasNonEmptyJSONValue(choice.Delta.ToolCalls) ||
-			hasNonEmptyJSONValue(choice.Delta.FunctionCall) ||
-			hasNonEmptyJSONValue(choice.Delta.Audio) ||
-			hasNonEmptyJSONValue(choice.Delta.Annotations) ||
-			hasNonEmptyJSONValue(choice.Delta.Images) {
-			return true
-		}
-	}
-	return false
-}
-
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
-	return handleStreamFormat(c, info, data, forceFormat, thinkToContent, nil)
+	return handleStreamFormat(c, info, chatStreamFrame{raw: data}, forceFormat, thinkToContent, nil)
 }
 
 // handleStreamFormat sends one chat chunk, first handing its text to the
 // answer's call recovery when one is given: the recovered calls travel as a
 // native tool_calls delta in the same frame.
-func handleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool, recovery *streamToolRecovery) error {
+func handleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, frame chatStreamFrame, forceFormat bool, thinkToContent bool, recovery *streamToolRecovery) error {
+	data := frame.raw
 	if recovery != nil && info != nil && enabled(info) && info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
 		rewritten, err := recovery.recoverStreamToolDelta(data)
 		if err != nil {
@@ -105,7 +91,7 @@ func handleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 	// has to close one. The other two formats conclude in frames this path never
 	// sees: a Claude client ends on the message_delta handleClaudeFormat writes,
 	// and a Gemini client on the candidate frame sendGeminiStreamResults writes.
-	carriesFinishReason := formatCarriesFinishReason(info.RelayFormat, data)
+	carriesFinishReason := frame.concludes(info.RelayFormat, data)
 	if carriesFinishReason {
 		if info.StreamStatus == nil {
 			info.StreamStatus = relaycommon.NewStreamStatus()
@@ -400,18 +386,17 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 	return nil
 }
 
-func processTokenData(info *relaycommon.RelayInfo, data string, responseTextBuilder *strings.Builder, toolCount *int) error {
+func processTokenData(info *relaycommon.RelayInfo, frame chatStreamFrame, responseTextBuilder *strings.Builder, toolCount *int) error {
 	switch info.RelayMode {
 	case relayconstant.RelayModeChatCompletions:
-		var streamResponse dto.ChatCompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-			return err
+		if frame.err != nil {
+			return frame.err
 		}
-		info.ObserveResponseModel(streamResponse.Model)
-		return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
+		info.ObserveResponseModel(frame.chunk.Model)
+		return ProcessStreamResponse(frame.chunk.ChatCompletionsStreamResponse, responseTextBuilder, toolCount)
 	case relayconstant.RelayModeCompletions:
 		var streamResponse dto.CompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		if err := common.UnmarshalJsonStr(frame.raw, &streamResponse); err != nil {
 			return err
 		}
 		processCompletionsStreamResponse(streamResponse, responseTextBuilder)
@@ -425,15 +410,15 @@ func processCompletionsStreamResponse(streamResponse dto.CompletionsStreamRespon
 	}
 }
 
-func handleLastResponse(lastStreamData string, responseId *string, createAt *int64,
+func handleLastResponse(frame chatStreamFrame, responseId *string, createAt *int64,
 	systemFingerprint *string, model *string, usage **dto.Usage,
 	containStreamUsage *bool, info *relaycommon.RelayInfo,
 	shouldSendLastResp *bool) error {
 
-	var lastStreamResponse dto.ChatCompletionsStreamResponse
-	if err := common.Unmarshal(common.StringToByteSlice(lastStreamData), &lastStreamResponse); err != nil {
-		return err
+	if frame.err != nil {
+		return frame.err
 	}
+	lastStreamResponse := frame.chunk
 
 	*responseId = lastStreamResponse.Id
 	*createAt = lastStreamResponse.Created

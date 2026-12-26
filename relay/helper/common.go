@@ -234,26 +234,8 @@ func FlushWriter(c *gin.Context) (err error) {
 	}
 
 	flusher.Flush()
-	// Gin's http.Flusher wrapper discards the underlying FlushError result.
-	// Flush wrappers first so their buffers are preserved, then surface any
-	// stored write error. Every layer is asked: an outer wrapper can report no
-	// error while the writer it wraps recorded one.
-	var writer http.ResponseWriter = c.Writer
-	for {
-		if flusher, ok := writer.(interface{ FlushError() error }); ok {
-			if err := flusher.FlushError(); err != nil {
-				return err
-			}
-		}
-		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			break
-		}
-		next := unwrapper.Unwrap()
-		if next == nil || next == writer {
-			break
-		}
-		writer = next
+	if err := common.ResponseFlushError(c.Writer); err != nil {
+		return err
 	}
 	observeFlushedBytes(c)
 	return nil
@@ -290,14 +272,6 @@ func recordFrameWriteFailure(c *gin.Context, closing bool) {
 		return
 	}
 	status.MarkHandlingFailed()
-}
-
-// renderStreamEvent writes one SSE event and reports the writer's error. Gin's
-// Context.Render stores the error in c.Errors and continues, which is why the
-// helpers render directly: a failed write must not be mistaken for a sent one.
-func renderStreamEvent(c *gin.Context, data string) error {
-	event := common.CustomEvent{Data: data}
-	return event.Render(c.Writer)
 }
 
 // responseStreamStatus returns the status the scanner published, or nil when
@@ -368,21 +342,7 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 		common.SysError(common.LogText("error marshalling stream response: %s", err.Error()))
 		return fmt.Errorf("error marshalling stream response: %w", err)
 	}
-	fail := frameWriteFailureFor(resp.Type, string(jsonData))
-	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := renderStreamEvent(c, "data: "+string(jsonData)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := FlushWriter(c); err != nil {
-		fail(c)
-		return err
-	}
-	markDownstreamTerminal(c, resp.Type)
-	return nil
+	return writeNamedStreamEvent(c, resp.Type, string(jsonData))
 }
 
 // ClaudeChunkData writes a Claude event whose payload the caller already
@@ -396,21 +356,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 		return err
 	}
 
-	fail := frameWriteFailureFor(resp.Type, data)
-	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := FlushWriter(c); err != nil {
-		fail(c)
-		return err
-	}
-	markDownstreamTerminal(c, resp.Type)
-	return nil
+	return writeNamedStreamEvent(c, resp.Type, data)
 }
 
 // writeStreamError returns the cancellation error when the client is already
@@ -430,21 +376,7 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 		return err
 	}
 
-	fail := frameWriteFailureFor(resp.Type, data)
-	if err := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := renderStreamEvent(c, fmt.Sprintf("data: %s", data)); err != nil {
-		fail(c)
-		return err
-	}
-	if err := FlushWriter(c); err != nil {
-		fail(c)
-		return err
-	}
-	markDownstreamTerminal(c, resp.Type)
-	return nil
+	return writeNamedStreamEvent(c, resp.Type, data)
 }
 
 // frameWriteFailureFor picks the failure recorder for one frame: a frame that
@@ -531,11 +463,7 @@ func stringData(c *gin.Context, str, classification string) error {
 			name, terminal = event, true
 		}
 	}
-	if err := renderStreamEvent(c, "data: "+str); err != nil {
-		recordFrameRefusal(c, classification)
-		return err
-	}
-	if err := FlushWriter(c); err != nil {
+	if err := WriteStreamFrame(c, str); err != nil {
 		recordFrameRefusal(c, classification)
 		return err
 	}

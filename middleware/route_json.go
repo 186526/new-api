@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -456,6 +457,25 @@ func skipJSONSpace(data []byte, i int) int {
 func scanJSONString(data []byte, i int) (int, bool) {
 	i++
 	for i < len(data) {
+		// Skip eight ordinary bytes at a time. A control byte borrows
+		// when subtracting 0x20. XOR turns a quote or escape into zero
+		// for the same test with 0x01. Recheck the whole matching word
+		// bytewise so a borrow across byte boundaries cannot hide errors.
+		for len(data)-i >= 8 {
+			const ones = 0x0101010101010101
+			const high = 0x8080808080808080
+			word := binary.LittleEndian.Uint64(data[i:])
+			quotes, escapes := word^(ones*'"'), word^(ones*'\\')
+			control := (word - 0x20*ones) &^ word
+			special := (quotes-ones)&^quotes | (escapes-ones)&^escapes
+			if (control|special)&high != 0 {
+				break
+			}
+			i += 8
+		}
+		if i == len(data) {
+			break
+		}
 		switch current := data[i]; {
 		case current == '"':
 			return i + 1, true
