@@ -696,55 +696,9 @@ function imageUsage(body, profile) {
   return facts;
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function responsesOutputText(ctx, task) {
   const data = artifactData(task);
-  if (!imageTask(ctx) && !Array.isArray(data.data)) return responsesVideoText(ctx);
+  if (!imageTask(ctx) && !Array.isArray(data.data)) return utils.responses.videoText(ctx);
   const parts = [];
   imageURLEntries(data).forEach(function (_, index) {
     const artifact = (ctx.artifacts || {})["image-" + (index + 1)];
@@ -1014,7 +968,7 @@ export const protocols = {
       if (!model) throw new Error("model is required");
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      const input = responsesInput(req);
+      const input = utils.responses.input(req);
       if (imageTask({ upstreamModel: ctx.upstreamModel, model: model })) {
         const prompt = input.prompt || trimmed(req.prompt);
         const listed = Array.isArray(req.image) ? req.image : req.image === undefined ? [] : [req.image];

@@ -187,52 +187,6 @@ function filePlaceholder(image) {
   return placeholder;
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function actionFor(req) {
   if (req.metadata && req.metadata.action) {
     const aliases = {
@@ -395,7 +349,7 @@ export const protocols = {
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
       if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
         throw new Error("metadata must be an object");
-      const input = responsesInput(req);
+      const input = utils.responses.input(req);
       const prompt = input.prompt || trimmed(req.prompt);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
@@ -418,7 +372,7 @@ export const protocols = {
       const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
       const state = { status: status, progress: progress };
       if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx);
+        const text = utils.responses.videoText(ctx);
         const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
         return { events: events, state: state, done: true };
       }
@@ -436,7 +390,7 @@ export const protocols = {
             type: "message",
             status: "completed",
             role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx), annotations: [], logprobs: [] }],
+            content: [{ type: "output_text", text: utils.responses.videoText(ctx), annotations: [], logprobs: [] }],
           },
         ],
         metadata: { vendor: "vidu" },

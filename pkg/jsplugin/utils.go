@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -202,10 +204,13 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			return r.FromGo(signed)
 		}),
 	}
-	if err := runtime.SetGlobal("utils", utils); err != nil {
+	if err := installNamespace(runtime, "utils", utils); err != nil {
 		return err
 	}
-	return runtime.SetGlobal("console", map[string]any{
+	if err := injectResponseUtils(runtime); err != nil {
+		return err
+	}
+	return installNamespace(runtime, "console", map[string]any{
 		"log": runtime.Function("log", 0, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			parts := make([]string, len(args))
 			for i, argument := range args {
@@ -225,6 +230,35 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			return moejs.Undefined(), nil
 		}),
 	})
+}
+
+func installNamespace(runtime *moejs.Runtime, name string, members map[string]any) error {
+	value, err := namespaceValue(runtime.Realm(), members)
+	if err != nil {
+		return err
+	}
+	return runtime.SetGlobal(name, value)
+}
+
+// moejs converts Go maps lazily. A global first read in a hook can share a
+// storage chunk with its arguments and keep them alive after ReleaseCallData.
+// Build each namespace eagerly, preserving FromGo's sorted property order.
+func namespaceValue(realm *moejs.Realm, member any) (moejs.Value, error) {
+	members, nested := member.(map[string]any)
+	if !nested {
+		return realm.FromGo(member)
+	}
+	object := realm.NewObject()
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		value, err := namespaceValue(realm, members[name])
+		if err != nil {
+			return moejs.Undefined(), err
+		}
+		if err := object.CreateDataPropertyOrThrow(realm, realm.KeyFromGoString(name), value); err != nil {
+			return moejs.Undefined(), err
+		}
+	}
+	return realm.FromGo(object)
 }
 
 // stringValue reads a host function's string parameter: undefined and null

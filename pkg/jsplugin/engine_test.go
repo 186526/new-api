@@ -546,6 +546,25 @@ func TestEngineIdleRuntimeReleasesLastCallArguments(t *testing.T) {
 	assert.Equal(t, int64(2), value)
 }
 
+func TestEngineGlobalsReleaseFirstRequest(t *testing.T) {
+	engine, err := Compile(`
+export function run(body) {
+  console.log("started");
+  const prompt = utils.responses.input(body).prompt;
+  return utils.json.clone({size: prompt.length}).size;
+}`, Options{Concurrency: 1})
+	require.NoError(t, err)
+	prompt := strings.Repeat("A", 1<<20)
+	released := weak.Make(unsafe.StringData(prompt))
+	value, err := engine.Call(t.Context(), "run", map[string]any{"input": prompt})
+	require.NoError(t, err)
+	require.Equal(t, int64(1<<20), value)
+	runtime.GC()
+	runtime.GC()
+	assert.Nil(t, released.Value(), "the first use of a global must not retain the request")
+	runtime.KeepAlive(engine)
+}
+
 func TestEngineBoundsConcurrentCallsAndCancelsAnOccupiedRuntime(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})

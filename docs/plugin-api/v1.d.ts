@@ -10,6 +10,10 @@ export interface HostUtils {
   hasCapability(name: string): boolean;
   /** Independent native JS containers; at most 1 MiB encoded JSON, depth 32 and 32,768 nodes. */
   json: {clone<T extends JSONValue>(value: T): MutableJSON<T>};
+  readonly responses: {
+    input(req: {input?: JSONValue}): {prompt: string; images: string[]};
+    videoText(ctx: {artifacts?: {video?: {url?: string}}}): string;
+  };
   unixNow(): number;
   uuid(): string;
   hmacSHA256(message: string, secret: string): string;
