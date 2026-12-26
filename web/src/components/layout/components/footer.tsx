@@ -156,7 +156,8 @@ function CustomFooterContent(props: { html: string }) {
 
   useLayoutEffect(() => {
     containerRef.current?.replaceChildren(
-      DOMPurify.sanitize(props.html, { RETURN_DOM_FRAGMENT: true })
+      DOMPurify.sanitize(props.html, { RETURN_DOM_FRAGMENT: true }) ??
+        document.createDocumentFragment()
     )
   }, [props.html])
 
