@@ -7,6 +7,7 @@ import (
 	relaycommon "github.com/186526/new-api/relay/common"
 	kitreasoning "github.com/186526/new-api/relaykit/relayconvert/reasoning"
 	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,6 +39,9 @@ func newConvertRequestFailedError(c *gin.Context, info *relaycommon.RelayInfo, e
 			Type:    clientInputErrorType,
 			Code:    clientInputErrorType,
 		}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if service.IsMediaInputError(err) {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 }

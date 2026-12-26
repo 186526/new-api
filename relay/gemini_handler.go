@@ -100,6 +100,10 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if !common.EndpointSupportFor(info.GetChannelType()).Gemini {
 			return rejectUnsupportedInbound(info, "/v1beta/models")
 		}
+		// Normalize only the attempt copy. A later direct retry needs the original bytes.
+		if err := normalizeGeminiInlineData(request); err != nil {
+			return newConvertRequestFailedError(c, info, err)
+		}
 		// A channel whose adaptor does not serve Gemini natively gets the
 		// request converted into its native format here, and the writer
 		// converts the answer back into generateContent frames.
@@ -220,7 +224,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 
 	var req dto.Request
 	var err error
-	var inputTexts []string
+	var embeddings []*dto.GeminiEmbeddingRequest
 
 	if isBatch {
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
@@ -229,13 +233,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = batchRequest
-		for _, r := range batchRequest.Requests {
-			for _, part := range r.Content.Parts {
-				if part.Text != "" {
-					inputTexts = append(inputTexts, part.Text)
-				}
-			}
-		}
+		embeddings = batchRequest.Requests
 	} else {
 		singleRequest := &dto.GeminiEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, singleRequest)
@@ -243,9 +241,12 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = singleRequest
-		for _, part := range singleRequest.Content.Parts {
-			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
+		embeddings = []*dto.GeminiEmbeddingRequest{singleRequest}
+	}
+	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled && !info.ChannelSetting.PassThroughBodyEnabled {
+		for _, embedding := range embeddings {
+			if err := normalizeGeminiParts(embedding.Content.Parts); err != nil {
+				return newConvertRequestFailedError(c, info, err)
 			}
 		}
 	}
@@ -267,26 +268,35 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 	adaptor.Init(info)
 
 	var requestBody io.Reader
-	jsonData, err := common.Marshal(req)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-
-	// apply param override
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		storage, err := common.GetBodyStorage(c)
 		if err != nil {
-			return newAPIErrorFromParamOverride(err)
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		requestBody = common.NewReplayableBodyReader(storage)
+	} else {
+		jsonData, err := common.Marshal(req)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+
+		// apply param override
+		if len(info.ParamOverride) > 0 {
+			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+			if err != nil {
+				return newAPIErrorFromParamOverride(err)
+			}
+		}
+
+		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		defer closer.Close()
+		jsonData = nil
+		requestBody = body
+
 	}
-	logger.LogDebug(c, "Gemini embedding request body: %s", jsonData)
-	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	defer closer.Close()
-	jsonData = nil
-	requestBody = body
 
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {

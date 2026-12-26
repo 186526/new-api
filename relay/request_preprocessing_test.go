@@ -511,8 +511,16 @@ func responsesInput(t *testing.T, items []any) json.RawMessage {
 	return raw
 }
 
+func preprocessingPNG(t *testing.T, width, height int) string {
+	t.Helper()
+	var source bytes.Buffer
+	require.NoError(t, png.Encode(&source, image.NewRGBA(image.Rect(0, 0, width, height))))
+	return base64.StdEncoding.EncodeToString(source.Bytes())
+}
+
 func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	markdownImage := "![shot](data:image/png;base64," + preprocessingPNG(t, 1, 1) + ")"
 	texted := func(text string) map[string]any {
 		return map[string]any{"type": "text", "text": text}
 	}
@@ -617,7 +625,7 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 			format: types.RelayFormatOpenAI,
 			want:   "follow up",
 			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
-				{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+				{Role: "user", Content: markdownImage},
 				{Role: "user", Content: []any{texted("follow up")}},
 			}},
 		},
@@ -626,7 +634,7 @@ func TestConversationFingerprintMatchesTheAdaptor(t *testing.T) {
 			format: types.RelayFormatClaude,
 			want:   "follow up",
 			request: &dto.ClaudeRequest{Messages: []dto.ClaudeMessage{
-				{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+				{Role: "user", Content: markdownImage},
 				{Role: "assistant", Content: "seen"},
 				{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
 			}},
@@ -692,15 +700,16 @@ func setChannelContext(ctx *gin.Context, channelType, channelID int, modelName s
 // ChannelMeta attached as the handler does it.
 func TestDeriveFingerprintConvertsWithoutChannelMeta(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	markdownImage := "![shot](data:image/png;base64," + preprocessingPNG(t, 1, 1) + ")"
 	request := &dto.GeneralOpenAIRequest{Messages: []dto.Message{
-		{Role: "user", Content: "![shot](data:image/png;base64,aW1hZ2U=)"},
+		{Role: "user", Content: markdownImage},
 		{Role: "user", Content: []any{map[string]any{"type": "text", "text": "follow up"}}},
 	}}
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	info := antigravityEvictionInfo(request, types.RelayFormatOpenAI, ctx)
 	require.Nil(t, info.ChannelMeta)
-	require.Equal(t, "![shot](data:image/png;base64,aW1hZ2U=)", conversationFingerprint(info.RelayFormat, request),
+	require.Equal(t, markdownImage, conversationFingerprint(info.RelayFormat, request),
 		"the fallback reader returns the markdown, so a gate that does not convert is visible below")
 
 	carried := deriveFingerprint(ctx, info, info.RelayFormat)
@@ -746,9 +755,7 @@ func TestImageCompressionObservationIsNotAccumulatedOnRetry(t *testing.T) {
 	settings.Enabled = true
 	settings.MinDimension, settings.MaxDimension = 256, 256
 	settings.TargetFormat = "png"
-	var source bytes.Buffer
-	require.NoError(t, png.Encode(&source, image.NewRGBA(image.Rect(0, 0, 640, 480))))
-	body := `{"model":"gpt-test","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(source.Bytes()) + `"}]}]}`
+	body := `{"model":"gpt-test","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + preprocessingPNG(t, 640, 480) + `"}]}]}`
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
 	ctx.Request.Header.Set("Content-Type", "application/json")

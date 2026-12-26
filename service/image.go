@@ -12,57 +12,28 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/constant"
-
-	"golang.org/x/image/webp"
 )
 
-// return image.Config, format, clean base64 string, error
-func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
-	// 去除base64数据的URL前缀（如果有）
-	if idx := strings.Index(base64String, ","); idx != -1 {
-		base64String = base64String[idx+1:]
-	}
-
-	if len(base64String) == 0 {
-		return image.Config{}, "", "", errors.New("base64 string is empty")
-	}
-
-	// 将base64字符串解码为字节切片
-	decodedData, err := base64.StdEncoding.DecodeString(base64String)
+func DecodeBase64ImageData(raw string) (image.Config, string, string, error) {
+	decoded, normalized, err := decodeBase64Payload(raw)
 	if err != nil {
-		fmt.Println(common.LogText("Error: Failed to decode base64 string"))
-		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
+		return image.Config{}, "", "", err
 	}
-
-	// 创建一个bytes.Buffer用于存储解码后的数据
-	reader := bytes.NewReader(decodedData)
-	config, format, err := getImageConfig(reader)
-	return config, format, base64String, err
+	config, format, err := decodeImageConfig(decoded)
+	if err != nil {
+		return image.Config{}, "", normalized, mediaInputError{err}
+	}
+	return config, format, normalized, nil
 }
 
-func DecodeBase64FileData(base64String string) (string, string, error) {
-	var mimeType string
-	var idx int
-	idx = strings.Index(base64String, ",")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
+func DecodeBase64FileData(raw string) (string, string, error) {
+	payload, mime := splitBase64Data(raw)
+	if mime != "" && !isImageMedia(mime) {
+		data, err := NormalizeBase64Data(payload)
+		return mime, data, err
 	}
-	mimeType = base64String[:idx]
-	base64String = base64String[idx+1:]
-	idx = strings.Index(mimeType, ";")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
-	}
-	mimeType = mimeType[:idx]
-	idx = strings.Index(mimeType, ":")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
-	}
-	mimeType = mimeType[idx+1:]
-	return mimeType, base64String, nil
+	_, format, data, err := DecodeBase64ImageData(payload)
+	return "image/" + format, data, err
 }
 
 // GetImageFromUrl 获取图片的类型和base64编码的数据
@@ -106,7 +77,7 @@ func GetImageFromUrl(url string) (mimeType string, data string, err error) {
 
 	// Handle application/octet-stream type
 	if mimeType == "application/octet-stream" {
-		_, format, _, err := DecodeBase64ImageData(data)
+		_, format, err := decodeImageConfig(buffer.Bytes())
 		if err != nil {
 			return "", "", err
 		}
@@ -165,30 +136,5 @@ func getImageConfig(reader io.Reader) (image.Config, string, error) {
 		return image.Config{}, "", fmt.Errorf("failed to read image data: %w", readErr)
 	}
 
-	// 读取图片的头部信息来获取图片尺寸
-	config, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err == nil {
-		return config, format, nil
-	}
-	common.SysLog(common.LogText("fail to decode image config(gif, jpg, png): %s", err.Error()))
-
-	config, err = webp.DecodeConfig(bytes.NewReader(data))
-	if err == nil {
-		return config, "webp", nil
-	}
-	common.SysLog(common.LogText("fail to decode image config(webp): %s", err.Error()))
-
-	// Try HEIF/HEIC: parse ISOBMFF ispe box for dimensions
-	if heifMime := detectHEIF(data); heifMime != "" {
-		formatName := "heif"
-		if heifMime == "image/heic" {
-			formatName = "heic"
-		}
-		if w, h, ok := parseHEIFDimensions(data); ok {
-			return image.Config{Width: w, Height: h}, formatName, nil
-		}
-		return image.Config{}, "", fmt.Errorf("failed to decode HEIF/HEIC image dimensions")
-	}
-
-	return image.Config{}, "", err
+	return decodeImageConfig(data)
 }

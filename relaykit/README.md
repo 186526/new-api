@@ -45,11 +45,17 @@ reasoning effort、thinking budget 和是否返回思考内容用 `dto.Reasoning
 
 图片和文件内容块在协议之间转换。需要下载 URL 或解析 data URL 时，RelayKit 调用宿主用 `SetMediaResolver` 注册的函数，未注册时转换返回错误。
 
+New API 的媒体解析器接受标准或 URL-safe 字母表，两者都允许省略末尾填充。需要转换时，解析器返回带填充的标准 Base64。直接转发的请求保留原始字节。
+
 ### Usage
 
 每个响应转换都返回统一的 `dto.Usage`，含输入、输出、缓存命中，以及 Claude 缓存写入按 5 分钟和 1 小时的拆分。`Usage.BillingUsage` 同时带着上游原始的 usage 结构和它来自哪个协议，宿主可以按上游的计量规则计费。流式转换把分散在多个事件里的 usage 累加到 `ResponseStreamState`。`dto.MergeUsageNonZero` 一类函数合并两份 usage 时，后到的非零字段覆盖已有值，后到的零值保留已有的计数。
 
 ### 流式
+
+Responses 转 Chat 时，转换器使用输出项 ID 和输出索引合并增量与终帧，纯推理保留在推理字段。工具身份冲突时跳过补发，普通函数参数必须是完整的 JSON 对象，自定义工具输入必须是字符串。流式与缓冲转换共用输入校验，每个响应累计最多缓冲 8 MiB 的工具参数。第一个终态生效，`canceled` 与 `cancelled` 均表示取消。
+
+Claude 的内容块索引独立于 Chat 的工具索引。工具参数校验最多缓冲 8 MiB，内容块闭合后释放。上游明确发出 `message_stop` 且已有有效输出时，转换器补齐缺失的结束原因。
 
 每条上游流对应一个 `ResponseStreamState`，跨事件的工具调用拼接、usage 和结束状态都存在这里。上游结束后调用 `FinalizeStreamResponse`，转换器在这一步补发终止事件和最终 usage。目标是 Responses 时，上游中途出错可以调用 `FailResponsesStream` 生成 Responses 协议的错误事件，`ResponseStreamOptions.EmitSequenceNumber` 打开后每个事件带 `sequence_number`。
 

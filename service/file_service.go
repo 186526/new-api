@@ -320,35 +320,11 @@ func smartDetectMimeType(resp *http.Response, url string, fileBytes []byte) stri
 
 // loadFromBase64 从 base64 字符串加载文件
 func loadFromBase64(base64String string, providedMimeType string) (*types.CachedFileData, error) {
-	var mimeType string
-	var cleanBase64 string
-
-	// 处理 data: 前缀
-	if strings.HasPrefix(base64String, "data:") {
-		before, after, ok := strings.Cut(base64String, ",")
-		if ok {
-			header := before
-			cleanBase64 = after
-
-			if strings.Contains(header, ":") && strings.Contains(header, ";") {
-				mimeStart := strings.Index(header, ":") + 1
-				mimeEnd := strings.Index(header, ";")
-				if mimeStart < mimeEnd {
-					mimeType = header[mimeStart:mimeEnd]
-				}
-			}
-		} else {
-			cleanBase64 = base64String
-		}
-	} else {
-		cleanBase64 = base64String
-	}
-
+	cleanBase64, mimeType := splitBase64Data(base64String)
 	if providedMimeType != "" {
 		mimeType = providedMimeType
 	}
-
-	decodedData, err := base64.StdEncoding.DecodeString(cleanBase64)
+	decodedData, cleanBase64, err := decodeBase64Payload(cleanBase64)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode base64 data: %w", err)
 	}
@@ -402,14 +378,14 @@ func GetImageConfig(c *gin.Context, source types.FileSource) (image.Config, stri
 	if err != nil {
 		return image.Config{}, "", fmt.Errorf("failed to get base64 data: %w", err)
 	}
-	decodedData, err := base64.StdEncoding.DecodeString(base64Str)
+	decodedData, _, err := decodeBase64Payload(base64Str)
 	if err != nil {
 		return image.Config{}, "", fmt.Errorf("failed to decode base64 for image config: %w", err)
 	}
 
 	config, format, err := decodeImageConfig(decodedData)
 	if err != nil {
-		return image.Config{}, "", err
+		return image.Config{}, "", mediaInputError{err}
 	}
 
 	cachedData.ImageConfig = &config
