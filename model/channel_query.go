@@ -128,33 +128,18 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 	return channels, err
 }
 
+func channelSearchQuery(keyword, group, model string) *gorm.DB {
+	like := "%" + keyword + "%"
+	query := DB.Model(&Channel{}).Omit("key").
+		Where("(id = ? OR name LIKE ? OR "+commonKeyCol+" = ? OR base_url LIKE ?) AND models LIKE ?",
+			common.String2Int(keyword), like, keyword, like, "%"+model+"%")
+	return ApplyChannelGroupFilter(query, group)
+}
+
 func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
 	var channels []*Channel
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
 	order := resolveChannelSortOptions(idSort, sortOptions)
-
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	// 执行查询
-	err := order.Apply(baseQuery).Find(&channels).Error
+	err := order.Apply(channelSearchQuery(keyword, group, model)).Find(&channels).Error
 	if err != nil {
 		return nil, err
 	}

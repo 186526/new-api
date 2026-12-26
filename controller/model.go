@@ -161,7 +161,7 @@ func getPreferredModelOwners(modelNames []string, groups []string) map[string]st
 	return owners
 }
 
-func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.OpenAIModels {
+func buildOpenAIModel(modelName string, ownerByModel map[string]string, endpoints []constant.EndpointType) dto.OpenAIModels {
 	var oaiModel dto.OpenAIModels
 	if staticModel, ok := openAIModelsMap[modelName]; ok {
 		oaiModel = staticModel
@@ -176,7 +176,7 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
 		oaiModel.OwnedBy = owner
 	}
-	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+	oaiModel.SupportedEndpointTypes = endpoints
 	return oaiModel
 }
 
@@ -306,8 +306,9 @@ func ListModels(c *gin.Context, modelType int) {
 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
 	}
 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
+	catalog := model.GetPricingSnapshot()
 	for _, modelName := range userModelNames {
-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
+		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel, catalog.EndpointTypes(modelName)))
 	}
 
 	switch modelType {
@@ -397,7 +398,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 	aiModel, ok := openAIModelsMap[modelId]
 	if !ok {
 		if groups, err := getModelListGroups(c); err == nil && lo.Contains(middleware.VirtualModels(c, groups.ownerGroups), modelId) {
-			aiModel = buildOpenAIModel(modelId, map[string]string{modelId: "gateway"})
+			aiModel = buildOpenAIModel(modelId, map[string]string{modelId: "gateway"}, model.GetModelSupportEndpointTypes(modelId))
 			ok = true
 		}
 	}

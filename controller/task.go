@@ -436,27 +436,20 @@ func GetUserTask(c *gin.Context) {
 }
 
 func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
-	var userIDMap map[int]*model.UserBase
+	var usernames map[int]string
 	if fillUser {
-		userIDMap = make(map[int]*model.UserBase)
 		userIDs := types.NewSet[int]()
 		for _, task := range tasks {
 			userIDs.Add(task.UserId)
 		}
-		for _, userID := range userIDs.Items() {
-			if cacheUser, err := model.GetUserCache(userID); err == nil {
-				userIDMap[userID] = cacheUser
-			}
-		}
+		usernames = model.GetUsernamesByIDs(userIDs.Items())
 	}
 	result := make([]*dto.TaskDto, len(tasks))
 	for i, task := range tasks {
-		if fillUser {
-			if user, ok := userIDMap[task.UserId]; ok {
-				task.Username = user.Username
-			}
-		}
 		item := relay.TaskModel2Dto(task)
+		if fillUser {
+			item.Username = usernames[task.UserId]
+		}
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {

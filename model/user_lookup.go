@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,6 +18,27 @@ func GetMaxUserId() int {
 	var user User
 	DB.Unscoped().Last(&user)
 	return user.Id
+}
+
+// GetUsernamesByIDs resolves display names without reading account credentials
+// or refreshing authentication and quota state.
+func GetUsernamesByIDs(ids []int) map[int]string {
+	names := make(map[int]string, len(ids))
+	for batch := range slices.Chunk(ids, listQueryBatchSize) {
+		var users []struct {
+			Id       int
+			Username string
+		}
+		err := DB.Model(&User{}).Select("id", "username").Where("id IN ?", batch).Find(&users).Error
+		if err != nil {
+			common.SysError(common.LogText("failed to load task usernames: %s", err.Error()))
+			continue
+		}
+		for _, user := range users {
+			names[user.Id] = user.Username
+		}
+	}
+	return names
 }
 
 func GetUserById(id int, selectAll bool) (*User, error) {

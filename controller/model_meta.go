@@ -2,7 +2,6 @@ package controller
 
 import (
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -42,16 +41,23 @@ func listModelsMeta(c *gin.Context, keyword, vendor string) {
 		// enriched candidate set before counting and paginating the results.
 		offset, limit = 0, -1
 	}
-	search := model.SearchModels
+	var (
+		modelsMeta []*model.Model
+		total      int64
+		configured map[string][]int
+		err        error
+	)
+	status, syncOfficial := c.Query("status"), c.Query("sync_official")
 	if c.Query("include_channel_models") == "true" {
-		search = model.SearchModelsWithChannels
+		modelsMeta, total, configured, err = model.SearchModelsWithChannels(keyword, vendor, status, syncOfficial, offset, limit)
+	} else {
+		modelsMeta, total, err = model.SearchModels(keyword, vendor, status, syncOfficial, offset, limit)
 	}
-	modelsMeta, total, err := search(keyword, vendor, c.Query("status"), c.Query("sync_official"), offset, limit)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err := enrichModels(modelsMeta); err != nil {
+	if err := model.FillModelConnections(modelsMeta, configured); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -242,96 +248,6 @@ func BatchDeleteModelMeta(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
-// enrichModels keeps configured endpoints intact and derives connections from
-// enabled routes, including hidden or unpriced models absent from the catalog.
 func enrichModels(models []*model.Model) error {
-	if len(models) == 0 {
-		return nil
-	}
-	configured, err := model.GetConfiguredModelChannels()
-	if err != nil {
-		return err
-	}
-	for _, metadata := range models {
-		if metadata == nil {
-			continue
-		}
-		metadata.HasMetadata = metadata.Id > 0
-		channelIDs := make(map[int]struct{})
-		for name, ids := range configured {
-			if metadata.MatchesName(name) {
-				for _, id := range ids {
-					channelIDs[id] = struct{}{}
-				}
-			}
-		}
-		metadata.ConfiguredChannelCount = len(channelIDs)
-	}
-	connections, err := model.GetModelConnections()
-	if err != nil {
-		return err
-	}
-	if err := model.FillModelSquareStates(models, configured, connections); err != nil {
-		return err
-	}
-	for _, metadata := range models {
-		if metadata == nil {
-			continue
-		}
-		channels := make(map[int]model.BoundChannel)
-		groups := make(map[string]bool)
-		names := make(map[string]bool)
-		endpoints := make(map[string]bool)
-		quotas := make(map[int]bool)
-		for _, connection := range connections {
-			name := connection.Model
-			if !metadata.MatchesName(name) {
-				continue
-			}
-			names[name] = true
-			groups[connection.Group] = true
-			channels[connection.ChannelId] = model.BoundChannel{Name: connection.ChannelName, Type: connection.ChannelType}
-			for _, endpoint := range model.GetModelSupportEndpointTypes(name) {
-				endpoints[string(endpoint)] = true
-			}
-			for _, quota := range model.GetModelQuotaTypes(name) {
-				quotas[quota] = true
-			}
-		}
-		metadata.BoundChannels = nil
-		metadata.EnableGroups = nil
-		metadata.SupportedEndpoints = nil
-		metadata.QuotaTypes = nil
-		metadata.MatchedModels = nil
-		for _, channel := range channels {
-			metadata.BoundChannels = append(metadata.BoundChannels, channel)
-		}
-		sort.Slice(metadata.BoundChannels, func(i, j int) bool {
-			a, b := metadata.BoundChannels[i], metadata.BoundChannels[j]
-			if a.Name == b.Name {
-				return a.Type < b.Type
-			}
-			return a.Name < b.Name
-		})
-		for group := range groups {
-			metadata.EnableGroups = append(metadata.EnableGroups, group)
-		}
-		for endpoint := range endpoints {
-			metadata.SupportedEndpoints = append(metadata.SupportedEndpoints, endpoint)
-		}
-		for quota := range quotas {
-			metadata.QuotaTypes = append(metadata.QuotaTypes, quota)
-		}
-		sort.Strings(metadata.EnableGroups)
-		sort.Strings(metadata.SupportedEndpoints)
-		sort.Ints(metadata.QuotaTypes)
-		if metadata.NameRule != model.NameRuleExact {
-			for name := range names {
-				metadata.MatchedModels = append(metadata.MatchedModels, name)
-			}
-			sort.Strings(metadata.MatchedModels)
-			metadata.MatchedCount = len(names)
-		}
-	}
-	return nil
+	return model.FillModelConnections(models, nil)
 }

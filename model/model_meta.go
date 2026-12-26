@@ -187,50 +187,57 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
 	return configured, nil
 }
 
-// SearchModelsWithChannels augments metadata with concrete configured names.
-// Synthetic rows never persist and never affect the public pricing catalog.
-func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offset, limit int) ([]*Model, int64, error) {
-	records, _, err := SearchModels(keyword, vendor, status, syncOfficial, 0, -1)
-	if err != nil {
-		return nil, 0, err
-	}
+// SearchModelsWithChannels also returns the configuration used to derive
+// synthetic rows so display counts and matching use the same channel data.
+func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offset, limit int) ([]*Model, int64, map[string][]int, error) {
 	_, filterStatus := parseModelStatusFilter(status)
 	_, filterSync := parseModelSyncFilter(syncOfficial)
-	if !filterStatus && !filterSync && (vendor == "" || vendor == "0") {
-		configured, err := GetConfiguredModelChannels()
-		if err != nil {
-			return nil, 0, err
+	if filterStatus || filterSync || (vendor != "" && vendor != "0") {
+		records, total, err := SearchModels(keyword, vendor, status, syncOfficial, offset, limit)
+		return records, total, nil, err
+	}
+	records, _, err := SearchModels(keyword, vendor, status, syncOfficial, 0, -1)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	configured, err := GetConfiguredModelChannels()
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	var exactNames []string
+	if err := DB.Model(&Model{}).Where("name_rule = ?", NameRuleExact).Pluck("model_name", &exactNames).Error; err != nil {
+		return nil, 0, nil, err
+	}
+	excluded := make(map[string]struct{}, len(exactNames))
+	for _, name := range exactNames {
+		excluded[name] = struct{}{}
+	}
+	names := make([]string, 0, len(configured))
+	keyword = strings.ToLower(keyword)
+	for name := range configured {
+		if _, exists := excluded[name]; exists {
+			continue
 		}
-		var exactNames []string
-		if err := DB.Model(&Model{}).Where("name_rule = ?", NameRuleExact).Pluck("model_name", &exactNames).Error; err != nil {
-			return nil, 0, err
+		if keyword == "" || strings.Contains(strings.ToLower(name), keyword) {
+			names = append(names, name)
 		}
-		for _, name := range exactNames {
-			delete(configured, name)
-		}
-		names := make([]string, 0, len(configured))
-		for name := range configured {
-			if keyword == "" || strings.Contains(strings.ToLower(name), strings.ToLower(keyword)) {
-				names = append(names, name)
-			}
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			records = append(records, &Model{ModelName: name, NameRule: NameRuleExact})
-		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		records = append(records, &Model{ModelName: name, NameRule: NameRuleExact})
 	}
 	total := len(records)
 	if offset < 0 {
 		offset = 0
 	}
 	if offset >= total {
-		return []*Model{}, int64(total), nil
+		return []*Model{}, int64(total), configured, nil
 	}
 	end := total
 	if limit >= 0 && limit < total-offset {
 		end = offset + limit
 	}
-	return records[offset:end], int64(total), nil
+	return records[offset:end], int64(total), configured, nil
 }
 
 func (mi *Model) Insert() error {
@@ -499,11 +506,16 @@ func SearchModels(keyword string, vendor string, status string, syncOfficial str
 		db = db.Where("models.sync_official = ?", syncValue)
 	}
 	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	if offset > 0 || limit >= 0 {
+		if err := db.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 	}
 	if err := db.Order("models.id DESC").Offset(offset).Limit(limit).Find(&models).Error; err != nil {
 		return nil, 0, err
+	}
+	if offset <= 0 && limit < 0 {
+		total = int64(len(models))
 	}
 	return models, total, nil
 }

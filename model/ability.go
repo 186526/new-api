@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,12 +45,39 @@ func GetGroupEnabledModels(group string) []string {
 	if group == "" {
 		return nil
 	}
-	if commonGroupCol == "" {
-		initCol()
-	}
 	var models []string
-	// Find distinct models
-	DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
+	err := DB.Model(&Ability{}).Where(map[string]any{"group": group, "enabled": true}).
+		Distinct("model").Pluck("model", &models).Error
+	if err != nil {
+		common.SysError(common.LogText("failed to load enabled group models: %s", err.Error()))
+	}
+	return models
+}
+
+func GetEnabledModelsForGroups(groups []string) []string {
+	groups = lo.Uniq(lo.Without(groups, ""))
+	if len(groups) == 1 {
+		return GetGroupEnabledModels(groups[0])
+	}
+	models := make([]string, 0)
+	seen := make(map[string]struct{})
+	for batch := range slices.Chunk(groups, listQueryBatchSize) {
+		var rows []struct{ Model string }
+		groupColumn := DB.Statement.Quote(clause.Column{Table: "abilities", Name: "group"})
+		query := joinOrderedList(DB.Model(&Ability{}), groupColumn, batch)
+		err := query.Select("DISTINCT requested.list_position, abilities.model").
+			Where("abilities.enabled = ?", true).Find(&rows).Error
+		if err != nil {
+			common.SysError(common.LogText("failed to load enabled group models: %s", err.Error()))
+			continue
+		}
+		for _, row := range rows {
+			if _, exists := seen[row.Model]; !exists {
+				seen[row.Model] = struct{}{}
+				models = append(models, row.Model)
+			}
+		}
+	}
 	return models
 }
 

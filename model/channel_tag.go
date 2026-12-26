@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -113,33 +114,13 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 
 func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
 	var tags []*string
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
 
 	order := "priority desc"
 	if idSort {
 		order = "id desc"
 	}
 
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	subQuery := baseQuery.
+	subQuery := channelSearchQuery(keyword, group, model).
 		Select("tag").
 		Where("tag != ''").
 		Order(order)
@@ -153,6 +134,25 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 	}
 
 	return tags, nil
+}
+
+func GetChannelsByOrderedTags(query *gorm.DB, tags []*string, order ChannelSortOptions) ([]*Channel, error) {
+	values := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if tag != nil && *tag != "" {
+			values = append(values, *tag)
+		}
+	}
+	channels := make([]*Channel, 0)
+	for batch := range slices.Chunk(values, listQueryBatchSize) {
+		var rows []*Channel
+		joined := joinOrderedList(query.Session(&gorm.Session{}), "channels.tag", batch)
+		if err := order.Apply(joined).Omit("key").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		channels = append(channels, rows...)
+	}
+	return channels, nil
 }
 
 func BatchSetChannelTag(ids []int, tag *string) error {
