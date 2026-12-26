@@ -96,7 +96,7 @@ func SetRelayRouter(router *gin.Engine) {
 		wsRouter := relayV1Router.Group("")
 		// The parent group no longer limits requests, and these two routes name
 		// their work in the query rather than a model, so they take one limit here.
-		wsRouter.Use(middleware.ModelRequestRateLimit())
+		wsRouter.Use(middleware.GatewayHook(), middleware.ModelRequestRateLimit())
 		wsRouter.Use(middleware.Distribute())
 		wsRouter.GET("/realtime", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIRealtime)
@@ -163,7 +163,7 @@ func SetRelayRouter(router *gin.Engine) {
 		// safeguard judgement selects its saved judge model inside the service,
 		// so only search and fetch run the caller-model distributor.
 		toolRouter := relayV1Router.Group("")
-		toolRouter.Use(middleware.ModelRequestRateLimit())
+		toolRouter.Use(middleware.GatewayHook(), middleware.ModelRequestRateLimit())
 		toolRouter.POST("/tools/safeguard", controller.HandleSafeguardClassifier)
 		toolRouter.Use(middleware.Distribute())
 		toolRouter.POST("/tools/search", func(c *gin.Context) {
@@ -311,7 +311,7 @@ func geminiCountTokensAnswered(c *gin.Context) bool {
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 	relayMjRouter.GET("/image/:id", relay.RelayMidjourneyImage)
-	relayMjRouter.Use(middleware.TokenAuth(), middleware.Distribute())
+	relayMjRouter.Use(middleware.TokenAuth(), middleware.GatewayHook(), middleware.Distribute())
 	{
 		relayMjRouter.POST("/submit/action", controller.RelayMidjourney)
 		relayMjRouter.POST("/submit/shorten", controller.RelayMidjourney)
@@ -347,7 +347,7 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	playgroundRouter.POST("/hookjs/test", controller.TestUserHookJs)
 	{
 		relay := playgroundRouter.Group("")
-		relay.Use(middleware.Distribute())
+		relay.Use(middleware.PlaygroundGroupMiddleware(), middleware.GatewayHook(), middleware.Distribute())
 		relay.POST("/chat/completions", controller.Playground)
 		relay.POST("/responses", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatOpenAIResponses) })
 		relay.POST("/messages", func(c *gin.Context) { controller.PlaygroundRelay(c, types.RelayFormatClaude) })
@@ -384,7 +384,7 @@ func SetPlaygroundRouter(router *gin.Engine) {
 	systemOne.GET("/models", middleware.PlaygroundGroupMiddleware(), controller.PlaygroundSystemOneModels)
 	decision := systemOne.Group("")
 	decision.Use(middleware.SystemOneBodyLimit())
-	decision.Use(middleware.SystemOneModelGuard())
+	decision.Use(middleware.PlaygroundGroupMiddleware(), middleware.GatewayHook(), middleware.SystemOneModelGuard())
 	decision.Use(middleware.Distribute())
 	{
 		decision.POST("/systemone", func(c *gin.Context) {

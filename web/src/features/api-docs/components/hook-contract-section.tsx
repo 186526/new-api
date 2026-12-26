@@ -31,48 +31,16 @@ import { HookStage } from './hook-section'
 const PONG = JSON.stringify(JSON.parse(buildHookChatCompletion('pong')))
 
 function RequestExamples() {
-  const { t } = useTranslation()
   return (
-    <HookStage
-      title={t('hooksGuide.stage.request', { defaultValue: 'requestHook' })}
-    >
-      <p className='text-muted-foreground'>
-        {t('hooksGuide.stage.request.body', {
-          defaultValue:
-            'Runs before the request leaves the gateway. Return pass to forward it unchanged, rewrite to send a different body or model, reject to answer with a 4xx error, or respond to answer with a 200 and a complete protocol object.',
-        })}
-      </p>
+    <HookStage title='request'>
       <HookCode
-        title='rewrite.js'
-        code={`function requestHook(input) {
-  const body = { ...input.body, temperature: 0.2 }
-  return { action: 'rewrite', body }
-}`}
-      />
-      <HookCode
-        title='reject.js'
-        code={`function requestHook(input) {
-  if (input.info.context_chars > 100000) {
-    return { action: 'reject', status: 413, message: 'Too long.' }
-  }
-  return { action: 'pass' }
-}`}
-      />
-      <p className='text-muted-foreground'>
-        {t('hooksGuide.stage.request.respond', {
-          defaultValue:
-            'For respond, the body must be a complete object: chat.completion with choices for OpenAI Chat, response with output for Responses, message with content for Claude, candidates for Gemini. The gateway does not charge model quota for an answer a script wrote.',
-        })}
-      </p>
-      <HookCode
-        title='respond.js'
-        code={`function requestHook(input) {
-  const messages = input.body?.messages ?? []
-  if (messages[messages.length - 1]?.content === 'ping') {
-    return { action: 'respond', body: PONG }
-  }
-  return { action: 'pass' }
-}`.replace('PONG', PONG)}
+        title='hook.ts'
+        code={`request.on({family:'conversation'}).addHook(it => { it.temperature = 0.2 })
+request.on().where((_, ctx) => ctx.request.context_chars > 200000)
+  .addHook(() => ({action: 'reject', status: 413}))
+request.on({protocol:'openai', family:'conversation'})
+  .where(it => it.messages?.[0]?.content === 'ping')
+  .addHook(() => ({action:'respond', body: ${PONG}}))`}
       />
     </HookStage>
   )
@@ -91,13 +59,13 @@ function RoutingExamples() {
         })}
       </p>
       <HookCode
-        title='prefer.js'
-        code={`function requestHook(input) {
-  if (!input.info.has_tools && input.info.context_chars < 4000) {
+        title='prefer.ts'
+        code={`request.on({family:'conversation'}).addHook((it,ctx) => {
+  if (!ctx.request.has_tools && ctx.request.context_chars < 4000) {
     return { action: 'pass', prefer_model: 'gpt-4o-mini' }
   }
   return { action: 'pass' }
-}`}
+})`}
       />
     </HookStage>
   )

@@ -120,6 +120,10 @@ function hookModeFor(
   | 'redact'
   | 'upstream'
   | 'upstream_error' {
+  if (/\brequest\.on\s*\(/.test(script)) return 'request'
+  if (/\bredaction\.on\s*\(/.test(script)) return 'redact'
+  if (/\bresponse\.on\s*\(/.test(script)) return 'response'
+  if (/\bstream\.on\s*\(/.test(script)) return 'observe'
   const mode = (
     Object.entries(HOOK_TYPES_SCRIPTS) as Array<
       [keyof typeof HOOK_TYPES_SCRIPTS, string]
@@ -132,9 +136,7 @@ function hookModeFor(
 }
 
 function getTypesDescription(t: (key: string) => string): string {
-  return t(
-    'Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
-  )
+  return t('hooksGuide.types')
 }
 
 function HookRuleScriptEditor(props: {

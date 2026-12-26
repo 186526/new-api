@@ -20,7 +20,7 @@ func SetMoonshotServiceRouter(router *gin.Engine) {
 	group.Use(middleware.RouteTag("relay"))
 	group.Use(middleware.GlobalAPIRateLimit())
 	group.Use(middleware.TokenAuth())
-	group.Use(middleware.Distribute())
+	group.Use(middleware.GatewayHook(), middleware.Distribute())
 	{
 		group.POST("/search", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatMoonshotService)

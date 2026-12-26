@@ -1,15 +1,16 @@
 # MCP 服务端接入指南
 
-MCP（Model Context Protocol）客户端通过同一个 Streamable HTTP 端点调用网关的两个工具：
+MCP（Model Context Protocol）客户端通过同一个 Streamable HTTP 端点调用网关的三个工具。
 
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
 | `web_search` | 必填 `query`，可选 `count`（最多 20） | 搜索网页，每个结果的片段限 400 字符 |
 | `web_fetch` | 必填 `url`，可选 `offset`、`max_chars`（1..400000）、`include_links`（默认 `false`） | 获取指定网页的内容，可分范围读取 |
+| `safeguard_classifier` | 必填非空数组 `tool_uses`，可选 `transcript`、`permission_mode`、`guidance` | 评估待执行的工具调用，按调用 ID 返回判定 |
 
 `web_fetch` 只给 `url` 且目标是源码文件时，返回一页大小的范围与代码大纲；大纲每条给出 `line`、`offset`、`len`，用这组 `offset`/`max_chars` 读取单个声明即可。页脚给出继续读取的 `Next` offset。参数默认值写在描述里，响应 schema 不写 JSON Schema 的 `default` 关键字。
 
-客户端将每条 JSON-RPC 2.0 消息发送到 `POST /mcp`，并在每次请求中携带 `Authorization: Bearer <API 密钥>`。请使用本站的 API 密钥。若密钥限制了可用模型，请按需允许 `tools-search` 和 `tools-fetch`；MCP 请求不传 `model`。
+客户端将每条 JSON-RPC 2.0 消息发送到 `POST /mcp`，并在每次请求中携带 `Authorization: Bearer <API 密钥>`。请使用本站的 API 密钥。MCP 请求无需传入 `model`。搜索和抓取需要相应的 `tools-search` 和 `tools-fetch` 权限。分类器需要 `tools-safeguard` 工具权限，管理员还需启用 Safeguard 并配置可用后端。工具列表只说明服务端提供的能力，实际调用会检查密钥权限。
 
 服务端不分配会话 ID。带 `id` 的请求返回 `application/json`。`GET /mcp` 返回 HTTP 405，表示服务端不提供 SSE 事件流。
 
@@ -52,7 +53,7 @@ curl --max-time 60 https://gateway.example.com/mcp \
 
 ### 3. 调用工具
 
-下例执行网页搜索。要读取网页，请将 `params` 换成 `{"name":"web_fetch","arguments":{"url":"https://example.com/"}}`。从 `result.content` 读取工具结果。
+下例执行网页搜索。搜索结果的 `results` 数组包含标题、网址和摘要。
 
 ```bash
 curl --max-time 60 https://gateway.example.com/mcp \
@@ -62,6 +63,18 @@ curl --max-time 60 https://gateway.example.com/mcp \
   -H 'MCP-Protocol-Version: 2025-06-18' \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"BIRD routing daemon configuration","count":5}}}'
 ```
+
+读取网页或评估工具调用时，沿用上例的地址和请求头，每次发送下面的一条 JSON 消息。
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"web_fetch","arguments":{"url":"https://example.com/","offset":0,"max_chars":1024,"include_links":true}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"safeguard_classifier","arguments":{"tool_uses":[{"id":"call_1","name":"read_file","input":{"path":"notes.txt"}}],"transcript":[{"role":"user","text":"阅读 notes.txt"}],"permission_mode":"default","guidance":"只读取指定文件"}}}
+```
+
+分类器接受 Chat、Claude 或简化格式的工具调用。每条对话记录必须有 `role`。返回的 `status`、`backend`、`model`、`elapsed_ms` 分别表示状态、后端、模型和耗时。总体结果见 `flagged`，每项结果见 `verdicts[调用 ID].flagged` 和可选的 `explanation`。分类器只评估传入的调用。
 
 ## 结构化结果与错误
 
@@ -80,7 +93,7 @@ curl --max-time 60 https://gateway.example.com/mcp \
 }
 ```
 
-正文仍在 `content[0].text`，调用方不读结构化字段时行为不变。schema 的每个字段都可缺省，`additionalProperties` 为 `true`，所以整页回答、上游原生转发和分页之前的回答都落在同一份 schema 内。
+网页正文在 `content[0].text`，抓取的结构化字段是页面和分页信息，字段可缺省。搜索和分类结果也可以从文本字段读取。
 
 请求未带 `MCP-Protocol-Version` 或带了更早的版本时，服务端按 `2025-03-26` 回答，不输出上述两个字段。
 

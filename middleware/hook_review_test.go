@@ -48,7 +48,7 @@ func TestUserPreferModelStaysInsideTheTokensLimit(t *testing.T) {
 	c.Set(string(constant.ContextKeyTokenModelLimitEnabled), true)
 	common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"allowed-model": true})
 
-	applyRoutingHints(c, hookScope{user: true}, hookjs.RequestHookResult{PreferModel: "denied-model"}, capabilitiesFor(hookScope{user: true}))
+	applyHookRewrite(c, hookScope{user: true}, []byte(`{"model":"m"}`), hookjs.RequestHookResult{PreferModel: "denied-model"}, capabilitiesFor(hookScope{user: true}))
 	assert.NotEqual(t, "denied-model", requestModel(c))
 	storage, err := common.GetBodyStorage(c)
 	require.NoError(t, err)
@@ -56,7 +56,7 @@ func TestUserPreferModelStaysInsideTheTokensLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"m"}`, string(body))
 
-	applyRoutingHints(c, hookScope{user: true}, hookjs.RequestHookResult{PreferModel: "allowed-model"}, capabilitiesFor(hookScope{user: true}))
+	applyHookRewrite(c, hookScope{user: true}, []byte(`{"model":"m"}`), hookjs.RequestHookResult{PreferModel: "allowed-model"}, capabilitiesFor(hookScope{user: true}))
 	assert.Equal(t, "allowed-model", requestModel(c))
 }
 

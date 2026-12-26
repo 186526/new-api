@@ -79,6 +79,8 @@ func TestBodyFactsCountsTextAndFindsTools(t *testing.T) {
 		hasTools   bool
 		contextRan int
 	}{
+		{name: "escaped text and surrogate pair", body: `{"input":[{"name" : "你\"好","text":"\ud83d\ude00"}]}`, contextRan: 4},
+		{name: "duplicate input keeps last", body: `{"input":"old","input":"新"}`, contextRan: 1},
 		{name: "absent", body: `{"model":"m"}`},
 		{name: "not an object", body: `[]`},
 		{

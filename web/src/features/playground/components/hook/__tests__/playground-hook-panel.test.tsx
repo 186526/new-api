@@ -62,7 +62,7 @@ it('runs a request script against the draft body', async () => {
 
   expect(api.post).toHaveBeenCalledWith('/pg/hookjs/test', {
     mode: 'request',
-    script: expect.stringContaining('function requestHook'),
+    script: expect.stringContaining('request.on'),
     body: { model: 'gpt-test', messages: [] },
     model: 'gpt-test',
     group: 'default',

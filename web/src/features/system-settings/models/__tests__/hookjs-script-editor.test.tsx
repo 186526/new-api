@@ -54,40 +54,37 @@ function templateNamed(name: string) {
   return template
 }
 
-it('ships templates the gateway accepts as a complete function each', () => {
-  const definitions = new Map(
-    hookTemplates.map((template) => [
-      template.name,
-      new Function(template.render()),
-    ])
-  )
-
-  expect([...definitions.keys()]).toEqual([
-    'requestHook',
-    'responseHook',
-    'redactHook',
-    'observe-annotate',
-  ])
-
-  const redactInput = {
-    kind: 'redact' as const,
-    items: [{ id: 1, scope: 'body', path: 'message', text: 'sk-live' }],
+it('registers typed rules and handles a terminal event', () => {
+  const rules = new Map<string, (it: unknown) => unknown>()
+  for (const template of hookTemplates) {
+    const chain = {
+      where: () => chain,
+      addHook: (fn: (it: unknown) => unknown) => rules.set(template.name, fn),
+    }
+    const event = { on: () => chain }
+    new Function(
+      'request',
+      'response',
+      'redaction',
+      'stream',
+      template.render()
+    )(event, event, event, event)
   }
-  const defined = (name: string) =>
-    new Function(`return (${templateNamed(name).render()})`)()
-  expect(defined('redactHook')(redactInput)).toEqual({ matches: [] })
-  expect(
-    new Function(`return (${templateNamed('observe-annotate').render()})`)()({
-      kind: 'observe',
-      observe: { format: 'openai_chat', status: 200, finish_reason: 'done' },
-    })
-  ).toEqual({ action: 'annotate', note: 'done' })
-  expect(typeof new Function(templateNamed('requestHook').render())).toBe(
-    'function'
-  )
-  expect(typeof new Function(templateNamed('responseHook').render())).toBe(
-    'function'
-  )
+  expect([...rules.keys()]).toEqual([
+    'request',
+    'session.usage',
+    'response',
+    'redaction',
+    'stream',
+  ])
+  expect(rules.get('redaction')?.({ items: [] })).toEqual({ matches: [] })
+  expect(rules.get('stream')?.({ finish_reason: 'done' })).toEqual({
+    action: 'annotate',
+    note: 'done',
+  })
+  const draft = { model: 'large' }
+  rules.get('session.usage')?.(draft)
+  expect(draft.model).toBe('deepseek-v4.1-flash')
 })
 
 it('inserts a chosen template through the editor change callback', async () => {
@@ -97,9 +94,9 @@ it('inserts a chosen template through the editor change callback', async () => {
     <ScriptEditorHarness initial='' onChange={(value) => changes.push(value)} />
   )
 
-  await user.click(screen.getByRole('button', { name: 'redactHook' }))
+  await user.click(screen.getByRole('button', { name: 'redaction' }))
 
-  expect(changes.at(-1)).toBe(templateNamed('redactHook').render())
+  expect(changes.at(-1)).toBe(templateNamed('redaction').render())
   expect(screen.getByRole('group', { name: 'chat' })).toBeTruthy()
 })
 
@@ -108,16 +105,16 @@ it('appends a template to a script the rule already holds', async () => {
   const changes: string[] = []
   render(
     <ScriptEditorHarness
-      initial='function requestHook() {}'
+      initial='request.on().addHook(() => {})'
       onChange={(value) => changes.push(value)}
     />
   )
 
-  await user.click(screen.getByRole('button', { name: 'observe-annotate' }))
+  await user.click(screen.getByRole('button', { name: 'stream' }))
 
   const next = changes.at(-1) ?? ''
-  expect(next.startsWith('function requestHook() {}')).toBe(true)
+  expect(next.startsWith('request.on().addHook(() => {})')).toBe(true)
   expect(next).toContain("action: 'annotate'")
-  // Two complete functions in one file: check them without running them.
+  // Two registration statements in one file: check them without running them.
   expect(() => new Function(`${next}\nreturn 1`)).not.toThrow()
 })

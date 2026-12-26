@@ -163,7 +163,7 @@ export function protocolSummary(t: TFunction, id: ApiProtocolId): string {
     case 'mcp':
       return t('apiDocs.protocol.mcp.summary', {
         defaultValue:
-          'One JSON-RPC 2.0 endpoint for two tools: web_search and web_fetch.',
+          'Use JSON-RPC 2.0 to call web_search, web_fetch and safeguard_classifier.',
       })
   }
 }

@@ -80,7 +80,16 @@ const PROTOCOL_ALIASES: Record<ApiProtocolId, string[]> = {
   systemone: ['system one', 'systemone', 'typesafe', 'jev', 'decision'],
   'moonshot-service': ['moonshot', 'kimi', 'kimi code'],
   'deepseek-tools': ['deepseek', 'tools', 'search', 'fetch', 'alpha'],
-  mcp: ['mcp', 'json-rpc', 'jsonrpc', 'ide', 'agent'],
+  mcp: [
+    'mcp',
+    'web_search',
+    'web_fetch',
+    'safeguard_classifier',
+    'json-rpc',
+    'jsonrpc',
+    'ide',
+    'agent',
+  ],
 }
 
 const CLIENT_ALIASES: Record<ApiClientRouteId, string[]> = {

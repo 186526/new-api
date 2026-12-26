@@ -118,7 +118,7 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 		pinRoute,
 		middleware.TokenAuth(),
 		middleware.SystemPerformanceCheck(),
-		middleware.ModelRequestRateLimit(),
+		middleware.GatewayHook(), middleware.ModelRequestRateLimit(),
 		middleware.PrepareTaskPluginRoute(),
 		middleware.Distribute(),
 		controller.RelayTask,

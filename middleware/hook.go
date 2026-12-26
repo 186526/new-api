@@ -3,27 +3,21 @@ package middleware
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/hookjs"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relay/modelpath"
-	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/QuantumNous/new-api/setting/user_hook"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -111,7 +105,7 @@ var (
 	hookEpoch    uint64
 )
 
-// GatewayHook runs the administrator's JavaScript hooks and the token's user
+// GatewayHook runs the administrator's TypeScript hooks and the token's user
 // script against the relay request and the body of a non-streaming answer.
 //
 // It sits before the distributor, so a script may change the model or narrow
@@ -126,14 +120,26 @@ func GatewayHook() gin.HandlerFunc {
 		}
 		finishObservation := service.BeginGatewayObservation(c, IsResponsesWSFrame(c))
 		defer finishObservation()
+		service.CaptureSessionUsage(c)
 		service.CaptureGatewayBudget(c)
 		refreshHookScripts()
-		chain := resolveHookChain(c)
+		var chain []hookScope
+		if hookjs.HasScripts() || c.GetBool(string(constant.ContextKeyTokenHookScriptEnabled)) {
+			prepareHookTransport(c)
+			if requestModel(c) == "" && transportOf(c) == nil {
+				resolveInitialHookModel(c)
+			}
+			chain = resolveHookChain(c)
+		}
+		if len(chain) > 0 || hookjs.HasUpstreamScripts() {
+			c.Request = c.Request.WithContext(hookjs.WithExecutionRoute(c.Request.Context(), service.ReadSessionUsage(c), hookRoute(c)))
+		}
 		if len(chain) == 0 {
 			c.Next()
 			return
 		}
 		c.Set(hookRunningKey, true)
+
 		keys := make([]hookjs.Scope, 0, len(chain))
 		for _, item := range chain {
 			keys = append(keys, item.scope)
@@ -155,7 +161,7 @@ func GatewayHook() gin.HandlerFunc {
 			answerSynthetic(c, synthetic)
 			return
 		}
-		if c.GetBool(HookSkipResponseBufferKey) {
+		if c.GetBool(HookSkipResponseBufferKey) || c.Request.Method == http.MethodGet {
 			c.Next()
 			return
 		}
@@ -163,6 +169,7 @@ func GatewayHook() gin.HandlerFunc {
 		facts, _ := readHookFacts(c)
 		writer := &hookResponseWriter{
 			ResponseWriter: c.Writer,
+			request:        c,
 			responseChain:  responseChainOf(chain),
 			model:          model,
 			group:          c.GetString(string(constant.ContextKeyUserGroup)),
@@ -174,34 +181,15 @@ func GatewayHook() gin.HandlerFunc {
 	}
 }
 
-// resolver answers the administrator fields that may run for a request: the
-// selected key, then the model, then the empty fallback, each once, and never
-// a channel-bound upstream field.
+// Channel bindings only run on an upstream attempt.
 func resolveHookChain(c *gin.Context) []hookScope {
 	var chain []hookScope
-	seen := map[string]bool{}
-	for _, key := range []string{
-		hookjs.Select(requestModel(c), c.GetString(string(constant.ContextKeyUsingGroup))),
-	} {
-		if !hookjs.Loaded(key) || seen[key] {
-			continue
-		}
-		seen[key] = true
+	key := hookjs.Select(requestModel(c), c.GetString(string(constant.ContextKeyUsingGroup)))
+	if hookjs.Loaded(key) {
 		field, _ := hookjs.FieldFor(key)
-		if field.Key == "" && !hookjs.Loaded(key) {
-			// A runtime this build cannot create leaves the field unnamed; only
-			// the empty fallback key may answer without one.
-			for _, saved := range hookjs.SourceKeys() {
-				if saved == key {
-					field.Key = key
-					break
-				}
-			}
+		if !strings.HasPrefix(field.Binding, hookjs.BindingChannelPrefix) && field.Mode != hookjs.ModeUpstreamRequest && field.Mode != hookjs.ModeUpstreamError {
+			chain = append(chain, hookScope{scope: hookjs.Scope{Level: hookjs.ScopeGlobal, Key: key}, field: field})
 		}
-		if strings.HasPrefix(field.Binding, hookjs.BindingChannelPrefix) || field.Mode == hookjs.ModeUpstreamRequest || field.Mode == hookjs.ModeUpstreamError {
-			continue
-		}
-		chain = append(chain, hookScope{scope: hookjs.Scope{Level: hookjs.ScopeGlobal, Key: key}, field: field})
 	}
 	if user := boundUserScope(c); user.Key != "" {
 		chain = append(chain, hookScope{scope: user, user: true})
@@ -290,14 +278,28 @@ func responseChainOf(chain []hookScope) []hookScope {
 // administrator's rules judge its rewrite, and answers the rejection or the
 // synthetic body to write. It stops at the first answer.
 func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs.SyntheticRespond) {
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
+	transport := transportOf(c)
+	var body []byte
+	if transport != nil {
+		body = transport.document
+	} else {
+		if c.Request.Method == http.MethodGet || c.Request.Body == nil || common.IsMultipartFormContentType(c.GetHeader("Content-Type")) {
+			return nil, nil
+		}
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return nil, nil
+		}
+		c.Request.Body = io.NopCloser(storage)
+		body, err = storage.Bytes()
+		if err != nil {
+			return nil, nil
+		}
+	}
+	if !jsonObject(body) {
 		return nil, nil
 	}
-	body, err := storage.Bytes()
-	if err != nil || !jsonObject(body) {
-		return nil, nil
-	}
+	original := body
 	requestOrder := make([]hookScope, 0, len(chain))
 	for _, item := range chain {
 		if item.user {
@@ -332,6 +334,12 @@ func runRequestChain(c *gin.Context, chain []hookScope) (*hookRejection, *hookjs
 		}
 		body = next
 	}
+	if transport != nil && !bytes.Equal(original, body) && answer == nil {
+		transport.document = body
+		if err := transport.commit(c); err != nil {
+			return &hookRejection{status: http.StatusBadRequest, message: "cannot apply changes to the request"}, nil
+		}
+	}
 	return nil, answer
 }
 
@@ -362,7 +370,10 @@ func runOneRequestHook(c *gin.Context, item hookScope, body []byte) (*hookReject
 		c.Set(hookRejectionKey, true)
 		synthetic := &hookjs.SyntheticRespond{Protocol: SyntheticProtocolOf(c), Body: result.Body, Stream: requestStreams(body)}
 		return nil, synthetic, body
-	case hookjs.RequestActionRewrite:
+	case hookjs.RequestActionRewrite, hookjs.RequestActionPass:
+		if result.Action == hookjs.RequestActionPass {
+			result.Body, result.Model, result.Headers = nil, "", nil
+		}
 		next := applyHookRewrite(c, item, body, result, capabilities)
 		if rejection := rewriteRejection(c); rejection != nil {
 			return rejection, nil, body
@@ -407,748 +418,3 @@ func requestHeadersForUser(header http.Header) map[string][]string {
 	}
 	return visible
 }
-
-// hookCapabilities is what a scope's level may do to a request.
-type hookCapabilities struct {
-	modelRewrite bool
-	respond      bool
-	routing      bool
-	headers      bool
-}
-
-func capabilitiesFor(item hookScope) hookCapabilities {
-	if !item.user {
-		return hookCapabilities{modelRewrite: true, respond: true, routing: true, headers: true}
-	}
-	setting := user_hook.Get()
-	return hookCapabilities{
-		modelRewrite: setting.AllowModelRewrite,
-		respond:      setting.AllowRespond,
-		routing:      setting.AllowRoutingHints,
-	}
-}
-
-// applyHookRewrite applies what the scope may change and answers the body the
-// next scope sees.
-func applyHookRewrite(c *gin.Context, item hookScope, body []byte, result hookjs.RequestHookResult, capabilities hookCapabilities) []byte {
-	body = applyModelRewrite(c, item, body, result.Model, capabilities)
-	body = applyBodyRewrite(c, body, result.Body)
-	applyHeaderRewrite(c, result.Headers, capabilities.headers)
-	applyRoutingHints(c, item, result, capabilities)
-	applyPolicyOverride(c, item, result.Policy)
-	return body
-}
-
-// applyModelRewrite changes the request's model when the scope may, then
-// re-checks the new name against the token, the group and the System One guard.
-func applyModelRewrite(c *gin.Context, item hookScope, body []byte, modelName string, capabilities hookCapabilities) []byte {
-	modelName = strings.TrimSpace(modelName)
-	if modelName == "" {
-		return body
-	}
-	if !capabilities.modelRewrite {
-		logUserHookError(c, "model rewrite is disabled for this script")
-		return body
-	}
-	if modelName == requestModel(c) {
-		return body
-	}
-	if reason := modelRewriteRejected(c, modelName); reason != "" {
-		setHookRewriteRejection(c, reason)
-		return body
-	}
-	rewritten, err := setModelMember(body, modelName)
-	if err != nil {
-		logUserHookError(c, "the request hook's model rewrite is ignored: "+err.Error())
-		return body
-	}
-	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
-	c.Set("original_model", modelName)
-	c.Set(hookModelVerifiedKey, modelName)
-	modelpath.Apply(c)
-	// The body under KeyBodyStorage is also what a later reader opens, so the
-	// model rewrite stores it here instead of only returning it.
-	applyBodyRewrite(c, rewritten, nil)
-	return rewritten
-}
-
-// hookRewriteMessageKey carries the message of a rejection a rewrite caused.
-// The helper that applies the rewrite records it, and the hook that called
-// the helper turns it into the request's answer.
-const hookRewriteMessageKey = "gateway_hook_rewrite_rejection"
-
-func setHookRewriteRejection(c *gin.Context, message string) {
-	c.Set(hookRewriteMessageKey, message)
-}
-
-func hookRewriteMessageOf(c *gin.Context) (string, bool) {
-	message, found := c.Get(hookRewriteMessageKey)
-	text, isText := message.(string)
-	return text, found && isText && text != ""
-}
-
-// modelRewriteRejected answers why a rewritten model may not be used, or an
-// empty string. It applies the same rules the distributor applies to the
-// original model.
-func modelRewriteRejected(c *gin.Context, modelName string) string {
-	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
-		limits, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-		allowed, _ := limits.(map[string]bool)
-		if !TokenModelLimitAllows(allowed, modelName) {
-			return "the gateway's request hook selected a model this key may not use"
-		}
-	}
-	group := c.GetString(string(constant.ContextKeyUsingGroup))
-	if group == "" {
-		group = c.GetString(string(constant.ContextKeyUserGroup))
-	}
-	if !slices.Contains(VirtualModels(c, currentGroups(c)), modelName) && !modelNameOfferedInGroup(group, modelName) {
-		return "the gateway's request hook selected a model this group does not offer"
-	}
-	if common.IsSystemOneModel(modelName) && !relayconstant.IsSystemOnePath(c.Request.URL.Path) {
-		return "the gateway's request hook selected a model this route does not serve"
-	}
-	return ""
-}
-
-// rewriteRejection answers the rejection a rewrite caused, when the model it
-// chose is one the key may not use: the request stops instead of continuing
-// with the model the script asked for.
-func rewriteRejection(c *gin.Context) *hookRejection {
-	reason, rejected := hookRewriteMessageOf(c)
-	if !rejected {
-		return nil
-	}
-	c.Set(hookRejectionKey, true)
-	return &hookRejection{status: http.StatusForbidden, message: reason}
-}
-
-// applyRequestRewrite applies every rewrite of one administrator scope: the
-// body, the model, the headers and the routing hints.
-func applyRequestRewrite(c *gin.Context, original []byte, result hookjs.RequestHookResult) {
-	item := hookScope{scope: hookjs.Scope{Level: hookjs.ScopeGlobal}}
-	applyHookRewrite(c, item, original, result, capabilitiesFor(item))
-}
-
-// applyBodyRewrite stores replacement as the request body, or body when the
-// scope sent none, and answers what it stored. A model rewrite has already
-// stored its own body, so the caller passes the body it currently holds.
-func applyBodyRewrite(c *gin.Context, body, replacement []byte) []byte {
-	if len(replacement) > 0 {
-		body = replacement
-	}
-	storage, err := common.CreateBodyStorage(body)
-	if err != nil {
-		return body
-	}
-	c.Set(common.KeyBodyStorage, storage)
-	c.Set(common.KeyRawBodyStorage, storage)
-	c.Set(common.KeyRequestBody, nil)
-	if reader, readErr := storage.NewReader(); readErr == nil {
-		c.Request.Body = reader
-		c.Request.ContentLength = storage.Size()
-		c.Request.GetBody = storage.NewReader
-	}
-	return body
-}
-
-// applyHeaderRewrite applies the headers a scope may change. A user script's
-// request headers are ignored: they could rewrite the credentials the gateway
-// authenticated with.
-func applyHeaderRewrite(c *gin.Context, headers map[string][]string, allowed bool) {
-	if len(headers) == 0 {
-		return
-	}
-	if !allowed {
-		logUserHookError(c, "request header rewrite is ignored for a user script")
-		return
-	}
-	for name, values := range headers {
-		c.Request.Header.Del(name)
-		for _, value := range values {
-			c.Request.Header.Add(name, value)
-		}
-	}
-}
-
-// applyRoutingHints narrows the channels the distributor may select.
-func applyRoutingHints(c *gin.Context, item hookScope, result hookjs.RequestHookResult, capabilities hookCapabilities) {
-	var ignored []string
-	if result.PreferModel != "" && result.PreferModel != requestModel(c) {
-		if item.user && !hookPrefersModel(c, result.PreferModel) {
-			// A user's preferred model stays inside the key and its group whatever
-			// the model rewrite setting says; an unlisted name is ignored.
-			ignored = append(ignored, "prefer_model")
-		} else {
-			body, err := common.GetBodyStorage(c)
-			if err == nil {
-				if raw, readErr := body.Bytes(); readErr == nil {
-					if rewritten, setErr := setModelMember(raw, result.PreferModel); setErr == nil {
-						applyBodyRewrite(c, raw, rewritten)
-						common.SetContextKey(c, constant.ContextKeyOriginalModel, result.PreferModel)
-						c.Set("original_model", result.PreferModel)
-						c.Set(hookModelVerifiedKey, result.PreferModel)
-						modelpath.Apply(c)
-					}
-				}
-			}
-		}
-	}
-	if result.PreferGroup != "" && result.PreferGroup != common.GetContextKeyString(c, constant.ContextKeyUsingGroup) {
-		if item.user && !hookPrefersGroup(c, result.PreferGroup) {
-			ignored = append(ignored, "prefer_group")
-		} else {
-			dropAutoGroupState(c)
-			common.SetContextKey(c, constant.ContextKeyUsingGroup, result.PreferGroup)
-		}
-	}
-	if len(result.ChannelTags) > 0 || len(result.ExcludeChannels) > 0 {
-		if !capabilities.routing {
-			ignored = append(ignored, "channel_tags", "exclude_channels")
-		} else {
-			applyChannelHints(c, result.ChannelTags, result.ExcludeChannels)
-		}
-	}
-	if len(ignored) > 0 {
-		setAdminInfo(c, hookjs.RoutingIgnoredAdminKey, map[string]any{"scope": item.scope.String(), "ignored": ignored})
-	}
-	if result.PreferModel != "" || result.PreferGroup != "" || len(result.ChannelTags) > 0 || len(result.ExcludeChannels) > 0 {
-		setAdminInfo(c, hookjs.RoutingHintsAdminKey, map[string]any{
-			"scope": item.scope.String(), "prefer_model": result.PreferModel, "prefer_group": result.PreferGroup,
-			"channel_tags": result.ChannelTags, "exclude_channels": result.ExcludeChannels,
-		})
-	}
-}
-
-// applyChannelHints writes the tag and exclusion filters the distributor and
-// the retry loop honour without naming a channel's credentials.
-func applyChannelHints(c *gin.Context, tags []string, excluded []int) {
-	constraints := channelConstraintsOf(c)
-	if constraints == nil {
-		return
-	}
-	if len(tags) > 0 {
-		constraints.AddFilter(hostdto.ChannelFilter{Kind: hostdto.FilterChannelTags, ChannelTags: tags, MatchChannelTags: true})
-	}
-	if len(excluded) > 0 {
-		constraints.AddFilter(hostdto.ChannelFilter{Kind: hostdto.FilterExcludedChannels, ExcludedChannelIDs: excluded})
-	}
-}
-
-// applyPolicyOverride stores what a script chose. A user's choice only
-// narrows the gateway's own limits, so the relay reads it beside them: a user
-// may ask for the classifier, never skip it.
-func applyPolicyOverride(c *gin.Context, item hookScope, policy *hookjs.PolicyOverride) {
-	if policy == nil {
-		return
-	}
-	current := hookPolicyOf(c)
-	if policy.Safeguard == HookSafeguardSkip && item.user {
-		logUserHookError(c, "a user script may not skip the safeguard classifier")
-	}
-	if policy.Safeguard != "" && !(item.user && policy.Safeguard == HookSafeguardSkip) {
-		current.safeguard = policy.Safeguard
-		c.Set(hookPolicySafeguardKey, policy.Safeguard)
-	}
-	if policy.MaxRetries != nil && (current.retries == nil || *policy.MaxRetries < *current.retries) {
-		retries := *policy.MaxRetries
-		current.retries = &retries
-	}
-	if policy.TimeoutMs != nil && (current.timeout == nil || *policy.TimeoutMs < *current.timeout) {
-		timeout := *policy.TimeoutMs
-		current.timeout = &timeout
-	}
-	c.Set(hookPolicyDataKey, current)
-}
-
-// HookPolicy is the request-scoped policy a request Hook set.
-type HookPolicy struct {
-	Safeguard  string `json:"safeguard,omitempty"`
-	MaxRetries *int   `json:"max_retries,omitempty"`
-	TimeoutMs  *int   `json:"timeout_ms,omitempty"`
-}
-
-// hookPolicyDataKey carries the whole policy a script answered for the relay.
-const hookPolicyDataKey = "gateway_hook_policy"
-
-// HookPolicyOf answers the policy a request Hook set on this request.
-func HookPolicyOf(c *gin.Context) (HookPolicy, bool) {
-	if c == nil {
-		return HookPolicy{}, false
-	}
-	value, found := c.Get(hookPolicyDataKey)
-	if !found {
-		return HookPolicy{}, false
-	}
-	policy, ok := value.(hookPolicyAccumulator)
-	return policy.toHookPolicy(), ok
-}
-
-type hookPolicyAccumulator struct {
-	safeguard string
-	retries   *int
-	timeout   *int
-}
-
-func (acc hookPolicyAccumulator) toHookPolicy() HookPolicy {
-	return HookPolicy{Safeguard: acc.safeguard, MaxRetries: acc.retries, TimeoutMs: acc.timeout}
-}
-
-func hookPolicyOf(c *gin.Context) hookPolicyAccumulator {
-	if value, found := c.Get(hookPolicyDataKey); found {
-		if policy, ok := value.(hookPolicyAccumulator); ok {
-			return policy
-		}
-	}
-	return hookPolicyAccumulator{}
-}
-
-// respondAllowedOnTransport reports whether a transport can write a 200 answer
-// from the request Hook. The Responses WebSocket delivers its own frames, so
-// the relay writes a synthetic answer there in the completion shape.
-func respondAllowedOnTransport(c *gin.Context) bool {
-	return !UpstreamHookIsWebSocket(c)
-}
-
-// hookPrefersModel reports whether a user's preferred model stays inside the
-// models the token and its group allow.
-func hookPrefersModel(c *gin.Context, modelName string) bool {
-	if modelRewriteRejected(c, modelName) != "" {
-		return false
-	}
-	return true
-}
-
-// hookPrefersGroup reports whether the token may switch to a group.
-func hookPrefersGroup(c *gin.Context, group string) bool {
-	if group == "" {
-		return false
-	}
-	if current := c.GetString(string(constant.ContextKeyUsingGroup)); group == current {
-		return true
-	}
-	return serviceUsableGroup(c.GetString(string(constant.ContextKeyUserGroup)), group)
-}
-
-// dropAutoGroupState clears the auto-group rotation a preferred group replaces,
-// and merges the new group into the affinity key so the session follows it.
-func dropAutoGroupState(c *gin.Context) {
-	common.SetContextKey(c, constant.ContextKeyAutoGroup, "")
-	c.Set(string(constant.ContextKeyAutoGroup), "")
-	common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, 0)
-	common.SetContextKey(c, constant.ContextKeyAutoGroupRetryIndex, 0)
-}
-
-// hookResponseWriter buffers a complete answer so the response hooks can
-// rewrite it before the client sees a byte of it. A streamed answer is passed
-// straight through.
-type hookResponseWriter struct {
-	gin.ResponseWriter
-	responseChain []hookScope
-	model         string
-	group         string
-	facts         hookFacts
-	overflow      bool
-	streamed      bool
-	buffer        bytes.Buffer
-	status        int
-}
-
-func (writer *hookResponseWriter) WriteHeader(status int) {
-	if writer.status == 0 {
-		writer.status = status
-	}
-}
-
-func (writer *hookResponseWriter) Write(data []byte) (int, error) {
-	if writer.overflow {
-		return writer.ResponseWriter.Write(data)
-	}
-	if writer.buffer.Len()+len(data) > hookResponseRewriteLimit {
-		writer.overflow = true
-		writer.ResponseWriter.WriteHeader(writer.statusOrOK())
-		if _, err := writer.ResponseWriter.Write(writer.buffer.Bytes()); err != nil {
-			return 0, err
-		}
-		writer.buffer.Reset()
-		return writer.ResponseWriter.Write(data)
-	}
-	if !writer.streamed {
-		writer.buffer.Write(data)
-		return len(data), nil
-	}
-	return writer.ResponseWriter.Write(data)
-}
-
-func (writer *hookResponseWriter) WriteString(text string) (int, error) {
-	return writer.Write([]byte(text))
-}
-
-func (writer *hookResponseWriter) Flush() {
-	writer.streamed = true
-	writer.ResponseWriter.WriteHeader(writer.statusOrOK())
-	if writer.buffer.Len() > 0 {
-		_, _ = writer.ResponseWriter.Write(writer.buffer.Bytes())
-		writer.buffer.Reset()
-	}
-	writer.ResponseWriter.Flush()
-}
-
-func (writer *hookResponseWriter) statusOrOK() int {
-	if writer.status == 0 {
-		return http.StatusOK
-	}
-	return writer.status
-}
-
-// finish offers a complete buffered answer to the response chain and writes
-// what the chain answered.
-func (writer *hookResponseWriter) finish(ctx context.Context, c *gin.Context) {
-	if writer.overflow || writer.streamed {
-		return
-	}
-	status, body := writer.statusOrOK(), writer.buffer.Bytes()
-	if len(body) > 0 && jsonObject(body) {
-		outcome := applyResponseChain(ctx, c, writer.responseChain, writer.model, writer.group, writer.facts, status, body, writer.Header())
-		if outcome.rejected != nil {
-			writer.writeRejection(c, outcome.rejected)
-			return
-		}
-		status, body = outcome.status, outcome.body
-	}
-	writer.Header().Set("Content-Length", jsonNumber(len(body)))
-	writer.ResponseWriter.WriteHeader(status)
-	if len(body) > 0 {
-		_, _ = writer.ResponseWriter.Write(body)
-	}
-}
-
-// responseOutcome is what the response chain answered.
-type responseOutcome struct {
-	status   int
-	body     []byte
-	rejected *hookRejection
-}
-
-// applyResponseChain offers the answer to each scope, the administrator's
-// first. A rejection replaces the answer with the protocol's error body.
-func applyResponseChain(ctx context.Context, c *gin.Context, chain []hookScope, modelName, group string, facts hookFacts, status int, body []byte, header http.Header) responseOutcome {
-	for _, item := range chain {
-		if item.scope.Key == "" {
-			continue
-		}
-		input := hookjs.ResponseHookInput{
-			Headers:    cloneResponseHeaders(header),
-			Body:       body,
-			StatusCode: status,
-			Info:       facts.fill(hookjs.HookInfo{Model: modelName, Group: group}),
-		}
-		if item.user {
-			input.ScopeLevel = hookjs.ScopeUser
-		}
-		result, called := hookjs.RunResponseScope(ctx, item.scope, input)
-		if !called {
-			continue
-		}
-		switch result.Action {
-		case hookjs.ResponseActionReject:
-			message := strings.TrimSpace(result.Message)
-			if message == "" {
-				message = "the gateway's response hook refused this answer"
-			}
-			setAdminInfo(c, hookjs.HookRejectAdminKey, map[string]any{"scope": item.scope.String(), "status": result.Status})
-			return responseOutcome{rejected: &hookRejection{status: responseRejectStatus(result.Status), message: message}}
-		case hookjs.ResponseActionRewrite:
-			body = result.Body
-			if item.user {
-				header = applyResponseHeaders(header, result.Headers, true)
-			} else {
-				header = applyResponseHeaders(header, result.Headers, false)
-			}
-		}
-	}
-	return responseOutcome{status: status, body: body}
-}
-
-// applyResponseHeaders replaces a response's headers, keeping a user to the
-// X-* names it may add.
-func applyResponseHeaders(header http.Header, values map[string][]string, userOnly bool) http.Header {
-	for name, entries := range values {
-		if userOnly && !strings.HasPrefix(strings.ToLower(name), "x-hook-") {
-			continue
-		}
-		header.Del(name)
-		for _, value := range entries {
-			header.Add(name, value)
-		}
-	}
-	return header
-}
-
-// responseRejectStatus keeps a rejection inside 4xx.
-func responseRejectStatus(status int) int {
-	if status < 400 || status > 499 {
-		return http.StatusUnprocessableEntity
-	}
-	return status
-}
-
-// writeRejection answers the client with the error body of its protocol.
-func (writer *hookResponseWriter) writeRejection(c *gin.Context, rejection *hookRejection) {
-	body := hookjs.SyntheticErrorBody(SyntheticProtocolOf(c), rejection.status, rejection.message)
-	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	writer.Header().Set("Content-Length", jsonNumber(len(body)))
-	writer.ResponseWriter.WriteHeader(rejection.status)
-	_, _ = writer.ResponseWriter.Write(body)
-}
-
-// refreshHookScripts re-reads the script setting when it changed and enough
-// time has passed since the last load. A saved setting bumps the scripts
-// epoch, which skips the interval so the next request already runs the new
-// script.
-func refreshHookScripts() {
-	hookLoadMu.Lock()
-	defer hookLoadMu.Unlock()
-	epoch := hookjs.Epoch()
-	if epoch == hookEpoch && time.Since(hookLoadedAt) < hookLoadInterval {
-		return
-	}
-	hookEpoch = epoch
-	hookLoadedAt = time.Now()
-	raw := model_setting.GetGlobalSettings().HookJSValue()
-	if raw == hookLoaded {
-		return
-	}
-	if published, ok := hookjs.LoadedSetting(); ok && published == raw {
-		// A save already compiled this text. A build without the runtime cannot
-		// create a runtime for it, so the reload is left for a build that can.
-		if hookjs.Bundled() {
-			hookLoaded = raw
-			return
-		}
-	}
-	sources, err := hookjs.ParseScripts(raw)
-	if err != nil {
-		common.SysLog("gateway hook: invalid hookjs setting ignored: " + err.Error())
-		return
-	}
-	if err := hookjs.LoadSetting(raw, sources); err != nil {
-		common.SysLog("gateway hook: scripts not loaded: " + err.Error())
-		return
-	}
-	hookLoaded = raw
-}
-
-// callRequestHook runs one scope's request Hook with a deadline of its own.
-func callRequestHook(c *gin.Context, item hookScope, body []byte) (hookjs.RequestHookResult, bool) {
-	budget := hookCallTimeout
-	if item.user {
-		budget = hookjs.UserCallBudget
-	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), budget)
-	defer cancel()
-	input := requestHookInput(c, item, body)
-	if item.run != nil {
-		return item.run(input)
-	}
-	return hookjs.RunRequestScope(ctx, item.scope, input)
-}
-
-// requestHookInfo answers the read-only facts a script reads.
-func requestHookInfo(c *gin.Context, modelName, group string, body []byte) hookjs.HookInfo {
-	facts, _ := readHookFacts(c)
-	return facts.fill(hookjs.HookInfo{
-		Model:     modelName,
-		Group:     group,
-		Path:      c.Request.URL.Path,
-		Method:    c.Request.Method,
-		Stream:    requestStreams(body),
-		RequestID: c.GetString(common.RequestIdKey),
-	})
-}
-
-// readHookFacts computes the read-only request facts from the stored body once
-// and caches them on the context.
-func readHookFacts(c *gin.Context) (hookFacts, bool) {
-	if cached, found := c.Get(hookFactsKey); found {
-		if facts, ok := cached.(hookFacts); ok {
-			return facts, true
-		}
-	}
-	facts := hookFacts{
-		tokenGroup: c.GetString(string(constant.ContextKeyUserGroup)),
-		tokenID:    c.GetInt(string(constant.ContextKeyTokenId)),
-		tokenName:  c.GetString("token_name"),
-	}
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
-		return facts, false
-	}
-	body, err := storage.Bytes()
-	if err != nil {
-		return facts, false
-	}
-	read := hookjs.BodyFactsFor(body)
-	facts.hasTools, facts.contextChars = read.HasTools, read.ContextChars
-	facts.hasImages, facts.hasAudio, facts.toolNames = read.HasImages, read.HasAudio, read.ToolNames
-	c.Set(hookFactsKey, facts)
-	return facts, true
-}
-
-// fill copies the facts into a HookInfo handed to a script.
-func (facts hookFacts) fill(info hookjs.HookInfo) hookjs.HookInfo {
-	info.TokenGroup = facts.tokenGroup
-	info.TokenID = facts.tokenID
-	info.TokenName = facts.tokenName
-	info.HasTools = facts.hasTools
-	info.ContextChars = facts.contextChars
-	info.HasImages = facts.hasImages
-	info.HasAudio = facts.hasAudio
-	info.ToolNames = facts.toolNames
-	return info
-}
-
-type hookRejection struct {
-	status  int
-	message string
-}
-
-func hookStatusCode(status int) int {
-	if status < 400 || status > 599 {
-		return http.StatusForbidden
-	}
-	return status
-}
-
-// answerHookRejection writes the rejection in the error shape of the inbound
-// protocol.
-func answerHookRejection(c *gin.Context, rejection *hookRejection) {
-	body := hookjs.SyntheticErrorBody(SyntheticProtocolOf(c), rejection.status, rejection.message)
-	c.Header("Content-Type", "application/json; charset=utf-8")
-	c.Header("Content-Length", jsonNumber(len(body)))
-	c.Status(rejection.status)
-	_, _ = c.Writer.Write(body)
-	c.Abort()
-}
-
-// answerSynthetic writes the request Hook's own answer and stops the chain.
-func answerSynthetic(c *gin.Context, synthetic *hookjs.SyntheticRespond) {
-	if err := hookjs.WriteSyntheticResponse(c, synthetic.Protocol, synthetic.Body, synthetic.Stream); err != nil {
-		c.Header("Content-Type", "application/json; charset=utf-8")
-		body := hookjs.SyntheticErrorBody(SyntheticProtocolOf(c), http.StatusBadRequest, "the gateway's request hook answered an invalid body")
-		c.Status(http.StatusBadRequest)
-		_, _ = c.Writer.Write(body)
-	}
-	c.Abort()
-}
-
-// setModelMember replaces the top-level model value and keeps every other byte
-// of the body as the client wrote it.
-func setModelMember(body []byte, model string) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return nil, fmt.Errorf("the body is not a JSON object")
-	}
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, _ := keyToken.(string)
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		if key == "model" {
-			encoded, err := json.Marshal(model)
-			if err != nil {
-				return nil, err
-			}
-			// InputOffset counts the value itself, so the value starts as many
-			// bytes before it as the raw message is long.
-			start := int(decoder.InputOffset()) - len(value)
-			rewritten := make([]byte, 0, len(body)-len(value)+len(encoded))
-			rewritten = append(rewritten, body[:start]...)
-			rewritten = append(rewritten, encoded...)
-			return append(rewritten, body[start+len(value):]...), nil
-		}
-	}
-	return nil, fmt.Errorf("the body has no model member")
-}
-
-func jsonObject(body []byte) bool {
-	trimmed := bytes.TrimSpace(body)
-	return len(trimmed) > 0 && trimmed[0] == '{'
-}
-
-func requestStreams(body []byte) bool {
-	return bytes.Contains(body, []byte(`"stream":true`)) || bytes.Contains(body, []byte(`"stream": true`))
-}
-
-func cloneResponseHeaders(header http.Header) map[string][]string {
-	clone := make(map[string][]string, len(header))
-	for name, values := range header {
-		clone[name] = append([]string(nil), values...)
-	}
-	return clone
-}
-
-func jsonNumber(value int) string {
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
-}
-
-// logUserHookError records a limitation a user script hit, so the operator can
-// explain it while the request itself is unaffected.
-func logUserHookError(c *gin.Context, message string) {
-	setAdminInfo(c, hookjs.UserHookErrorAdminKey, map[string]any{"message": message})
-}
-
-// setAdminInfo records one entry of other.admin_info that the consume log
-// publishes. Only an administrator reads it.
-func setAdminInfo(c *gin.Context, key string, value any) {
-	entries, _ := c.Get(hookAdminInfoKey)
-	current, _ := entries.(map[string]any)
-	if current == nil {
-		current = map[string]any{}
-	}
-	if _, exists := current[key]; exists && key != hookjs.UserHookErrorAdminKey {
-		return
-	}
-	current[key] = value
-	c.Set(hookAdminInfoKey, current)
-}
-
-// HookAdminInfo answers the entries the Hook recorded for other.admin_info.
-func HookAdminInfo(c *gin.Context) map[string]any {
-	entries, _ := c.Get(hookAdminInfoKey)
-	current, _ := entries.(map[string]any)
-	return current
-}
-
-// UpstreamErrorAttempt applies an upstream_error verdict to the retry loop. A
-// retry marks the channel as retryable, and a fail replaces the message the
-// client reads. It answers the error unchanged when the Hook said nothing.
-func UpstreamErrorAttempt(c *gin.Context, apiErr *relaykittypes.NewAPIError, channelId int, body []byte) *relaykittypes.NewAPIError {
-	if c == nil || apiErr == nil {
-		return apiErr
-	}
-	status := apiErr.StatusCode
-	result, called := UpstreamErrorHook(c, channelId, status, body)
-	if !called {
-		return apiErr
-	}
-	switch result.Action {
-	case hookjs.UpstreamErrorRetry:
-		retried := relaykittypes.NewErrorWithStatusCode(fmt.Errorf("%s", apiErr.Error()), relaykittypes.ErrorCodeDoRequestFailed, apiErr.StatusCode)
-		retried.RelayError = apiErr.RelayError
-		return retried
-	case hookjs.UpstreamErrorFail:
-		return relaykittypes.NewError(fmt.Errorf("%s", result.Message), apiErr.GetErrorCode(), relaykittypes.ErrOptionWithStatusCode(apiErr.StatusCode), relaykittypes.ErrOptionWithSkipRetry())
-	default:
-		return apiErr
-	}
-}
-
-const hookAdminInfoKey = "gateway_hook_admin_info"

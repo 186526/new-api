@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { MonacoEditor } from '@/components/monaco-editor'
+import { HookCodeEditor } from '@/components/hook-code-editor'
 import { Field, FieldLabel } from '@/components/ui/field'
 
 import type { UserHookTestMode } from '../types'
@@ -36,16 +36,18 @@ export function HookScriptEditor(props: {
   onChange: (value: string) => void
   errorLine?: number
   invalid?: boolean
+  maxBytes?: number
 }) {
   const { t } = useTranslation()
   const fullLabel = t(phaseLabels[props.phase] ?? 'Script')
   return (
     <Field data-invalid={props.invalid || undefined}>
       <FieldLabel>{fullLabel}</FieldLabel>
-      <MonacoEditor
+      <HookCodeEditor
         value={props.value}
-        language='javascript'
+
         hookScope='user'
+        maxBytes={props.maxBytes}
         onChange={props.onChange}
         readOnly={false}
         errorLine={props.errorLine}

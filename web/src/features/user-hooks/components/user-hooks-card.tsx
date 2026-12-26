@@ -32,10 +32,7 @@ import { hookErrorCode, saveNewScript, scriptValues } from '../lib/actions'
 import type { UserHookDetail, UserHookFormValues } from '../types'
 import { UserHooksView } from './user-hooks-view'
 
-const BLANK_SCRIPT = `function requestHook(input) {
-  return { action: 'pass' }
-}
-`
+const BLANK_SCRIPT = `request.on().addHook(() => ({ action: 'pass' }))`
 
 function newDraft(): UserHookFormValues {
   return {
@@ -43,8 +40,6 @@ function newDraft(): UserHookFormValues {
     description: '',
     mode: 'gateway',
     enabled: true,
-    // The save endpoint compiles every source as a request script first.
-    // Keep text-to-tool recovery on so a redaction draft can still be saved.
     script: BLANK_SCRIPT,
   }
 }

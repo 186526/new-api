@@ -6,10 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
+
 	"errors"
 	"fmt"
-	"sort"
+
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -116,12 +117,12 @@ func newWASIRuntimeFactory(ctx context.Context, memoryPages uint32) (*wasiRuntim
 		WithCompilationCache(cache).
 		WithMemoryLimitPages(memoryPages).
 		WithCloseOnContextDone(true))
-	// The QuickJS build imports its C environment as "env"; the reactor needs
-	// no host functions from it, so an empty module satisfies the import.
+	// The bridge exposes bounded utilities, with permissions from the caller.
 	if _, err := runtime.NewHostModuleBuilder("env").
 		NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(context.Context, api.Module, []uint64) {}), []api.ValueType{api.ValueTypeI32}, nil).
 		Export("emscripten_notify_memory_growth").
+		NewFunctionBuilder().WithFunc(callUtility).Export("hook_utility").
 		Instantiate(ctx); err != nil {
 		_ = runtime.Close(ctx)
 		_ = cache.Close(ctx)
@@ -166,7 +167,7 @@ func (f *wasiRuntimeFactory) withConfig(config string) runnerFactory {
 // limited to the functions allowAdmin permits.
 func (f *wasiRuntimeFactory) withUtilities(allowAdmin bool) runnerFactory {
 	copied := *f
-	copied.utilities = hostUtility{Allowed: allowAdmin}
+	copied.utilities.Allowed = allowAdmin
 	return &copied
 }
 
@@ -208,7 +209,7 @@ func (f *wasiRuntimeFactory) newRunner(ctx context.Context, source string) (runn
 		initialize:   module.ExportedFunction("_initialize"),
 		context:      module.ExportedFunction("qjs_get_context"),
 		eval:         module.ExportedFunction("JS_Eval"),
-		freeJS:       module.ExportedFunction("JS_FreeValue"),
+		freeJS:       module.ExportedFunction("qjs_free_value"),
 		dump:         module.ExportedFunction("js_std_dump_error"),
 		toStringFn:   module.ExportedFunction("JS_ToCStringLen2"),
 		freeStringFn: module.ExportedFunction("JS_FreeCString"),
@@ -337,6 +338,8 @@ func (r *wasiRuntime) Run(ctx context.Context, encodedCall []byte) ([]byte, erro
 	}
 	r.output.Reset()
 	r.stdout.Reset()
+	scope := &utilityCallScope{utilities: r.utilities}
+	ctx = context.WithValue(ctx, utilityKey{}, scope)
 	if err := r.declareUtilities(ctx); err != nil {
 		return nil, err
 	}
@@ -349,7 +352,22 @@ func (r *wasiRuntime) Run(ctx context.Context, encodedCall []byte) ([]byte, erro
 	if err := r.evalDiscarding(ctx, literal); err != nil {
 		return nil, err
 	}
-	return r.evalString(ctx, hookCallProgram())
+	scope.dispatch = true
+	scope.request = gjson.GetBytes(encodedCall, "kind").String() == "request"
+	if err := r.evalDiscarding(ctx, hookCallProgram()); err != nil {
+		return nil, err
+	}
+	jobs, err := r.module.ExportedFunction("qjs_drain").Call(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if int32(jobs[0]) < 0 {
+		return nil, fmt.Errorf("QuickJS job: %s", r.exceptionText(ctx))
+	}
+	scope.request, scope.dispatch = false, false
+	return r.evalString(ctx, `if (globalThis.__hookFailure) throw new Error(globalThis.__hookFailure);
+if (typeof globalThis.__hookResult !== "string") throw new Error("unresolved Hook promise");
+((answer)=>{globalThis.__hookInput=globalThis.__hookResult=undefined;return answer})(globalThis.__hookResult)`)
 }
 
 // declareUtilities installs globalThis.__newapiUtil once per instance, before
@@ -359,7 +377,7 @@ func (r *wasiRuntime) declareUtilities(ctx context.Context) error {
 		return nil
 	}
 	r.utilitiesDeclared = true
-	return r.evalDiscarding(ctx, hostUtilityProgram(r.utilities))
+	return r.evalDiscarding(ctx, ruleProgram)
 }
 
 // declareHookUtilities installs hookUtils (and the administrator's __hookConfig)
@@ -380,6 +398,13 @@ func hookUtilitiesProgram(utilities hostUtility, config string) string {
 	if config != "" {
 		configLine = "globalThis.__hookConfig=" + config + ";\n"
 	}
+	if !utilities.Allowed {
+		return configLine + `delete globalThis.upstream;const hookUtils=Object.freeze({
+          sha256(t){return __newapiUtil("sha256",t)},
+          base64_encode(t){return __newapiUtil("base64_encode",t)},
+          base64_decode(t){return __newapiUtil("base64_decode",t)}
+        })`
+	}
 	return configLine +
 		"globalThis.hookUtils={\n" +
 		"sha256:function(t){return " + utilityCall("sha256", "String(t)") + ";},\n" +
@@ -389,8 +414,8 @@ func hookUtilitiesProgram(utilities hostUtility, config string) string {
 		"uuid:function(){return " + utilityCall("uuid", `""`, `""`) + ";},\n" +
 		"kv:{\n" +
 		"get:function(k){var r=" + utilityCall("kv_get", "String(k)") + ";return r&&r.found?r.value:undefined;},\n" +
-		"set:function(k,v,o){return " + utilityCall("kv_set", "String(k)", "JSON.stringify({value:String(v),ttl_ms:(o&&Number(o.ttl_ms))||0})") + `==="true";},\n` +
-		"delete:function(k){return " + utilityCall("kv_delete", "String(k)") + `==="true";}\n` +
+		"set:function(k,v,o){return " + utilityCall("kv_set", "String(k)", "JSON.stringify({value:String(v),ttl_ms:(o&&Number(o.ttl_ms))||0})") + ";},\n" +
+		"delete:function(k){return " + utilityCall("kv_delete", "String(k)") + ";}\n" +
 		"}\n" +
 		"};\n"
 }
@@ -405,139 +430,40 @@ func utilityCall(name string, arguments ...string) string {
 	return answer + strings.Join(arguments, ",") + ")"
 }
 
-// hostUtilityProgram answers the program that installs __newapiUtil. The
-// function answers undefined for a name the instance may not use, so a script
-// sees a missing value rather than a host error.
-func hostUtilityProgram(utilities hostUtility) string {
-	callable := make(map[string]bool, 5)
-	callable["sha256"] = true
-	callable["base64_encode"] = true
-	callable["base64_decode"] = true
-	if utilities.Allowed {
-		callable["hmac_sha256"] = true
-		callable["uuid"] = true
-		callable["kv_get"] = true
-		callable["kv_set"] = true
-		callable["kv_delete"] = true
-	}
-	names := make([]string, 0, len(callable))
-	for name := range callable {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	entries := make([]string, 0, len(names))
-	for _, name := range names {
-		entries = append(entries, fmt.Sprintf("%q:%q", name, name))
-	}
-	return "globalThis.__newapiHostAnswer=undefined;\n" +
-		"globalThis.__newapiUtil=function(name,first,second){var allowed=({" + strings.Join(entries, ",") + "});" +
-		"if(!allowed[name]){return undefined;}" +
-		"if(globalThis.__newapiHostAnswer===undefined){" +
-		"throw \"" + hostRequestTag + "\"+JSON.stringify([name,String(first===undefined?\"\":first),String(second===undefined?\"\":second)]);" +
-		"}" +
-		"var value=globalThis.__newapiHostAnswer;globalThis.__newapiHostAnswer=undefined;return value;};\n"
-}
-
-// runScript evaluates the author's script in its own program the first time
-// this instance runs, and reports the error it threw since then. Re-evaluating
-// it would redeclare a top-level const on the second call.
 func (r *wasiRuntime) runScript(ctx context.Context) error {
 	if !r.scriptRan {
 		r.scriptRan = true
-		_, r.scriptErr = r.evalSequence(ctx, func() ([]uint64, error) {
-			return r.evalProgram(ctx, r.source, jsEvalGlobal|jsEvalStrict)
-		})
+		r.scriptErr = r.evalDiscarding(ctx, r.source)
 	}
 	return r.scriptErr
 }
 
-// evalString evaluates source and answers the text its value reads as.
+func (r *wasiRuntime) evaluate(ctx context.Context, source string) (uint64, error) {
+	values, err := r.evalProgram(ctx, source, jsEvalGlobal|jsEvalStrict)
+	if err != nil {
+		return 0, err
+	}
+	if uint32(values[0]>>32) == jsTagException {
+		return 0, fmt.Errorf("quickjs evaluation failed: %s", r.exceptionText(ctx))
+	}
+	return values[0], nil
+}
+
 func (r *wasiRuntime) evalString(ctx context.Context, source string) ([]byte, error) {
-	values, err := r.evalSequence(ctx, func() ([]uint64, error) {
-		return r.evalProgram(ctx, source, jsEvalGlobal|jsEvalStrict)
-	})
+	value, err := r.evaluate(ctx, source)
 	if err != nil {
 		return nil, err
-	}
-	value := values[0]
-	if uint32(value>>32) == jsTagException {
-		return nil, fmt.Errorf("quickjs evaluation failed: %s", r.exceptionText(ctx))
 	}
 	defer r.releaseValue(ctx, value)
 	return r.readString(ctx, value)
 }
 
-// evalDiscarding runs source for its effect and drops the value it answers.
-// The value is not converted to a string, because the last statement of a
-// program may well answer an object and the conversion would fail.
 func (r *wasiRuntime) evalDiscarding(ctx context.Context, source string) error {
-	_, err := r.evalSequence(ctx, func() ([]uint64, error) {
-		return r.evalProgram(ctx, source, jsEvalGlobal|jsEvalStrict)
-	})
+	value, err := r.evaluate(ctx, source)
+	if err == nil {
+		r.releaseValue(ctx, value)
+	}
 	return err
-}
-
-// hostRequestTag prefixes the exception a script throws when it asks the host
-// for a utility. The tag keeps a program that throws this string apart from an
-// ordinary failure even when the script's own code is what throws it.
-const hostRequestTag = "newapi-host:"
-
-// hostRequestFieldLimit bounds one field of a request, so a script cannot
-// pass a megabyte through the exception path.
-const hostRequestFieldLimit = 64 << 10
-
-// evalSequence evaluates one program, answering every host utility it asks for
-// and replaying it from the start. Each replay answers one more call, so the
-// loop ends when the program finishes or throws something else.
-func (r *wasiRuntime) evalSequence(ctx context.Context, evaluate func() ([]uint64, error)) ([]uint64, error) {
-	answered := 0
-	for {
-		values, err := evaluate()
-		if err == nil {
-			return values, nil
-		}
-		name, first, second, ok := parseHostRequest(err)
-		if !ok {
-			return nil, err
-		}
-		if answered >= utilityUDPLimit {
-			return nil, fmt.Errorf("quickjs script asked for more than %d host utilities", utilityUDPLimit)
-		}
-		value, ok := r.utilities.call(name, first, second)
-		if !ok {
-			return nil, fmt.Errorf("quickjs host utility %q failed", name)
-		}
-		if err := r.evalDiscarding(ctx, hostAnswerProgram(value)); err != nil {
-			return nil, err
-		}
-		answered++
-	}
-}
-
-// hostAnswerProgram stores the answer a utility returned where the next replay
-// reads it.
-func hostAnswerProgram(value string) string {
-	return "globalThis.__newapiHostAnswer=" + asciiJSONLiteral([]byte(value)) + ";\n"
-}
-
-// parseHostRequest reads a host request out of a QuickJS exception message.
-func parseHostRequest(err error) (name, first, second string, ok bool) {
-	message := err.Error()
-	index := strings.Index(message, hostRequestTag)
-	if index < 0 {
-		return "", "", "", false
-	}
-	payload := strings.TrimSpace(message[index+len(hostRequestTag):])
-	var fields []string
-	if json.Unmarshal([]byte(payload), &fields) != nil || len(fields) != 3 {
-		return "", "", "", false
-	}
-	for _, field := range fields {
-		if len(field) > hostRequestFieldLimit {
-			return "", "", "", false
-		}
-	}
-	return fields[0], fields[1], fields[2], true
 }
 
 // evalProgram hands source to the reactor with the given evaluation flags.
@@ -627,7 +553,7 @@ func (r *wasiRuntime) toString(ctx context.Context, value uint64) (uint32, error
 	if r.toStringFn == nil {
 		return 0, errors.New("quickjs reactor is missing JS_ToCStringLen2")
 	}
-	values, err := r.toStringFn.Call(ctx, uint64(r.ctxPtr), 0, value, 1)
+	values, err := r.toStringFn.Call(ctx, uint64(r.ctxPtr), 0, value, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -650,52 +576,4 @@ func (r *wasiRuntime) close(ctx context.Context) error {
 		_, _ = destroy.Call(ctx)
 	}
 	return r.module.Close(ctx)
-}
-
-// memoryPipeLimit caps the bytes one pipe keeps. The WASM linear memory limit
-// does not bound a host bytes.Buffer, so a script that loops on console.log
-// would grow the Go heap until the call timeout; output past the cap is
-// dropped and the script keeps running.
-const memoryPipeLimit = 64 << 10
-
-// memoryPipe provides WASI descriptors backed only by in-memory bytes.
-type memoryPipe struct {
-	mu      sync.Mutex
-	buffer  bytes.Buffer
-	dropped bool
-}
-
-func newMemoryPipe() *memoryPipe {
-	return &memoryPipe{}
-}
-
-func (p *memoryPipe) Read([]byte) (int, error) {
-	return 0, errors.New("stdin is disabled")
-}
-
-func (p *memoryPipe) Write(data []byte) (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if remaining := memoryPipeLimit - p.buffer.Len(); remaining <= 0 {
-		p.dropped = true
-		return len(data), nil
-	} else if len(data) > remaining {
-		_, _ = p.buffer.Write(data[:remaining])
-		p.dropped = true
-		return len(data), nil
-	}
-	return p.buffer.Write(data)
-}
-
-func (p *memoryPipe) Reset() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.buffer.Reset()
-	p.dropped = false
-}
-
-func (p *memoryPipe) Bytes() []byte {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.buffer.Bytes()
 }

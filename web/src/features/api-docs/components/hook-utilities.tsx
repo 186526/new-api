@@ -1,3 +1,21 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
 import { useTranslation } from 'react-i18next'
 
 import { HookCode } from './hook-code'
@@ -57,16 +75,25 @@ export function HookUtilities() {
           </tbody>
         </table>
       </div>
+      <p>{t('hooksGuide.tools')}</p>
       <HookCode
-        title='fingerprint.js'
-        code={`function requestHook(input) {
-  const messages = input.body?.messages ?? []
+        title='hook.ts'
+        code={`request.on({family:'conversation'}).where(it => it.messages?.[0]?.content === 'Go docs')
+  .addHook(async (_,ctx) => {
+    const hits = await ctx.tools.search({query:'Go documentation'})
+    ctx.state.sources = hits.results.slice(0, 3)
+  })`}
+      />
+      <HookCode
+        title='fingerprint.ts'
+        code={`request.on({family:'conversation'}).addHook((it,ctx) => {
+  const messages = it.messages ?? []
   const last = messages[messages.length - 1]?.content ?? ''
   return {
     action: 'rewrite',
     headers: { 'X-Hook-Fingerprint': [hookUtils.sha256(String(last))] }
   }
-}`}
+})`}
       />
       <p className='text-muted-foreground'>
         {t('hooksGuide.utils.kv', {
@@ -81,14 +108,14 @@ export function HookUtilities() {
         })}
       </p>
       <HookCode
-        title='config.js'
-        code={`function requestHook(input) {
-  const blocked = __hookConfig?.blocked_tools
-  if (Array.isArray(blocked) && input.info.tool_names?.some((name) => blocked.includes(name))) {
+        title='config.ts'
+        code={`request.on({family:'conversation'}).addHook((it,ctx) => {
+  const blocked = ctx.config?.blocked_tools
+  if (Array.isArray(blocked) && ctx.request.tool_names?.some((name) => blocked.includes(name))) {
     return { action: 'reject', status: 403, message: 'That tool is not available.' }
   }
   return { action: 'pass' }
-}`}
+})`}
       />
     </>
   )

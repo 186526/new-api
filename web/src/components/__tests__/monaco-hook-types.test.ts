@@ -27,8 +27,12 @@ import { hookTemplates } from '@/features/system-settings/models/hookjs-template
 
 import { createHookRegistry } from '../monaco-hook-types'
 
-function check(source: string, scope = 'user', external = false) {
-  const file = 'example.js'
+function check(
+  source: string,
+  scope = 'user',
+  external = false,
+  file = 'example.js'
+) {
   const declaration = `types.${scope}.d.ts`
   const files = new Map([
     [file, source],
@@ -166,10 +170,16 @@ it('narrows the stream observation and fallback by kind', () => {
 
 it('checks the scripts offered by the editor and Playground', () => {
   for (const sample of playgroundHookSamples) {
-    expect(check(sample.script).errors, sample.label).toEqual([])
+    expect(
+      check(sample.script, 'user', false, 'hook.ts').errors,
+      sample.label
+    ).toEqual([])
   }
   for (const template of hookTemplates) {
-    expect(check(template.render(), 'global').errors, template.name).toEqual([])
+    expect(
+      check(template.render(), 'global', false, 'hook.ts').errors,
+      template.name
+    ).toEqual([])
   }
 })
 
@@ -189,3 +199,16 @@ it.each(['global', 'user'])(
     expect(result.errors).toEqual([])
   }
 )
+
+it('checks family fields, session immutability and event capabilities in TypeScript', () => {
+  const script = `const max: number = 5
+ request.on({family:'conversation'}).where((_,ctx)=>(ctx.session?.usage.costUsd??0)>=max).addHook(it=>it.temperature=0)
+ request.on({family:'audio'}).addHook(async(it,ctx)=>{it.voice='x';await ctx.tools.search({query:'x'})})`
+  expect(check(script, 'user', false, 'hook.ts').errors).toEqual([])
+  const invalid = `request.on({family:'audio'}).addHook((it,ctx)=>{it.temperature=1; if(ctx.session)ctx.session.usage.costUsd=0})
+ response.on().addHook((_,ctx)=>{ctx.tools.search({query:'x'})})
+ upstream.request.on()`
+  expect(check(invalid, 'user', false, 'hook.ts').errors).toEqual([
+    2339, 2540, 2339, 2552,
+  ])
+})

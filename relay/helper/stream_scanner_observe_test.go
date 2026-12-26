@@ -135,3 +135,19 @@ function responseHook(input) {
 	require.True(t, found)
 	assert.Equal(t, "tools=false chars=0", note)
 }
+
+func TestObserveStreamTerminalUsesCachedFacts(t *testing.T) {
+	require.NoError(t, hookjs.Load(map[string]string{
+		"chat": `function responseHook(input) {
+			return {action: "annotate", note: "tools=" + input.info.has_tools + " chars=" + input.info.context_chars};
+		}`,
+	}))
+	t.Cleanup(func() { require.NoError(t, hookjs.Load(map[string]string{})) })
+
+	c, _, info := setupStreamTest(t, strings.NewReader(""))
+	c.Set(hookjs.ContextKeyHookChain, []hookjs.Scope{{Level: hookjs.ScopeGlobal, Key: "chat"}})
+	c.Set(hookjs.ContextKeyRequestFacts, hookjs.RequestFacts{HasTools: true, ContextChars: 17})
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	observeStreamTerminal(c, info)
+	require.Equal(t, "tools=true chars=17", c.GetString(hookjs.ContextKeyObservation))
+}

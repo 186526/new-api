@@ -123,7 +123,7 @@ function protocolWhenToUse(t: TFunction, id: ApiProtocolId): string {
     case 'mcp':
       return t('apiDocs.protocol.mcp.whenToUse', {
         defaultValue:
-          'Your editor or agent speaks MCP and should see the search and fetch tools.',
+          'Connect an MCP client to search, fetch pages and review tool calls.',
       })
   }
 }
@@ -252,7 +252,13 @@ function responsePreview(protocol: ApiProtocolDoc): string {
       {
         jsonrpc: '2.0',
         id: 2,
-        result: { tools: [{ name: 'web_search' }, { name: 'web_fetch' }] },
+        result: {
+          tools: [
+            { name: 'web_search' },
+            { name: 'web_fetch' },
+            { name: 'safeguard_classifier' },
+          ],
+        },
       },
       null,
       2

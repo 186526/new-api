@@ -35,7 +35,7 @@ func SetSystemOneRouter(router *gin.Engine) {
 
 	decision := group.Group("/systemone")
 	decision.Use(middleware.SystemOneBodyLimit())
-	decision.Use(middleware.SystemOneModelGuard())
+	decision.Use(middleware.GatewayHook(), middleware.SystemOneModelGuard())
 	decision.Use(middleware.Distribute())
 	{
 		decision.POST("", func(c *gin.Context) {

@@ -12,10 +12,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func init() { middleware.RegisterHookTools(mcp.ExecuteHookTool) }
+
 func SetMCPRouter(router *gin.Engine) {
 	group := router.Group("/mcp", middleware.RouteTag("relay"), requireMCPOrigin, middleware.SystemPerformanceCheck(), middleware.TokenAuth())
 	handler := controller.MCPHandler{Execute: mcp.ExecuteTool}
-	group.POST("", middleware.ModelRequestRateLimit(), handler.Handle)
+	group.POST("", middleware.GatewayHook(), middleware.ModelRequestRateLimit(), handler.Handle)
 	group.GET("", mcpNotAllowed)
 }
 

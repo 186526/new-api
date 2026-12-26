@@ -35,7 +35,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { formatNumber } from '@/lib/format'
 
 import type { UserHookFormValues, UserHookGuardrails } from '../types'
 import { HookScriptEditor } from './hook-script-editor'
@@ -51,7 +50,6 @@ export function UserHookScriptForm(props: {
   const mode = useWatch({ control: props.form.control, name: 'mode' })
   const enabled = useWatch({ control: props.form.control, name: 'enabled' })
   const errors = props.form.formState.errors
-  const scriptBytes = new TextEncoder().encode(script).length
 
   return (
     <div className='flex min-w-0 flex-col gap-5'>
@@ -72,6 +70,18 @@ export function UserHookScriptForm(props: {
           description={t('Respond without upstream')}
           enabled={props.guardrails.allow_respond}
         />
+        <div className='flex flex-wrap gap-3 text-xs'>
+          {(['search', 'fetch', 'safeguard'] as const).map((name) => (
+            <span key={name} className='flex items-center gap-1 font-mono'>
+              {props.guardrails[`allow_${name}`] ? (
+                <Check className='size-3.5' aria-label={t('Enabled')} />
+              ) : (
+                <X className='size-3.5' aria-label={t('Disabled')} />
+              )}
+              ctx.tools.{name}
+            </span>
+          ))}
+        </div>
       </SideDrawerSection>
       <div className='grid gap-4 sm:grid-cols-2'>
         <Field data-invalid={!!errors.name}>
@@ -134,22 +144,16 @@ export function UserHookScriptForm(props: {
       <HookScriptEditor
         phase={mode === 'gateway' ? 'request' : 'redact'}
         value={script}
+        maxBytes={props.guardrails.max_script_bytes}
         onChange={(value) =>
           props.form.setValue('script', value, {
             shouldDirty: true,
-            shouldValidate: true,
           })
         }
         errorLine={props.compileLine}
         invalid={!!errors.script}
       />
       <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
-        <span className='text-muted-foreground'>
-          {t('{{used}} / {{limit}} bytes', {
-            used: formatNumber(scriptBytes),
-            limit: formatNumber(props.guardrails.max_script_bytes),
-          })}
-        </span>
         <label className='flex items-center gap-2'>
           <Switch
             checked={enabled}

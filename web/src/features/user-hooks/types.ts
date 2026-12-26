@@ -27,6 +27,9 @@ export interface UserHookGuardrails {
   timeout_ms: number
   allow_model_rewrite: boolean
   allow_respond: boolean
+  allow_search?: boolean
+  allow_fetch?: boolean
+  allow_safeguard?: boolean
   allow_routing_hints: boolean
   runtime_bundled: boolean
 }

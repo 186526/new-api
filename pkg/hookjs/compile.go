@@ -37,7 +37,7 @@ func checkScript(ctx context.Context, source string, key string) error {
 		return err
 	}
 	if checker, ok := runtime.factory.(scriptCompiler); ok {
-		return checker.checkScript(ctx, source)
+		return checker.checkScript(ctx, runtime.source)
 	}
 	return nil
 }

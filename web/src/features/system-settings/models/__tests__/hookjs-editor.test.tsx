@@ -93,13 +93,11 @@ it('names the rule whose script is missing', () => {
   expect(parsed.scriptErrors).toEqual(['Field 1 has no script'])
 })
 
-it('inserts the redactHook template into the rule the field is editing', async () => {
+it('inserts the redaction template into the rule the field is editing', async () => {
   const user = userEvent.setup()
   const original =
     "function requestHook(input) {\n  return { action: 'pass' }\n}"
-  const redact = hookTemplates.find(
-    (template) => template.name === 'redactHook'
-  )
+  const redact = hookTemplates.find((template) => template.name === 'redaction')
   renderEditor(
     JSON.stringify({
       fields: [{ key: 'chat', path: '', mode: 'exact', script: original }],
@@ -118,7 +116,7 @@ it('inserts the redactHook template into the rule the field is editing', async (
     )
   }
   await act(async () => {
-    await user.click(within(panel).getByRole('button', { name: 'redactHook' }))
+    await user.click(within(panel).getByRole('button', { name: 'redaction' }))
   })
 
   // The JSON editor holds the escaped script, so the escaped template is what
@@ -127,7 +125,7 @@ it('inserts the redactHook template into the rule the field is editing', async (
   expect(textarea.value).toContain(JSON.stringify(expected).slice(1, -1))
   expect(parseHookSetting(textarea.value).valid).toBe(true)
   expect(() => new Function(expected)).not.toThrow()
-  expect(expected).toContain('function redactHook(input)')
+  expect(expected).toContain('redaction.on()')
 })
 
 it('adds a rule to an empty setting and edits its names', async () => {

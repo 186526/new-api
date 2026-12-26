@@ -42,8 +42,8 @@ func hookCallProgram() string {
 		"var __kind=globalThis.__hookInput.kind;\n" +
 		"var __entry=__kind===\"response\"||__kind===\"observe\"?__newapiHook(\"responseHook\"):__kind===\"redact\"?__newapiHook(\"redactHook\"):__kind===\"upstream_request\"?__newapiHook(\"upstreamRequestHook\"):__kind===\"upstream_error\"?__newapiHook(\"upstreamErrorHook\"):__newapiHook(\"requestHook\");\n" +
 		"__entry=__entry||__newapiHook(\"hook\");\n" +
-		"if(typeof __entry!==\"function\"){throw new Error(\"missing requestHook, responseHook, redactHook, upstreamRequestHook, upstreamErrorHook, or hook\");}\n" +
-		"globalThis.__hookResult=JSON.stringify(__entry(globalThis.__hookInput))\n"
+		"globalThis.__hookResult=undefined;globalThis.__hookFailure=undefined;\n" +
+		"__dispatch(globalThis.__hookInput,__entry).then(value=>{globalThis.__hookResult=JSON.stringify(value)}).catch(err=>{globalThis.__hookFailure=String(err)})\n"
 }
 
 // hookInputLiteralPrefix, the literal and hookInputLiteralSuffix form the
@@ -178,6 +178,7 @@ type runtimeBundle struct {
 
 // Runtime is a Hook implementation backed by reusable QuickJS instances.
 type Runtime struct {
+	chained bool
 	source  string
 	config  Config
 	factory runnerFactory
@@ -233,12 +234,16 @@ func newRuntime(ctx context.Context, source string, config Config, compileOnly b
 			factory = asCompileOnly.withCompileOnly(true)
 		}
 	}
-	return newRuntimeWithFactory(source, normalized, factory), nil
+	compiled, err := transformSource(source)
+	if err != nil {
+		return nil, err
+	}
+	return newRuntimeWithFactory(compiled, normalized, factory), nil
 }
 
 func newRuntimeWithFactory(source string, config Config, factory runnerFactory) *Runtime {
 	return &Runtime{
-		source:  source,
+		source: source, chained: strings.Contains(source, "addHook"),
 		config:  config,
 		factory: factory,
 		pool:    newInstancePool[runner](config.PoolSize, config.IdleTimeout, config.now),
@@ -307,11 +312,7 @@ func (r *Runtime) Request(ctx context.Context, input RequestHookInput) (RequestH
 	if err := ctx.Err(); err != nil {
 		return RequestHookResult{}, err
 	}
-	encoded, err := encodeScriptCall(requestScriptCall(input))
-	if err != nil {
-		return RequestHookResult{}, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, requestScriptCall(input))
 	if err != nil {
 		return RequestHookResult{}, err
 	}
@@ -330,11 +331,7 @@ func (r *Runtime) Response(ctx context.Context, input ResponseHookInput) (Respon
 	if input.Stream && strings.TrimSpace(input.Terminal) == "" {
 		return ResponseHookResult{}, errors.New("hookjs streamed response requires a terminal event")
 	}
-	encoded, err := encodeScriptCall(responseScriptCall(input))
-	if err != nil {
-		return ResponseHookResult{}, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, responseScriptCall(input))
 	if err != nil {
 		return ResponseHookResult{}, err
 	}
@@ -351,11 +348,7 @@ func (r *Runtime) Observe(ctx context.Context, input ObserveInput) (ObserveResul
 	if err := ctx.Err(); err != nil {
 		return ObserveResult{}, err
 	}
-	encoded, err := encodeScriptCall(observeScriptCall(input))
-	if err != nil {
-		return ObserveResult{}, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, observeScriptCall(input))
 	if err != nil {
 		return ObserveResult{}, err
 	}
@@ -369,11 +362,7 @@ func (r *Runtime) UpstreamRequest(ctx context.Context, input UpstreamRequestInpu
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	encoded, err := encodeScriptCall(upstreamRequestScriptCall(input))
-	if err != nil {
-		return UpstreamRequestResult{}, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, upstreamRequestScriptCall(input))
 	if err != nil {
 		return UpstreamRequestResult{}, err
 	}
@@ -387,11 +376,7 @@ func (r *Runtime) UpstreamError(ctx context.Context, input UpstreamErrorInput) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	encoded, err := encodeScriptCall(upstreamErrorScriptCall(input))
-	if err != nil {
-		return UpstreamErrorResult{}, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, upstreamErrorScriptCall(input))
 	if err != nil {
 		return UpstreamErrorResult{}, err
 	}
@@ -407,11 +392,7 @@ func (r *Runtime) Redact(ctx context.Context, input RedactHookInput) ([]RedactMa
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	encoded, err := encodeScriptCall(redactScriptCall(input))
-	if err != nil {
-		return nil, err
-	}
-	result, err := r.run(ctx, encoded)
+	result, err := r.dispatch(ctx, redactScriptCall(input))
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +400,7 @@ func (r *Runtime) Redact(ctx context.Context, input RedactHookInput) ([]RedactMa
 }
 
 func (r *Runtime) run(ctx context.Context, encodedCall []byte) ([]byte, error) {
-	callCtx, cancel := context.WithTimeout(ctx, r.config.Timeout)
+	callCtx, cancel := callContext(ctx, r.config.Timeout)
 	defer cancel()
 	reserved, err := r.pool.acquire(callCtx)
 	if err != nil {

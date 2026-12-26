@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useLocation, useNavigate } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,6 +31,7 @@ import { ClientRoutingMatrix } from './components/client-routing-matrix'
 import { DocsNav } from './components/docs-nav'
 import { HooksGuide } from './components/hooks-guide'
 import { KimiCodeConfig } from './components/kimi-code-config'
+import { McpTools } from './components/mcp-tools'
 import { ProtocolFilterBar } from './components/protocol-filter-bar'
 import { ProtocolSection } from './components/protocol-section'
 import { QuickStart } from './components/quick-start'
@@ -58,7 +59,8 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { auth } = useAuthStore()
   const hash = useLocation({ select: (location) => location.hash })
   const navigate = useNavigate()
-  const anchoredProtocol = protocolIdFromHash(hash)
+  const anchoredProtocol: DocsAnchor | null =
+    hash.replace(/^#/, '') === 'hooks' ? HOOKS_ANCHOR : protocolIdFromHash(hash)
   const [filter, setFilter] = useState<ApiProtocolFilter>('all')
   const [pendingAnchor, setPendingAnchor] = useState<DocsAnchor | null>(null)
   const [seenAnchor, setSeenAnchor] = useState<DocsAnchor | null>(null)
@@ -71,11 +73,12 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   // from outside must not land on a section the filter removed.
   if (anchoredProtocol !== seenAnchor) {
     setSeenAnchor(anchoredProtocol)
-    if (anchoredProtocol) {
+    if (anchoredProtocol === HOOKS_ANCHOR) {
+      if (hooksHidden) setFilter('all')
+      setPendingAnchor(HOOKS_ANCHOR)
+    } else if (anchoredProtocol) {
       if (!isProtocolVisible(filter, anchoredProtocol)) setFilter('all')
       setPendingAnchor(anchoredProtocol)
-    } else if (hash.replace(/^#/, '') === 'hooks') {
-      setPendingAnchor(HOOKS_ANCHOR)
     }
   }
 
@@ -152,10 +155,35 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
               })}
             </p>
           </div>
-          <QuickStart baseUrl={baseUrl} modelsByProtocol={modelsByProtocol} />
+          <nav
+            className='flex flex-wrap gap-2'
+            aria-label={t('apiDocs.title', { defaultValue: 'API Reference' })}
+          >
+            {[
+              ['quick-start', t('footer.columns.docs.links.quickStart')],
+              ['clients', t('Client setup')],
+              ['model-group-heading', t('apiDocs.palette.protocols')],
+              ['tools-group-heading', t('apiDocs.gatewayTools')],
+              ['mcp', t('apiDocs.filter.service')],
+              ['hooks', 'Hooks'],
+            ].map(([id, label]) => (
+              <Link
+                key={id}
+                to='/docs'
+                hash={id}
+                onClick={() => setFilter('all')}
+                className='hover:bg-muted focus-visible:ring-ring rounded-md border px-3 py-2 text-sm font-medium focus-visible:ring-2'
+              >
+                {label}
+              </Link>
+            ))}
+          </nav>
+          <div className='scroll-mt-24' id='quick-start'>
+            <QuickStart baseUrl={baseUrl} modelsByProtocol={modelsByProtocol} />
+          </div>
         </header>
 
-        <div className='pt-8'>
+        <div className='scroll-mt-24 pt-8' id='clients'>
           <ClientRoutingMatrix />
         </div>
 
@@ -184,7 +212,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
                 <header>
                   <h2
                     id={`${group.id}-group-heading`}
-                    className='text-xl font-semibold tracking-tight'
+                    className='scroll-mt-24 text-xl font-semibold tracking-tight'
                   >
                     {groupTitle(t, group.id)}
                   </h2>
@@ -210,6 +238,7 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
                         endpointMap as Record<string, { path?: string }>
                       }
                     >
+                      {protocol.id === 'mcp' && <McpTools />}
                       {protocol.id === 'systemone' && <SystemOneBodyExample />}
                       {protocol.id === 'moonshot-service' && (
                         <KimiCodeConfig

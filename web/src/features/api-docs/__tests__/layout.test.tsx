@@ -383,3 +383,24 @@ it('hides the Hook guide while the reader filters to model protocols', async () 
     })
   ).not.toBeInTheDocument()
 })
+
+it('links all six topics and documents each MCP capability', async () => {
+  renderDocs({ hash: 'mcp' })
+  const main = await screen.findByRole('main')
+  const nav = within(main).getByRole('navigation', { name: 'API Reference' })
+  expect(protocolAnchors(nav)).toEqual([
+    '#quick-start',
+    '#clients',
+    '#model-group-heading',
+    '#tools-group-heading',
+    '#mcp',
+    '#hooks',
+  ])
+  for (const tool of ['web_search', 'web_fetch', 'safeguard_classifier']) {
+    const details = within(main)
+      .getByText(tool, { selector: 'summary' })
+      .closest('details')
+    expect(details).toHaveTextContent('tools/call')
+    expect(details).toHaveTextContent('tools-')
+  }
+})

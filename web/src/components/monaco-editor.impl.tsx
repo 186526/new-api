@@ -46,11 +46,9 @@ self.MonacoEnvironment = {
   },
 }
 
-const defaults = monaco.typescript.javascriptDefaults
+const defaults = monaco.typescript.typescriptDefaults
 defaults.setCompilerOptions({
   allowNonTsExtensions: true,
-  allowJs: true,
-  checkJs: true,
   noEmit: true,
   strict: true,
   target: monaco.typescript.ScriptTarget.ES2020,
@@ -122,7 +120,7 @@ function createEditorHandle(
 function createEditor(host: HTMLElement, props: MonacoEditorProps) {
   const scope = props.hookScope
   const uri = scope
-    ? monaco.Uri.parse(`${hookDirectory(scope) + ++nextScript}.js`)
+    ? monaco.Uri.parse(`${hookDirectory(scope) + ++nextScript}.ts`)
     : undefined
   const model = monaco.editor.createModel(
     props.value,

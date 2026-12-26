@@ -21,33 +21,31 @@ export type HookTemplate = {
   render: () => string
 }
 
-// Each snippet is a complete function the gateway accepts on its own, so a
-// rule that starts from a template passes the script check before it is
-// edited.
 export const hookTemplates: HookTemplate[] = [
   {
-    name: 'requestHook',
-    render: () => `function requestHook(input) {
-  return { action: 'pass' }
-}`,
+    name: 'request',
+    render: () => `request.on().addHook(() => ({ action: 'pass' }))`,
   },
   {
-    name: 'responseHook',
-    render: () => `function responseHook(input) {
-  return { action: 'pass' }
-}`,
+    name: 'session.usage',
+    render: () => `request.on({family: 'conversation', model: 'gpt-6.3-astra'})
+  .where((_, ctx) => {
+    const usage = ctx.session?.usage
+    return usage !== undefined && (usage.costUsd >= 5 || usage.totalTokens >= 500_000)
+  })
+  .addHook(it => { it.model = 'deepseek-v4.1-flash' })`,
   },
   {
-    name: 'redactHook',
-    render: () => `function redactHook(input) {
-  return { matches: [] }
-}`,
+    name: 'response',
+    render: () => `response.on().addHook(() => ({ action: 'pass' }))`,
   },
   {
-    name: 'observe-annotate',
-    render: () => `function responseHook(input) {
-  if (input.kind !== 'observe') return { action: 'pass' }
-  return { action: 'annotate', note: input.observe.finish_reason ?? '' }
-}`,
+    name: 'redaction',
+    render: () => `redaction.on().addHook(() => ({ matches: [] }))`,
+  },
+  {
+    name: 'stream',
+    render: () =>
+      `stream.on().addHook(it => ({ action: 'annotate', note: it.finish_reason ?? '' }))`,
   },
 ]

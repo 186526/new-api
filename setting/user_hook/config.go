@@ -31,6 +31,9 @@ type Setting struct {
 	AllowModelRewrite bool     `json:"allow_model_rewrite"`
 	AllowRespond      bool     `json:"allow_respond"`
 	AllowRoutingHints bool     `json:"allow_routing_hints"`
+	AllowSearch       bool     `json:"allow_search"`
+	AllowFetch        bool     `json:"allow_fetch"`
+	AllowSafeguard    bool     `json:"allow_safeguard"`
 	AllowedGroups     []string `json:"allowed_groups"`
 }
 

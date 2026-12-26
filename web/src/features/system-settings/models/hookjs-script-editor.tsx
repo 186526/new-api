@@ -18,10 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useRef } from 'react'
 
-import {
-  MonacoEditor,
-  type MonacoEditorHandle,
-} from '@/components/monaco-editor'
+import { HookCodeEditor } from '@/components/hook-code-editor'
+import type { MonacoEditorHandle } from '@/components/monaco-editor'
 import { Button } from '@/components/ui/button'
 
 import { appendSnippet, hookTemplates } from './hookjs-templates'
@@ -75,9 +73,9 @@ export function HookScriptEditor(props: HookScriptEditorProps) {
         ))}
       </div>
       <div data-testid='hook-script-editor'>
-        <MonacoEditor
+        <HookCodeEditor
           value={props.value}
-          language='javascript'
+
           hookScope='global'
           errorLine={props.errorLine}
           onChange={props.onChange}

@@ -79,7 +79,7 @@ export function HooksGuide(props: { embedded?: boolean } = {}) {
         <p className='text-muted-foreground max-w-2xl text-sm leading-relaxed'>
           {t('hooksGuide.subtitle', {
             defaultValue:
-              'A Hook is a JavaScript function that runs while a request passes through the gateway, before it goes upstream or before the answer returns to you.',
+              'Write TypeScript rules in hook.ts. Each event runs matching rules once, in order.',
           })}
         </p>
       </header>
@@ -116,14 +116,15 @@ function OverviewSection() {
         })}
       </p>
       <HookCode
-        title='requestHook.js'
-        code={`function requestHook(input) {
-  if (input.info.context_chars > 200000) {
-    return { action: 'reject', status: 413, message: 'This conversation is too long.' }
-  }
-  return { action: 'pass' }
-}`}
+        title='hook.ts'
+        code={`request.on({family: 'conversation', model: 'gpt-6.3-astra'})
+  .where((_, ctx) => {
+    const usage = ctx.session?.usage
+    return usage !== undefined && (usage.costUsd >= 5 || usage.totalTokens >= 500_000)
+  })
+  .addHook(it => { it.model = 'deepseek-v4.1-flash' })`}
       />
+      <p>{t('hooksGuide.session')}</p>
     </HookSection>
   )
 }
@@ -134,6 +135,9 @@ function PermissionsSection() {
     ['Body rewrite', 'Yes', 'Yes'],
     ['Request headers', 'Yes', 'No; a user rewrite is ignored'],
     ['Response headers', 'X-Hook-* only', 'X-Hook-* only'],
+    ['ctx.tools.search', 'Yes', 'allow_search'],
+    ['ctx.tools.fetch', 'Yes', 'allow_fetch'],
+    ['ctx.tools.safeguard', 'Yes', 'allow_safeguard'],
     ['Model rewrite', 'Yes', 'Only with allow_model_rewrite'],
     ['Answer directly (respond)', 'Yes', 'Only with allow_respond'],
     [
@@ -192,7 +196,9 @@ function PermissionsSection() {
                   {t(admin, { defaultValue: admin })}
                 </td>
                 <td className='text-muted-foreground py-2'>
-                  {t(user, { defaultValue: user })}
+                  {user.startsWith('allow_')
+                    ? user
+                    : t(user, { defaultValue: user })}
                 </td>
               </tr>
             ))}
@@ -232,7 +238,7 @@ function CoverageSection() {
       <p className='text-muted-foreground'>
         {t('hooksGuide.coverage.body', {
           defaultValue:
-            'Hooks run on /v1, on /v1beta except countTokens, on /v1/responses over WebSocket, and on the task plugin call openai_responses.create. They do not run on /v1/realtime, /mj, /v1/tools, /moonshot.service or the Playground main path.',
+            'Match requests by family, operation or protocol. Model changes are checked before routing and pricing.',
         })}
       </p>
     </HookSection>
@@ -251,7 +257,7 @@ function LimitsSection() {
       <p className='text-muted-foreground'>
         {t('hooksGuide.limits.body', {
           defaultValue:
-            'Scripts run in QuickJS with ES2020 support, synchronously. There is no fetch, setTimeout or file access. Define one of requestHook, responseHook, redactHook, upstreamRequestHook or upstreamErrorHook; a script that only defines hook is called at every stage.',
+            'QuickJS runs ES2020. Only request handlers can use ctx.tools. Each invocation allows three calls within 15 seconds and 64 KiB per result.',
         })}
       </p>
       <HookInfoTable />
