@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -352,8 +351,7 @@ func EditTagChannels(c *gin.Context) {
 		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
-	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) && !canAccessSensitiveChannelConfig(c) {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
@@ -481,35 +479,25 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	originProxy := originChannel.GetSetting().Proxy
+	sensitive := canAccessSensitiveChannelConfig(c)
+	var originProxy string
 	proxyChanged := false
-	_, settingProvided := requestData["setting"]
-	if settingProvided {
-		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
+	if _, settingProvided := requestData["setting"]; settingProvided {
+		submitted := channel.GetSetting()
+		original, allowed := authorizeChannelSettings(c, originChannel.Setting, submitted, sensitive)
+		if !allowed {
+			return
+		}
+		originProxy = original.Proxy
+		newProxy, _ := service.NormalizeProxyURL(submitted.Proxy)
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
 		proxyChanged = originProxyErr != nil || normalizedOriginProxy != newProxy
 	}
-	// Changing which plugins a channel binds needs the bind permission on any
-	// channel type; resubmitting an unchanged New API binding list does not, so
-	// administrators without it can still edit the rest of a gateway channel.
-	if settingProvided &&
-		!slices.Equal(channel.GetSetting().TaskPluginBindings(), originChannel.GetSetting().TaskPluginBindings()) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "task plugin channels require the task_plugin.bind permission",
-		})
-		return
-	}
-
-	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.
-	channel.ChannelInfo = originChannel.ChannelInfo
-
-	if channelHasSensitiveChanges(&channel, originChannel, requestData) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if !sensitive && channelHasSensitiveChanges(&channel, originChannel, requestData) {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
+	channel.ChannelInfo = originChannel.ChannelInfo
 
 	// If the request explicitly specifies a new MultiKeyMode, apply it on top of the original info.
 	if channel.MultiKeyMode != nil && *channel.MultiKeyMode != "" {
@@ -633,14 +621,7 @@ func UpdateChannel(c *gin.Context) {
 		updateAudit["base_url_source"] = "plugin_default"
 	}
 	recordManageAudit(c, "channel.update", updateAudit)
-	channel.Key = ""
-	clearChannelInfo(&channel.Channel)
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
-	})
-	return
+	common.ApiSuccess(c, channelForReader(&channel.Channel, sensitive))
 }
 
 func UpdateChannelStatus(c *gin.Context) {

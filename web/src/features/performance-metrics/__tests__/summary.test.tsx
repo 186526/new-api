@@ -17,13 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PerformanceOverview } from '@/features/dashboard/components/models/performance-overview'
 import { PerformanceHealthPanel } from '@/features/dashboard/components/overview/performance-health-panel'
 import { ModelDetailsPerformance } from '@/features/pricing/components/model-details-performance'
 import { UptimeSparkline } from '@/features/pricing/components/model-details-uptime-sparkline'
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 const chart = vi.hoisted(() =>
   vi.fn(
@@ -44,7 +46,11 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
 })
-afterEach(() => client.clear())
+afterEach(() => {
+  vi.restoreAllMocks()
+  client.clear()
+  useAuthStore.getState().auth.setUser(null)
+})
 
 const summary = { success_rate: 99.01, avg_latency_ms: 1009, avg_tps: 5 }
 const windowStart = 1789387200
@@ -122,16 +128,18 @@ function renderModelDetails() {
 
 describe('server performance summaries', () => {
   it.each([PerformanceHealthPanel, PerformanceOverview])(
-    'uses the weighted server result across models',
-    (Component) => {
-      client.setQueryData(['perf-metrics-summary', 24], {
-        success: true,
+    'shows the site-wide weighted summary on the administrator dashboard',
+    async (Component) => {
+      const request = vi.spyOn(api, 'get').mockResolvedValue({
         data: {
-          summary,
-          models: groups.map((group) => ({
-            ...group,
-            model_name: group.group,
-          })),
+          success: true,
+          data: {
+            summary,
+            models: groups.map((group) => ({
+              ...group,
+              model_name: group.group,
+            })),
+          },
         },
       })
       render(
@@ -139,11 +147,29 @@ describe('server performance summaries', () => {
           <Component />
         </QueryClientProvider>
       )
-      expect(screen.getByText('99.01%')).toBeVisible()
+      expect(await screen.findByText('99.01%')).toBeVisible()
+      expect(request).toHaveBeenCalledWith('/api/data/perf-metrics/summary', {
+        params: { hours: 24 },
+      })
       expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
       expect(screen.getByText('1.01s')).toBeVisible()
     }
   )
+
+  it('refreshes model statistics when the same user changes group', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { groups: [], series: [] } },
+    })
+    const user = { id: 8, username: 'reader', role: 1 }
+    useAuthStore.getState().auth.setUser({ ...user, group: 'internal' })
+    renderModelDetails()
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    act(() =>
+      useAuthStore.getState().auth.setUser({ ...user, group: 'default' })
+    )
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('99.01%')).not.toBeInTheDocument()
+  })
 
   it('shows the server summary and series incident count for model details instead of averaging groups', () => {
     renderModelDetails()
@@ -193,7 +219,7 @@ describe('server performance summaries', () => {
   })
 
   it('keeps an empty summary unknown instead of inventing a zero success rate', () => {
-    client.setQueryData(['perf-metrics-summary', 24], {
+    client.setQueryData(['dashboard-perf-metrics-summary', 24], {
       success: true,
       data: { models: [], summary: null },
     })

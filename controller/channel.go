@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"net/http"
 	"strconv"
 
 	"github.com/186526/new-api/common"
@@ -57,15 +56,7 @@ func GetChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel != nil {
-		clearChannelInfo(channel)
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
-	})
-	return
+	common.ApiSuccess(c, channelForReader(channel, canAccessSensitiveChannelConfig(c)))
 }
 
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）

@@ -171,6 +171,7 @@ import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   createChannelFormSchema,
+  routingFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -573,8 +574,11 @@ export function ChannelMutateDrawer({
     meta: { errorToast: false },
   })
   const toolAwareSchema = useMemo(
-    () => createChannelFormSchema(toolCatalog),
-    [toolCatalog]
+    () =>
+      sensitiveLocked
+        ? routingFormSchema
+        : createChannelFormSchema(toolCatalog),
+    [sensitiveLocked, toolCatalog]
   )
 
   const { data: defaultBaseURLs } = useQuery({

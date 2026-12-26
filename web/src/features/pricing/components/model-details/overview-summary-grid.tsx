@@ -27,6 +27,7 @@ import {
   formatUptimePct,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
+import { usePricingScope } from '@/features/pricing/hooks/use-pricing-scope'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -62,8 +63,9 @@ function OverviewMetric(props: {
 
 export function OverviewSummaryGrid(props: { model: PricingModel }) {
   const { t } = useTranslation()
+  const scope = usePricingScope()
   const metricsQuery = useQuery({
-    queryKey: ['perf-metrics', props.model.model_name],
+    queryKey: ['perf-metrics', props.model.model_name, ...scope],
     queryFn: async () =>
       requireServerSuccess(await getPerfMetrics(props.model.model_name, 24)),
     staleTime: 60 * 1000,

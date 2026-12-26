@@ -23,12 +23,14 @@ import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
+import { usePricingScope } from './use-pricing-scope'
 
 export function usePricingData(enabled = true) {
   const { status } = useStatus()
+  const scope = usePricingScope()
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: ['pricing', ...scope],
     queryFn: async () => requireServerSuccess(await getPricing()),
     staleTime: 5 * 60 * 1000,
     enabled,

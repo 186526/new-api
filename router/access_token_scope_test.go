@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/model"
 	"github.com/186526/new-api/service"
 	"github.com/186526/new-api/service/authz"
 	"github.com/gin-gonic/gin"
@@ -238,4 +241,100 @@ func TestAccessTokenVerificationScopesAreAllListed(t *testing.T) {
 		_, listed := service.AccessTokenVerificationScope(scope)
 		assert.True(t, listed, "verification scope %s has no access token rule", scope)
 	}
+}
+
+func dashboardScopedToken(t *testing.T, user model.User, scopes ...string) string {
+	t.Helper()
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	raw := model.AccessTokenPrefix + suffix
+	personal := model.UserAccessToken{Name: user.Username, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, personal.SetScopes(scopes))
+	require.NoError(t, model.CreateUserAccessToken(user.Id, &personal, service.AccessTokenMaxPerUser))
+	return raw
+}
+
+func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}, &model.QuotaRefundReceipt{}, &model.PerfMetricDistributionRow{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, tc := range []struct {
+		name, scope string
+		role, want  int
+	}{
+		{"guest", "", 0, http.StatusUnauthorized},
+		{"member", "log:read", common.RoleCommonUser, http.StatusForbidden},
+		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-log", "log:read", common.RoleAdminUser, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
+			if tc.role != 0 {
+				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+				require.NoError(t, model.DB.Create(&user).Error)
+				req.Header.Set("Authorization", "Bearer "+dashboardScopedToken(t, user, tc.scope))
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, tc.want, recorder.Code)
+			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+func setupChannelScopeTest(t *testing.T) (model.User, model.Channel) {
+	t.Helper()
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.UserSession{}, &model.AuditLog{}, &model.Channel{}, &model.Option{}))
+	user := model.User{Username: "channel-review", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, model.DB.Create(&user).Error)
+	channel := model.Channel{
+		Type: 1, Name: "channel", Group: "default", Models: "example", Tag: new("review"),
+		Key: "first\nsecond", ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+		HeaderOverride: new(`{"X-Route":"private-header"}`),
+	}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	return user, channel
+}
+
+func TestChannelSensitiveAccessTokenScope(t *testing.T) {
+	user, channel := setupChannelScopeTest(t)
+	engine := gin.New()
+	SetApiRouter(engine)
+	request := func(bearer, method, path, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/channel/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		return recorder.Body.String()
+	}
+	id := strconv.Itoa(channel.Id)
+	reader := dashboardScopedToken(t, user, "channel:read")
+	writer := dashboardScopedToken(t, user, "channel:write")
+	operator := dashboardScopedToken(t, user, "channel:operate")
+	full := dashboardScopedToken(t, user, "channel:read", "channel:write", "channel:sensitive_write")
+	session, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "channel-test")
+	require.NoError(t, err)
+	read := request(reader, http.MethodGet, id, "")
+	require.Contains(t, read, `"success":true`)
+	assert.NotContains(t, read, "private-header")
+	assert.Contains(t, request(full, http.MethodGet, id, ""), "private-header")
+	assert.Contains(t, request(session.AccessToken, http.MethodGet, id, ""), "private-header")
+	rename := request(writer, http.MethodPut, "", `{"id":`+id+`,"name":"renamed"}`)
+	require.Contains(t, rename, `"success":true`)
+	assert.NotContains(t, rename, "private-header")
+	update := `{"id":` + id + `,"header_override":"{}"}`
+	assert.Contains(t, request(writer, http.MethodPut, "", update), `"success":false`)
+	assert.Contains(t, request(writer, http.MethodPut, "tag", `{"tag":"review","header_override":"{}"}`), `"success":false`)
+	assert.Contains(t, request(operator, http.MethodPost, "multi_key/manage", `{"channel_id":`+id+`,"action":"delete_key","key_index":0}`), `"success":false`)
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", stored.Name)
+	assert.Equal(t, channel.HeaderOverride, stored.HeaderOverride)
+	assert.Equal(t, channel.Key, stored.Key)
+	assert.Contains(t, request(full, http.MethodPut, "", update), `"success":true`)
 }

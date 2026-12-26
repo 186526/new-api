@@ -154,8 +154,12 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 - 通过 PAT 完成的安全变更（如修改密码、2FA、Passkey）会让该用户的所有浏览器登录会话下线，令牌本身保持可用。
 - 用户被禁用期间，其令牌全部不可用，重新启用后恢复；注销或删除用户时，其令牌被删除。
 - 最后使用时间和 IP 每个令牌每分钟最多更新一次；更新失败不影响请求。
+- 管理节点的 `GET /api/data/perf-metrics/summary` 返回全站统计，要求管理员身份，使用 PAT 时还需要 `log:read`。模型广场的 `GET /api/pricing`、`GET /api/perf-metrics` 和 `GET /api/perf-metrics/summary` 受导航权限控制，只返回访问者可用分组的数据。没有可用分组时结果为空。
+- 读取或修改渠道敏感配置、删除渠道密钥需要账号拥有 `ChannelSensitiveWrite` 权限。通过 PAT 操作时，令牌还必须包含 `channel:sensitive_write`。普通编辑可以通过 `has_param_override` 判断是否已配置参数覆盖，保存时应省略无权编辑的配置。读取完整密钥仍需单独验证。
 
 ## 临时鉴权流程与二次验证
+
+验证器生成的动态码仅在当前 30 秒内有效。绑定、登录和敏感操作共享一次使用机会。重复提交已消费的正确验证码会被拒绝，失败次数保持不变。使用恢复码和解除锁定均不会恢复该次机会。
 
 OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存放在 `auth_flows`。客户端只持有随机 `flow_token`，数据库仅保存 HMAC 摘要；流程具有用途、provider、intent、用户和登录会话绑定，并且只能原子消费一次。OAuth 注册的 affiliate code 也随登录 AuthFlow 保存。
 
@@ -184,6 +188,8 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 启用了 2FA 的用户注册 Passkey 时，register begin 与 finish 都必须携带有效的 `passkey.register` Proof；finish 会在消费一次性 AuthFlow 之前重新验证 Proof。未启用 2FA 的首次 Passkey 注册不要求该请求头。
 
 ## 升级注意事项
+
+- 主节点先迁移 `TwoFA.last_used_step`，已有记录的初始值为零。其他节点应在迁移完成后升级。回滚应用时保留该字段。
 
 - 旧 `session` Cookie 不再使用；升级后现有面板登录会失效，用户需要重新登录。
 - 数据库迁移会新增 `user_sessions`、`auth_flows`、`external_identity_claims` 和 `users.auth_version`，并为已有用户初始化鉴权版本、回填 Telegram 账号唯一归属；若历史数据中同一 Telegram ID 已绑定多个用户，迁移会拒绝继续启动，需先消除歧义。

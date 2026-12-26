@@ -230,6 +230,14 @@ func queryWindow(now time.Time, hours int) (int64, int64) {
 func Query(params QueryParams) (QueryResult, error) {
 	startTs, endTs := queryWindow(time.Now(), params.Hours)
 	allowedGroups := allowedGroupSet(params.AllowedGroups)
+	if allowedGroups != nil {
+		_, requestedGroupAllowed := allowedGroups[params.Group]
+		if len(allowedGroups) == 0 || (params.Group != "" && !requestedGroupAllowed) {
+			result := buildQueryResult(params.Model, nil)
+			result.WindowStart, result.WindowEnd = startTs, endTs
+			return result, nil
+		}
+	}
 
 	merged := map[bucketKey]counters{}
 	rows, err := model.GetPerfMetrics(params.Model, params.Group, startTs, endTs)

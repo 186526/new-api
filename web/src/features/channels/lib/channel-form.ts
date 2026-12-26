@@ -39,6 +39,7 @@ export {
   createChannelFormSchema,
   type ChannelFormValues,
 } from './channel-form-schema'
+export { baseChannelFormSchema as routingFormSchema } from './channel-form-fields'
 export { buildSettingJSON } from './channel-form-settings'
 export { transformChannelToFormDefaults } from './channel-form-transform'
 export {

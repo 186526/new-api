@@ -1,6 +1,40 @@
 package controller
 
-import "github.com/186526/new-api/model"
+import (
+	"net/http"
+	"slices"
+
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service/authz"
+	"github.com/gin-gonic/gin"
+)
+
+// GetSetting repairs malformed stored JSON. Authorization must not persist
+// those repairs, even when the incoming settings are valid.
+func authorizeChannelSettings(c *gin.Context, raw *string, submitted dto.ChannelSettings, sensitive bool) (dto.ChannelSettings, bool) {
+	var original dto.ChannelSettings
+	if raw != nil && *raw != "" {
+		if err := common.UnmarshalJsonStr(*raw, &original); err != nil {
+			if sensitive && authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
+				return dto.ChannelSettings{}, true
+			}
+			common.ApiErrorT(c, "Unauthorized, insufficient privileges")
+			return dto.ChannelSettings{}, false
+		}
+	}
+	// Unchanged bindings do not require the task plugin binding permission.
+	if slices.Equal(submitted.TaskPluginBindings(), original.TaskPluginBindings()) ||
+		authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
+		return original, true
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": false,
+		"message": "task plugin channels require the task_plugin.bind permission",
+	})
+	return dto.ChannelSettings{}, false
+}
 
 func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, requestData map[string]any) bool {
 	if _, ok := requestData["type"]; ok && channel.Type != origin.Type {
@@ -82,6 +116,7 @@ var channelOperationalFields = map[string]struct{}{
 // channelReadOnlyFields lists server-managed/accounting fields that the general
 // channel edit endpoint must ignore even if a client sends them.
 var channelReadOnlyFields = map[string]struct{}{
+	"has_param_override":   {},
 	"created_time":         {},
 	"test_time":            {},
 	"response_time":        {},

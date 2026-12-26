@@ -3,10 +3,10 @@ package controller
 import (
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/186526/new-api/common"
 	"github.com/186526/new-api/model"
-	"github.com/186526/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,7 +39,7 @@ type KeyStatus struct {
 	Status       int    `json:"status"` // 1: enabled, 2: disabled
 	DisabledTime int64  `json:"disabled_time,omitempty"`
 	Reason       string `json:"reason,omitempty"`
-	KeyPreview   string `json:"key_preview"` // first 10 chars of key for identification
+	KeyPreview   string `json:"key_preview"`
 }
 
 func hasEnabledMultiKey(channel *model.Channel) bool {
@@ -116,8 +116,7 @@ func ManageMultiKeys(c *gin.Context) {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
-	if multiKeyActionRequiresSensitiveWrite(request.Action) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if multiKeyActionRequiresSensitiveWrite(request.Action) && !canAccessSensitiveChannelConfig(c) {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
@@ -185,10 +184,9 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// Create key preview (first 10 chars)
-			keyPreview := key
-			if len(key) > 10 {
-				keyPreview = key[:10] + "..."
+			keyPreview := "****"
+			if len(key) >= 16 && utf8.ValidString(key[:4]) {
+				keyPreview = key[:4] + "****"
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
