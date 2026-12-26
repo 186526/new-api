@@ -124,13 +124,13 @@ function imageInput(value, files) {
 
 function converted(ctx) {
   const req = ctx.requestBody || {};
-  const metadata = Object.assign({}, req.metadata || {});
-  const params = Object.assign({}, metadata);
+  const params = Object.assign({}, req.metadata || {});
+  delete params.numberOfVideos;
   if (Number(req.duration) > 0) params.durationSeconds = Number(req.duration);
   if (!params.resolution && req.size) params.resolution = resolutionForSize(req.size);
   if (!params.aspectRatio && req.size) params.aspectRatio = aspectForSize(req.size);
   if (params.resolution) params.resolution = String(params.resolution).toLowerCase();
-  params.numberOfVideos = 1;
+  params.sampleCount = 1;
   const instance = { prompt: req.prompt };
   const image = imageInput((req.images || [])[0], ctx.files);
   if (image) instance.image = image;
