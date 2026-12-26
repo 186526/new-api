@@ -8,11 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 )
 
-func TestSendMistralProbeSendsTheVibeRequestPicture(t *testing.T) {
+func TestSendMistralProbeIdentifiesTheGateway(t *testing.T) {
 	var received struct {
 		Method        string
 		Path          string
@@ -56,11 +55,8 @@ func TestSendMistralProbeSendsTheVibeRequestPicture(t *testing.T) {
 	if received.Authorization != "Bearer mstrl_probe" {
 		t.Errorf("Authorization = %q, want the channel key", received.Authorization)
 	}
-	if received.UserAgent != constant.MistralVibeUserAgent {
-		t.Errorf("User-Agent = %q, want %q", received.UserAgent, constant.MistralVibeUserAgent)
-	}
-	if received.UserAgent != "mistral-client-python/Mistral-Vibe/3.2.3" {
-		t.Errorf("User-Agent = %q, want the Vibe 3.2.3 agent the relay copies", received.UserAgent)
+	if received.UserAgent != "New-API/Mistral-Probe" {
+		t.Errorf("User-Agent = %q, want the gateway health probe", received.UserAgent)
 	}
 	if received.Affinity == "" {
 		t.Error("x-affinity is empty, want the fixed probe route")

@@ -121,37 +121,57 @@ func TestConvertClaudeRequestProducesAChatBody(t *testing.T) {
 	}
 }
 
-// A plan key's Claude request is tagged the way a chat request is, so the
-// upstream bills it to the Vibe allowance.
-func TestConvertClaudeRequestAttributesRequestToVibeAllowance(t *testing.T) {
-	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
-		"model":"mistral-large-latest",
-		"max_tokens":64,
-		"messages":[{"role":"user","content":"hello"}]
-	}`), claudeRelayInfoForTest("mstrl_plan_key"))
-
-	metadata := requestMetadata(t, body)
-	if got := metadata["call_source"]; got != mistralVibeCallSource {
-		t.Errorf("call_source = %v, want %q", got, mistralVibeCallSource)
-	}
-	if got := metadata["call_type"]; got != mistralVibeCallType {
-		t.Errorf("call_type = %v, want %q", got, mistralVibeCallType)
+func TestConvertClaudeRequestKeepsClientProfileFieldsOnly(t *testing.T) {
+	raw := `{"model":"mistral-large-latest","max_tokens":64,
+    "metadata":{"session_id":"child","parent_session_id":"parent","message_id":"client",
+    "os":"macos","arch":"arm64","os_version":"15","terminal_emulator":"custom-terminal",
+    "agent_entrypoint":"desktop","call_type":"follow_up","user_plan":"Pro","version":"3.2.8",
+    "client_version":"3.2.8","agent_version":"3.2.8","private":"omit"},
+    "messages":[{"role":"user","content":"hello"}]}`
+	for _, key := range []string{"plainMistralKey", "mstrl_plan_key"} {
+		ctx := profileContextForTest(t, raw)
+		ctx.Request.Header.Set("X-Message-Id", "header")
+		wire, err := (&Adaptor{}).ConvertClaudeRequest(ctx, claudeRelayInfoForTest(key), claudeRequestForTest(t, raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata := requestMetadata(t, wire)
+		for field, want := range map[string]string{
+			"session_id": "child", "parent_session_id": "parent", "message_id": "client",
+			"os": "macos", "arch": "arm64", "os_version": "15", "terminal_emulator": "custom-terminal",
+			"agent_entrypoint": "desktop", "call_type": "follow_up", "user_plan": "Pro", "version": "3.2.8",
+			"client_version": "3.2.8", "agent_version": "3.2.8", "call_source": "vibe_code",
+		} {
+			if metadata[field] != want {
+				t.Errorf("%s = %v, want %q", field, metadata[field], want)
+			}
+		}
+		if _, exists := metadata["private"]; exists {
+			t.Error("unrelated Claude metadata reached upstream")
+		}
 	}
 }
 
-// The key's shape says nothing about the ledger, so a key that does not carry
-// the plan prefix is attributed like any other: the channel draws from the Vibe
-// allowance by default.
-func TestConvertClaudeRequestAttributesRequestsWhateverTheKeyShape(t *testing.T) {
-	body := claudeBodyForTest(t, claudeRequestForTest(t, `{
-		"model":"mistral-large-latest",
-		"max_tokens":64,
-		"messages":[{"role":"user","content":"hello"}]
-	}`), claudeRelayInfoForTest("plainMistralKey"))
+func TestClaudeClientFieldsSurviveWithoutBodyStorage(t *testing.T) {
+	raw := `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hello"}],"metadata":{"os":"macos","message_id":"explicit","terminal_emulator":"custom","private":"omit"}}`
+	ctx := claudeContextForTest(t)
+	ctx.Request.Header.Set("User-Agent", constant.MistralVibeUserAgent)
+	result, err := (&Adaptor{}).ConvertClaudeRequest(ctx, claudeRelayInfoForTest("plainMistralKey"), claudeRequestForTest(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := requestMetadata(t, result)
+	if metadata["os"] != "macos" || metadata["message_id"] != "explicit" || metadata["terminal_emulator"] != "custom" || metadata["private"] != nil {
+		t.Errorf("unexpected client metadata: %v", metadata)
+	}
+}
 
-	metadata := requestMetadata(t, body)
-	if got := metadata["call_source"]; got != mistralVibeCallSource {
-		t.Errorf("call_source = %v, want %q", got, mistralVibeCallSource)
+func TestConvertClaudeRequestDoesNotLabelThirdPartyClientsAsVibe(t *testing.T) {
+	for _, key := range []string{"plainMistralKey", "mstrl_plan_key"} {
+		body := claudeBodyForTest(t, claudeRequestForTest(t, `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`), claudeRelayInfoForTest(key))
+		if _, exists := bodyMembers(t, body)["metadata"]; exists {
+			t.Errorf("unexpected metadata: %s", body)
+		}
 	}
 }
 

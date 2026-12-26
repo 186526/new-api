@@ -143,6 +143,9 @@ func mistralRequestBody(raw []byte, request *dto.GeneralOpenAIRequest, ledger bo
 	delete(body, "group")
 	delete(body, "store")
 	delete(body, "user")
+	// This client-side container can include private fields. The profile has
+	// already extracted its session and message IDs.
+	delete(body, "client_metadata")
 	rewriteOpenAIMembersMistralDoesNotDeclare(body)
 	// A session the adaptor resolved from a request header is written here as
 	// well, because the plain chat entry forwards the client's own bytes and
@@ -238,6 +241,10 @@ func mistralBodyMetadata(raw json.RawMessage, request *dto.GeneralOpenAIRequest,
 				metadata[key] = value
 			}
 		}
+	}
+	// The original Chat body can restore a value absent from the typed request.
+	if ledger != bodyLedgerUnchanged && validEntrypoint(metadata["agent_entrypoint"]) == "" {
+		delete(metadata, "agent_entrypoint")
 	}
 	switch ledger {
 	case bodyLedgerVibe:

@@ -31,8 +31,8 @@ func TestConvertOpenAIRequestKeepsClientMetadata(t *testing.T) {
 		t.Fatalf("ConvertOpenAIRequest() error: %v", err)
 	}
 	metadata := requestMetadata(t, converted)
-	if got := metadata["call_source"]; got != "api" {
-		t.Errorf("call_source = %v, want the client's %q", got, "api")
+	if _, found := metadata["call_source"]; found {
+		t.Error("API request retained a ledger tag")
 	}
 	if got := metadata["trace"]; got != "abc" {
 		t.Errorf("trace = %v, want %q", got, "abc")
@@ -74,6 +74,22 @@ func TestConvertOpenAIRequestRejectsMalformedMetadata(t *testing.T) {
 	}
 }
 
+func TestThirdPartyRequestDoesNotAcquireVibeIdentity(t *testing.T) {
+	for _, ledger := range []string{"auto", "api"} {
+		ctx := clientBodyForTest(t, `{"messages":[{"role":"user","content":"ping"}],"metadata":{"trace":"kept","call_source":"vibe_code","call_type":"main_call"}}`)
+		ctx.Request.Header.Set("User-Agent", "third-party/1.0")
+		info := vibeRelayInfo("mstrl_plan_key")
+		info.ChannelSetting.MistralBillingLedger = ledger
+		wire, err := (&Adaptor{}).ConvertOpenAIRequest(ctx, info, &dto.GeneralOpenAIRequest{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if metadata := requestMetadata(t, wire); len(metadata) != 1 || metadata["trace"] != "kept" {
+			t.Errorf("ledger %q metadata = %v", ledger, metadata)
+		}
+	}
+}
+
 func TestConvertOpenAIRequestDropsANullMetadata(t *testing.T) {
 	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
 		Model:    "deepseek-v4.1-flash",
@@ -83,16 +99,15 @@ func TestConvertOpenAIRequestDropsANullMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConvertOpenAIRequest() error: %v, want a null metadata to be dropped", err)
 	}
-	metadata := requestMetadata(t, converted)
-	if len(metadata) != 2 || metadata["call_source"] != "vibe_code" || metadata["call_type"] != "main_call" {
-		t.Errorf("metadata = %v, want only the two tags", metadata)
+	if _, exists := bodyMembers(t, converted)["metadata"]; exists {
+		t.Error("null metadata created a Vibe identity without a client")
 	}
 }
 
 // The key's shape does not decide attribution, so a key that does not carry the
 // plan prefix is tagged when its channel draws from the Vibe allowance.
 func TestConvertOpenAIRequestAttributesRequestsWhateverTheKeyShape(t *testing.T) {
-	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, vibeRelayInfo("plainMistralKey"), &dto.GeneralOpenAIRequest{
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(profileContextForTest(t, ""), vibeRelayInfo("plainMistralKey"), &dto.GeneralOpenAIRequest{
 		Model:    "mistral-large-latest",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
 		Metadata: json.RawMessage(`{"trace":"abc"}`),
@@ -157,7 +172,7 @@ func TestConvertOpenAIRequestSkipsAttributionWhenTheChannelDisablesIt(t *testing
 func TestConvertOpenAIRequestCleansADirtyBodyMetadata(t *testing.T) {
 	body := `{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hello"}],"metadata":{"trace":42,"streaming":true,"empty":"","gone":null}}`
 
-	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, body), vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(profileContextForTest(t, body), vibeRelayInfo("mstrl_vibe_key"), &dto.GeneralOpenAIRequest{
 		Model:    "deepseek-v4.1-flash",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
 	})
@@ -338,8 +353,12 @@ func TestTagsVibeAllowance(t *testing.T) {
 		"no channel meta":            {&relaycommon.RelayInfo{}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := tagsVibeAllowance(tc.info); got != tc.want {
-				t.Errorf("tagsVibeAllowance() = %v, want %v", got, tc.want)
+			ledger, err := clientBodyLedger(profileContextForTest(t, ""), tc.info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ledger == bodyLedgerVibe; got != tc.want {
+				t.Errorf("Vibe attribution = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -363,7 +382,7 @@ const selectedKeyBody = `{"model":"deepseek-v4.1-flash","messages":[{"role":"use
 
 func convertedWithSelectedKey(t *testing.T, info *relaycommon.RelayInfo) []byte {
 	t.Helper()
-	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t, selectedKeyBody), info, &dto.GeneralOpenAIRequest{
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(profileContextForTest(t, selectedKeyBody), info, &dto.GeneralOpenAIRequest{
 		Model:    "deepseek-v4.1-flash",
 		Messages: []dto.Message{{Role: "user", Content: "hello"}},
 	})

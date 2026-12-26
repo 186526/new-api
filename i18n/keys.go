@@ -49,6 +49,7 @@ const (
 	MsgRelayRetryNoAvailableChannel      = "relay.retry_no_available_channel"
 	MsgRelayRetryAllChannelsFailed       = "relay.retry_all_channels_failed"
 	MsgRelayAccessTokenUnsupported       = "relay.access_token_unsupported"
+	MsgRelayMistralVibeRequired          = "relay.mistral_vibe_required"
 )
 
 // Emails and the name of the token created at registration, in the

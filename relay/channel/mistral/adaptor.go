@@ -46,12 +46,24 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	// the metadata, and reading them back would turn that fallback into a cache
 	// key shared by every conversation of the token.
 	backfillPromptCacheKey(c, converted, info)
-	converted, err = attributedRequest(c, converted, info)
+	ledger, err := clientBodyLedger(c, info)
+	if err != nil {
+		return nil, err
+	}
+	if len(request.Metadata) > 0 {
+		var hints vibeRequestHints
+		hints.readMetadata(request.Metadata)
+		converted.Metadata, err = encodeMistralMetadata(hints.metadata)
+		if err != nil {
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	converted, err = attributedRequest(c, converted, info, ledger)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	cacheDeclaredAffinity(c, converted, info)
-	body, err := requestTypedOpenAI2Mistral(converted, requestBodyLedger(info))
+	body, err := requestTypedOpenAI2Mistral(converted, ledger)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -97,7 +109,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
 	req.Set("Authorization", "Bearer "+info.ApiKey)
-	ApplyUpstreamUserAgent(info.ApiKey, *req)
+	if userAgent := c.Request.UserAgent(); userAgent != "" {
+		req.Set("User-Agent", userAgent)
+	}
 	// x-affinity routes the prompt cache to the same upstream node; it does not
 	// affect billing, so every Mistral request may carry it.
 	affinity := info.MistralAffinity
@@ -126,11 +140,18 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	ledger := requestBodyLedger(info)
+	ledger, err := clientBodyLedger(c, info)
+	if err != nil {
+		return nil, err
+	}
+	// A 402 retry rebuilds the body from this same request. Keep generated
+	// metadata and the header-derived cache key local to one attempt.
+	attempt := *request
+	request = &attempt
 	// Read a header-declared session before attribution fills the metadata with
 	// the caller-derived fallback id.
 	backfillPromptCacheKey(c, request, info)
-	request, err := attributedRequest(c, request, info)
+	request, err = attributedRequest(c, request, info, ledger)
 	if err != nil {
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}

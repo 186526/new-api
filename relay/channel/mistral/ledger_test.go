@@ -150,7 +150,7 @@ func TestTheAPILedgerBodyCarriesNoVibeTag(t *testing.T) {
 func TestTheVibeLedgerBodyCarriesBothTags(t *testing.T) {
 	info := ledgerInfoForTest(t, 4107, dto.ChannelSettings{MistralBillingLedger: "vibe"})
 
-	converted, err := (&Adaptor{}).ConvertOpenAIRequest(clientBodyForTest(t,
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(profileContextForTest(t,
 		`{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"call_source":""}}`),
 		info, &dto.GeneralOpenAIRequest{Model: "m"})
 	if err != nil {

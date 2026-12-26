@@ -30,6 +30,8 @@ Authorization: Bearer mstrl_…
 
 `initial_budget` 由应答自己给出，因此渠道不需要配置套餐金额。读取地址可用环境变量 `MISTRAL_QUOTA_API_BASE_URL` 覆盖，用于测试仓或自建代理；除此之外没有与额度相关的环境变量、Secret 或配置文件。
 
+根据 [Mistral 官方订阅说明](https://docs.mistral.ai/admin/billing-usage/subscriptions)，第三方编程工具及应用的请求应计入 API 额度，使用与实际客户端身份不符的归因信息可能导致请求被拒绝或账号受到限制。
+
 ## 额度归属由请求体决定
 
 不带 `metadata` 的请求一律记在 API 额度上。API 额度用尽后返回：

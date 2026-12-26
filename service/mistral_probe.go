@@ -120,7 +120,7 @@ func sendMistralProbe(ctx context.Context, client *http.Client, baseURL string, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+probe.APIKey)
-	req.Header.Set("User-Agent", constant.MistralVibeUserAgent)
+	req.Header.Set("User-Agent", "New-API/Mistral-Probe")
 	if probe.Affinity != "" {
 		req.Header.Set("x-affinity", probe.Affinity)
 	}

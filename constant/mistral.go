@@ -1,12 +1,8 @@
 package constant
 
 const (
-	// MistralVibeVersion is the Vibe CLI release the relay's request picture
-	// copies. The Mistral adaptor and the upstream probe both spell their
-	// User-Agent from it, so the probe measures the same request picture the
-	// relay sends.
-	MistralVibeVersion = "3.2.3"
-
-	// MistralVibeUserAgent is the User-Agent the Vibe CLI sends for model calls.
-	MistralVibeUserAgent = "mistral-client-python/Mistral-Vibe/" + MistralVibeVersion
+	// MistralVibeVersion is the compatibility baseline for Vibe client metadata.
+	MistralVibeVersion         = "3.2.9"
+	MistralVibeUserAgentPrefix = "Mistral-Vibe/"
+	MistralVibeUserAgent       = "mistral-client-python/" + MistralVibeUserAgentPrefix + MistralVibeVersion
 )

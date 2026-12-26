@@ -1,13 +1,21 @@
 package mistral
 
 import (
+	"errors"
+	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+
+	"github.com/gin-gonic/gin"
 )
 
 // mistralLedgerCooldown is how long a channel stays on the ledger it failed over
@@ -52,14 +60,45 @@ func PassThroughRequest(info *relaycommon.RelayInfo) bool {
 		channelLedgerSettings(info).PassThroughBodyEnabled
 }
 
+var vibeRelease = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// A plan key identifies the account, not the client. Preserve the version
+// declared by the caller. This is descriptive, not authentication.
+func vibeClientVersion(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	agent := strings.TrimPrefix(c.Request.UserAgent(), "mistral-client-python/")
+	version, ok := strings.CutPrefix(agent, constant.MistralVibeUserAgentPrefix)
+	if !ok {
+		return ""
+	}
+	if !vibeRelease.MatchString(version) {
+		return ""
+	}
+	return version
+}
+
+func clientBodyLedger(c *gin.Context, info *relaycommon.RelayInfo) (bodyLedger, error) {
+	ledger := requestBodyLedger(info)
+	if ledger != bodyLedgerVibe || (!info.IsChannelTest && vibeClientVersion(c) != "") {
+		return ledger, nil
+	}
+	if _, pinned := info.ChannelSetting.PinsLedger(); pinned {
+		// A pinned channel must never spend the other allowance.
+		return bodyLedgerUnchanged, types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayMistralVibeRequired)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return bodyLedgerAPI, nil
+}
+
 // GovernsBillingLedger reports whether the relay decides which allowance this
 // request draws from. It is the one condition a ledger switch needs: a 402 can
 // only be answered by asking again when the request body carries the ledger
 // metadata the retry rewrites. A pass-through request and a channel saved with
 // the older switch turned off both keep the client's own metadata, so asking
 // again would resend the same body and get the same refusal.
-func GovernsBillingLedger(info *relaycommon.RelayInfo) bool {
-	return requestBodyLedger(info) != bodyLedgerUnchanged
+func GovernsBillingLedger(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	return requestBodyLedger(info) != bodyLedgerUnchanged && !info.IsChannelTest && vibeClientVersion(c) != ""
 }
 
 // requestBodyLedger is the ledger the request's metadata is written for. A

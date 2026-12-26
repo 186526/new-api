@@ -41,6 +41,7 @@ relay.retry_get_channel_failed: "獲取分組 {{.Group}} 下模型 {{.Model}} �
 relay.retry_no_available_channel: "分組 {{.Group}} 下模型 {{.Model}} 的可用管道不存在（retry）"
 relay.retry_all_channels_failed: "分組 {{.Group}} 下模型 {{.Model}} 的管道在本次請求中均已失敗（retry）"
 relay.access_token_unsupported: "暫不支援使用 access token"
+relay.mistral_vibe_required: "此渠道僅接受 Mistral Vibe 請求。"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}的初始令牌"

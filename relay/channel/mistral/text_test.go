@@ -533,6 +533,18 @@ func decodedMetadataOfTest(t *testing.T, encoded []byte) (map[string]string, boo
 	return metadata, true
 }
 
+func TestMistralBodyDropsAnInvalidEntrypointFromTheOriginalBody(t *testing.T) {
+	ctx := clientBodyForTest(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"agent_entrypoint":"bad","trace":"keep"}}`)
+	encoded, err := requestOpenAI2Mistral(ctx, &dto.GeneralOpenAIRequest{Model: "m"}, bodyLedgerAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := requestMetadata(t, encoded)
+	if metadata["agent_entrypoint"] != nil || metadata["trace"] != "keep" {
+		t.Errorf("metadata = %v, want only trace", metadata)
+	}
+}
+
 // Mistral answers 422 to the whole request as soon as one metadata value is not
 // a non-empty string, so every value the client sends is rewritten into the form
 // the upstream accepts.
@@ -673,10 +685,10 @@ func assertMetadataIsAcceptedByUpstream(t *testing.T, encoded []byte) {
 func TestVibeProfileDoesNotChangeTheMessages(t *testing.T) {
 	body := `{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"second"}]}`
 	convert := func(tokenID int) (messages []byte, metadata map[string]string) {
-		c := clientBodyForTest(t, body)
+		c := profileContextForTest(t, body)
 		info := &relaycommon.RelayInfo{TokenId: tokenID, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_profile_key"}}
 		request := &dto.GeneralOpenAIRequest{Model: "m"}
-		attributed, err := attributedRequest(c, request, info)
+		attributed, err := attributedRequest(c, request, info, bodyLedgerVibe)
 		if err != nil {
 			t.Fatalf("attributedRequest() error: %v", err)
 		}

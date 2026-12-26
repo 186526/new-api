@@ -10,7 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
-	mistralchannel "github.com/QuantumNous/new-api/relay/channel/mistral"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
@@ -63,9 +62,6 @@ func buildFetchModelsHeaders(channel *model.Channel, key string) (http.Header, e
 		headers = GetClaudeAuthHeader(key)
 	default:
 		headers = GetAuthHeader(key)
-	}
-	if channel.Type == constant.ChannelTypeMistral {
-		mistralchannel.ApplyUpstreamUserAgent(key, headers)
 	}
 
 	if err := applyFetchModelsHeaderOverrides(channel, key, headers); err != nil {

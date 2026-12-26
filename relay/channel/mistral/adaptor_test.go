@@ -167,13 +167,16 @@ func TestInitOmitsHostedWebSearchOnTheChatBody(t *testing.T) {
 	}
 }
 
-func TestSetupRequestHeaderUsesVibeUserAgentForPlanKeys(t *testing.T) {
-	header := setupHeaderForAPIKey(t, "mstrl_test_key_123")
-	if got := header.Get("User-Agent"); got != "mistral-client-python/Mistral-Vibe/"+constant.MistralVibeVersion {
-		t.Errorf("User-Agent = %q, want the Vibe %s agent", got, constant.MistralVibeVersion)
+func TestSetupRequestHeaderPreservesTheDeclaredClient(t *testing.T) {
+	for _, ua := range []string{"", "third-party/1.0", constant.MistralVibeUserAgent, "mistral-client-python/Mistral-Vibe/3.2.8"} {
+		header := setupHeaderWithRequest(t, "mstrl_test_key_123", nil, map[string]string{"User-Agent": ua})
+		if got := header.Get("User-Agent"); got != ua {
+			t.Errorf("User-Agent = %q, want %q", got, ua)
+		}
 	}
-	if got, want := constant.MistralVibeVersion, "3.2.3"; got != want {
-		t.Errorf("MistralVibeVersion = %q, want %q: the release the relay copies", got, want)
+	header := setupHeaderForAPIKey(t, "mstrl_test_key_123")
+	if got, want := constant.MistralVibeVersion, "3.2.9"; got != want {
+		t.Errorf("MistralVibeVersion = %q, want %q: the supported release", got, want)
 	}
 	if got := header.Get("Authorization"); got != "Bearer mstrl_test_key_123" {
 		t.Errorf("Authorization = %q, want the bearer key", got)
@@ -201,11 +204,11 @@ func TestGetModelListMatchesTheMistralCatalogue(t *testing.T) {
 	}
 }
 
-// Vibe 3.2.3 starts on mistral-large-4-0, so a channel that copies the Vibe
+// Vibe 3.2.9 starts on mistral-large-4-0, so a channel that copies the Vibe
 // request picture must be able to name that model.
 func TestModelListCarriesTheVibeDefaultModel(t *testing.T) {
 	if !slices.Contains((&Adaptor{}).GetModelList(), "mistral-large-4-0") {
-		t.Error("GetModelList() lacks mistral-large-4-0, the model Vibe 3.2.3 starts on")
+		t.Error("GetModelList() lacks mistral-large-4-0, the model Vibe 3.2.9 starts on")
 	}
 }
 
@@ -408,7 +411,7 @@ func TestConvertOpenAIRequestKeepsTheStoredBodyOnAnUnbridgedChatRequest(t *testi
 // body is built, so the expected body matches what ConvertOpenAIRequest builds.
 func attributedRequestForTest(t *testing.T, request *dto.GeneralOpenAIRequest) *dto.GeneralOpenAIRequest {
 	t.Helper()
-	attributed, err := attributedRequest(nil, request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "mstrl_test_key_123"}})
+	attributed, err := attributedRequest(nil, request, nil, bodyLedgerAPI)
 	if err != nil {
 		t.Fatalf("attribute the request: %v", err)
 	}

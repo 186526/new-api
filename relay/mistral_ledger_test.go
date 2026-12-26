@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -115,6 +116,7 @@ func ledgerRequest(t *testing.T, protocol string, channelID int, settings dto.Ch
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("User-Agent", constant.MistralVibeUserAgent)
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMistral)
 	common.SetContextKey(c, constant.ContextKeyChannelId, channelID)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://upstream.invalid")
@@ -142,6 +144,71 @@ func ledgerRequest(t *testing.T, protocol string, channelID int, settings dto.Ch
 	info.ChannelMeta.ChannelSetting = settings
 	info.RequestURLPath = c.Request.URL.Path
 	return c, info
+}
+
+func TestMistralPinnedVibeRejectsUnidentifiedClientsBeforeSending(t *testing.T) {
+	for _, agent := range []string{"", "third-party/1.0", "Mistral-Vibe/invalid", "Mistral-Vibe/3.2", "Mistral-Vibe/3.2.9garbage"} {
+		t.Run(agent, func(t *testing.T) {
+			ctx, info := ledgerRequest(t, "chat", 5197, dto.ChannelSettings{MistralBillingLedger: "vibe"}, "mstrl_test")
+			ctx.Request.Header.Set("User-Agent", agent)
+			upstream := newMistralBridgeUpstream(t)
+			info.ChannelBaseUrl = upstream.server.URL
+			_, apiErr := textRound{adaptor: &mistral.Adaptor{}}.run(ctx, info, info.Request.(*dto.GeneralOpenAIRequest))
+			assert.Zero(t, upstream.calls)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			assert.True(t, types.IsSkipRetryError(apiErr))
+		})
+	}
+}
+
+func TestMistralRealRetryUsesOnlyClientMetadataOnAPI(t *testing.T) {
+	ctx, info := ledgerRequest(t, "chat", 5199, dto.ChannelSettings{MistralBillingLedger: "auto"}, "mstrl_test")
+	ctx.Request.Header.Set("x-affinity", "root")
+	request := info.Request.(*dto.GeneralOpenAIRequest)
+	request.Metadata = json.RawMessage(`{"trace":"keep","session_id":"child"}`)
+	type sentRequest struct {
+		Metadata map[string]string `json:"metadata"`
+		CacheKey string            `json:"prompt_cache_key"`
+		Affinity string            `json:"-"`
+	}
+	var sent []sentRequest
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		var current sentRequest
+		if err := json.NewDecoder(req.Body).Decode(&current); err != nil {
+			t.Error(err)
+			writer.WriteHeader(400)
+			return
+		}
+		current.Affinity = req.Header.Get("x-affinity")
+		sent = append(sent, current)
+		writer.Header().Set("Content-Type", "application/json")
+		if len(sent) == 1 {
+			writer.WriteHeader(http.StatusPaymentRequired)
+			return
+		}
+		_, _ = io.WriteString(writer, mistralBridgeChatAnswer)
+	}))
+	defer server.Close()
+	info.ChannelBaseUrl = server.URL
+	_, apiErr := textRound{adaptor: &mistral.Adaptor{}}.run(ctx, info, request)
+	require.Nil(t, apiErr)
+	require.Len(t, sent, 2)
+	assert.Equal(t, "vibe_code", sent[0].Metadata["call_source"])
+	assert.Equal(t, map[string]string{"trace": "keep", "session_id": "child"}, sent[1].Metadata)
+	assert.Equal(t, "root", sent[0].Affinity)
+	assert.Equal(t, sent[0].Affinity, sent[1].Affinity)
+	assert.Equal(t, "root", sent[0].CacheKey)
+	assert.Equal(t, sent[0].CacheKey, sent[1].CacheKey)
+	assert.JSONEq(t, `{"trace":"keep","session_id":"child"}`, string(request.Metadata))
+}
+
+func TestThirdPartyRefusalDoesNotSwitchTheVibeLedger(t *testing.T) {
+	ctx, info := ledgerRequest(t, "chat", 5198, dto.ChannelSettings{MistralBillingLedger: "auto"}, "mstrl_plan_key")
+	ctx.Request.Header.Set("User-Agent", "third-party/1.0")
+	before := mistral.LedgerDrawnFrom(info)
+	require.False(t, switchLedgerOnRefusal(ctx, info, &http.Response{StatusCode: http.StatusPaymentRequired}))
+	require.Equal(t, before, mistral.LedgerDrawnFrom(info))
 }
 
 // An auto channel whose first ledger answers 402 is asked again on the other

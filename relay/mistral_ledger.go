@@ -66,7 +66,7 @@ func switchLedgerOnRefusal(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	if info == nil || info.GetChannelType() != constant.ChannelTypeMistral {
 		return false
 	}
-	if !mistral.GovernsBillingLedger(info) {
+	if !mistral.GovernsBillingLedger(c, info) {
 		return false
 	}
 	failed := mistral.LedgerDrawnFrom(info)
