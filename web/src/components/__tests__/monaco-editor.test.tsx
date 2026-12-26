@@ -140,6 +140,25 @@ it('provides a mount handle with marker lookup in tests', () => {
   expect(handle.getMarkers()).toEqual([])
 })
 
+it('preserves the configured height for a read-only script', () => {
+  const onMount = vi.fn()
+  render(
+    <MonacoEditor
+      value='const value = 1'
+      readOnly
+      ariaLabel='Plugin source'
+      height='14rem'
+      onMount={onMount}
+    />
+  )
+
+  const handle = onMount.mock.calls[0]?.[0]
+  expect(() => handle.revealLine(2)).not.toThrow()
+  expect(screen.getByTestId('monaco-editor-facade')).toHaveStyle({
+    height: '14rem',
+  })
+})
+
 it('removes the editor when its parent unmounts it', async () => {
   const user = userEvent.setup()
   render(<HiddenEditorHarness />)

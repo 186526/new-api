@@ -16,20 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
-import type { MonacoEditorImplProps } from './monaco-editor.impl'
 import { isMonacoFacadeEnabled } from './monaco-test-mode'
 
 export type MonacoEditorLanguage = 'javascript' | 'json' | 'typescript'
 
-export type MonacoEditorTypesLib = {
-  path: string
-  content: string
-}
+export type HookScope = 'global' | 'user'
 
 export type MonacoEditorMarker = {
   line: number
@@ -38,6 +34,7 @@ export type MonacoEditorMarker = {
 
 export type MonacoEditorHandle = {
   focus: () => void
+  /** Scroll the line into view and place the cursor at its first column. */
   revealLine: (line: number) => void
   getMarkers: () => MonacoEditorMarker[]
 }
@@ -47,16 +44,19 @@ export type MonacoEditorProps = {
   language?: MonacoEditorLanguage
   readOnly?: boolean
   onChange?: (value: string) => void
-  typesLib?: MonacoEditorTypesLib
+  hookScope?: HookScope
+  errorLine?: number
   onMount?: (editor: MonacoEditorHandle) => void
   className?: string
   minHeight?: string
+  /** Height the editor measures against; defaults to minHeight. */
+  height?: string
   ariaLabel?: string
   /** Focus after Monaco finishes loading. */
   autoFocus?: boolean
 }
 
-const MonacoImpl = lazy<React.ComponentType<MonacoEditorImplProps>>(() =>
+const MonacoImpl = lazy<React.ComponentType<MonacoEditorProps>>(() =>
   import('./monaco-editor.impl').then((module) => ({
     default: module.MonacoEditorImpl,
   }))
@@ -72,7 +72,10 @@ const MonacoEditorFacade = (props: MonacoEditorProps) => (
       props.readOnly ? undefined : 'monaco-editor-input',
       props.className
     )}
-    style={props.minHeight ? { minHeight: props.minHeight } : undefined}
+    style={{
+      minHeight: props.minHeight,
+      height: props.height,
+    }}
   >
     <textarea
       className={cn(
@@ -100,58 +103,36 @@ const testHandle: MonacoEditorHandle = {
 // Monaco's own UI is English, so the loading text is translated here.
 function MonacoLoadingPlaceholder(props: {
   className?: string
-  loadError?: boolean
   minHeight?: string
 }) {
   const { t } = useTranslation()
   return (
     <div
-      role={props.loadError ? 'alert' : 'status'}
-      aria-busy={props.loadError ? undefined : 'true'}
+      role='status'
+      aria-busy='true'
       className={cn(
         'border-input bg-muted/20 flex items-center justify-center rounded-lg border',
         props.className
       )}
       style={{ minHeight: props.minHeight ?? '9rem' }}
     >
-      {props.loadError ? (
-        <span className='text-muted-foreground text-xs'>
-          {t('Loading failed')}
-        </span>
-      ) : (
-        <>
-          <span
-            aria-hidden='true'
-            className='bg-muted-foreground/50 size-2 animate-pulse rounded-full'
-          />
-          <span className='sr-only'>{t('Loading')}</span>
-        </>
-      )}
+      <span
+        aria-hidden='true'
+        className='bg-muted-foreground/50 size-2 animate-pulse rounded-full'
+      />
+      <span className='sr-only'>{t('Loading')}</span>
     </div>
   )
 }
 
 export function MonacoEditor(props: MonacoEditorProps) {
-  const [loadFailed, setLoadFailed] = useState(false)
   const onMountRef = useRef(props.onMount)
   onMountRef.current = props.onMount
-  const handleLoadError = useCallback(() => setLoadFailed(true), [])
-  const handleImplMounted = useCallback((editor: MonacoEditorHandle) => {
-    setLoadFailed(false)
-    onMountRef.current?.(editor)
-  }, [])
   useEffect(() => {
     if (isMonacoFacadeEnabled()) {
       onMountRef.current?.(testHandle)
     }
   }, [])
-  useEffect(() => {
-    if (!loadFailed) {
-      return
-    }
-    const timer = window.setTimeout(() => setLoadFailed(false), 3000)
-    return () => window.clearTimeout(timer)
-  }, [loadFailed])
   if (isMonacoFacadeEnabled()) {
     return <MonacoEditorFacade {...props} />
   }
@@ -161,16 +142,11 @@ export function MonacoEditor(props: MonacoEditorProps) {
       fallback={
         <MonacoLoadingPlaceholder
           className={props.className}
-          loadError={loadFailed}
-          minHeight={props.minHeight}
+          minHeight={props.height ?? props.minHeight}
         />
       }
     >
-      <MonacoImpl
-        {...props}
-        onMount={handleImplMounted}
-        onLoadError={handleLoadError}
-      />
+      <MonacoImpl {...props} />
     </Suspense>
   )
 }

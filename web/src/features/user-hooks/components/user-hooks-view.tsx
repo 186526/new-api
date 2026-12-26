@@ -17,16 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { FileCode2 } from 'lucide-react'
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import type {
-  MonacoEditorHandle,
-  MonacoEditorTypesLib,
-} from '@/components/monaco-editor'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -69,9 +65,6 @@ export interface UserHooksViewProps {
   form: UseFormReturn<UserHookFormValues>
   onCreateDraft: () => void
   onResetDraft: () => void
-  typesLib?: MonacoEditorTypesLib
-  typesLibLoading: boolean
-  editorRef: RefObject<MonacoEditorHandle | null>
   onSaveNew: (values: UserHookFormValues) => Promise<UserHookDetail>
   onSaved: (hook: UserHookDetail) => void
   defaults: UserHookFormValues
@@ -88,7 +81,6 @@ export function UserHooksView(props: UserHooksViewProps) {
   const [deleting, setDeleting] = useState(false)
   const [scriptErrorLine, setScriptErrorLine] = useState<number>()
   const [savePending, setSavePending] = useState(false)
-  const [editorModel, setEditorModel] = useState({ id: 0, line: 0 })
   const selectedId = props.selectedId
   const baselineRef = useRef(JSON.stringify(props.defaults))
   const lastLoadRevision = useRef(props.loadRevision)
@@ -96,13 +88,6 @@ export function UserHooksView(props: UserHooksViewProps) {
   const dirty = JSON.stringify(props.form.watch()) !== baselineRef.current
   const unsaved = dirty && !savePending
   const saveFallback = t('Could not save the script')
-
-  useEffect(() => {
-    if (!scriptErrorLine) return
-    props.editorRef.current?.revealLine(scriptErrorLine)
-    props.editorRef.current?.focus()
-    setEditorModel((model) => ({ id: model.id + 1, line: scriptErrorLine }))
-  }, [props.editorRef, scriptErrorLine])
 
   useEffect(() => {
     const script = props.form.watch('script')
@@ -305,7 +290,7 @@ export function UserHooksView(props: UserHooksViewProps) {
   }
 
   return (
-    <Card>
+    <Card data-card-hover='false'>
       <CardHeader>
         <div className='flex items-start gap-3'>
           <IconBadge tone='primary' size='title'>
@@ -353,11 +338,7 @@ export function UserHooksView(props: UserHooksViewProps) {
             <UserHookScriptForm
               guardrails={props.guardrails}
               form={props.form}
-              typesLib={props.typesLib}
-              typesLibLoading={props.typesLibLoading}
-              editorRef={props.editorRef}
               compileLine={scriptErrorLine}
-              editorModel={editorModel}
             />
             <Button
               type='button'

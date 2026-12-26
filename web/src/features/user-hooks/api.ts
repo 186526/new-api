@@ -97,11 +97,3 @@ export async function testUserHook(
   )
   return response.data
 }
-
-export async function getUserHookTypes(): Promise<string> {
-  const response = await api.get<string>('/api/user/hooks/types', {
-    responseType: 'text',
-    transformResponse: (value: string) => value,
-  })
-  return response.data
-}

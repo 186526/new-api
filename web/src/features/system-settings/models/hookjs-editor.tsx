@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Download, Loader2, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { Control, FieldValues, Path } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -46,8 +46,6 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
-import globalHookTypes from '../../../../public/hookjs/types.global.d.ts?raw'
-import userHookTypes from '../../../../public/hookjs/types.user.d.ts?raw'
 import { HookScriptEditor } from './hookjs-script-editor'
 import {
   appendHookScriptField,
@@ -60,21 +58,9 @@ import {
   type HookScriptRule,
 } from './hookjs-setting'
 
-type HookTypesSources = {
-  global: string
-  user: string
-}
-
-type HookTypesLib = {
-  path: string
-  content: string
-}
-
-const HOOK_TYPES_URL = '/api/option/hookjs/types'
 const HOOK_TYPES_SCRIPTS = {
   request: 'requestHook',
   response: 'responseHook',
-  observe: 'observeHook',
   redact: 'redactHook',
   upstream: 'upstreamRequestHook',
   upstream_error: 'upstreamErrorHook',
@@ -145,66 +131,15 @@ function hookModeFor(
   return 'request'
 }
 
-async function readHookTypesSource(
-  scope: 'global' | 'user',
-  signal?: AbortSignal
-): Promise<string> {
-  try {
-    const response = await api.get<string>(HOOK_TYPES_URL, {
-      params: { scope },
-      signal,
-      skipErrorHandler: true,
-      responseType: 'text',
-      transitional: { silentJSONParsing: false, forcedJSONParsing: false },
-      transformResponse: (value: string) => value,
-    })
-    return response.data
-  } catch {
-    return scope === 'user' ? userHookTypes : globalHookTypes
-  }
-}
-
 function getTypesDescription(t: (key: string) => string): string {
   return t(
     'Download types.d.ts next to your scripts for completion of requestHook, responseHook, redactHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.'
   )
 }
 
-function getTypesUrl(t: (key: string) => string, scope: string): string {
-  return `${HOOK_TYPES_URL}?scope=${scope}&download=${encodeURIComponent(t('Download type declaration'))}`
-}
-
-function loadHookTypes(signal?: AbortSignal): Promise<HookTypesSources> {
-  return Promise.all([
-    readHookTypesSource('global', signal),
-    readHookTypesSource('user', signal),
-  ]).then(([global, user]) => ({ global, user }))
-}
-
-function useHookTypes(): HookTypesSources | null {
-  const [sources, setSources] = useState<HookTypesSources | null>(null)
-  useEffect(() => {
-    let active = true
-    const controller = new AbortController()
-    const receiveTypes = (next: HookTypesSources) => {
-      if (active) {
-        setSources(next)
-      }
-    }
-    loadHookTypes(controller.signal)
-      .then(receiveTypes)
-      .catch(() => undefined)
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [])
-  return sources
-}
-
 function HookRuleScriptEditor(props: {
   rule: HookScriptRule
-  typesLib?: HookTypesLib
+  errorLine?: number
   onScriptChange: (script: string) => void
   onBlur?: () => void
 }) {
@@ -216,7 +151,7 @@ function HookRuleScriptEditor(props: {
       value={props.rule.script}
       onChange={props.onScriptChange}
       ariaLabel={props.rule.key || String(props.rule.index + 1)}
-      typesLib={props.typesLib}
+      errorLine={props.errorLine}
     />
   )
 }
@@ -311,6 +246,7 @@ function DeleteRuleButton(props: { onDelete: () => void }) {
 // keystroke reaches the form whole even though the panel around it rebuilds.
 function HookRulePanel(props: {
   rule: HookScriptRule
+  errorLine?: number
   onChange: (patch: {
     key?: string
     path?: string
@@ -319,7 +255,6 @@ function HookRulePanel(props: {
   onScriptChange: (script: string) => void
   onDelete: () => void
   onBlur?: () => void
-  typesLib?: HookTypesLib
 }) {
   return (
     <div className='space-y-2'>
@@ -342,7 +277,7 @@ function HookRulePanel(props: {
         rule={props.rule}
         onScriptChange={props.onScriptChange}
         onBlur={props.onBlur}
-        typesLib={props.typesLib}
+        errorLine={props.errorLine}
       />
     </div>
   )
@@ -354,14 +289,6 @@ export function HookJSEditor<T extends FieldValues>(
   const { t } = useTranslation()
   const [compileError, setCompileError] = useState<CompileError | null>(null)
   const [compiling, setCompiling] = useState(false)
-  const hookTypes = useHookTypes()
-  const userTypesLib = useMemo<HookTypesLib | undefined>(
-    () =>
-      hookTypes?.user
-        ? { path: 'types.user.d.ts', content: hookTypes.user }
-        : undefined,
-    [hookTypes]
-  )
 
   const compile = async (draft: string) => {
     let document: unknown
@@ -381,6 +308,7 @@ export function HookJSEditor<T extends FieldValues>(
       })
       return
     }
+    setCompileError(null)
     setCompiling(true)
     try {
       for (const rule of rules) {
@@ -482,21 +410,17 @@ export function HookJSEditor<T extends FieldValues>(
                   {t('Check scripts')}
                 </Button>
                 <a
-                  href={getTypesUrl(t, 'global')}
-                  target='_blank'
-                  rel='noreferrer'
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  href='/hookjs/types.global.d.ts'
                   download='types.global.d.ts'
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
                 >
                   <Download className='size-4' />
                   {t('Download type declaration')}
                 </a>
                 <a
-                  href={getTypesUrl(t, 'user')}
-                  target='_blank'
-                  rel='noreferrer'
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  href='/hookjs/types.user.d.ts'
                   download='types.user.d.ts'
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
                 >
                   <Download className='size-4' />
                   {t('Download user types')}
@@ -521,6 +445,13 @@ export function HookJSEditor<T extends FieldValues>(
                   <HookRulePanel
                     key={scriptRuleKey(rule)}
                     rule={rule}
+                    errorLine={
+                      compileError?.line &&
+                      compileError.field ===
+                        (rule.key || String(rule.index + 1))
+                        ? compileError.line
+                        : undefined
+                    }
                     onChange={(patch) => updateNames(rule.index, patch)}
                     onScriptChange={(script) =>
                       updateScript(rule.index, script)
@@ -529,7 +460,6 @@ export function HookJSEditor<T extends FieldValues>(
                       field.onChange(removeHookScriptField(draft, rule.index))
                     }
                     onBlur={field.onBlur}
-                    typesLib={userTypesLib}
                   />
                 ))}
               </div>

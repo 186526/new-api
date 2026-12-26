@@ -16,6 +16,4 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-// Monaco's package export map does not expose this ESM worker path. A local
-// worker entry lets Rsbuild bundle it without a CDN or a public-file copy.
 import 'monaco-editor/editor/editor.worker.js'

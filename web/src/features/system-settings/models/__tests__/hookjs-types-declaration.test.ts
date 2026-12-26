@@ -79,5 +79,29 @@ it('declares the redaction contract and the new HookInfo facts', () => {
   expect(source).toMatch(/has_tools: boolean/)
   expect(source).toMatch(/context_chars: number/)
   expect(source).toMatch(/hookUtils: \{/)
-  expect(source).toMatch(/declare const hookKV: \{/)
+  expect(source).toMatch(/kv: \{/)
+  expect(source).not.toContain('declare const hookKV')
+  expect(source).not.toContain('function observeHook')
+  expect(source).toContain('matches?: RedactMatch[]')
 })
+
+it.each(['global', 'user'])(
+  'serves the same %s contract to Monaco and external editors',
+  (scope) => {
+    const name = scope === 'global' ? 'types.d.ts' : 'types.user.d.ts'
+    const served = readFileSync(
+      path.join(webRoot, '..', 'controller', name),
+      'utf8'
+    )
+    const bundled = readFileSync(
+      path.join(webRoot, 'public/hookjs', `types.${scope}.d.ts`),
+      'utf8'
+    )
+    expect(bundled).toEqual(served)
+    if (scope === 'global') {
+      expect(
+        readFileSync(path.join(webRoot, 'public/hookjs', name), 'utf8')
+      ).toEqual(served)
+    }
+  }
+)

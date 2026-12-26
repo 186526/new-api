@@ -23,14 +23,10 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import type {
-  MonacoEditorHandle,
-  MonacoEditorTypesLib,
-} from '@/components/monaco-editor'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { getUserHookGuardrails, getUserHookTypes, listUserHooks } from '../api'
+import { getUserHookGuardrails, listUserHooks } from '../api'
 import { getUserHookSchema } from '../lib'
 import { hookErrorCode, saveNewScript, scriptValues } from '../lib/actions'
 import type { UserHookDetail, UserHookFormValues } from '../types'
@@ -66,12 +62,6 @@ export function UserHooksCard() {
     queryFn: async () => requireServerSuccess(await listUserHooks()),
     enabled: !!guardrails?.available,
   })
-  const typesQuery = useQuery({
-    queryKey: ['user-hook-types'],
-    queryFn: getUserHookTypes,
-    enabled: !!guardrails?.available,
-    staleTime: Infinity,
-  })
   const hooks = hooksQuery.data?.data?.hooks ?? []
   const maxScripts = guardrails?.max_scripts ?? 0
   const maxScriptBytes = guardrails?.max_script_bytes ?? 32768
@@ -80,7 +70,6 @@ export function UserHooksCard() {
   const [loadRevision, setLoadRevision] = useState(0)
   const requestController = useRef<AbortController | null>(null)
   const mounted = useRef(true)
-  const editorRef = useRef<MonacoEditorHandle | null>(null)
   const schema = useMemo(
     () => getUserHookSchema(t, maxScriptBytes),
     [t, maxScriptBytes]
@@ -157,10 +146,6 @@ export function UserHooksCard() {
 
   if (guardrailsQuery.isPending) return null
   if (!guardrails?.available) return null
-  const typesLib: MonacoEditorTypesLib | undefined = typesQuery.data
-    ? { path: 'types.user.d.ts', content: typesQuery.data }
-    : undefined
-
   return (
     <UserHooksView
       guardrails={guardrails}
@@ -170,15 +155,11 @@ export function UserHooksCard() {
       onSelectedIdChange={setSelectedId}
       form={form}
       onCreateDraft={createDraft}
-      typesLib={typesLib}
-      typesLibLoading={typesQuery.isPending}
-      editorRef={editorRef}
       onSaveNew={save}
       defaults={newDraft()}
       onResetDraft={resetDraft}
       onSaved={(hook) => {
         setSelectedId(hook.id)
-        void queryClient.invalidateQueries({ queryKey: ['user-hook-types'] })
         void queryClient.invalidateQueries({ queryKey: ['user-hooks'] })
         void queryClient.invalidateQueries({
           queryKey: ['token-redaction-hook-scripts'],

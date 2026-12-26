@@ -60,9 +60,10 @@ export function HookUtilities() {
       <HookCode
         title='fingerprint.js'
         code={`function requestHook(input) {
-  const last = input.body.messages.at(-1)?.content ?? ''
+  const messages = input.body?.messages ?? []
+  const last = messages[messages.length - 1]?.content ?? ''
   return {
-    action: 'pass',
+    action: 'rewrite',
     headers: { 'X-Hook-Fingerprint': [hookUtils.sha256(String(last))] }
   }
 }`}
@@ -82,8 +83,8 @@ export function HookUtilities() {
       <HookCode
         title='config.js'
         code={`function requestHook(input) {
-  const blocked = (__hookConfig?.blocked_tools ?? [])
-  if (input.info.tool_names.some((name) => blocked.includes(name))) {
+  const blocked = __hookConfig?.blocked_tools
+  if (Array.isArray(blocked) && input.info.tool_names?.some((name) => blocked.includes(name))) {
     return { action: 'reject', status: 403, message: 'That tool is not available.' }
   }
   return { action: 'pass' }

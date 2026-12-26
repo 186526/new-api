@@ -70,6 +70,10 @@ it('runs a request script against the draft body', async () => {
   const result = await screen.findByRole('region', { name: 'Result' })
   expect(result).toHaveTextContent('rewrite')
   expect(result).toHaveTextContent('gpt-mini')
+  await user.click(screen.getByRole('button', { name: 'Mask a ticket number' }))
+  expect(
+    screen.queryByRole('region', { name: 'Result' })
+  ).not.toBeInTheDocument()
 })
 
 it('lists the label of each redaction hit', async () => {

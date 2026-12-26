@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, ShieldCheck, X } from 'lucide-react'
-import { useId, type RefObject } from 'react'
+import { useId } from 'react'
 import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -25,7 +25,6 @@ import {
   SideDrawerSection,
   SideDrawerSectionHeader,
 } from '@/components/drawer-layout'
-import type { MonacoEditorHandle } from '@/components/monaco-editor'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
@@ -44,11 +43,7 @@ import { HookScriptEditor } from './hook-script-editor'
 export function UserHookScriptForm(props: {
   guardrails: UserHookGuardrails
   form: UseFormReturn<UserHookFormValues>
-  typesLib?: { path: string; content: string }
   compileLine?: number
-  editorModel: { id: number; line: number }
-  editorRef: RefObject<MonacoEditorHandle | null>
-  typesLibLoading: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -137,9 +132,6 @@ export function UserHookScriptForm(props: {
       </Field>
       {/* Monaco owns the keyboard, so this editor is not part of the form's implicit submission. */}
       <HookScriptEditor
-        id={`${id}-script`}
-        refreshKey={props.editorModel.id}
-        initialLine={props.editorModel.line}
         phase={mode === 'gateway' ? 'request' : 'redact'}
         value={script}
         onChange={(value) =>
@@ -148,11 +140,7 @@ export function UserHookScriptForm(props: {
             shouldValidate: true,
           })
         }
-        typesLib={props.typesLib}
-        typesLoading={props.typesLibLoading}
-        onMount={(editor) => {
-          props.editorRef.current = editor
-        }}
+        errorLine={props.compileLine}
         invalid={!!errors.script}
       />
       <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>

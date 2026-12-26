@@ -77,14 +77,6 @@ export default defineConfig(({ envMode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
-        monacoEditorApi: path.resolve(
-          __dirname,
-          './node_modules/monaco-editor/esm/vs/editor/editor.api.js'
-        ),
-        monacoTypeScriptLanguage: path.resolve(
-          __dirname,
-          './node_modules/monaco-editor/esm/vs/languages/features/typescript/register.js'
-        ),
       },
     },
     html: {

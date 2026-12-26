@@ -18,11 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import {
-  MonacoEditor,
-  type MonacoEditorHandle,
-  type MonacoEditorTypesLib,
-} from '@/components/monaco-editor'
+import { MonacoEditor } from '@/components/monaco-editor'
 import { Field, FieldLabel } from '@/components/ui/field'
 
 import type { UserHookTestMode } from '../types'
@@ -35,42 +31,27 @@ const phaseLabels: Partial<Record<UserHookTestMode, string>> = {
 }
 
 export function HookScriptEditor(props: {
-  id: string
   value: string
   phase: 'request' | 'response' | 'observe' | 'redact'
-  initialLine: number
-  refreshKey: number
   onChange: (value: string) => void
-  typesLib?: MonacoEditorTypesLib
-  typesLoading: boolean
-  onMount?: (editor: MonacoEditorHandle) => void
+  errorLine?: number
   invalid?: boolean
 }) {
   const { t } = useTranslation()
   const fullLabel = t(phaseLabels[props.phase] ?? 'Script')
   return (
     <Field data-invalid={props.invalid || undefined}>
-      <FieldLabel>
-        {fullLabel}
-        {props.typesLoading && (
-          <span className='text-muted-foreground text-xs font-normal'>
-            {t('Loading types...')}
-          </span>
-        )}
-      </FieldLabel>
+      <FieldLabel>{fullLabel}</FieldLabel>
       <MonacoEditor
-        key={`${props.id}-${props.refreshKey}`}
         value={props.value}
         language='javascript'
+        hookScope='user'
         onChange={props.onChange}
-        typesLib={props.typesLib}
         readOnly={false}
-        onMount={(handle) => {
-          props.onMount?.(handle)
-          if (props.initialLine > 0) handle.revealLine(props.initialLine)
-        }}
-        className='border-input bg-background min-h-72 rounded-lg border font-mono text-xs focus-within:outline-hidden'
+        errorLine={props.errorLine}
+        className='font-mono text-xs'
         minHeight='18rem'
+        height='22rem'
         ariaLabel={fullLabel}
       />
     </Field>

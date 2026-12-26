@@ -67,7 +67,8 @@ function RequestExamples() {
       <HookCode
         title='respond.js'
         code={`function requestHook(input) {
-  if (input.body.messages?.at(-1)?.content === 'ping') {
+  const messages = input.body?.messages ?? []
+  if (messages[messages.length - 1]?.content === 'ping') {
     return { action: 'respond', body: PONG }
   }
   return { action: 'pass' }

@@ -40,16 +40,14 @@ export const hookTemplates: HookTemplate[] = [
   {
     name: 'redactHook',
     render: () => `function redactHook(input) {
-  return { items: [] }
+  return { matches: [] }
 }`,
   },
   {
     name: 'observe-annotate',
-    render: () => `function observeHook(input) {
-  return {
-    action: 'annotate',
-    note: input.terminal.text ? input.terminal.text.slice(0, 160) : ''
-  }
+    render: () => `function responseHook(input) {
+  if (input.kind !== 'observe') return { action: 'pass' }
+  return { action: 'annotate', note: input.observe.finish_reason ?? '' }
 }`,
   },
 ]

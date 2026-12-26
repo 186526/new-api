@@ -22,26 +22,32 @@ declare module '@visactor/react-vchart' {
   export const VChart: React.ComponentType<Record<string, unknown>>
 }
 
-declare module 'monacoEditorApi' {
-  export * from 'monaco-editor'
+declare module 'monaco-editor/editor/editor.worker.js'
+declare module 'monaco-editor/languages/features/json/json.worker.js'
+
+// Monaco ships these worker exports as JavaScript without a declaration file.
+declare module 'monaco-editor/internal/common/initialize.js' {
+  export function initialize(
+    create: (context: unknown, data: unknown) => object
+  ): void
 }
-declare module 'monacoTypeScriptLanguage' {
-  type ScriptServiceDefaults = {
-    setCompilerOptions: (options: {
-      allowNonTsExtensions: boolean
-      checkJs: boolean
-      allowJs: boolean
-      noEmit: boolean
-      target: number
-      lib: string[]
-      strict: boolean
-    }) => void
-    setDiagnosticsOptions: (options: {
-      noSemanticValidation: boolean
-      noSyntaxValidation: boolean
-    }) => void
-    addExtraLib: (content: string, path: string) => IDisposable
+declare module 'monaco-editor/languages/features/typescript/lib/typescriptServices.js' {
+  export const typescript: typeof import('typescript')
+}
+declare module 'monaco-editor/languages/features/typescript/tsWorker.js' {
+  import type * as TS from 'typescript'
+
+  export class TypeScriptWorker implements TS.LanguageServiceHost {
+    constructor(context: unknown, data: unknown)
+    protected _languageService: TS.LanguageService
+    getCompilationSettings(): TS.CompilerOptions
+    getCurrentDirectory(): string
+    getDefaultLibFileName(options: TS.CompilerOptions): string
+    getScriptFileNames(): string[]
+    getScriptVersion(fileName: string): string
+    getScriptSnapshot(fileName: string): TS.IScriptSnapshot | undefined
+    readFile(path: string): string | undefined
+    fileExists(path: string): boolean
+    updateExtraLibs(libs: unknown): Promise<void>
   }
-  export const javascriptDefaults: ScriptServiceDefaults
-  export const typescriptDefaults: ScriptServiceDefaults
 }

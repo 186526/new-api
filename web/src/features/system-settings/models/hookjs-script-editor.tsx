@@ -32,7 +32,8 @@ export type HookScriptEditorProps = {
   value: string
   onChange: (value: string) => void
   ariaLabel: string
-  typesLib?: { path: string; content: string }
+  /** Line a failed check reported; the editor scrolls to it once it mounts. */
+  errorLine?: number
 }
 
 /**
@@ -77,14 +78,16 @@ export function HookScriptEditor(props: HookScriptEditorProps) {
         <MonacoEditor
           value={props.value}
           language='javascript'
-          typesLib={props.typesLib}
+          hookScope='global'
+          errorLine={props.errorLine}
           onChange={props.onChange}
           onMount={(handle) => {
             editorRef.current = handle
           }}
           className='text-foreground rounded-none border-0 font-mono text-xs focus-within:outline-hidden'
           minHeight='9rem'
-          ariaLabel={`hook-other:${props.ariaLabel}`}
+          height='18rem'
+          ariaLabel={props.ariaLabel}
         />
       </div>
       {props.placeholder && !props.value ? (

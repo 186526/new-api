@@ -38,9 +38,7 @@ export function ResponseExamples() {
 export function ObserveExamples() {
   const { t } = useTranslation()
   return (
-    <HookStage
-      title={t('hooksGuide.stage.observe', { defaultValue: 'observeHook' })}
-    >
+    <HookStage title='responseHook · observe'>
       <p className='text-muted-foreground'>
         {t('hooksGuide.stage.observe.body', {
           defaultValue:
@@ -49,8 +47,9 @@ export function ObserveExamples() {
       </p>
       <HookCode
         title='observe.js'
-        code={`function observeHook(input) {
-  return { action: 'annotate', note: input.terminal.text.slice(0, 160) }
+        code={`function responseHook(input) {
+  if (input.kind !== 'observe') return { action: 'pass' }
+  return { action: 'annotate', note: input.observe.finish_reason ?? '' }
 }`}
       />
     </HookStage>
@@ -73,7 +72,7 @@ export function RedactExamples() {
         title='redact.js'
         code={`function redactHook(input) {
   const matches = []
-  for (const item of input.items) {
+  for (const item of input.items ?? []) {
     const index = item.text.indexOf('TCK-')
     if (index >= 0) {
       matches.push({ id: item.id, start: index, end: index + 8, label: 'TICKET' })
@@ -109,13 +108,12 @@ export function UpstreamExamples() {
       <HookCode
         title='upstream.js'
         code={`function upstreamRequestHook(input) {
-  const body = JSON.parse(input.body)
-  body.reasoning = { effort: 'low' }
-  return { action: 'rewrite', body: JSON.stringify(body) }
+  const body = { ...input.body, reasoning: { effort: 'low' } }
+  return { action: 'rewrite', body }
 }
 
 function upstreamErrorHook(input) {
-  if (input.upstream.status_code === 400 && input.upstream.body.includes('rate_limit')) {
+  if (input.upstream.status_code === 400 && input.upstream.body?.includes('rate_limit')) {
     return { action: 'retry' }
   }
   return { action: 'pass' }

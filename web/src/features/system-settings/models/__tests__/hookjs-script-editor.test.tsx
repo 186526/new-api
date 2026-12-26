@@ -71,14 +71,15 @@ it('ships templates the gateway accepts as a complete function each', () => {
 
   const redactInput = {
     kind: 'redact' as const,
-    items: [{ id: '1', scope: 'body', path: 'message', text: 'sk-live' }],
+    items: [{ id: 1, scope: 'body', path: 'message', text: 'sk-live' }],
   }
   const defined = (name: string) =>
     new Function(`return (${templateNamed(name).render()})`)()
-  expect(defined('redactHook')(redactInput)).toEqual({ items: [] })
+  expect(defined('redactHook')(redactInput)).toEqual({ matches: [] })
   expect(
     new Function(`return (${templateNamed('observe-annotate').render()})`)()({
-      terminal: { format: 'openai_chat', status: 200, text: 'done' },
+      kind: 'observe',
+      observe: { format: 'openai_chat', status: 200, finish_reason: 'done' },
     })
   ).toEqual({ action: 'annotate', note: 'done' })
   expect(typeof new Function(templateNamed('requestHook').render())).toBe(

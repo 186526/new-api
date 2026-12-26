@@ -94,9 +94,6 @@ test('creates a script from the visible form and updates the list', async () => 
     if (url === '/api/user/hooks') {
       return { data: { success: true, data: { hooks } } }
     }
-    if (url === '/api/user/hooks/types') {
-      return { data: 'declare function hook(input: unknown): unknown' }
-    }
     if (url === '/api/user/hooks/7') {
       return {
         data: {
@@ -130,9 +127,12 @@ test('creates a script from the visible form and updates the list', async () => 
 
   expect(await screen.findAllByText('Policy guard')).not.toHaveLength(0)
   await user.click(screen.getByRole('button', { name: /Policy guard/ }))
-  expect(
-    await screen.findByRole('textbox', { name: 'Request script' })
-  ).toHaveValue('export default {}')
+  const editor = await screen.findByRole('textbox', { name: 'Request script' })
+  expect(editor).toHaveValue('export default {}')
+  expect(editor.closest('[data-slot="card"]')).toHaveAttribute(
+    'data-card-hover',
+    'false'
+  )
   expect(screen.getByText('1 / 10')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'New script' }))
   await waitFor(() => {
@@ -191,9 +191,6 @@ test('filters scripts by name and distinguishes no matches from an empty list', 
     if (url === '/api/user/hooks') {
       return { data: { success: true, data: { hooks } } }
     }
-    if (url === '/api/user/hooks/types') {
-      return { data: 'declare function requestHook(input: unknown): unknown' }
-    }
     return { data: { success: true, data: hook } }
   })
 
@@ -242,9 +239,6 @@ test('updates an edited script with its loaded revision', async () => {
     }
     if (url === '/api/user/hooks') {
       return { data: { success: true, data: { hooks: [hook] } } }
-    }
-    if (url === '/api/user/hooks/types') {
-      return { data: 'declare function requestHook(input: unknown): unknown' }
     }
     return { data: { success: true, data: hook } }
   })

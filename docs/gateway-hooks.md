@@ -34,7 +34,23 @@ Hook 运行时只在构建标签 `hookjs_wasi` 存在时嵌入 QuickJS 模块，
 
 ## 保存与热更新
 
-`PUT /api/option/hookjs` 在保存前解析并编译每一段脚本；语法错误回答 400，带 `field` 与脚本作者写的 `line`，当前正在运行的脚本不被替换。保存成功后写入 `global.hookjs`，再由 `hookjs.LoadSetting` 发布编译结果、记下这段文本并推进 `hookjs.Epoch()`；`middleware.GatewayHook` 发现选项里的文本与已发布的文本相同，就不再编译第二次。`middleware.GatewayHook` 发现 epoch 变化即跳过 30 秒节流，下一次请求已经运行新脚本。`POST /api/option/hookjs/test` 用草稿脚本对一个合成请求试跑并返回动作、改写后的模型与请求头、耗时；`GET /api/option/hookjs/types` 返回编辑器与外部 IDE 共用的 `types.d.ts`，源码在 `web/public/hookjs/types.d.ts`。
+`PUT /api/option/hookjs` 在保存前解析并编译每一段脚本；语法错误回答 400，带 `field` 与脚本作者写的 `line`，当前正在运行的脚本不被替换。保存成功后写入 `global.hookjs`，再由 `hookjs.LoadSetting` 发布编译结果、记下这段文本并推进 `hookjs.Epoch()`；`middleware.GatewayHook` 发现选项里的文本与已发布的文本相同，就不再编译第二次。`middleware.GatewayHook` 发现 epoch 变化即跳过 30 秒节流，下一次请求已经运行新脚本。`POST /api/option/hookjs/test` 用草稿脚本对一个合成请求试跑并返回动作、改写后的模型与请求头、耗时；管理员通过 `GET /api/option/hookjs/types` 下载全局声明，通过 `?scope=user` 下载用户声明。用户通过 `GET /api/user/hooks/types` 下载自己的声明。
+
+### 编辑器补全
+
+Monaco 按 JavaScript 检查脚本。系统设置使用 `web/public/hookjs/types.global.d.ts`，用户脚本和 Playground 使用 `web/public/hookjs/types.user.d.ts`。在 `function requestHook(input) { ... }` 内输入 `input.info.` 即可选择请求字段，输入 `hookUtils.` 可查看当前权限提供的工具。编辑器根据入口函数匹配声明，补全参数、返回动作和嵌套属性。提交的脚本保持原文。流式结束和完整响应共用 `responseHook`，用 `input.kind === 'observe'` 判断是否读取 `input.observe`。
+
+外部 IDE 在同一项目中只加载一份对应权限的声明。启用 JavaScript 类型检查后，用 JSDoc 标记入口函数即可获得参数和返回值提示。
+
+```js
+// @ts-check
+/// <reference path="./types.user.d.ts" />
+/** @type {RequestHook} */
+function requestHook(input) {
+  if (input.info.has_images) return { action: 'pass' }
+  return { action: 'rewrite', body: { ...input.body, temperature: 0.2 } }
+}
+```
 
 ## 匹配
 

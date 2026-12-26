@@ -11,9 +11,9 @@ type HookProtocol =
 /** Read-only facts about the request the gateway selected this script for. */
 interface HookInfo {
   /** Model named by the incoming request. */
-  model: string
+  model?: string
   /** Group the request used to select a channel. */
-  group: string
+  group?: string
   /** Numeric ID of the API key that paid for the request. */
   token_id?: number
   /** Group the API key belongs to. */
@@ -21,119 +21,145 @@ interface HookInfo {
   /** Display name of the API key. */
   token_name?: string
   /** Request path, such as /v1/chat/completions. */
-  path: string
+  path?: string
   /** HTTP method of the request. */
-  method: string
+  method?: string
   /** Whether the client asked for a streamed answer. */
   stream: boolean
-  /** Whether the request was sent through the dashboard playground. */
-  is_playground: boolean
+  request_id?: string
+  hook?: string
   /** Whether the request declared at least one tool. */
   has_tools: boolean
   /** Total number of characters in the conversation text. */
   context_chars: number
   /** Wire protocol selected by the route. */
-  protocol: HookProtocol
+  protocol?: HookProtocol
   /** Whether the request carried at least one image. */
   has_images: boolean
   /** Whether the request carried audio input. */
   has_audio: boolean
   /** Declared tool names, at most 32 names of at most 128 characters each. */
-  tool_names?: string[]
+  tool_names?: readonly string[]
 }
 
 type HookHeaders = Record<string, string[]>
+interface HookCall {
+  readonly info: Readonly<HookInfo>
+  readonly scope?: 'global' | 'user'
+  stream: boolean
+}
 
-/** A request policy override, applied to this attempt only. */
+/** Common fields across protocols. Other provider-specific members are preserved. */
+interface RequestBody {
+  model?: string
+  messages?: Array<{
+    role: string
+    content?: string | unknown[] | null
+    [key: string]: unknown
+  }>
+  input?: string | unknown[]
+  contents?: unknown[]
+  tools?: unknown[]
+  stream?: boolean
+  temperature?: number
+  max_tokens?: number
+  [key: string]: unknown
+}
+
+interface ResponseBody {
+  id?: string
+  model?: string
+  object?: string
+  choices?: Array<{
+    message?: { role?: string; content?: string | null }
+    finish_reason?: string | null
+    [key: string]: unknown
+  }>
+  output?: unknown[]
+  content?: unknown[]
+  candidates?: unknown[]
+  usage?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+interface RequestHookInput extends HookCall {
+  kind: 'request'
+  side: 'request'
+  headers: HookHeaders | null
+  body: RequestBody | null
+}
+
 interface HookPolicy {
-  /** Force or skip the tool-call safety check. */
-  safeguard?: 'force' | 'skip'
-  /** Retry count, capped from 0 through 3. */
-  max_retries?: number
-  /** Accepted in the range 5000 through 300000; the relay does not apply it yet. */
+  /** User scripts may only request additional checks. */
+  safeguard?: 'force'
+  max_retries?: 0 | 1 | 2 | 3
+  /** Upstream timeout in milliseconds, 5000 to 300000. */
   timeout_ms?: number
 }
 
-interface RequestHookInput {
-  /** Request headers, with each value kept as a list. */
-  headers: HookHeaders
-  /** Parsed JSON request body. */
-  body: unknown
-  info: HookInfo
-}
-
-interface RequestHookResult {
-  /** Omitted means pass. */
-  action?: 'pass' | 'rewrite' | 'reject' | 'respond'
-  /** Rejection text sent to the client. */
-  message?: string
-  /** Rejection status for reject. */
-  status_code?: 400 | 403 | 422 | 429
-  /**
-   * A full replacement JSON body for rewrite. A respond body is a complete
-   * protocol answer, such as {"object":"chat.completion","choices":[...]}.
-   * The gateway sends a respond body as HTTP 200 without calling a channel.
-   */
-  body?: unknown
-  /**
-   * Replacement model. For a user script the model must be in the API key's
-   * model limits and the token group's models.
-   */
-  model?: string
-  /** Request header changes; ignored for user scripts. */
-  headers?: HookHeaders
-  /** Preferred model for channel selection. */
+interface RoutingHints {
+  /** The API key and its group must both allow this model. */
   prefer_model?: string
-  /** Preferred token group for channel selection. */
   prefer_group?: string
-  /** Channel tags for selection; administrator scripts only. */
+  /** User scripts need routing permission for channel filters. */
   channel_tags?: string[]
-  /** Channel IDs to exclude; administrator scripts only. */
+  /** User scripts need routing permission for channel filters. */
   exclude_channels?: number[]
   policy?: HookPolicy
 }
 
-interface ResponseHookInput {
-  headers: HookHeaders
-  /** Parsed JSON response body, or null when the client received a stream. */
-  body: unknown
-  info: HookInfo
-  status_code: number
-  stream: boolean
-  /** Set for the final event of a stream. */
-  terminal?: boolean
+type Pass = { action?: 'pass' }
+type RequestRewrite = { action: 'rewrite' } & (
+  | { body: RequestBody; model?: string }
+  | { model: string; body?: RequestBody }
+)
+
+type RequestHookResult =
+  | (RoutingHints & (Pass | RequestRewrite))
+  | { action: 'reject'; status?: number; message?: string }
+  /** Return a complete protocol response without contacting an upstream. */
+  | { action: 'respond'; status?: 200; body: ResponseBody }
+
+interface ResponseHookInput extends HookCall {
+  kind: 'response'
+  side: 'response'
+  headers: HookHeaders | null
+  body: ResponseBody | null
+  status_code?: number
+  terminal?: string
 }
 
-interface ResponseHookResult {
-  action?: 'pass' | 'rewrite' | 'reject'
-  message?: string
-  /** Rejection status; response rejections may use only 4xx. */
-  status_code?: number
-  /** Full replacement JSON body for rewrite. */
-  body?: unknown
-  /** Response headers; user scripts may set only X-Hook-* headers. */
-  headers?: HookHeaders
-}
+type ResponseHookResult =
+  | Pass
+  | {
+      action: 'rewrite'
+      body: ResponseBody
+      headers?: Record<`X-Hook-${string}`, string[]>
+    }
+  /** A response rejection requires an HTTP status between 400 and 499. */
+  | { action: 'reject'; status: number; message?: string }
 
 interface ObserveTerminal {
-  format: string
-  status: number
+  format?: string
+  status?: number
+  finish_reason?: string
   usage?: unknown
-  text?: string
+  truncated: boolean
+  error?: string
 }
 
-interface ObserveHookInput {
-  info: HookInfo
-  terminal: ObserveTerminal
+interface ObserveInput extends HookCall {
+  kind: 'observe'
+  side: 'response'
+  stream: true
+  body: null
+  headers: HookHeaders
+  status_code?: number
+  terminal?: string
+  observe: ObserveTerminal
 }
 
-interface ObserveHookResult {
-  action?: 'pass' | 'annotate'
-  /** Log annotation written when action is annotate. */
-  note?: string
-  /** Administrator-only log tags; ignored for user scripts. */
-  tags?: string[]
-}
+type ObserveResult = Pass | { action: 'annotate'; note?: string }
 
 interface RedactItem {
   id: number
@@ -142,55 +168,67 @@ interface RedactItem {
   text: string
 }
 
-interface RedactHookInput {
-  items: RedactItem[]
-  info: HookInfo
+interface RedactHookInput extends HookCall {
+  kind: 'redact'
+  side: 'request'
+  stream: false
+  headers: null
+  body: null
+  items?: RedactItem[]
 }
 
 interface RedactMatch {
-  /** ID of the RedactItem this match belongs to. */
+  /** ID of the original RedactItem. */
   id: number
-  /** 1 through 32 lowercase letters, digits or underscores. */
+  /** Use an uppercase label such as TICKET. */
   label: string
-  /** Inclusive UTF-16 code-unit offset into RedactItem.text. */
+  /** Inclusive UTF-16 offset in the original text. */
   start: number
-  /** Exclusive UTF-16 code-unit offset; must not split a surrogate pair. */
+  /** Exclusive UTF-16 offset in the original text. */
   end: number
-  /**
-   * Whether the gateway may restore this span. Built-in credentials and
-   * administrator spans remain non-restorable.
-   */
   restorable?: boolean
 }
 
 interface RedactHookResult {
-  items: RedactMatch[]
+  matches?: RedactMatch[]
 }
 
-/** Utilities available in every Hook script. */
-declare const hookUtils: {
+// QuickJS exposes these bindings both by name and as globalThis properties.
+declare var hookUtils: {
   /** Lowercase hexadecimal SHA-256 digest of UTF-8 text. */
   sha256(text: string): string
-  /** Base64 encoding of UTF-8 text. */
+  /** Encode UTF-8 text as Base64. */
   base64_encode(text: string): string
-  /** Decoded UTF-8 text, or null when the input is not valid Base64. */
-  base64_decode(text: string): string | null
+  /** Decode Base64 as UTF-8 text. */
+  base64_decode(text: string): string
 }
 
-/** Called before the gateway selects and calls an upstream channel. */
+type ScriptHookInput =
+  | RequestHookInput
+  | ResponseHookInput
+  | ObserveInput
+  | RedactHookInput
+type ScriptHookResult =
+  | RequestHookResult
+  | ResponseHookResult
+  | ObserveResult
+  | RedactHookResult
+declare var __hookInput: ScriptHookInput
+
+/** Run before channel selection. */
 declare function requestHook(input: RequestHookInput): RequestHookResult
-/** Called once for a complete answer or at a stream terminal event. */
-declare function responseHook(input: ResponseHookInput): ResponseHookResult
-/** Called at a stream terminal event without changing the answer bytes. */
-declare function observeHook(input: ObserveHookInput): ObserveHookResult
-/** Called to find text spans that the redaction policy should mask. */
+/** Use input.kind === 'observe' to inspect a completed stream. */
+declare function responseHook(
+  input: ResponseHookInput | ObserveInput
+): ResponseHookResult | ObserveResult
+/** Identify spans to mask before forwarding. */
 declare function redactHook(input: RedactHookInput): RedactHookResult
-/** Fallback for scripts that define none of the phase-specific hooks. */
-declare function hook(
-  input:
-    | RequestHookInput
-    | ResponseHookInput
-    | ObserveHookInput
-    | RedactHookInput,
-  phase: 'request' | 'response' | 'observe' | 'redact'
-): RequestHookResult | ResponseHookResult | ObserveHookResult | RedactHookResult
+/** Fallback when the current phase has no dedicated function. */
+declare function hook(input: ScriptHookInput): ScriptHookResult
+
+type RequestHook = (input: RequestHookInput) => RequestHookResult
+type ResponseHook = (
+  input: ResponseHookInput | ObserveInput
+) => ResponseHookResult | ObserveResult
+type RedactHook = (input: RedactHookInput) => RedactHookResult
+type Hook = (input: ScriptHookInput) => ScriptHookResult

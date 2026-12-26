@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MonacoEditor } from '@/components/monaco-editor'
@@ -90,13 +90,20 @@ function PlaygroundHookDraft(props: {
   const [error, setError] = useState<PlaygroundHookRunError | null>(null)
   const [running, setRunning] = useState(false)
 
+  const draftVersion = useRef(0)
+  const clearRun = () => {
+    draftVersion.current++
+    setResult(null)
+    setError(null)
+  }
+
   const body = bodies[mode]
   const activeText = mode === 'redact' ? bodies.redact : ''
 
   const run = async () => {
     setRunning(true)
-    setError(null)
-    setResult(null)
+    clearRun()
+    const version = draftVersion.current
     try {
       const next = await testPlaygroundHook({
         mode,
@@ -105,15 +112,18 @@ function PlaygroundHookDraft(props: {
         model: props.model,
         group: props.group,
       })
-      setResult(next)
+      if (draftVersion.current === version) setResult(next)
     } catch (cause) {
-      setError(readRunError(cause, t('The script did not run')))
+      if (draftVersion.current === version) {
+        setError(readRunError(cause, t('The script did not run')))
+      }
     } finally {
       setRunning(false)
     }
   }
 
   const insertSample = (sample: PlaygroundHookSample) => {
+    clearRun()
     setMode(sample.mode)
     setScript(sample.script)
   }
@@ -125,8 +135,7 @@ function PlaygroundHookDraft(props: {
           value={mode}
           onValueChange={(value) => {
             setMode(value as PlaygroundHookMode)
-            setResult(null)
-            setError(null)
+            clearRun()
           }}
         >
           <SelectTrigger aria-label={t('Mode')} className='w-36'>
@@ -154,17 +163,24 @@ function PlaygroundHookDraft(props: {
       <MonacoEditor
         value={script}
         language='javascript'
-        onChange={setScript}
+        hookScope='user'
+        errorLine={error?.line}
+        onChange={(value) => {
+          clearRun()
+          setScript(value)
+        }}
         ariaLabel={t('Hook script')}
         minHeight='14rem'
+        height='20rem'
       />
 
       <BodyField
         mode={mode}
         value={body}
-        onChange={(value) =>
+        onChange={(value) => {
+          clearRun()
           setBodies((current) => ({ ...current, [mode]: value }))
-        }
+        }}
       />
 
       <div className='flex justify-end'>

@@ -38,10 +38,12 @@ export const playgroundHookSamples: PlaygroundHookSample[] = [
     mode: 'redact',
     label: 'Mask a ticket number',
     script: `function redactHook(input) {
-  const text = input.items[0].text
+  const item = input.items?.[0]
+  if (!item) return { matches: [] }
+  const text = item.text
   const index = text.indexOf('TCK-')
   if (index < 0) return { matches: [] }
-  return { matches: [{ id: input.items[0].id, start: index, end: index + 8, label: 'TICKET' }] }
+  return { matches: [{ id: item.id, start: index, end: index + 8, label: 'TICKET' }] }
 }`,
   },
 ]

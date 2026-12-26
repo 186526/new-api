@@ -16,314 +16,202 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import * as monaco from 'monacoEditorApi'
+import * as monaco from 'monaco-editor'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useTheme } from '@/context/theme-provider'
 import { cn } from '@/lib/utils'
 
+import globalTypes from '../../public/hookjs/types.global.d.ts?raw'
+import userTypes from '../../public/hookjs/types.user.d.ts?raw'
 import type {
   MonacoEditorHandle,
-  MonacoEditorLanguage,
   MonacoEditorProps,
+  HookScope,
 } from './monaco-editor'
+import EditorWorker from './monaco-editor.worker?worker'
+import JsonWorker from './monaco-json.worker?worker'
+import TypeScriptWorker from './monaco-typescript.worker?worker'
 
 import './monaco-editor.css'
-import editorWorker from './monaco-editor.worker?worker'
-import typescriptWorker from './monaco-typescript.worker?worker'
 
-export type MonacoEditorImplProps = MonacoEditorProps & {
-  onLoadError?: () => void
-}
-
-type ScriptTargetValue = number
-type ScriptServiceDefaults = {
-  setCompilerOptions: (options: {
-    allowNonTsExtensions: boolean
-    checkJs: boolean
-    allowJs: boolean
-    noEmit: boolean
-    target: ScriptTargetValue
-    lib: string[]
-    strict: boolean
-  }) => void
-  setDiagnosticsOptions: (options: {
-    noSemanticValidation: boolean
-    noSyntaxValidation: boolean
-  }) => void
-  addExtraLib: (content: string, path: string) => monaco.IDisposable
-}
-
-const languageIds: Record<MonacoEditorLanguage, MonacoEditorLanguage> = {
-  javascript: 'javascript',
-  json: 'json',
-  typescript: 'typescript',
-}
-
-const compilerOptions: Parameters<
-  ScriptServiceDefaults['setCompilerOptions']
->[0] = {
-  allowNonTsExtensions: true,
-  checkJs: true,
-  allowJs: true,
-  noEmit: true,
-  target: 7,
-  lib: ['es2020'],
-  strict: true,
-}
-
-type CodeSurfaces = Pick<
-  MonacoEditorProps,
-  'value' | 'language' | 'readOnly' | 'onChange' | 'onMount' | 'ariaLabel'
-> & {
-  autoFocus: boolean
-}
-
-const ariaLabelKeys: Record<string, string> = {
-  other: 'Code editor',
-  user: 'Script',
-}
-
-function translateAriaLabel(
-  label: string | undefined,
-  t: (key: string) => string
-): string {
-  if (!label) {
-    return t('Code editor')
-  }
-  const hookKey = label.match(/^hook-(user|other):(.+)$/)
-  if (hookKey) {
-    return `${t(ariaLabelKeys[hookKey[1]])}: ${hookKey[2]}`
-  }
-  return t(label)
-}
-
-const monacoCodeFont = 'var(--font-mono)'
-
-function applyTheme(resolvedTheme: 'light' | 'dark'): void {
-  if (!monaco.editor.getEditors().length) {
-    return
-  }
-  monaco.editor.setTheme(resolvedTheme === 'dark' ? 'vs-dark' : 'vs')
-}
-
-function configureWorkers(): void {
-  self.MonacoEnvironment = {
-    getWorker(_workerId: string, label: string): Worker {
-      if (label === 'typescript' || label === 'javascript') {
-        return new typescriptWorker()
-      }
-      return new editorWorker()
-    },
-  }
-}
-
-function configureTypeScript(defaultsList: ScriptServiceDefaults[]): void {
-  for (const defaults of defaultsList) {
-    defaults.setCompilerOptions(compilerOptions)
-    defaults.setDiagnosticsOptions({
-      noSemanticValidation: false,
-      noSyntaxValidation: false,
-    })
-  }
-}
-
-async function configureTypeScriptLanguage(): Promise<ScriptServiceDefaults[]> {
-  const { javascriptDefaults, typescriptDefaults } =
-    await import('monacoTypeScriptLanguage')
-  const languageDefaults = [typescriptDefaults, javascriptDefaults]
-  configureTypeScript(languageDefaults)
-  return languageDefaults
-}
-
-function registerTypesLib(
-  typesLib: NonNullable<MonacoEditorProps['typesLib']>,
-  defaults: ScriptServiceDefaults[]
-) {
-  const uri = typesLib.path.startsWith('file://')
-    ? typesLib.path
-    : `file:///${typesLib.path.replace(/^\/+/, '')}`
-  const libs = defaults.map((serviceDefaults) =>
-    serviceDefaults.addExtraLib(typesLib.content, uri)
-  )
-  return () => {
-    for (const lib of libs) {
-      lib.dispose()
+self.MonacoEnvironment = {
+  getWorker(_id, label) {
+    if (label === 'typescript' || label === 'javascript') {
+      return new TypeScriptWorker()
     }
-  }
+    if (label === 'json') return new JsonWorker()
+    return new EditorWorker()
+  },
 }
 
-function applyEditorValue(
-  editor: monaco.editor.IStandaloneCodeEditor,
-  value: string
-): void {
-  const model = editor.getModel()
-  if (model && model.getValue() !== value) {
-    model.setValue(value)
-  }
+const defaults = monaco.typescript.javascriptDefaults
+defaults.setCompilerOptions({
+  allowNonTsExtensions: true,
+  allowJs: true,
+  checkJs: true,
+  noEmit: true,
+  strict: true,
+  target: monaco.typescript.ScriptTarget.ES2020,
+  lib: ['lib.es2020.d.ts'],
+  // ModuleDetectionKind.Force isolates identically named functions across rules.
+  moduleDetection: 3,
+})
+defaults.setDiagnosticsOptions({
+  noSemanticValidation: false,
+  noSyntaxValidation: false,
+})
+
+let nextScript = 0
+const libraries = new Map<
+  HookScope,
+  { users: number; registration: monaco.IDisposable }
+>()
+
+function hookDirectory(scope: HookScope): string {
+  return `file:///hooks/${scope}/`
 }
 
-function markerLine(marker: monaco.editor.IMarker): number {
-  return marker.startLineNumber
+// A duplicate addExtraLib returns a no-op disposable. The original registration
+// must live until the last editor using the declaration closes.
+function useDeclaration(scope?: HookScope): void {
+  useEffect(() => {
+    if (!scope) return
+    const uri = `${hookDirectory(scope)}types.${scope}.d.ts`
+    const content = scope === 'global' ? globalTypes : userTypes
+    const library = libraries.get(scope) ?? {
+      users: 0,
+      registration: defaults.addExtraLib(content, uri),
+    }
+    libraries.set(scope, library)
+    library.users++
+    return () => {
+      if (--library.users === 0) {
+        library.registration.dispose()
+        libraries.delete(scope)
+      }
+    }
+  }, [scope])
 }
 
 function createEditorHandle(
   editor: monaco.editor.IStandaloneCodeEditor
 ): MonacoEditorHandle {
+  const scrollToLine = (line: number) =>
+    editor.revealLineInCenter(Math.max(1, line))
   return {
     focus: () => editor.focus(),
-    revealLine: (line: number) => {
-      const target = Math.max(1, line)
-      editor.revealLineInCenter(target)
-      editor.setPosition({ lineNumber: target, column: 1 })
+    revealLine(line) {
+      scrollToLine(line)
+      editor.setPosition({ lineNumber: Math.max(1, line), column: 1 })
     },
-    getMarkers: () => {
+    getMarkers() {
       const model = editor.getModel()
-      if (!model) {
-        return []
-      }
+      if (!model) return []
       return monaco.editor
         .getModelMarkers({ resource: model.uri })
-        .map((marker: monaco.editor.IMarker) => ({
-          line: markerLine(marker),
+        .map((marker) => ({
+          line: marker.startLineNumber,
           message: marker.message,
         }))
     },
   }
 }
 
-function createEditor(surface: HTMLElement, props: CodeSurfaces) {
+function createEditor(host: HTMLElement, props: MonacoEditorProps) {
+  const scope = props.hookScope
+  const uri = scope
+    ? monaco.Uri.parse(`${hookDirectory(scope) + ++nextScript}.js`)
+    : undefined
   const model = monaco.editor.createModel(
     props.value,
-    languageIds[props.language ?? 'javascript']
+    props.language ?? 'javascript',
+    uri
   )
-  const editor = monaco.editor.create(surface, {
+  const editor = monaco.editor.create(host, {
     model,
-    readOnly: props.readOnly ?? false,
+    readOnly: props.readOnly,
     automaticLayout: true,
     ariaLabel: props.ariaLabel,
-    fontFamily: monacoCodeFont,
+    fontFamily: 'var(--font-mono)',
     fontSize: 12,
     lineHeight: 18,
     minimap: { enabled: false },
     scrollBeyondLastLine: false,
     wordWrap: 'on',
+    fixedOverflowWidgets: true,
+    wordBasedSuggestions: props.hookScope ? 'off' : 'currentDocument',
+    quickSuggestions: { other: true, comments: false, strings: true },
+    suggestOnTriggerCharacters: true,
+    tabCompletion: 'on',
     padding: { top: 8, bottom: 8 },
     scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
   })
-  const editListener = editor.onDidChangeModelContent(() => {
-    props.onChange?.(model.getValue())
-  })
-  props.onMount?.(createEditorHandle(editor))
-  if (props.autoFocus) {
-    editor.focus()
-  }
-  return {
-    editor,
-    dispose: () => {
-      editListener.dispose()
-      editor.dispose()
-      model.dispose()
-    },
-  }
+  return { model, editor }
 }
 
-export function MonacoEditorImpl(props: MonacoEditorImplProps) {
+export function MonacoEditorImpl(props: MonacoEditorProps) {
   const { t } = useTranslation()
   const { resolvedTheme } = useTheme()
-  const hostRef = useRef<HTMLDivElement>(null)
+  const host = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
-  const typescriptDefaultsRef = useRef<ScriptServiceDefaults[] | null>(null)
-  const latestPropsRef = useRef(props)
-  latestPropsRef.current = props
+  const latest = useRef(props)
+  latest.current = props
+  const scope = props.hookScope
+  useDeclaration(scope)
 
   useEffect(() => {
-    configureWorkers()
-    let active = true
-    void configureTypeScriptLanguage()
-      .then((languageDefaults) => {
-        if (!active) {
-          return
-        }
-        typescriptDefaultsRef.current = languageDefaults
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
-    const host = hostRef.current
-    if (!host) {
-      return
-    }
-    const initial = latestPropsRef.current
-    const surface =
-      host.querySelector<HTMLElement>('[data-monaco-surface]') ?? host
-    const initialAriaLabel = translateAriaLabel(initial.ariaLabel, t)
-    const monacoEditor = createEditor(surface, {
-      value: initial.value,
-      language: initial.language,
-      readOnly: initial.readOnly,
-      onChange: (value) => latestPropsRef.current.onChange?.(value),
-      onMount: (handle) => latestPropsRef.current.onMount?.(handle),
-      ariaLabel: initialAriaLabel,
-      autoFocus: initial.autoFocus ?? false,
+    if (!host.current) return
+    const { editor, model } = createEditor(host.current, latest.current)
+    editorRef.current = editor
+    const change = editor.onDidChangeModelContent(() => {
+      const value = model.getValue()
+      if (latest.current.value !== value) latest.current.onChange?.(value)
     })
-    editorRef.current = monacoEditor.editor
-    return monacoEditor.dispose
-  }, [t])
+    latest.current.onMount?.(createEditorHandle(editor))
+    if (latest.current.autoFocus) editor.focus()
+    return () => {
+      change.dispose()
+      editorRef.current = null
+      editor.dispose()
+      model.dispose()
+    }
+  }, [scope, props.language])
 
   useEffect(() => {
-    const editor = editorRef.current
-    if (!editor) {
-      return
-    }
-    const model = editor.getModel()
-    applyEditorValue(editor, props.value)
-    editor.updateOptions({ readOnly: Boolean(props.readOnly) })
-    if (model) {
-      monaco.editor.setModelLanguage(
-        model,
-        languageIds[props.language ?? 'javascript']
-      )
-    }
-    editor.updateOptions({ ariaLabel: translateAriaLabel(props.ariaLabel, t) })
-  }, [props.ariaLabel, props.language, props.readOnly, props.value, t])
+    const model = editorRef.current?.getModel()
+    if (model && model.getValue() !== props.value) model.setValue(props.value)
+  }, [props.value])
 
   useEffect(() => {
-    const defaults = typescriptDefaultsRef.current
-    if (!props.typesLib || props.language === 'json' || !defaults) {
-      return
-    }
-    return registerTypesLib(props.typesLib, defaults)
-  }, [props.language, props.typesLib])
+    editorRef.current?.updateOptions({
+      readOnly: Boolean(props.readOnly),
+      ariaLabel: props.ariaLabel ?? t('Code editor'),
+    })
+  }, [props.readOnly, props.ariaLabel, t, scope, props.language])
 
   useEffect(() => {
-    applyTheme(resolvedTheme)
-  }, [resolvedTheme])
+    if (props.errorLine) editorRef.current?.revealLineInCenter(props.errorLine)
+  }, [props.errorLine])
 
-  const editorClassName = props.readOnly ? undefined : 'monaco-editor-input'
+  useEffect(() => {
+    monaco.editor.setTheme(resolvedTheme === 'dark' ? 'vs-dark' : 'vs')
+  }, [resolvedTheme, scope, props.language])
 
   return (
     <div
-      ref={hostRef}
+      ref={host}
       data-editor-theme={resolvedTheme}
       className={cn(
-        'border-input bg-background overflow-hidden rounded-lg border',
-        editorClassName,
+        'border-input bg-background min-w-0 shrink-0 rounded-lg border',
+        !props.readOnly && 'monaco-editor-input',
         props.className
       )}
       style={{
-        height: props.className ? undefined : (props.minHeight ?? '9rem'),
+        minHeight: props.minHeight ?? '9rem',
+        height: props.height ?? props.minHeight,
       }}
-    >
-      <div data-monaco-surface className='h-full min-h-36 w-full' />
-      <span className='sr-only' aria-live='polite'>
-        {t('Loading')}
-      </span>
-    </div>
+    />
   )
 }
