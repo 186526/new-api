@@ -3,7 +3,7 @@ package channeltest
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // AssertNotUnsupportedEndpoint checks that an error is anything but the

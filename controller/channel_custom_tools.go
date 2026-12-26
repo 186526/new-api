@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

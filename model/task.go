@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	commonRelay "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/billingexpr"
+	commonRelay "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
 	"gorm.io/gorm"
 )
 

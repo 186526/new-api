@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/upstreamhealth"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relay/channel/antigravity/modelname"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/upstreamhealth"
 )
 
 func publishChannelWindows(channel *model.Channel, updated int64, windows []upstreamhealth.Window) {

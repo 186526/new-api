@@ -1,12 +1,12 @@
 package controller
 
 import (
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/model"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relay"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/model"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/relay"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
 

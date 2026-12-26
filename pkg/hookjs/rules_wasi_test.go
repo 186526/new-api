@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/types"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )

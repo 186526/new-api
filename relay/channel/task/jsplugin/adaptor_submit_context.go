@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
 

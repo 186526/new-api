@@ -3,10 +3,10 @@ package antigravity
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relay/channel/antigravity/modelname"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 )
 
 func decodeLabels(t *testing.T, body []byte) map[string]string {

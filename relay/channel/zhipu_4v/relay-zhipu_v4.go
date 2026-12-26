@@ -3,7 +3,7 @@ package zhipu_4v
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 // stripDataURLPrefix removes the "data:image/...;base64," prefix GLM does not

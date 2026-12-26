@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
+	hostreasoning "github.com/186526/new-api/setting/reasoning"
 	"github.com/stretchr/testify/require"
 )
 

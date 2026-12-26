@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	websearchrequest "github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relaykit/dto"
+	websearchrequest "github.com/186526/new-api/service/websearch/request"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )

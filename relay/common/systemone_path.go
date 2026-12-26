@@ -3,7 +3,7 @@ package common
 import (
 	"strings"
 
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	relayconstant "github.com/186526/new-api/relay/constant"
 )
 
 // SystemOneUpstreamRequestPath answers the path to forward a System One request

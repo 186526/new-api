@@ -3,8 +3,8 @@ package redaction_setting
 import (
 	"sync/atomic"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/config"
 )
 
 const MaxRules = 10

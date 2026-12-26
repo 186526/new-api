@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // AssertUnsupportedEndpoint checks the refusal a channel answers a protocol it

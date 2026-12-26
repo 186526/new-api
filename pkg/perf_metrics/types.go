@@ -4,7 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/QuantumNous/new-api/model"
+	"github.com/186526/new-api/model"
 )
 
 type Store interface {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // A bot gate answers 200. Cloudflare, Akamai and the domestic WAFs serve a

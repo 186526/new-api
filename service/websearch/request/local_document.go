@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 
 	"golang.org/x/net/html"
 )

@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/constant"
 )
 
 const (

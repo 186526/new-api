@@ -1,7 +1,7 @@
 package xai
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 
 	"github.com/tidwall/gjson"
 )

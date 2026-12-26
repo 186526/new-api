@@ -1,6 +1,6 @@
 package toolconv
 
-import "github.com/QuantumNous/new-api/relaykit/ir"
+import "github.com/186526/new-api/relaykit/ir"
 
 // The codecs operate directly on the shared representation. Keep the local
 // names so protocol-specific encoders can use the same vocabulary.

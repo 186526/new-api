@@ -4,10 +4,10 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/billingexpr"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 )
 

@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/systemone"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/systemone"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // systemOnePassThroughStatuses are the upstream statuses that reach the client

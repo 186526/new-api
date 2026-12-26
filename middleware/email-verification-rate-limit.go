@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 
 	"github.com/gin-gonic/gin"
 )

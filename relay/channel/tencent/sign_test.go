@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

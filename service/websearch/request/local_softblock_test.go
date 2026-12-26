@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/net/html"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // serveGatePage answers one page with the given status and content type, which

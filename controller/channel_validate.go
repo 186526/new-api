@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/jsplugin"
 )
 
 // maxTaskExtendPluginKeys bounds the plugins one New API channel can be

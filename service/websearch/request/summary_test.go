@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/service/redaction"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/redaction"
+	"github.com/186526/new-api/service/websearch/abstract"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"

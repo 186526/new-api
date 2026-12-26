@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -3,7 +3,7 @@ package response
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 func init() {

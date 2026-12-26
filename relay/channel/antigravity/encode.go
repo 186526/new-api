@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/relay/channel/antigravity/modelname"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protojson"

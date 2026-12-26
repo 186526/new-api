@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/systemone"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/systemone"
 
 	"github.com/gin-gonic/gin"
 )

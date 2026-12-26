@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/QuantumNous/new-api/service/redaction"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/redaction"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 func forwardManaged(ctx context.Context, channel abstract.ChannelContext, query Query, build func(context.Context) (*http.Request, error), options ForwardOptions) (Upstream, error) {

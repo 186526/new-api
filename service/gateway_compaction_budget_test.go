@@ -3,8 +3,8 @@ package service
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/safeguard"
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/service/safeguard"
+	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/stretchr/testify/require"
 )
 

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 

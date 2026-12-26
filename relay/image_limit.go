@@ -10,17 +10,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
-	"github.com/QuantumNous/new-api/relay/channel/claude"
-	"github.com/QuantumNous/new-api/relay/channel/gemini"
-	"github.com/QuantumNous/new-api/relay/channel/openai"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/186526/new-api/common"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
+	"github.com/186526/new-api/relay/channel/claude"
+	"github.com/186526/new-api/relay/channel/gemini"
+	"github.com/186526/new-api/relay/channel/openai"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
+	hostreasoning "github.com/186526/new-api/setting/reasoning"
 )
 
 // imageLimitErrorCode is the error code of every image refusal: the request

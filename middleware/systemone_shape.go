@@ -1,8 +1,8 @@
 package middleware
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/186526/new-api/common"
+	relayconstant "github.com/186526/new-api/relay/constant"
 
 	"github.com/gin-gonic/gin"
 )

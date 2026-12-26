@@ -3,9 +3,9 @@ package jsplugin
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/common"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

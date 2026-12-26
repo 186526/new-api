@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 const OptionKey = "gateway_policy.rules"

@@ -3,11 +3,11 @@ package relay
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/setting/model_setting"
 	"github.com/stretchr/testify/assert"
 )
 

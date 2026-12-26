@@ -3,7 +3,7 @@ package baidu_v2
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/relay/channel/volcengine"
+	"github.com/186526/new-api/relay/channel/volcengine"
 	"github.com/stretchr/testify/assert"
 )
 

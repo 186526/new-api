@@ -1,7 +1,7 @@
 package relay
 
 import (
-	"github.com/QuantumNous/new-api/service/websearch"
+	"github.com/186526/new-api/service/websearch"
 	"github.com/tidwall/gjson"
 )
 

@@ -3,7 +3,7 @@ package websearch
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // The model lists a page under two of its own URLs, and both hits carry the same

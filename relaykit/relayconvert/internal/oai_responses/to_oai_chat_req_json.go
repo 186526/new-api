@@ -3,7 +3,7 @@ package oairesponses
 import (
 	"encoding/json"
 
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 func responsesRawFloat(raw json.RawMessage) (*float64, error) {

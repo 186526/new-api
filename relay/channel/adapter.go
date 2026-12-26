@@ -5,12 +5,12 @@ import (
 	"io"
 	"net/http"
 
-	taskdto "github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	hosttypes "github.com/QuantumNous/new-api/types"
+	taskdto "github.com/186526/new-api/dto"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
+	hosttypes "github.com/186526/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )

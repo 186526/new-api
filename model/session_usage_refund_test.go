@@ -3,7 +3,7 @@ package model
 import (
 	"testing"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )

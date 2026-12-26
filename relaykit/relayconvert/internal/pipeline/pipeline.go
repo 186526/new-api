@@ -20,9 +20,9 @@ package pipeline
 import (
 	"context"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/cachebreak"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/cachebreak"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/sanitize"
 )
 
 // Steps names the stages in order. Tests pin the list; the host documents it in

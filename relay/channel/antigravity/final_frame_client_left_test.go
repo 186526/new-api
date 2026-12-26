@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 func TestRedactionCapabilityProbeContract(t *testing.T) {

@@ -1,10 +1,10 @@
 package router
 
 import (
-	"github.com/QuantumNous/new-api/controller"
-	"github.com/QuantumNous/new-api/middleware"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/controller"
+	"github.com/186526/new-api/middleware"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )

@@ -1,8 +1,8 @@
 package antigravity
 
 import (
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relay/channel/antigravity/modelname"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/relay/channel/antigravity/modelname"
 )
 
 const ChannelName = "antigravity"

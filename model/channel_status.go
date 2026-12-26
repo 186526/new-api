@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 var channelStatusLock sync.Mutex

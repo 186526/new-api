@@ -3,8 +3,8 @@ package claude
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/relay/channel/channeltest"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relay/channel/channeltest"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 func TestRerankIsAnsweredWithARejection(t *testing.T) {

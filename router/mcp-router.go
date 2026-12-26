@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/controller"
-	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/service/mcp"
-	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/controller"
+	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/service/mcp"
+	"github.com/186526/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 )
 

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 type upstreamTraceContextKey struct{}

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/safeguard_setting"
 )
 
 // classifyLLM builds one Chat completion, sends it, and parses its verdicts.

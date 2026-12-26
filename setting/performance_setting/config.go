@@ -1,8 +1,8 @@
 package performance_setting
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/config"
 )
 
 // PerformanceSetting 性能设置配置

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relay/channel/channeltest"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relay/channel/channeltest"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

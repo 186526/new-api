@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 func TestAttachUpstreamTraceRecordsConnectionPhases(t *testing.T) {

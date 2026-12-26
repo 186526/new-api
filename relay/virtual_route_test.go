@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 	"github.com/google/uuid"
 )
 

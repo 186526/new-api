@@ -5,9 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	hostreasoning "github.com/186526/new-api/setting/reasoning"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

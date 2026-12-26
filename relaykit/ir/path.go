@@ -3,7 +3,7 @@ package ir
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 var routes = map[string]Route{

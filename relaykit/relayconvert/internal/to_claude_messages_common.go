@@ -3,9 +3,9 @@ package internal
 import (
 	"context"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/contextmgmt"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/contextmgmt"
+	"github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 // ApplyConvertedContextManagement runs the context_management edits a request

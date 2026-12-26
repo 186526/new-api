@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // sourceServer answers one body at every path, so a test can name the file by its

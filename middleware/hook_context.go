@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/hookjs"
+	relaykittypes "github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 

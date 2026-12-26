@@ -13,13 +13,13 @@ import (
 	"net/textproto"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relay/channel"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/dto"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/relay/channel"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 

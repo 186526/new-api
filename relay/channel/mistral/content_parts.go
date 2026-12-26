@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 // Mistral streams the answer of a reasoning model as content parts instead of

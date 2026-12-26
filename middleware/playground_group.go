@@ -5,14 +5,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	requestdto "github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/model"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	requestdto "github.com/186526/new-api/dto"
+	"github.com/186526/new-api/i18n"
+	"github.com/186526/new-api/model"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )

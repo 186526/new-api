@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/relaykit/ir"
+	"github.com/186526/new-api/relaykit/ir"
 )
 
 // Model-only rules never marshal the message list or upload contents into

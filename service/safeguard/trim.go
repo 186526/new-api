@@ -3,7 +3,7 @@ package safeguard
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/setting/safeguard_setting"
 )
 
 const truncationMarker = "…[truncated]"

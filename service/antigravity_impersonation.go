@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/QuantumNous/new-api/relay/channel/antigravity/impersonation"
+	"github.com/186526/new-api/relay/channel/antigravity/impersonation"
 )
 
 // Defaults for the two paths the captured client reports that a relayed request cannot read

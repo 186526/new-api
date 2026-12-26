@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/setting/billing_setting"
+	"github.com/186526/new-api/setting/ratio_setting"
+	"github.com/186526/new-api/types"
 )
 
 type PricingPluginVariant struct {

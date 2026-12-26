@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
 )

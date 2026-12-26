@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/service/websearch/abstract"
 	"github.com/stretchr/testify/require"
 )
 

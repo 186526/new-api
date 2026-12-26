@@ -3,8 +3,8 @@ package dto
 import (
 	"testing"
 
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

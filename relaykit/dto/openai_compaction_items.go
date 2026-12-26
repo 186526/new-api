@@ -15,7 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 // CompactionContentPrefix marks a compaction blob this relay encrypted:

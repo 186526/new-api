@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/service/redaction"
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/service/redaction"
+	"github.com/186526/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 type localDownload struct {

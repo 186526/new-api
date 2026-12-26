@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // localReadResponse turns one response's body into the page a caller receives.

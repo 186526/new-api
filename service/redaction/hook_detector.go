@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/hookjs"
 )
 
 const (

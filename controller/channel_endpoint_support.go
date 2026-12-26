@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relay"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

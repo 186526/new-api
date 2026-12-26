@@ -1,8 +1,8 @@
 package replay
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // Only scalars resolved for this model cross the process boundary. In

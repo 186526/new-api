@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/service"
 )
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {

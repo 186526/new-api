@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/convdiag"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 func responsesRequestMessagesToChat(ctx context.Context, input Input) ([]dto.Message, error) {

@@ -3,11 +3,11 @@ package relay
 import (
 	"bytes"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
 )
 
 // convertDocument reads a native document and returns it in the inbound

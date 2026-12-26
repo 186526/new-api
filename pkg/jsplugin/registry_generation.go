@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/logger"
+	"github.com/186526/new-api/logger"
 )
 
 type PreparedRoutingGeneration struct {

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
-	s "github.com/QuantumNous/new-api/setting/image_compression_setting"
+	"github.com/186526/new-api/relaykit/types"
+	s "github.com/186526/new-api/setting/image_compression_setting"
 	"github.com/tidwall/gjson"
 )
 

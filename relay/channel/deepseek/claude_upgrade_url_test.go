@@ -3,9 +3,9 @@ package deepseek
 import (
 	"testing"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

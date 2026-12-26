@@ -1,8 +1,8 @@
 package openai
 
 import (
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 // AccumulateResponsesBilling counts the billable tool usage of one completed

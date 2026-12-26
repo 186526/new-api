@@ -5,15 +5,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/jsonutil"
-	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/convdiag"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/jsonutil"
+	relaymedia "github.com/186526/new-api/relaykit/relayconvert/internal/media"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/sanitize"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/relayconvert/reasoning"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest *dto.GeminiChatRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {

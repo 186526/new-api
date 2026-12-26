@@ -8,12 +8,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
-	"github.com/QuantumNous/new-api/service/websearch/response"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
+	"github.com/186526/new-api/service/websearch/response"
+	"github.com/186526/new-api/setting/websearch_setting"
 	"github.com/tidwall/gjson"
 )
 

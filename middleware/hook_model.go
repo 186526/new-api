@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relay/modelpath"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relay/modelpath"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )

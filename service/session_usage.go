@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/service/cachebreakdiff"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/service/cachebreakdiff"
+	"github.com/186526/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 

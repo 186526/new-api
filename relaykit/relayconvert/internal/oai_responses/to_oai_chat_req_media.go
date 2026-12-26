@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/dto"
+	relaymedia "github.com/186526/new-api/relaykit/relayconvert/internal/media"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 func responsesImagePartToChatImageURL(part map[string]any) any {

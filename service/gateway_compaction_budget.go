@@ -1,9 +1,9 @@
 package service
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service/gatewaybudget"
+	"github.com/186526/new-api/common"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service/gatewaybudget"
 	"github.com/gin-gonic/gin"
 )
 

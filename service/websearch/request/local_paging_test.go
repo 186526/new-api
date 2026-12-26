@@ -12,9 +12,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/setting/config"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 // pagingPage is one page written with headings, so a reader can page from one

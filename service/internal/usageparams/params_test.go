@@ -3,7 +3,7 @@ package usageparams
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
 

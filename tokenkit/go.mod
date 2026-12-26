@@ -1,4 +1,4 @@
-module github.com/QuantumNous/new-api/tokenkit
+module github.com/186526/new-api/tokenkit
 
 go 1.26
 

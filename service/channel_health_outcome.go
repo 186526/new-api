@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 
-	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service/upstreamhealth"
+	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/upstreamhealth"
 	"github.com/gin-gonic/gin"
 )
 

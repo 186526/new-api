@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/setting"
+	"github.com/186526/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

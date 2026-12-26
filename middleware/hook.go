@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
-	"github.com/QuantumNous/new-api/setting/user_hook"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/model_setting"
+	"github.com/186526/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/setting/user_hook"
 	"github.com/gin-gonic/gin"
 )
 

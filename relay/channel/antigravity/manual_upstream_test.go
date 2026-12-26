@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 )
 
 func TestManualUpstream(t *testing.T) {

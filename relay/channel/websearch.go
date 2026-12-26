@@ -3,9 +3,9 @@ package channel
 import (
 	"net/http"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	relaycommon "github.com/186526/new-api/relay/common"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/service/websearch/abstract"
 	"github.com/gin-gonic/gin"
 )
 

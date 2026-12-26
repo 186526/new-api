@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // MiniMax reports a rejected chat completion inside an HTTP 200 answer: the

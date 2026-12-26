@@ -3,9 +3,9 @@ package relay
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 // TestEverySearchChannelPublishesTheCapabilityNames requires each channel type

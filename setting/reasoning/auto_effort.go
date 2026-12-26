@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	kit "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
-	"github.com/QuantumNous/new-api/setting/config"
+	kit "github.com/186526/new-api/relaykit/relayconvert/reasoning"
+	"github.com/186526/new-api/setting/config"
 )
 
 const AutoEffortOptionKey = "reasoning_setting.auto_effort_policy"

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/toolcatalog"
 )
 
 const GroupPoliciesOptionKey = "websearch_setting.group_policies"

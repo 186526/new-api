@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 type cacheQuotaResult int

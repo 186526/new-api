@@ -1,8 +1,8 @@
 package relay
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/setting/cache_setting"
+	"github.com/186526/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/setting/cache_setting"
 )
 
 // promptCachePolicy reads the gateway's cache setting for one request. The

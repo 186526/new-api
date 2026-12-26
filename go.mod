@@ -1,4 +1,4 @@
-module github.com/QuantumNous/new-api
+module github.com/186526/new-api
 
 // +heroku goVersion go1.26.10
 go 1.26.10
@@ -168,13 +168,13 @@ require (
 )
 
 require (
+	github.com/186526/new-api/relaykit v0.0.0
+	github.com/186526/new-api/tokenkit v0.0.0
 	github.com/Calcium-Ion/moejs v0.1.0-alpha.7
 	github.com/ClickHouse/clickhouse-go/v2 v2.46.0
-	github.com/QuantumNous/new-api/relaykit v0.0.0
-	github.com/QuantumNous/new-api/tokenkit v0.0.0
 	github.com/tetratelabs/wazero v1.12.0
 )
 
-replace github.com/QuantumNous/new-api/relaykit => ./relaykit
+replace github.com/186526/new-api/relaykit => ./relaykit
 
-replace github.com/QuantumNous/new-api/tokenkit => ./tokenkit
+replace github.com/186526/new-api/tokenkit => ./tokenkit

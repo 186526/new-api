@@ -7,8 +7,8 @@ package convmeta
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // Meta is the only view of the relay session that format converters may use.

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/gin-gonic/gin"
 )
 

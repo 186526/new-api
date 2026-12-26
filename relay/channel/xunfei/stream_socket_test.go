@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
 )

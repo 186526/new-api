@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
 
 	"gorm.io/gorm"
 )

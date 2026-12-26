@@ -20,8 +20,8 @@ Languages: Go backend with English comments; React/TypeScript dashboard. The fro
 | `controller/` | HTTP handlers; `controller/relay.go` is the relay retry loop, `controller/channel-*.go` the channel admin surface |
 | `middleware/` | auth, rate limits, distributor (channel selection), CORS, gzip, redaction, draining |
 | `relay/` | relay core: per-format handlers, `relay/channel/*` adapters, billing, stream status, cross-protocol glue |
-| `relaykit/` | **separate Go module** (`github.com/QuantumNous/new-api/relaykit`): family-specific intermediate requests, responses and events in `ir/`, plus conversion between Chat, Responses, Claude and Gemini |
-| `tokenkit/` | **separate Go module** (`github.com/QuantumNous/new-api/tokenkit`): token counting without calling upstreams |
+| `relaykit/` | **separate Go module** (`github.com/186526/new-api/relaykit`): family-specific intermediate requests, responses and events in `ir/`, plus conversion between Chat, Responses, Claude and Gemini |
+| `tokenkit/` | **separate Go module** (`github.com/186526/new-api/tokenkit`): token counting without calling upstreams |
 | `service/` | business logic: billing sessions, channel selection, websearch, authz (casbin), task polling, MCP |
 | `setting/` | DB-backed option groups registered with `setting/config` (`billing_setting`, `ratio_setting`, `operation_setting`, ...) |
 | `router/` | route registration per surface; `router/main.go` composes them |

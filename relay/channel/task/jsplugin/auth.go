@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	vertexcore "github.com/QuantumNous/new-api/relay/channel/vertex"
+	"github.com/186526/new-api/common"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	vertexcore "github.com/186526/new-api/relay/channel/vertex"
 )
 
 type cachedAuth struct {

@@ -11,8 +11,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	"github.com/QuantumNous/new-api/service/replay"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/service/replay"
 )
 
 func main() {

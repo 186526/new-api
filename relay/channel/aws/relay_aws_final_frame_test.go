@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	relaytypes "github.com/186526/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

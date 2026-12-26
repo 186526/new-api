@@ -8,7 +8,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 // topLevelUnionKeys are the schema combinators Claude rejects at the top level

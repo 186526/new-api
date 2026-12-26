@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relay"
-	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/model"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/relay"
+	taskjsplugin "github.com/186526/new-api/relay/channel/task/jsplugin"
+	"github.com/186526/new-api/service"
 )
 
 func renderTaskPluginProtocolFinalResponse(

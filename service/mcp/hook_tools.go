@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/safeguard"
-	"github.com/QuantumNous/new-api/service/websearch"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/safeguard"
+	"github.com/186526/new-api/service/websearch"
 	"github.com/gin-gonic/gin"
 )
 

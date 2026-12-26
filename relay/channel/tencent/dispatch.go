@@ -3,10 +3,10 @@ package tencent
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/relay/channel/openai"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/relay/channel"
+	"github.com/186526/new-api/relay/channel/openai"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 const tokenHubBaseURL = "https://tokenhub.tencentmaas.com"

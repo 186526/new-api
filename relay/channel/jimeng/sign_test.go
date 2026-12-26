@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relay/channel"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relay/channel"
+	relaycommon "github.com/186526/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

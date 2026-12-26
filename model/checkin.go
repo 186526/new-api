@@ -4,8 +4,8 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 )
 

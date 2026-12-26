@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/replay"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/replay"
 	"github.com/gin-gonic/gin"
 )
 

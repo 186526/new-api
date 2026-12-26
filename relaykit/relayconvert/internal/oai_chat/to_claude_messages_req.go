@@ -5,17 +5,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	convinternal "github.com/QuantumNous/new-api/relaykit/relayconvert/internal"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/carry"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
-	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
-	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	convinternal "github.com/186526/new-api/relaykit/relayconvert/internal"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/carry"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/convdiag"
+	relaymedia "github.com/186526/new-api/relaykit/relayconvert/internal/media"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/sanitize"
+	sharedclaude "github.com/186526/new-api/relaykit/relayconvert/internal/shared/claude"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/relayconvert/reasoning"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {

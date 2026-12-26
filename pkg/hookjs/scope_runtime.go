@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 // newScriptRuntimeForScope builds one runtime whose name and limits match the

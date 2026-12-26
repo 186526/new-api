@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/common"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

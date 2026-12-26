@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/i18n"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )

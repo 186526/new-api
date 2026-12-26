@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/systemone"
-	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/186526/new-api/relaykit/systemone"
+	"github.com/186526/new-api/tokenkit"
 )
 
 // Limits the upstream publishes for one System One request. They live in

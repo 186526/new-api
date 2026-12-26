@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/systemone"
+	"github.com/186526/new-api/common"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/systemone"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/QuantumNous/new-api/service/redaction"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/redaction"
+	"github.com/186526/new-api/service/websearch/abstract"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"

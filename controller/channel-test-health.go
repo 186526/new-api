@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/i18n"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/operation_setting"
 )
 
 // channelTestSummary records the outcome of one channel test cycle so the

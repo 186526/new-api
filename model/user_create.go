@@ -1,10 +1,10 @@
 package model
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/operation_setting"
 
 	"gorm.io/gorm"
 )

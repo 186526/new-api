@@ -1,7 +1,7 @@
 package abstract
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 // ChannelContext is everything a provider needs to reach its upstream. The

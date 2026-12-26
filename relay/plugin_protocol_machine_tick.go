@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/186526/new-api/dto"
 )
 
 // ApplyTick maps bounded plugin semantics onto host-owned Responses events.

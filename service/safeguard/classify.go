@@ -20,9 +20,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/config"
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/safeguard_setting"
 	"github.com/gin-gonic/gin"
 )
 

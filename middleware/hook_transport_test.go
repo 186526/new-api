@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relaykit/ir"
-	"github.com/QuantumNous/new-api/setting/user_hook"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/relaykit/ir"
+	"github.com/186526/new-api/setting/user_hook"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )

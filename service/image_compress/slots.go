@@ -3,7 +3,7 @@ package image_compress
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/tidwall/gjson"
 )
 

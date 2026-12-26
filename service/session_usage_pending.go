@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/QuantumNous/new-api/model"
+	"github.com/186526/new-api/model"
 )
 
 type pendingReceipt struct {

@@ -4,13 +4,13 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/i18n"
+	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )

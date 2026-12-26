@@ -3,8 +3,8 @@ package antigravity
 import (
 	"fmt"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )

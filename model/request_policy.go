@@ -11,14 +11,14 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/config"
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
-	"github.com/QuantumNous/new-api/setting/image_compression_setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/reasoning"
-	"github.com/QuantumNous/new-api/setting/redaction_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting"
+	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/setting/image_compression_setting"
+	"github.com/186526/new-api/setting/operation_setting"
+	"github.com/186526/new-api/setting/reasoning"
+	"github.com/186526/new-api/setting/redaction_setting"
 	"gorm.io/gorm"
 )
 

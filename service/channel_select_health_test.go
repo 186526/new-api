@@ -4,11 +4,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/upstreamhealth"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/service/upstreamhealth"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

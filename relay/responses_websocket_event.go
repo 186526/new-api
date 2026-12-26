@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/186526/new-api/common"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/redaction"
 
 	"github.com/gin-gonic/gin"
 )

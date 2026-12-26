@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
 )
 
 var (

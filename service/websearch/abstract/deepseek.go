@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 // deepSeekParser reads the DeepSeek tools documents. DeepSeek is the only

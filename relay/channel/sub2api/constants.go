@@ -1,6 +1,6 @@
 package sub2api
 
-import "github.com/QuantumNous/new-api/constant"
+import "github.com/186526/new-api/constant"
 
 const ChannelName = "sub2api"
 

@@ -3,7 +3,7 @@ package model
 import (
 	"errors"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )

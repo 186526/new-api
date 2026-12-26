@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service/mcp"
+	"github.com/186526/new-api/middleware"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

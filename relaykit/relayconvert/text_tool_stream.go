@@ -3,8 +3,8 @@ package relayconvert
 import (
 	"time"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/texttools"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/texttools"
 )
 
 // RecoverStreamToolCalls recovers the tool calls a streamed answer writes into

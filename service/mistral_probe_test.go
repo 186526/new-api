@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/model"
+	"github.com/186526/new-api/model"
 )
 
 func TestSendMistralProbeIdentifiesTheGateway(t *testing.T) {

@@ -3,9 +3,9 @@ package jsplugin
 import (
 	"encoding/json"
 
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relay/channel"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/relay/channel"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 // maxTaskPluginPersistedJSONBytes is the shared ceiling for taskData and plugin state.

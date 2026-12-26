@@ -32,10 +32,10 @@ GPT 用 `Count` 时和 tiktoken 基本一致。有两处已知差异：
 
 ## 安装
 
-TokenKit 要求 Go 1.26 或更高版本。
+TokenKit 要求 Go 1.26 或更高版本。迁移提交推送后，`@master` 指向本仓库的主分支。独立发布使用 `tokenkit/vX.Y.Z` 标签。
 
 ```bash
-go get github.com/QuantumNous/new-api/tokenkit@latest
+go get github.com/186526/new-api/tokenkit@master
 ```
 
 ## 快速开始
@@ -46,7 +46,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/186526/new-api/tokenkit"
 )
 
 func main() {

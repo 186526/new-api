@@ -10,7 +10,7 @@ import (
 	// host image, instead of silently falling back when /usr/share/zoneinfo is absent.
 	_ "time/tzdata"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 // Level is the impersonation tier. Each tier is a superset of the one below it.

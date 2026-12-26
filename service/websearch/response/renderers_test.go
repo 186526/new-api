@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 const testContentTypeJSON = "application/json"

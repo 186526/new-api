@@ -1,7 +1,7 @@
 package mistral
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
 )
 
 // encodeWebSearch omits hosted web search from the chat body this channel

@@ -3,7 +3,7 @@ package claude
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // StopSequenceResolution is how one OpenAI answer maps onto the Claude

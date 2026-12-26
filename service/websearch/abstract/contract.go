@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+	"github.com/186526/new-api/pkg/toolcatalog"
 )
 
 // Contract names the response format the client requested.

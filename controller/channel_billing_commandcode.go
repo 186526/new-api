@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
 )
 
 const (

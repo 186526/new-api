@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
 )
 
 type Channel struct {

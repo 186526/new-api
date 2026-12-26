@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/dto"
 )
 
 func acceptsChannel(channel *Channel, predicates []func(*Channel) bool) bool {

@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/QuantumNous/new-api/service/upstreamobject"
+	"github.com/186526/new-api/service/upstreamobject"
 	"github.com/stretchr/testify/assert"
 )
 

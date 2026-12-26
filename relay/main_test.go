@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 	"github.com/gin-gonic/gin"
 )
 

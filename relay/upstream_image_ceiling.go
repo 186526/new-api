@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/cachex"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/cachex"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
 	"github.com/samber/hot"
 )
 

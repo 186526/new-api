@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const baselineCommand = "github.com/QuantumNous/new-api/service/replay/cmd/replay-baseline"
+const baselineCommand = "github.com/186526/new-api/service/replay/cmd/replay-baseline"
+
+// A comparison can target an executable built before the module rename.
+const legacyBaselineCommand = "github.com/QuantumNous/new-api/service/replay/cmd/replay-baseline"
 
 type baselineBuffer struct {
 	data   bytes.Buffer
@@ -35,7 +38,7 @@ func trustedCommand(path string) bool {
 		return false
 	}
 	info, err := buildinfo.ReadFile(path)
-	return err == nil && info.Path == baselineCommand
+	return err == nil && (info.Path == baselineCommand || info.Path == legacyBaselineCommand)
 }
 
 func (job baselineInput) execute(ctx context.Context, path string) (baselineOutput, error) {

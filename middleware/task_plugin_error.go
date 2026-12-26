@@ -4,10 +4,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/logger"
-	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/logger"
+	pluginruntime "github.com/186526/new-api/pkg/jsplugin"
 	"github.com/gin-gonic/gin"
 )
 

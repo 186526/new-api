@@ -20,9 +20,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/dto"
+	oairesponses "github.com/186526/new-api/relaykit/relayconvert/internal/oai_responses"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
 

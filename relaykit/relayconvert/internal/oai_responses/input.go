@@ -1,9 +1,9 @@
 package oairesponses
 
 import (
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/ir"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/ir"
+	"github.com/186526/new-api/relaykit/relayconvert/reasoning"
 )
 
 // Input is scoped to a single conversion. A multi-hop route can produce

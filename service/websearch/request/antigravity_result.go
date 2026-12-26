@@ -5,9 +5,9 @@ import (
 	"errors"
 	"regexp"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 const antigravityResultFamily = "antigravity_normalized"

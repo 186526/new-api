@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relay"
 	"github.com/gin-gonic/gin"
 )
 

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
-	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
+	"github.com/186526/new-api/common"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
 
 	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"

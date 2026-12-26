@@ -3,7 +3,7 @@ package model
 import (
 	"context"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

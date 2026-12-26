@@ -1,10 +1,10 @@
 package antigravity
 
 import (
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relay/channel"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/relay/channel"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service/websearch/abstract"
 	"github.com/gin-gonic/gin"
 )
 

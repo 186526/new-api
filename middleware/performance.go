@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 

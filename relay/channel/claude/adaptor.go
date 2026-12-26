@@ -8,13 +8,13 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relay/channel"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/relay/channel"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )

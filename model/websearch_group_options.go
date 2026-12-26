@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/setting/websearch_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

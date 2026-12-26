@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/gatewaypolicy"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/gatewaypolicy"
 	"github.com/go-redis/redis/v8"
 )
 

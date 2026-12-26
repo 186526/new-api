@@ -1,8 +1,8 @@
 package service
 
 import (
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 func appendRequestObservation(info *relaycommon.RelayInfo, other *model.LogOther) {

@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/dto"
 )
 
 // FinalResponse validates a plugin-authored complete Responses object and

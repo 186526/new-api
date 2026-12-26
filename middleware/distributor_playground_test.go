@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

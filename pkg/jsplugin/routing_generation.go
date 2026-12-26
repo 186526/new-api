@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/constant"
 )
 
 // RoutingGeneration is an immutable, request-pinnable view of all effective

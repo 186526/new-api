@@ -3,9 +3,9 @@ package openai
 import (
 	"encoding/json"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // chatStreamFrame retains the exact upstream bytes for delivery. Tool recovery

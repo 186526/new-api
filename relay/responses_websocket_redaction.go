@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/middleware"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/186526/new-api/middleware"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service/redaction"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )

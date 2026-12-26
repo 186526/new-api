@@ -6,10 +6,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	appmetrics "github.com/QuantumNous/new-api/pkg/metrics"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	appmetrics "github.com/186526/new-api/pkg/metrics"
+	"github.com/186526/new-api/types"
 
 	"github.com/gin-gonic/gin"
 

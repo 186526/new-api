@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/service"
 )
 
 // cozeUpstream stands in for the three calls of a non-streaming Coze chat:

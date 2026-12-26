@@ -3,7 +3,7 @@ package service
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/setting/model_setting"
 )
 
 // ChatResponsesCoverageChannel is the per-channel input of the coverage count:

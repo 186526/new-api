@@ -3,9 +3,9 @@ package perfmetrics
 import (
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
 )
 
 func observationCounts(observed relaycommon.RequestObservation) model.PerfMetricObservation {

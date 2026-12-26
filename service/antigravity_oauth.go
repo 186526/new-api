@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 const (

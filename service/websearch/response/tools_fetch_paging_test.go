@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
 )
 
 // pageWithSections is one page long enough to be cut into ranges, written with

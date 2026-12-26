@@ -6,9 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service"
+	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

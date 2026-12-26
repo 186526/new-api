@@ -6,12 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/geminicache_setting"
-	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/geminicache_setting"
+	"github.com/186526/new-api/tokenkit"
 )
 
 // Attach adds an explicit cache reference to a Gemini request when the global

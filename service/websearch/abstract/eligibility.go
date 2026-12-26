@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 type EligibilityReason string

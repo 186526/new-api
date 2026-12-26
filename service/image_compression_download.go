@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/image_compress"
-	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/image_compress"
+	"github.com/186526/new-api/setting/system_setting"
 )
 
 func DownloadCompressionImage(ctx context.Context, target string, limit int64) ([]byte, string, error) {

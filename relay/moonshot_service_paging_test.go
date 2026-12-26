@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/service/websearch"
-	"github.com/QuantumNous/new-api/service/websearch/request"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/service/websearch"
+	"github.com/186526/new-api/service/websearch/request"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

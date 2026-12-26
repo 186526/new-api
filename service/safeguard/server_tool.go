@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 // ServerToolName is the gateway tool that judges a caller's pending tool calls.

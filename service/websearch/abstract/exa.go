@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/websearch_setting"
 )
 
 // exaParser reads an Exa answer. Exa sends every field spelled out and never

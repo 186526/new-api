@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
+	"github.com/186526/new-api/common"
 )
 
 // quotaLedgerMinWindowSeconds is the shortest life a signed ledger gets, in

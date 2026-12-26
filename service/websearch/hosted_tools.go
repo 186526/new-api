@@ -9,9 +9,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
 )
 
 func init() {

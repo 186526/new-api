@@ -3,10 +3,10 @@ package model
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/config"
-	"github.com/QuantumNous/new-api/setting/user_hook"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/user_hook"
+	"github.com/186526/new-api/setting/websearch_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

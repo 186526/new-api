@@ -43,6 +43,9 @@ jobs:
           mkdir -p web/dist
           touch web/dist/index.html
 
+      - name: Check Go module paths and embedded version
+        run: bash scripts/check-go-modules.sh
+
       - name: Vet root module
         run: go vet ./...
 

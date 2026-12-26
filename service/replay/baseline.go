@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
 )
 
 const baselineLimit = MaxSnapshotBytes + 16<<10

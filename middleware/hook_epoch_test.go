@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	"github.com/QuantumNous/new-api/setting/config"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/setting/config"
+	"github.com/186526/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 )

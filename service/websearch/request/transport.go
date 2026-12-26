@@ -17,14 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/pkg/cachex"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/logger"
+	"github.com/186526/new-api/pkg/cachex"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/setting/websearch_setting"
 
-	"github.com/QuantumNous/new-api/service/redaction"
+	"github.com/186526/new-api/service/redaction"
 	"github.com/samber/hot"
 )
 
@@ -432,7 +432,7 @@ func trustedTransport(transport http.RoundTripper) bool {
 	if concrete.Kind() == reflect.Pointer {
 		concrete = concrete.Elem()
 	}
-	return concrete.PkgPath() == "github.com/QuantumNous/new-api/service" && concrete.Name() == "shardedRoundTripper"
+	return concrete.PkgPath() == "github.com/186526/new-api/service" && concrete.Name() == "shardedRoundTripper"
 }
 
 // forwardTransport resolves the transport one forwarded request is sent through.

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/safeguard_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"

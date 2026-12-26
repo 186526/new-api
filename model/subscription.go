@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/pkg/cachex"
 	"github.com/samber/hot"
 	"gorm.io/gorm"
 )

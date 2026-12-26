@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/constant"
 )
 
 func buildRoutingGeneration(factory, override map[string]*LoadedPlugin, number uint64) (*RoutingGeneration, error) {

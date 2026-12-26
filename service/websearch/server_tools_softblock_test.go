@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
-	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/QuantumNous/new-api/setting/websearch_setting"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
+	"github.com/186526/new-api/setting/system_setting"
+	"github.com/186526/new-api/setting/websearch_setting"
 	"github.com/gin-gonic/gin"
 )
 

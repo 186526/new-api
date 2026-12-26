@@ -2,10 +2,10 @@
 package usageparams
 
 import (
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/pkg/billingexpr"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert"
+	"github.com/186526/new-api/types"
 )
 
 func Counts(usage *dto.Usage) billingexpr.TokenParams {

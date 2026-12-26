@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/relaykit/systemone"
+	"github.com/186526/new-api/relaykit/systemone"
 
 	"github.com/gin-gonic/gin"
 )

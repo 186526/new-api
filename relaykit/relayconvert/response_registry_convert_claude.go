@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	claudemessages "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/claude_messages"
-	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
-	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	claudemessages "github.com/186526/new-api/relaykit/relayconvert/internal/claude_messages"
+	oaichat "github.com/186526/new-api/relaykit/relayconvert/internal/oai_chat"
+	oairesponses "github.com/186526/new-api/relaykit/relayconvert/internal/oai_responses"
 )
 
 func newOAIResponsesToClaudeMessagesStreamState(options ResponseStreamOptions) any {

@@ -4,10 +4,10 @@ import (
 	"errors"
 	"time"
 
-	appconstant "github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/wsmanager"
-	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	appconstant "github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/wsmanager"
+	"github.com/186526/new-api/relay/helper"
+	"github.com/186526/new-api/relaykit/types"
 
 	"github.com/gorilla/websocket"
 )

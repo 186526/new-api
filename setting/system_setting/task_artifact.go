@@ -1,6 +1,6 @@
 package system_setting
 
-import "github.com/QuantumNous/new-api/common"
+import "github.com/186526/new-api/common"
 
 const (
 	DefaultTaskArtifactInvalidRateLimitPerMinute = 60

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/redaction_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/redaction_setting"
 )
 
 const RedactionCapabilityPath = "/internal/redaction/capabilities"

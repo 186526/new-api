@@ -1,9 +1,9 @@
 package openai
 
 import (
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 // samplingNarrowingChannels holds the channel types whose gpt-5 and o-series

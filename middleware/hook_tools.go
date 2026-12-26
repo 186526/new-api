@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	"github.com/QuantumNous/new-api/setting/user_hook"
+	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/setting/user_hook"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )

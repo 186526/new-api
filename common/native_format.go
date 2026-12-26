@@ -1,8 +1,8 @@
 package common
 
 import (
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 // NativeRelayFormatFor names the relay format a channel's adaptor writes when

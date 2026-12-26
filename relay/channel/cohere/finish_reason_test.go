@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
 

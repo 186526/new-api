@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	"github.com/QuantumNous/new-api/relaykit/systemone"
+	"github.com/186526/new-api/common"
+	perfmetrics "github.com/186526/new-api/pkg/perf_metrics"
+	"github.com/186526/new-api/relaykit/systemone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

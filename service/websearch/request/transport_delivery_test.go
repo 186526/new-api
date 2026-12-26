@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // oversizedAnswer writes one body of the given size, so the reader limit is

@@ -4,10 +4,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/setting/model_setting"
 )
 
 const defaultCacheTimeout = 30 * time.Second

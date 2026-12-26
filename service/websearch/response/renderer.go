@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // Renderer turns one abstract answer into the document a client contract reads.

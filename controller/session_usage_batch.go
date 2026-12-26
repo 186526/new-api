@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service/batchsettle"
-	"github.com/QuantumNous/new-api/setting/batch_settlement_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/service/batchsettle"
+	"github.com/186526/new-api/setting/batch_settlement_setting"
 	"golang.org/x/sync/errgroup"
 )
 

@@ -1,6 +1,6 @@
 package model
 
-import relaycommon "github.com/QuantumNous/new-api/relay/common"
+import relaycommon "github.com/186526/new-api/relay/common"
 
 type Midjourney struct {
 	Id          int    `json:"id"`

@@ -3,11 +3,11 @@ package middleware
 import (
 	"strings"
 
-	hostdto "github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/service"
+	hostdto "github.com/186526/new-api/dto"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
+	relayconstant "github.com/186526/new-api/relay/constant"
+	"github.com/186526/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )

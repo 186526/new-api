@@ -3,8 +3,8 @@ package model
 import (
 	"fmt"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/batchsettle"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/batchsettle"
 )
 
 // RecordBatchConsumeLog writes the single consume log of a forwarded batch. A

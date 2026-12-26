@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 // The fetch eval corpus is a set of recorded responses replayed offline. One

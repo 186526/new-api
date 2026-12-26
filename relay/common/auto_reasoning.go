@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/186526/new-api/setting/reasoning"
 	"github.com/tidwall/gjson"
 )
 

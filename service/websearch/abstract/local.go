@@ -1,6 +1,6 @@
 package abstract
 
-import "github.com/QuantumNous/new-api/setting/websearch_setting"
+import "github.com/186526/new-api/setting/websearch_setting"
 
 // localParser fronts the in-process fetcher. There is no local search, and the
 // fetcher already produces the Page it fetched, so this parser only has to hand

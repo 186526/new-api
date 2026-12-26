@@ -10,7 +10,7 @@ import (
 	"image/png"
 	"time"
 
-	s "github.com/QuantumNous/new-api/setting/image_compression_setting"
+	s "github.com/186526/new-api/setting/image_compression_setting"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 	"golang.org/x/sync/semaphore"

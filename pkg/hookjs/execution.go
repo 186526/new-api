@@ -6,8 +6,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/QuantumNous/new-api/relaykit/ir"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/relaykit/ir"
+	"github.com/186526/new-api/types"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )

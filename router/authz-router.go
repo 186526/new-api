@@ -1,8 +1,8 @@
 package router
 
 import (
-	"github.com/QuantumNous/new-api/controller"
-	"github.com/QuantumNous/new-api/middleware"
+	"github.com/186526/new-api/controller"
+	"github.com/186526/new-api/middleware"
 
 	"github.com/gin-gonic/gin"
 )

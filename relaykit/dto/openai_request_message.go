@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	kitutil "github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 type Message struct {

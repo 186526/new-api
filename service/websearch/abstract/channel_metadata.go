@@ -1,8 +1,8 @@
 package abstract
 
 import (
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/toolcatalog"
+	"github.com/186526/new-api/constant"
+	"github.com/186526/new-api/pkg/toolcatalog"
 )
 
 type ChannelOperationMetadata struct {

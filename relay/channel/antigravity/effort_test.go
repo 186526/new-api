@@ -3,8 +3,8 @@ package antigravity
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
 )
 
 func TestRequestEffortPrefersRelayInfo(t *testing.T) {

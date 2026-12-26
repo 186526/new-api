@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
-	"github.com/QuantumNous/new-api/service/websearch/request"
+	"github.com/186526/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/request"
 )
 
 func claudePayload(model, prompt string, tool map[string]any) map[string]any {

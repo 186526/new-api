@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/186526/new-api/setting/config"
 	"github.com/stretchr/testify/require"
 )
 

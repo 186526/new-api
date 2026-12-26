@@ -4,10 +4,10 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/setting/operation_setting"
+	hostreasoning "github.com/186526/new-api/setting/reasoning"
+	"github.com/186526/new-api/types"
 )
 
 // from songquanpeng/one-api

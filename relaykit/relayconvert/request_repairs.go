@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/cachebreak"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/carry"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/contextmgmt"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/sanitize"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/cachebreak"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/carry"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/contextmgmt"
+	"github.com/186526/new-api/relaykit/relayconvert/internal/sanitize"
+	"github.com/186526/new-api/relaykit/relayconvert/kitutil"
 )
 
 // ApplyPromptCacheBreakpoints marks prompt-cache breakpoints on a Claude

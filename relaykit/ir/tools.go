@@ -3,8 +3,8 @@ package ir
 import (
 	"encoding/json"
 
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
-	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/186526/new-api/relaykit/relayconvert/convmeta"
+	"github.com/186526/new-api/relaykit/types"
 )
 
 type Kind string

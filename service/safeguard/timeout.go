@@ -3,7 +3,7 @@ package safeguard
 import (
 	"time"
 
-	"github.com/QuantumNous/new-api/setting/safeguard_setting"
+	"github.com/186526/new-api/setting/safeguard_setting"
 )
 
 // timeoutFor answers the deadline of one judgement. An automatic judgement

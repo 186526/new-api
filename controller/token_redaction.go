@@ -6,12 +6,12 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/hookjs"
-	"github.com/QuantumNous/new-api/service/redaction"
-	"github.com/QuantumNous/new-api/setting/model_setting"
-	"github.com/QuantumNous/new-api/setting/redaction_setting"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/pkg/hookjs"
+	"github.com/186526/new-api/service/redaction"
+	"github.com/186526/new-api/setting/model_setting"
+	"github.com/186526/new-api/setting/redaction_setting"
 	"github.com/gin-gonic/gin"
 )
 

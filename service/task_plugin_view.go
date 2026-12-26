@@ -1,9 +1,9 @@
 package service
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/dto"
+	"github.com/186526/new-api/model"
 )
 
 // BuildTaskPluginView converts a persisted task into the deliberately narrow

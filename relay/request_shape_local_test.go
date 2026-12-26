@@ -6,11 +6,11 @@ import (
 	"reflect"
 	"testing"
 
-	common "github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/model_setting"
+	common "github.com/186526/new-api/common"
+	"github.com/186526/new-api/constant"
+	relaycommon "github.com/186526/new-api/relay/common"
+	"github.com/186526/new-api/relaykit/dto"
+	"github.com/186526/new-api/setting/model_setting"
 )
 
 // legacyResponsesBody is the body PrepareResponsesRequest built before the

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/service/image_compress"
-	setting "github.com/QuantumNous/new-api/setting/image_compression_setting"
+	"github.com/186526/new-api/service/image_compress"
+	setting "github.com/186526/new-api/setting/image_compression_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

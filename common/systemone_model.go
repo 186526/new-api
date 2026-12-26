@@ -3,7 +3,7 @@ package common
 import (
 	"strings"
 
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/186526/new-api/constant"
 )
 
 // IsSystemOneModel reports whether a model name belongs to the decision family

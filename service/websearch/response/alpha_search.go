@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/QuantumNous/new-api/service/websearch/abstract"
+	"github.com/186526/new-api/service/websearch/abstract"
 )
 
 var alphaSearchLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")

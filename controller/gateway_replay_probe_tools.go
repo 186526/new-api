@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service/replay"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service/replay"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )

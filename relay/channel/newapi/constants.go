@@ -1,6 +1,6 @@
 package newapi
 
-import "github.com/QuantumNous/new-api/constant"
+import "github.com/186526/new-api/constant"
 
 const ChannelName = "newapi"
 

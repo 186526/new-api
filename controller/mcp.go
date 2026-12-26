@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/service/mcp"
+	"github.com/186526/new-api/common"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/service"
+	"github.com/186526/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 )
 

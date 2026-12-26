@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/186526/new-api/model"
+	"github.com/186526/new-api/service"
 )
 
 func TestAntigravityQuotaMapsGroupsToWindows(t *testing.T) {

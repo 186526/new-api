@@ -3,7 +3,7 @@ package reasoning
 import (
 	"testing"
 
-	kit "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	kit "github.com/186526/new-api/relaykit/relayconvert/reasoning"
 	"github.com/stretchr/testify/require"
 )
 

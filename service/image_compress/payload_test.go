@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/image_compression_setting"
+	"github.com/186526/new-api/relaykit/types"
+	"github.com/186526/new-api/setting/image_compression_setting"
 	"github.com/tidwall/gjson"
 )
 
