@@ -520,6 +520,7 @@ func reportsCacheUsageFields(usage *dto.Usage) bool {
 }
 
 func postTextCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, charge textCharge, extraContent []*common.Message, search *ServerSearchQuota) {
+	relayInfo.SessionTokens = sessionTextTokens(relayInfo, charge)
 	summary := charge.summary
 	if search != nil {
 		for _, tool := range search.tools {

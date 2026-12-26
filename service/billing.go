@@ -66,6 +66,7 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+	BindSessionUsage(ctx, relayInfo)
 	actualQuota, err := gatewayBoundCharge(ctx, relayInfo, actualQuota)
 	if err != nil {
 		return err
@@ -110,7 +111,12 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 	// 回退：无 BillingSession 时使用旧路径
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
 	if quotaDelta != 0 {
-		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		applied, err := postConsumeQuotaWithResult(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		if applied.FundingApplied {
+			settledSession(relayInfo, actualQuota).record("settle")
+		}
+		return err
 	}
+	settledSession(relayInfo, actualQuota).record("settle")
 	return nil
 }

@@ -12,9 +12,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/service/batchusage"
+	"github.com/QuantumNous/new-api/service/internal/usageparams"
 	"github.com/QuantumNous/new-api/setting/batch_settlement_setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -31,6 +31,8 @@ type SettlementResult struct {
 	RefundQuota      int
 	PromptTokens     int
 	CompletionTokens int
+	CacheReadTokens  int
+	CacheWriteTokens int
 	PassCount        int
 	Unbilled         bool
 	// AdditionalQuota is the part of Charged above PrechargedQuota. The host's
@@ -39,6 +41,27 @@ type SettlementResult struct {
 	// TimedOut marks a record charged from its reservation after MaxTrackSeconds.
 	TimedOut       bool
 	TrackedSeconds int
+	// The consume log keeps prompt counts in the provider's billing semantic.
+	cacheOutsidePrompt int
+}
+
+// InputTokens includes cache tokens that Anthropic reports outside the prompt.
+func (result SettlementResult) InputTokens() int {
+	return saturatingAdd(result.PromptTokens, result.cacheOutsidePrompt)
+}
+
+func (result *SettlementResult) addUsage(usage *dto.Usage) {
+	read := max(usage.PromptTokensDetails.CachedTokens, 0)
+	write := usage.PromptTokensDetails.CacheCreationTokensTotal()
+	if usage.UsageSemantic == dto.BillingUsageSemanticAnthropic {
+		split := saturatingAdd(max(usage.ClaudeCacheCreation5mTokens, 0), max(usage.ClaudeCacheCreation1hTokens, 0))
+		write = max(write, split)
+		result.cacheOutsidePrompt = saturatingAdd(result.cacheOutsidePrompt, saturatingAdd(read, write))
+	}
+	result.PromptTokens = saturatingAdd(result.PromptTokens, max(usage.PromptTokens, 0))
+	result.CompletionTokens = saturatingAdd(result.CompletionTokens, max(usage.CompletionTokens, 0))
+	result.CacheReadTokens = saturatingAdd(result.CacheReadTokens, read)
+	result.CacheWriteTokens = saturatingAdd(result.CacheWriteTokens, write)
 }
 
 // Settle prices the successful output lines of one batch. Failed lines and
@@ -49,7 +72,6 @@ func Settle(ctx context.Context, record Record, output io.Reader) (SettlementRes
 		return SettlementResult{}, errors.New("precharged quota cannot be negative")
 	}
 	lines, readErr := batchusage.ReadOutput(output)
-	setting := batch_settlement_setting.Get()
 	result := SettlementResult{}
 	if !record.CreatedAt.IsZero() {
 		result.TrackedSeconds = int(maxInt64(0, int64(time.Since(record.CreatedAt).Seconds())))
@@ -61,69 +83,94 @@ func Settle(ctx context.Context, record Record, output io.Reader) (SettlementRes
 		return result, nil
 	}
 
-	charged := 0
-	successfulLines := 0
-	for _, line := range lines {
-		if !isSuccessfulLine(line) {
-			continue
+	setting := batch_settlement_setting.Get()
+	price := func(model string, usage *dto.Usage) (int, error) {
+		if usage == nil {
+			return common.QuotaFromFloat(setting.PrechargePerRequest), nil
 		}
-		successfulLines++
-		result.PassCount++
-		if !hasUsage(line.Usage) {
-			charged = saturatingAdd(charged, common.QuotaFromFloat(setting.PrechargePerRequest))
-			continue
+		if model == "" {
+			model = record.Model
 		}
-
-		var usage dto.Usage
-		if err := json.Unmarshal(line.Usage, &usage); err != nil {
-			return SettlementResult{}, fmt.Errorf("parse usage for batch request %s: %w", line.CustomID, err)
-		}
-		if !hasBillableUsage(&usage) {
-			charged = saturatingAdd(charged, common.QuotaFromFloat(setting.PrechargePerRequest))
-			continue
-		}
-		usage = *canonicalBatchUsage(&usage)
-		result.PromptTokens = saturatingAdd(result.PromptTokens, maxInt(usage.PromptTokens, 0))
-		result.CompletionTokens = saturatingAdd(result.CompletionTokens, maxInt(usage.CompletionTokens, 0))
-		modelName := line.Model
-		if modelName == "" {
-			modelName = record.Model
-		}
-		usageQuota, err := PriceUsage(ctx, record, modelName, &usage)
-		if err != nil {
-			return SettlementResult{}, err
-		}
-		charged = saturatingAdd(charged, maxInt(usageQuota, 0))
+		return PriceUsage(ctx, record, model, usage)
 	}
-	if successfulLines == 0 {
+	if err := result.accumulate(ctx, lines, price); err != nil {
+		return SettlementResult{}, err
+	}
+	if result.PassCount == 0 {
 		result.Unbilled = true
 		result.RefundQuota = record.PrechargedQuota
 		return result, nil
 	}
 
 	result.Passed = true
-	result.Charged = common.QuotaFromFloat(float64(charged))
+	result.Charged = common.QuotaFromFloat(float64(result.Charged))
 	result.RefundQuota = maxInt(record.PrechargedQuota-result.Charged, 0)
 	result.AdditionalQuota = maxInt(result.Charged-record.PrechargedQuota, 0)
 	return result, nil
+}
+
+// MeasureUsage reads the same terminal output without pricing it. A failed
+// read must remain retryable because there is no reservation to fall back on.
+func MeasureUsage(ctx context.Context, output io.Reader) (SettlementResult, error) {
+	lines, err := batchusage.ReadOutput(output)
+	if err != nil {
+		return SettlementResult{}, err
+	}
+	var result SettlementResult
+	if err := result.accumulate(ctx, lines, nil); err != nil {
+		return SettlementResult{}, err
+	}
+	return result, nil
+}
+
+func (result *SettlementResult) accumulate(ctx context.Context, lines []batchusage.Line, price func(string, *dto.Usage) (int, error)) error {
+	for _, line := range lines {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !isSuccessfulLine(line) {
+			continue
+		}
+		result.PassCount++
+		usage, err := parseBatchUsage(line.Usage)
+		if err != nil {
+			return fmt.Errorf("parse usage for batch request %s: %w", line.CustomID, err)
+		}
+		if hasBillableUsage(usage) {
+			result.addUsage(usage)
+		} else {
+			usage = nil
+		}
+		if price == nil {
+			continue
+		}
+		quota, err := price(line.Model, usage)
+		if err != nil {
+			return err
+		}
+		result.Charged = saturatingAdd(result.Charged, max(quota, 0))
+	}
+	return nil
 }
 
 func isSuccessfulLine(line batchusage.Line) bool {
 	return !line.Error && line.StatusCode >= 200 && line.StatusCode < 300
 }
 
-func hasUsage(raw json.RawMessage) bool {
-	return len(raw) > 0 && string(raw) != "null"
+func parseBatchUsage(raw json.RawMessage) (*dto.Usage, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var usage dto.Usage
+	if err := json.Unmarshal(raw, &usage); err != nil {
+		return nil, err
+	}
+	return canonicalBatchUsage(&usage), nil
 }
 
 func hasBillableUsage(usage *dto.Usage) bool {
 	if usage == nil {
 		return false
-	}
-	if usage.BillingUsage != nil {
-		if canonical, ok := usage.BillingUsage.CanonicalUsage(); ok {
-			usage = canonical
-		}
 	}
 	return usage.PromptTokens > 0 || usage.CompletionTokens > 0 ||
 		usage.InputTokens > 0 || usage.OutputTokens > 0 ||
@@ -132,8 +179,14 @@ func hasBillableUsage(usage *dto.Usage) bool {
 }
 
 func canonicalBatchUsage(usage *dto.Usage) *dto.Usage {
-	if usage != nil && usage.BillingUsage != nil {
-		if canonical, ok := usage.BillingUsage.CanonicalUsage(); ok {
+	if canonical, ok := usage.BillingUsage.CanonicalUsage(); ok {
+		return canonical
+	}
+	// Native Responses JSONL has no gateway snapshot. Its cache breakdown
+	// and token counts use input/output names rather than prompt/completion.
+	if (usage.UsageSemantic == "" || usage.UsageSemantic == dto.BillingUsageSemanticOpenAI) &&
+		(usage.InputTokens != 0 || usage.OutputTokens != 0 || usage.InputTokensDetails != nil) {
+		if canonical, ok := dto.NewOpenAIResponsesBillingUsage(usage).CanonicalUsage(); ok {
 			return canonical
 		}
 	}
@@ -143,17 +196,20 @@ func canonicalBatchUsage(usage *dto.Usage) *dto.Usage {
 // PriceUsage is the pricing hook for one batch output line. The default uses
 // the gateway's current billing settings. The host may replace it when an
 // integration needs additional request-dependent pricing context.
-var PriceUsage = PriceBatchUsage
+var PriceUsage = priceCanonicalUsage
 
 // PriceBatchUsage prices one usage with the gateway's ordinary ratio or
 // expression settings. It does not require a gin request. Request-conditional
 // expression probes use their default branches because an output JSONL line
 // does not retain the original request headers or body.
-func PriceBatchUsage(_ context.Context, record Record, modelName string, usage *dto.Usage) (int, error) {
+func PriceBatchUsage(ctx context.Context, record Record, modelName string, usage *dto.Usage) (int, error) {
 	if usage == nil {
 		return 0, nil
 	}
-	usage = canonicalBatchUsage(usage)
+	return priceCanonicalUsage(ctx, record, modelName, canonicalBatchUsage(usage))
+}
+
+func priceCanonicalUsage(_ context.Context, record Record, modelName string, usage *dto.Usage) (int, error) {
 	modelName = resolveBatchBillingModelName(modelName)
 	groupRatio := batchGroupRatio(record.Group)
 	if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr {
@@ -284,89 +340,25 @@ func hasBatchPrice(modelName string) bool {
 }
 
 func batchTokenParameters(usage *dto.Usage, usedVars map[string]bool) billingexpr.TokenParams {
-	p := float64(maxInt(usage.PromptTokens, 0))
-	c := float64(maxInt(usage.CompletionTokens, 0))
-	cr := float64(maxInt(usage.PromptTokensDetails.CachedTokens, 0))
-	cc := float64(maxInt(usage.PromptTokensDetails.CacheCreationTokensTotal(), 0))
-	cc1h := float64(0)
-	cc12h := float64(0)
-	if usage.UsageSemantic == dto.BillingUsageSemanticAnthropic {
-		split5m, split1h := relayconvert.NormalizeCacheCreationSplit(
-			usage.PromptTokensDetails.CacheCreationTokensTotal(),
-			usage.ClaudeCacheCreation5mTokens,
-			usage.ClaudeCacheCreation1hTokens,
-		)
-		cc = float64(maxInt(split5m, 0))
-		cc1h = float64(maxInt(split1h, 0))
+	// Batch output is external JSONL. Clamp each component before subtraction
+	// and keep aggregate cache usage without inferring an image-cache split.
+	counts := usageparams.Counts(usage)
+	counts.P = max(counts.P, 0)
+	counts.C = max(counts.C, 0)
+	counts.CR = max(counts.CR, 0)
+	counts.CC = max(counts.CC, 0)
+	counts.CC1h = max(counts.CC1h, 0)
+	counts.Img = max(counts.Img, 0)
+	counts.AI = max(counts.AI, 0)
+	counts.ImgO = max(counts.ImgO, 0)
+	counts.AO = max(counts.AO, 0)
+	if usage.UsageSemantic != dto.BillingUsageSemanticAnthropic {
+		return usageparams.OpenAI(counts, usedVars)
 	}
-	img := float64(maxInt(usage.PromptTokensDetails.ImageTokens, 0))
-	ai := float64(maxInt(usage.PromptTokensDetails.AudioTokens, 0))
-	imgO := float64(maxInt(usage.CompletionTokenDetails.ImageTokens, 0))
-	ao := float64(maxInt(usage.CompletionTokenDetails.AudioTokens, 0))
-	inputLen := p
-	if usage.UsageSemantic == dto.BillingUsageSemanticAnthropic {
-		inputLen = p + cr + cc + cc1h
-		p += unpricedCache(usedVars, cr, cc, cc1h)
-	} else {
-		if usedVars["cr"] {
-			p -= cr
-		}
-		cc12h = float64(usage.PromptTokensDetails.CacheWrite12hTokens())
-		cc -= cc12h
-		ccTokens := cc
-		if usedVars["cc12h"] {
-			p -= cc12h
-		} else {
-			ccTokens += cc12h
-			cc += cc12h * hosttypes.OpenAICacheCreation12hMultiplier
-			cc12h = 0
-		}
-		if usedVars["cc"] {
-			p -= ccTokens
-		} else {
-			p += cc - ccTokens
-			cc = 0
-		}
-		if usedVars["img"] {
-			p -= img
-		}
-		if usedVars["ai"] {
-			p -= ai
-		}
-		if usedVars["img_o"] {
-			c -= imgO
-		}
-		if usedVars["ao"] {
-			c -= ao
-		}
-	}
-	return billingexpr.TokenParams{
-		P:     math.Max(p, 0),
-		C:     math.Max(c, 0),
-		Len:   inputLen,
-		CR:    cr,
-		CC:    cc,
-		CC1h:  cc1h,
-		CC12h: cc12h,
-		Img:   img,
-		ImgO:  imgO,
-		AI:    ai,
-		AO:    ao,
-	}
-}
-
-func unpricedCache(usedVars map[string]bool, cacheRead, cacheCreation, cacheCreation1h float64) float64 {
-	total := float64(0)
-	if !usedVars["cr"] {
-		total += cacheRead
-	}
-	if !usedVars["cc1h"] {
-		cacheCreation += cacheCreation1h * hosttypes.ClaudeCacheCreation1hMultiplier
-	}
-	if !usedVars["cc"] {
-		total += cacheCreation
-	}
-	return total
+	// Batch expressions retain the physical counts for each write lifetime.
+	normalized := usageparams.Anthropic(counts, usedVars)
+	normalized.CC, normalized.CC1h = counts.CC, counts.CC1h
+	return normalized
 }
 
 func saturatingAdd(left, right int) int {

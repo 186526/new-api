@@ -26,11 +26,13 @@ OpenAI 家族模型使用与模型对应的 tiktoken 编码，其他模型（包
 
 ## 批次接口
 
-`GET /v1/batches`、`POST /v1/batches`、`GET /v1/batches/:id`、`POST /v1/batches/:id/cancel` 与 `GET /v1/batches/:id/output` 分别注册在 `router/relay-router.go:205-209`，全部由 `ProxyBatches` 处理（`controller/upstream_proxy.go:34-36`）。这些路由只转发到 OpenAI 与 Azure，其它渠道回答 HTTP 400 与 `unsupported_endpoint`。
+`router/relay-router.go` 将 `GET /v1/batches`、`POST /v1/batches`、`GET /v1/batches/:id`、`POST /v1/batches/:id/cancel` 和 `GET /v1/batches/:id/output` 交给 `controller.ProxyBatches`。这些路由支持 OpenAI 与 Azure，其他渠道返回 HTTP 400 和 `unsupported_endpoint`。
 
-批次 ID 改写为 `batch-<channelID>-<upstream>`，`input_file_id`、`output_file_id` 与 `error_file_id` 中的文件 ID 改写为 `file-<channelID>-<upstream>`（`service/upstreamobject/ref.go:109-165`）。网关不保存批次任务。读取、取消和下载输出依靠对象 ID 回到原渠道。
+网关将批次 ID 改写为 `batch-<channelID>-<upstream>`，将输入、输出和错误文件 ID 改写为 `file-<channelID>-<upstream>`。读取、取消和下载输出时，网关按对象 ID 找到原渠道。任务和文件内容由上游保存。
 
-批次结算使用独立设置组 `batch_settlement_setting`。`batch_settle_enabled` 默认为 `true`，`poll_interval_seconds` 默认为 60，`max_track_seconds` 默认为 86400，`precharge_per_request` 默认为 0.002（`setting/batch_settlement_setting/config.go:11-55`）。结算规则是每个批次读取已完成批次的输出文件，按输出中的实际用量为整批写一条消费日志。`service/batchsettle/` 包含 Redis 记录、输出解析、定价结算、单次执行与 `RunLoop`。`main.go:152-160` 在管理员角色调用 `batchsettle.Start`，`batchsettle.Start` 在 Redis 可用且启动时结算开关已经开启的情况下运行循环。`POST /v1/batches` 的上游调用成功后由 `controller/upstream_batch_settlement.go:45-84` 预扣额度并调用 `batchsettle.Track`。结算结果由同一文件的 `SettleTrackedBatch` 写回，消费日志记录在 `model/log_batch.go:14-45`。
+`setting/batch_settlement_setting/config.go` 定义批次结算选项。`batch_settle_enabled` 默认开启，`precharge_per_request` 默认为 0.002。启用批次结算且 Redis 可用时，`controller/upstream_batch_settlement.go` 在上游接受提交后预扣额度并登记批次。管理员节点的 `batchsettle.Start` 读取完成后的输出文件，按实际用量为整批结算，并写一条消费日志。
+
+关闭批次结算或没有 Redis 时，带有可靠会话标识的提交由主库的 `session_usage_batches` 跟踪。管理员节点的 `controller.StartSessionBatchUsage` 按 `poll_interval_seconds` 轮询上游，默认每 60 秒一次。批次完成后，网关汇总成功行的 token，计入原会话的一次请求，费用为零。超过 `max_track_seconds`（默认 86400 秒）仍无结果时，仅计一次请求。首次登记失败会补写一次，两次均失败时错误日志会保留操作标识，未登记的批次无法自动追踪。
 
 ## `/v1/assistants`
 

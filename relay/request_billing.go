@@ -23,6 +23,7 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	service.BindSessionUsage(c, info)
 	budgetInput, refusal := service.GatewayBudgetInput(c, info)
 	if refusal != nil {
 		return refusal

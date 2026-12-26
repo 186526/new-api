@@ -5,39 +5,11 @@ package cachebreakdiff
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/tidwall/gjson"
 )
-
-func Identity(headers http.Header, raw []byte) string {
-	root := strings.TrimSpace(headers.Get("X-Affinity"))
-	doc := gjson.ParseBytes(raw)
-	if nested := doc.Get("response"); nested.IsObject() {
-		doc = nested
-	}
-	if nested := doc.Get("request"); nested.IsObject() {
-		doc = nested
-	}
-	child := doc.Get("metadata.session_id").String()
-	for _, field := range []string{"X-Claude-Code-Session-Id", "Session_id", "Session-Id", "Thread_id", "Thread-Id", "X-Session-Id"} {
-		if child == "" {
-			child = strings.TrimSpace(headers.Get(field))
-		}
-	}
-	if child == "" {
-		child = doc.Get("client_metadata.session_id").String()
-	}
-	if child == "" {
-		child = gjson.Get(doc.Get("metadata.user_id").String(), "session_id").String()
-	}
-	if (root == "" && strings.TrimSpace(child) == "") || len(child) > 512 || len(root) > 512 {
-		return ""
-	}
-	return common.GenerateHMAC(fmt.Sprintf("session:%d:%s:%s", len(root), root, child))
-}
 
 type Block struct {
 	Path   string `json:"p"`

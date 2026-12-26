@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -115,6 +116,30 @@ func NewResponsesWSCompletedFrame(requestID string, body []byte) ([]byte, relay.
 	return frame, terminal, nil
 }
 
+// Session accounting must be able to read a frame without marking it rewritten.
+func makeFrameReplayable(request *http.Request) error {
+	if request.GetBody != nil || request.Body == nil {
+		return nil
+	}
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128
+	}
+	limit := int64(maxMB) << 20
+	data, err := io.ReadAll(io.LimitReader(request.Body, limit+1))
+	_ = request.Body.Close()
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return common.ErrRequestBodyTooLarge
+	}
+	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
+	request.ContentLength = int64(len(data))
+	request.Body, err = request.GetBody()
+	return err
+}
+
 func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner {
 	// Capture credentials before channel selection or header overrides. Resolve
 	// the peer once with the public router's trusted-proxy configuration.
@@ -138,6 +163,9 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		ctx := context.WithValue(request.Context(), responsesWSRequestContextKey{}, state)
 		ctx = context.WithValue(ctx, common.RequestIdKey, requestID)
 		request = request.Clone(ctx)
+		if err := makeFrameReplayable(request); err != nil {
+			return relay.ResponsesWSFrameMessage{}, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		request.Method = http.MethodPost
 		request.URL.Path = "/v1/responses"
 		request.URL.RawPath = ""

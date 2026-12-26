@@ -65,6 +65,26 @@ func TestReliableIdentity(t *testing.T) {
 	require.NotEmpty(t, Identity(headers, []byte(`{"metadata":{"user_id":"{\"session_id\":\"claude\"}"}}`)))
 }
 
+func TestStreamedIdentityMatchesMemory(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("Mcp-Session-Id", "same")
+	expected := Identity(headers, nil)
+	require.NotEmpty(t, expected)
+	long := strings.Repeat(`\u2764`, 18000) + strings.Repeat(`\"`, 32000)
+	for _, raw := range []string{
+		`{"met\u0061data":{"session_id":"same"}}`,
+		`{"response":{"request":{"metadata":{"session_id":"same"}}}}`,
+		`{"input":[{"image_url":"` + long + `"}],"metadata":{"session_id":"same"}}`,
+		`{"client_metadata":{"session_id":"same"}}`,
+		`{"metadata":{"user_id":"{\"session_id\":\"same\"}"}}`,
+	} {
+		require.Equal(t, expected, Identity(nil, []byte(raw)))
+		require.Equal(t, expected, ReaderIdentity(nil, strings.NewReader(raw)))
+	}
+	require.Empty(t, ReaderIdentity(nil, strings.NewReader(`{"metadata":{"session_id":"`+long+`"}}`)))
+	require.Empty(t, Identity(nil, []byte(`{"metadata":{"session_id":{}}}`)))
+}
+
 func TestFailureDoesNotExtendPrefixTTL(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})

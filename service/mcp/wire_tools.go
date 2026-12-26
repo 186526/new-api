@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -77,6 +78,9 @@ func executeAuthorizedTool(c *gin.Context, call ToolCall, structured bool) (Tool
 	tool, apiErr := websearch.AuthorizeServerToolOn(c, websearchrequest.SurfaceMCP, call.Name, call.Arguments)
 	if apiErr != nil {
 		return ToolResult{}, apiErr
+	}
+	if relayconstant.IsPlaygroundPath(c.Request.URL.Path) {
+		tool.Info.IsPlayground = true
 	}
 	return executeWebSearchTool(tool, contract, structured)
 }

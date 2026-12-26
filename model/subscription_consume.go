@@ -24,6 +24,7 @@ type SubscriptionPreConsumeRecord struct {
 	RequestId          string `json:"request_id" gorm:"type:varchar(64);uniqueIndex"`
 	UserId             int    `json:"user_id" gorm:"index"`
 	UserSubscriptionId int    `json:"user_subscription_id" gorm:"index"`
+	Retained           int64  `json:"-" gorm:"type:bigint;not null;default:0"`
 	PreConsumed        int64  `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
 	Status             string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
 	CreatedAt          int64  `json:"created_at" gorm:"bigint"`
@@ -148,28 +149,38 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 
 // RefundSubscriptionPreConsume is idempotent and refunds pre-consumed subscription quota by requestId.
 func RefundSubscriptionPreConsume(requestId string) error {
-	if strings.TrimSpace(requestId) == "" {
-		return errors.New("requestId is empty")
+	_, err := RefundSubscriptionRetained(requestId)
+	return err
+}
+
+// RefundSubscriptionRetained reports the amount that could not be returned,
+// including when a second attempt replays an already completed refund.
+func RefundSubscriptionRetained(requestID string) (int64, error) {
+	if strings.TrimSpace(requestID) == "" {
+		return 0, errors.New("requestId is empty")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	var retained int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		var record SubscriptionPreConsumeRecord
-		if err := lockForUpdate(tx).
-			Where("request_id = ?", requestId).First(&record).Error; err != nil {
+		if err := lockForUpdate(tx).Where("request_id = ?", requestID).First(&record).Error; err != nil {
 			return err
 		}
 		if record.Status == "refunded" {
+			retained = record.Retained
 			return nil
 		}
-		if record.PreConsumed <= 0 {
-			record.Status = "refunded"
-			return tx.Save(&record).Error
-		}
-		if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
-			return err
+		if record.PreConsumed > 0 {
+			applied, err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed)
+			if err != nil {
+				return err
+			}
+			retained = record.PreConsumed + applied
 		}
 		record.Status = "refunded"
+		record.Retained = retained
 		return tx.Save(&record).Error
 	})
+	return retained, err
 }
 
 // CleanupSubscriptionPreConsumeRecords removes old idempotency records to keep table small.
@@ -191,16 +202,17 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		return postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
+		_, err := postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
+		return err
 	})
 }
 
-func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) error {
+func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) (int64, error) {
 	var sub UserSubscription
 	if err := lockForUpdate(tx).
 		Where("id = ?", userSubscriptionId).
 		First(&sub).Error; err != nil {
-		return err
+		return 0, err
 	}
 	newUsed := sub.AmountUsed + delta
 	if newUsed < 0 {
@@ -212,10 +224,11 @@ func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, del
 		newUsed = 0
 	}
 	if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-		return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
+		return 0, fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
 	}
+	applied := newUsed - sub.AmountUsed
 	sub.AmountUsed = newUsed
-	return tx.Save(&sub).Error
+	return applied, tx.Save(&sub).Error
 }
 
 // SettleUserSubscriptionDelta applies a post-request settlement delta and

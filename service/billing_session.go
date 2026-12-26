@@ -46,6 +46,8 @@ type BillingSession struct {
 }
 
 func (s *BillingSession) Settle(actualQuota int) (result error) {
+	var receipt sessionSettlement
+	defer func() { receipt.record("settle") }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settled {
@@ -54,6 +56,15 @@ func (s *BillingSession) Settle(actualQuota int) (result error) {
 	if s.refunded {
 		return model.ErrQuotaOperationDecided
 	}
+	defer func() {
+		if !s.settled {
+			return
+		}
+		receipt = settledSession(s.relayInfo, actualQuota)
+		if receipt.identity != nil && s.relayInfo.BillingSource == BillingSourceSubscription {
+			receipt.quota = int64(s.preConsumedQuota) + s.relayInfo.SubscriptionPostDelta
+		}
+	}()
 	if s.budget != nil {
 		if s.budget.decided && actualQuota != s.budget.actual {
 			return gatewaybudget.ErrConflict
@@ -155,7 +166,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		tool.Refund = model.RefundRequested
 	}
 	var debit interface {
-		DecideRefund() error
+		DecideSessionRefund(*relaycommon.SessionAttribution) error
 		ApplyRefund(context.Context) (string, error)
 	}
 	if s.sqlSubscription != nil {
@@ -164,7 +175,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		debit = *s.sqlDebit
 	}
 	if debit != nil {
-		err := debit.DecideRefund()
+		err := debit.DecideSessionRefund(s.relayInfo.SessionAttribution)
 		if err == nil {
 			s.refunded = true
 		}
@@ -234,17 +245,21 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		if err != nil {
 			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
 		}
+		if subscription, ok := funding.(*SubscriptionFunding); ok && err == nil {
+			retained = int(subscription.retained)
+		}
 		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved))
+			applied, err := model.SettleUserSubscriptionDelta(subscriptionId, -int64(extraReserved))
+			retained += extraReserved + int(applied)
 			extraStatus := model.QuotaRefundResult(err, true)
 			observeRefundFailure(receipts[model.RefundPartSubscriptionExtra], extraStatus)
 			status = mergeRefundResult(status, extraStatus)
 			if err != nil {
-				retained += extraReserved
 				common.SysLog(common.LogText("error refunding subscription extra reserved quota: %s", err.Error()))
 			}
 		}
 		s.finishRefund(retained)
+		sessionSettlement{identity: s.relayInfo.SessionAttribution, quota: int64(retained)}.record("refund")
 		// 2) 退还令牌额度
 		if tokenConsumed > 0 && !isPlayground {
 			tokenStatus, err := refundToken(receipts[model.RefundPartToken], tokenId, tokenKey, tokenConsumed)
@@ -583,6 +598,7 @@ func (s *BillingSession) syncRelayInfo() {
 
 // NewBillingSession 根据用户计费偏好创建 BillingSession，处理 subscription_first / wallet_first 的回退。
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
+	BindSessionUsage(c, relayInfo)
 	if relayInfo == nil {
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}

@@ -29,7 +29,7 @@ func (t *Task) InsertWithWalletDebit(ctx context.Context, op SQLQuotaDebit, omit
 			return err
 		}
 		if candidate.Status == TaskStatusSuccess || candidate.Status == TaskStatusFailure {
-			if err := finishTaskWalletDebit(tx, op, wallet, candidate.Status, candidate.Quota); err != nil {
+			if err := finishTaskWalletDebit(tx, op, wallet, &candidate); err != nil {
 				return err
 			}
 		} else if candidate.Quota != wallet.Quota {
@@ -72,7 +72,7 @@ func (t *Task) FinishWithWalletDebit(ctx context.Context, fromStatus TaskStatus,
 		if wallet.Status != quotaDebitTaskOwned || wallet.Quota != stored.Quota {
 			return ErrQuotaOperationDecided
 		}
-		if err := finishTaskWalletDebit(tx, *op, wallet, candidate.Status, actual); err != nil {
+		if err := finishTaskWalletDebit(tx, *op, wallet, &candidate); err != nil {
 			return err
 		}
 		result := tx.Model(&candidate).Where("status = ?", fromStatus).Select("*").Updates(&candidate)
@@ -91,7 +91,8 @@ func (t *Task) FinishWithWalletDebit(ctx context.Context, fromStatus TaskStatus,
 	return won && err == nil, err
 }
 
-func finishTaskWalletDebit(tx *gorm.DB, op SQLQuotaDebit, wallet QuotaRefundReceipt, status TaskStatus, actual int) error {
+func finishTaskWalletDebit(tx *gorm.DB, op SQLQuotaDebit, wallet QuotaRefundReceipt, task *Task) error {
+	status, actual := task.Status, task.Quota
 	if wallet.Quota <= 0 || wallet.Quota > common.MaxQuota || actual < 0 || actual > common.MaxQuota {
 		return ErrQuotaOperationDecided
 	}
@@ -101,7 +102,11 @@ func finishTaskWalletDebit(tx *gorm.DB, op SQLQuotaDebit, wallet QuotaRefundRece
 		if actual != 0 {
 			return ErrQuotaOperationDecided
 		}
-		fields = map[string]any{"status": RefundRequested, "requested_at": common.GetTimestamp()}
+		var err error
+		fields, err = refundDecision(task.PrivateData.Session)
+		if err != nil {
+			return err
+		}
 	case TaskStatusSuccess:
 		delta := actual - wallet.Quota
 		if op.TokenID != 0 {

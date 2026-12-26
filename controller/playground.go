@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +38,7 @@ func PlaygroundRelay(c *gin.Context, relayFormat types.RelayFormat) {
 	if newAPIError != nil {
 		return
 	}
+	service.CaptureSessionUsage(c)
 	Relay(c, relayFormat)
 }
 

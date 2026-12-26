@@ -134,6 +134,8 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	}
 	// A failed token update does not undo a committed wallet or subscription debit.
 	hold.finish(feeQuota)
+	BindSessionUsage(ctx, relayInfo)
+	sessionSettlement{identity: relayInfo.SessionAttribution, quota: int64(feeQuota)}.record("violation")
 
 	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
 	model.UpdateChannelUsedQuota(relayInfo.GetChannelID(), feeQuota)

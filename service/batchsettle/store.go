@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/go-redis/redis/v8"
 )
 
@@ -25,6 +26,8 @@ const (
 // Record is the state the gateway keeps for one forwarded batch. It contains no
 // upstream request or response bodies.
 type Record struct {
+	Session *relaycommon.SessionAttribution `json:"session,omitempty"`
+
 	BatchID         string    `json:"batch_id"`
 	ChannelID       int       `json:"channel_id"`
 	UserID          int       `json:"user_id"`

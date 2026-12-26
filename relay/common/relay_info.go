@@ -101,7 +101,19 @@ type ContextCompaction struct {
 	CompletionTokens int `json:"completion_tokens,omitempty"`
 }
 
+// SessionAttribution survives asynchronous settlement. Keys are scoped HMACs,
+// never a caller-supplied session identifier or credential.
+type SessionAttribution struct {
+	Key          string  `json:"key"`
+	RootID       string  `json:"root_id"`
+	OperationID  string  `json:"operation_id"`
+	QuotaPerUnit float64 `json:"quota_per_unit"`
+}
+
 type RelayInfo struct {
+	SessionAttribution *SessionAttribution    `json:"-"`
+	SessionTokens      hosttypes.SessionUsage `json:"-"`
+
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string

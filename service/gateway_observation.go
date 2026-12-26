@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/modelpath"
@@ -71,7 +69,13 @@ func BeginGatewayObservation(c *gin.Context, frame bool) func() {
 		return func() {}
 	}
 	raw := readObservationBody(c, frame)
-	session := GatewaySession(c, raw)
+	var session string
+	if raw == nil {
+		// A replay limit must not change the session used for accounting.
+		session = originalSessionPrincipal(c).scope(sessionIdentifier(c))
+	} else {
+		session = GatewaySession(c, raw)
+	}
 	c.Set("gateway_scoped_session", session)
 	start := time.Now()
 	snapshot := replay.Snapshot{ID: common.GetUUID(), CreatedAt: start.Unix(), CreatedMicros: start.UnixMicro(), Session: session, Path: c.Request.URL.Path, Model: gjson.GetBytes(raw, "model").String()}
@@ -158,12 +162,7 @@ func GatewaySession(c *gin.Context, raw []byte) string {
 	if stored := observation(c); stored != nil && stored.snapshot.Session != "" {
 		return stored.snapshot.Session
 	}
-	id := cachebreakdiff.Identity(c.Request.Header, raw)
-	if id == "" {
-		return ""
-	}
-	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-	return common.GenerateHMAC(fmt.Sprintf("gateway:%d:%d:%s:%s", c.GetInt("id"), c.GetInt("token_id"), group, id))
+	return originalSessionPrincipal(c).scope(cachebreakdiff.Identity(c.Request.Header, raw))
 }
 
 func (o *gatewayObservation) sanitize(raw []byte) json.RawMessage {

@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	appmodel "github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/batchsettle"
@@ -42,10 +42,17 @@ func batchSettlementTracked() bool {
 	return common.RDB != nil && batch_settlement_setting.Get().SettleEnabled
 }
 
-// prechargeBatch reserves the estimate of the batch and tracks it. A failure
-// answers the refusal the caller reads; the batch is then not sent.
+// The upstream has already accepted the submission. Tracking an unpriced
+// session must never append an error to the response already sent.
 func prechargeBatch(c *gin.Context, submission batchSubmission, wrappedID string) *types.NewAPIError {
-	if !batchSettlementTracked() || submission.info == nil {
+	if submission.info == nil {
+		return nil
+	}
+	service.BindSessionUsage(c, submission.info)
+	if !batchSettlementTracked() {
+		if identity := submission.info.SessionAttribution; identity != nil {
+			trackSessionBatch(identity, submission.channel.Id, wrappedID)
+		}
 		return nil
 	}
 	header, err := submission.inputHeader(c)
@@ -59,6 +66,7 @@ func prechargeBatch(c *gin.Context, submission batchSubmission, wrappedID string
 	}
 	reservationQuota := batchReservationQuota(submission.info, header)
 	record := batchsettle.Record{
+		Session:         submission.info.SessionAttribution,
 		BatchID:         wrappedID,
 		ChannelID:       submission.channel.Id,
 		UserID:          submission.info.UserId,
@@ -123,11 +131,16 @@ func batchReservationQuota(info *relaycommon.RelayInfo, header batchusage.InputH
 // batchModelOneRequestQuota prices one request of the model with no prompt and
 // no completion, the smallest charge its pricing expression produces.
 func batchModelOneRequestQuota(info *relaycommon.RelayInfo, modelName string) (int, bool) {
-	previousName, previousBilling := info.OriginModelName, info.BillingModelName
-	info.OriginModelName = modelName
-	info.BillingModelName = ""
-	priceData, err := helper.ModelPriceHelper(nil, info, 0, &types.TokenCountMeta{})
-	info.OriginModelName, info.BillingModelName = previousName, previousBilling
+	// The batch envelope is not the request being priced. Keep its headers,
+	// body and any model-specific billing snapshot out of each estimate.
+	estimate := &relaycommon.RelayInfo{
+		OriginModelName: modelName,
+		UsingGroup:      info.UsingGroup,
+		UserGroup:       info.UserGroup,
+		UserId:          info.UserId,
+		UserSetting:     info.UserSetting,
+	}
+	priceData, err := helper.ModelPriceHelper(&gin.Context{}, estimate, 0, &types.TokenCountMeta{})
 	if err != nil || priceData.FreeModel {
 		return 0, false
 	}
@@ -193,18 +206,18 @@ func SettleTrackedBatch(ctx context.Context, record batchsettle.Record, result b
 			return err
 		}
 		if err := appmodel.DecreaseTokenQuota(record.TokenID, record.TokenKey, result.AdditionalQuota); err != nil {
+			service.RecordBatchSessionUsage(record, result)
 			return err
 		}
 		appmodel.UpdateUserUsedQuota(record.UserID, result.AdditionalQuota)
 	}
+	service.RecordBatchSessionUsage(record, result)
 	appmodel.RecordBatchConsumeLog(record, result, other)
 	return nil
 }
 
-// fetchBatchOutput reads the output file of a batch that ended. A batch that is
-// still running answers an error so its record stays for a later pass; a batch
-// that ended without an output file answers an empty reader, which settles as
-// unbilled and returns the reservation.
+var errBatchStillRunning = errors.New("batch is still running")
+
 // FetchBatchOutput is the settlement loop's fetch hook.
 func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCloser, error) {
 	channel, err := appmodel.GetChannelById(record.ChannelID, true)
@@ -212,7 +225,10 @@ func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCl
 		return nil, fmt.Errorf("channel %d no longer exists", record.ChannelID)
 	}
 	c, _ := gin.CreateTestContext(nil)
-	c.Request, _ = http.NewRequestWithContext(ctx, http.MethodGet, "/v1/batches", nil)
+	c.Request, err = http.NewRequestWithContext(ctx, http.MethodGet, "/v1/batches", http.NoBody)
+	if err != nil {
+		return nil, err
+	}
 	status, outputFileID, err := batchStatus(c, channel, record.BatchID)
 	if err != nil {
 		return nil, err
@@ -220,7 +236,7 @@ func FetchBatchOutput(ctx context.Context, record batchsettle.Record) (io.ReadCl
 	switch status {
 	case "completed", "failed", "expired", "cancelled", "canceled":
 	default:
-		return nil, fmt.Errorf("batch %s is %s", record.BatchID, status)
+		return nil, errBatchStillRunning
 	}
 	if outputFileID == "" {
 		return io.NopCloser(bytes.NewReader(nil)), nil
@@ -267,33 +283,4 @@ func upstreamObjectPath(surface string, wrappedID string, rest ...string) string
 		path += "/" + segment
 	}
 	return path
-}
-
-// priceBatchOutputUsage is the pricing hook of the settlement loop: it prices
-// one output line of a batch from the same billing expression a single request
-// would use. A model whose price cannot be computed keeps the reservation for
-// that line, because there is no evidence of a smaller charge.
-// PriceBatchOutputUsage is the settlement loop's pricing hook.
-func PriceBatchOutputUsage(_ context.Context, record batchsettle.Record, modelName string, usage *dto.Usage) (int, error) {
-	info := &relaycommon.RelayInfo{
-		OriginModelName: modelName,
-		UsingGroup:      record.Group,
-		UserGroup:       record.Group,
-	}
-	priceData, err := helper.ModelPriceHelper(nil, info, usage.PromptTokens, &types.TokenCountMeta{})
-	if err != nil {
-		return 0, err
-	}
-	if priceData.FreeModel {
-		return 0, nil
-	}
-	if priceData.UsePrice {
-		// A per-request price charges the same whatever the output says.
-		return priceData.QuotaToPreConsume, nil
-	}
-	cost := float64(usage.PromptTokens)*priceData.ModelRatio +
-		float64(usage.CompletionTokens)*priceData.ModelRatio*priceData.CompletionRatio
-	cost *= priceData.GroupRatioInfo.GroupRatio
-	cost = priceData.ApplyOtherRatiosToFloat(cost)
-	return common.QuotaFromFloat(cost), nil
 }

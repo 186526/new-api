@@ -654,6 +654,7 @@ func TokenAuth() func(c *gin.Context) {
 		if err != nil || !enforceRequestRedaction(c, token) {
 			return
 		}
+		service.CaptureSessionPrincipal(c)
 		c.Next()
 	}
 }

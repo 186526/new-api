@@ -17,6 +17,7 @@ const (
 )
 
 type QuotaRefundReceipt struct {
+	SessionRef             string `json:"-" gorm:"type:text"`
 	RequestID              string `gorm:"primaryKey;size:64"`
 	Part                   string `gorm:"primaryKey;size:32"`
 	SubjectID              int

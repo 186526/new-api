@@ -92,6 +92,7 @@ func newGatewayIdentity(c *gin.Context, info *relaycommon.RelayInfo, policy gate
 // BeginGatewayBudgetChild is called on a Gin copy. Its own billing ID must
 // not collide with the parent's subscription debit or another child's refund.
 func BeginGatewayBudgetChild(c *gin.Context) {
+	CaptureSessionUsage(c)
 	scope := gatewayScope(c, nil)
 	request := common.NewRequestId()
 	c.Set(common.RequestIdKey, request)

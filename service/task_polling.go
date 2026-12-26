@@ -647,6 +647,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	defer RecordTerminalSessionUsage(task, taskResult)
 	perfmetrics.RecordTaskResult(task, taskResult)
 	if task.PrivateData.WalletDebit != nil {
 		if task.Status == model.TaskStatusFailure {

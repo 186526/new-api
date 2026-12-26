@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -227,6 +228,10 @@ func (op SQLQuotaDebit) Settle(actual int) error {
 // debit without a terminal decision stays visible for reconciliation and is not
 // automatically refunded when a process dies.
 func (op SQLQuotaDebit) DecideRefund() error {
+	return op.DecideSessionRefund(nil)
+}
+
+func (op SQLQuotaDebit) DecideSessionRefund(session *relaycommon.SessionAttribution) error {
 	return quotaSQLTransaction(DB, false, func(tx *gorm.DB) error {
 		var wallet QuotaRefundReceipt
 		if err := op.lockWallet(tx, &wallet); err != nil {
@@ -242,9 +247,11 @@ func (op SQLQuotaDebit) DecideRefund() error {
 		default:
 			return ErrQuotaOperationDecided
 		}
-		return op.updateOpenParts(tx, map[string]any{
-			"status": RefundRequested, "requested_at": common.GetTimestamp(),
-		})
+		fields, err := refundDecision(session)
+		if err != nil {
+			return err
+		}
+		return op.updateOpenParts(tx, fields)
 	})
 }
 
@@ -350,6 +357,11 @@ func applyCommittedQuotaPart(tx *gorm.DB, wallet, part QuotaRefundReceipt) (stri
 	}
 	if result.RowsAffected != 1 {
 		return RefundRequested, errors.New("refund credit has no matching receipt update")
+	}
+	if part.Part == RefundPartWallet {
+		if err := appendRefundUsage(tx, part.SessionRef, part.Quota-restored); err != nil {
+			return RefundRequested, err
+		}
 	}
 	return status, nil
 }

@@ -337,8 +337,19 @@ func cacheIncrUserQuota(userId int, delta int64) error {
 	return err
 }
 
-func cacheDecrUserQuota(userId int, delta int64) error {
-	return cacheIncrUserQuota(userId, -delta)
+func queueUserQuotaCacheDelta(userID int, delta int64) {
+	if !common.RedisEnabled || delta == 0 {
+		return
+	}
+	GoDetachedQuotaWork(func() {
+		if err := cacheIncrUserQuota(userID, delta); err != nil {
+			if delta < 0 {
+				common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
+				return
+			}
+			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
+		}
+	})
 }
 
 // syncCreditUserQuotaCache 在授信事务（充值/兑换等）提交后同步把增量补进缓存

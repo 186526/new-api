@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"gorm.io/gorm"
 )
 
@@ -263,6 +264,10 @@ func settlementFields(actual, requestedDelta, appliedDelta int, reason string) m
 }
 
 func (op SQLSubscriptionDebit) DecideRefund() error {
+	return op.DecideSessionRefund(nil)
+}
+
+func (op SQLSubscriptionDebit) DecideSessionRefund(session *relaycommon.SessionAttribution) error {
 	return quotaSQLTransaction(DB, false, func(tx *gorm.DB) error {
 		ledger := op.subscription()
 		base, err := ledger.lockBase(tx)
@@ -290,7 +295,10 @@ func (op SQLSubscriptionDebit) DecideRefund() error {
 		if err != nil {
 			return err
 		}
-		fields := map[string]any{"status": RefundRequested, "requested_at": common.GetTimestamp()}
+		fields, err := refundDecision(session)
+		if err != nil {
+			return err
+		}
 		for _, part := range []QuotaRefundReceipt{base, extra, token} {
 			if part.Quota > 0 {
 				if err := updateOpenSubscriptionPart(tx, part, fields); err != nil {
@@ -350,6 +358,9 @@ func (op SQLSubscriptionDebit) applyRefund(ctx context.Context, checkIdentity bo
 		}
 		outcome = status
 		if err := finishSubscriptionRefundParts(tx, base, extra, restored, reason, status); err != nil {
+			return err
+		}
+		if err := appendRefundUsage(tx, base.SessionRef, base.Quota+extra.Quota-restored); err != nil {
 			return err
 		}
 		if token.SubjectID == 0 {

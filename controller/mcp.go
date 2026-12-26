@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 )
@@ -99,6 +100,7 @@ func (handler MCPHandler) callTool(c *gin.Context, request mcp.Request, version 
 		return http.StatusOK, request.Failure(&mcp.Error{Code: mcp.InvalidParams, Message: "Invalid tool call parameters"})
 	}
 	c.Set(mcp.ProtocolVersionContextKey, version)
+	service.CaptureSessionUsage(c)
 	result, apiErr := handler.Execute(c, call)
 	if apiErr != nil {
 		return mcpToolError(request, apiErr)

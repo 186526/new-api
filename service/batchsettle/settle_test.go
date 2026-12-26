@@ -2,8 +2,10 @@ package batchsettle
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -17,6 +19,24 @@ const mixedOutput = "" +
 	`{"custom_id":"one","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":100,"completion_tokens":20}}}}` + "\n" +
 	`{"custom_id":"failed","response":{"status_code":400,"body":{"model":"gpt-4o","usage":{"prompt_tokens":900,"completion_tokens":900}}}}` + "\n" +
 	`{"custom_id":"two","response":{"status_code":201,"body":{"model":"gpt-4o-mini","usage":{"prompt_tokens":200,"completion_tokens":30}}}}` + "\n"
+
+func TestMeasureUsageIgnoresPricingAndPropagatesReadErrors(t *testing.T) {
+	result, err := MeasureUsage(t.Context(), strings.NewReader(mixedOutput))
+	require.NoError(t, err)
+	require.Equal(t, 2, result.PassCount)
+	require.Equal(t, 300, result.InputTokens())
+	require.Equal(t, 50, result.CompletionTokens)
+	require.Zero(t, result.Charged)
+
+	partial := io.MultiReader(strings.NewReader(mixedOutput), iotest.ErrReader(io.ErrUnexpectedEOF))
+	result, err = MeasureUsage(t.Context(), partial)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Zero(t, result)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = MeasureUsage(ctx, strings.NewReader(mixedOutput))
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestSettleChargesOnlySuccessfulUsageLines(t *testing.T) {
 	record := testRecord()
@@ -33,6 +53,70 @@ func TestSettleChargesOnlySuccessfulUsageLines(t *testing.T) {
 	require.Equal(t, 300, result.PromptTokens)
 	require.Equal(t, 50, result.CompletionTokens)
 	require.False(t, result.Unbilled)
+}
+
+func TestSettleNormalizesResponsesBeforePricing(t *testing.T) {
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	saved := *settings
+	t.Cleanup(func() { *settings = saved })
+	*settings = billing_setting.BillingSetting{
+		BillingMode: map[string]string{"batch-responses": billing_setting.BillingModeTieredExpr},
+		BillingExpr: map[string]string{"batch-responses": `p * 2 + c * 4 + cr + cc * 8`},
+	}
+	record := testRecord()
+	record.Endpoint = "responses"
+	record.Model = "batch-responses"
+	output := `{"response":{"status_code":200,"body":{"usage":{"input_tokens":1000,"output_tokens":500,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":50}}}}}
+{"response":{"status_code":200,"body":{"usage":{"input_tokens":100,"output_tokens":40,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":5}}}}}
+{"response":{"status_code":400,"body":{"usage":{"input_tokens":500,"input_tokens_details":{"cached_tokens":80}}}}}`
+	result, err := Settle(t.Context(), record, strings.NewReader(output))
+	require.NoError(t, err)
+	// 935 uncached input, 540 output, 110 reads and 55 writes at 500k quota per USD.
+	require.Equal(t, 2290, result.Charged)
+	require.Equal(t, 1100, result.PromptTokens)
+	require.Equal(t, 1100, result.InputTokens())
+	require.Equal(t, 540, result.CompletionTokens)
+	require.Equal(t, 110, result.CacheReadTokens)
+	require.Equal(t, 55, result.CacheWriteTokens)
+}
+
+func TestSettlePrefersBillingUsageAndPreservesCacheSemantics(t *testing.T) {
+	output := `{"response":{"status_code":200,"body":{"usage":{"input_tokens":999,"billing_usage":{"source":"claude_messages","claude_usage":{"input_tokens":8,"output_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":3}}}}}}
+{"response":{"status_code":200,"body":{"usage":{"prompt_tokens":25,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":9,"cached_creation_tokens":5,"cache_write_tokens":5}}}}}`
+	result := settleWithPrices(t, testRecord(), output, map[string]int{"gpt-4o": 100})
+	require.Equal(t, 33, result.PromptTokens)
+	require.Equal(t, 40, result.InputTokens())
+	require.Equal(t, 3, result.CompletionTokens)
+	require.Equal(t, 13, result.CacheReadTokens)
+	require.Equal(t, 8, result.CacheWriteTokens)
+}
+
+func TestBatchTokenParametersKeepBatchSemantics(t *testing.T) {
+	imageCache := 8
+	usage := &dto.Usage{
+		PromptTokens: 100, CompletionTokens: -5,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens: 20, ImageTokens: 30, AudioTokens: -8,
+			CachedTokensDetails: &dto.CachedTokenDetails{ImageTokens: &imageCache},
+		},
+		CompletionTokenDetails: dto.OutputTokenDetails{ImageTokens: -7, AudioTokens: -9},
+	}
+	result := batchTokenParameters(usage, map[string]bool{"img_cr": true, "img": true, "cr": true, "ai": true})
+	require.EqualValues(t, 50, result.P)
+	require.EqualValues(t, 20, result.CR)
+	require.Zero(t, result.C)
+	require.Zero(t, result.ImgCR)
+	require.Zero(t, result.ImgO)
+	require.Zero(t, result.AI)
+	require.Zero(t, result.AO)
+	usage.UsageSemantic = dto.BillingUsageSemanticAnthropic
+	usage.ClaudeCacheCreation1hTokens = 5
+	usage.PromptTokensDetails.CachedCreationTokens = 15
+	claude := batchTokenParameters(usage, nil)
+	require.EqualValues(t, 135, claude.Len)
+	require.EqualValues(t, 138, claude.P)
+	require.EqualValues(t, 10, claude.CC)
+	require.EqualValues(t, 5, claude.CC1h)
 }
 
 func TestSettleUsesPerRequestPrechargeWhenOutputHasNoUsage(t *testing.T) {

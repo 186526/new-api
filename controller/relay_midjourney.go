@@ -37,6 +37,7 @@ func RelayMidjourney(c *gin.Context) {
 		return
 	}
 
+	service.BindSessionUsage(c, relayInfo)
 	var mjErr *taskdto.MidjourneyResponse
 	switch relayInfo.RelayMode {
 	case relayconstant.RelayModeMidjourneyNotify:

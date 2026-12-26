@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/safeguard"
 	"github.com/QuantumNous/new-api/setting/safeguard_setting"
 	"github.com/gin-gonic/gin"
@@ -40,6 +41,7 @@ func HandleSafeguardClassifier(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
+	service.CaptureSessionUsage(c)
 	started := time.Now()
 	result, err := safeguard.NewClassifier().Classify(c.Request.Context(), safeguard.ClassifyRequest{
 		ToolCalls: request.ToolUses, Transcript: request.Transcript,

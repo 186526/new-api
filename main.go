@@ -155,8 +155,9 @@ func main() {
 		geminicache.StartRenewLoop(context.Background())
 		// Forwarded batches are charged after their output files become
 		// available; the loop settles each tracked batch once.
-		batchsettle.PriceUsage = controller.PriceBatchOutputUsage
 		batchsettle.Start(context.Background(), controller.FetchBatchOutput, controller.SettleTrackedBatch)
+		stopSessionBatches := controller.StartSessionBatchUsage(context.Background())
+		defer stopSessionBatches()
 	}
 
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
