@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/186526/new-api/common"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/relayconvert"
@@ -16,13 +15,14 @@ import (
 // Finish's usage through the normal text billing path, including interrupted
 // streams. Observe and Finish must be called by the same stream owner.
 type ResponsesUsageAccumulator struct {
-	info           *relaycommon.RelayInfo
-	usage          *dto.Usage
-	outputText     strings.Builder
-	imageCounter   relaycommon.ImageGenerationCallCounter
-	imageCommitted bool
-	started        bool
-	finished       bool
+	info         *relaycommon.RelayInfo
+	usage        *dto.Usage
+	outputText   strings.Builder
+	imageCounter relaycommon.ImageGenerationCallCounter
+	terminal     bool
+	searches     relaycommon.ResponsesSearchUsage
+	started      bool
+	finished     bool
 }
 
 func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
@@ -32,7 +32,7 @@ func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAc
 // Observe feeds one decoded stream event. raw is the same event's wire bytes;
 // the vendor tool-usage reader runs on it once, at the terminal event.
 func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, raw []byte) {
-	if a == nil || event == nil || a.finished {
+	if a == nil || event == nil || a.finished || a.terminal {
 		return
 	}
 	if event.Response != nil {
@@ -40,9 +40,11 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	}
 	a.started = true
 	ObserveResponsesOutcome(a.info, event)
-	switch event.Type {
-	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+	if event.IsTerminal() || event.IsFailure() {
+		a.terminal = true
+		var answer []dto.ResponsesOutput
 		if event.Response != nil {
+			answer = event.Response.Output
 			ApplyResponsesUsage(a.usage, event.Response.Usage)
 			if a.outputText.Len() == 0 {
 				// Some upstreams carry the output only on the terminal event.
@@ -51,10 +53,8 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		}
 		// Vendor counts are cumulative on the terminal event and replace the
 		// web_search_call items counted from output_item.done.
+		a.searches.Commit(a.info, answer)
 		a.info.ApplyVendorToolUsage(raw)
-		if a.imageCommitted {
-			return
-		}
 		// Images that completed before any terminal, failed ones included,
 		// were delivered and stay billable; Observe still skips unfinished
 		// image items.
@@ -64,7 +64,9 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 			}
 		}
 		a.imageCounter.Commit(a.info)
-		a.imageCommitted = true
+		return
+	}
+	switch event.Type {
 	case "response.output_text.delta", "response.function_call_arguments.delta",
 		"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
 		// Every delta kind here is generated output that upstream bills as
@@ -75,12 +77,16 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 			return
 		}
 		switch event.Item.Type {
-		case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
+		case dto.BuildInCallWebSearchCall:
+			item := *event.Item
+			if item.ID == "" {
+				item.ID = event.ItemID
+			}
+			a.searches.Observe(&item, event.OutputIndex)
+		case dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
 			a.info.CountBillableToolCall(event.Item.Type, event.Item.Name)
 		case dto.ResponsesOutputTypeImageGenerationCall:
-			if !a.imageCommitted {
-				a.imageCounter.Observe(event.Item, event.OutputIndex)
-			}
+			a.imageCounter.Observe(event.Item, event.OutputIndex)
 		}
 	}
 }
@@ -92,9 +98,9 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	a.finished = true
 	// A final image item can already have reached the client before the stream
 	// disconnects, so completed tool usage is retained even without a terminal.
-	if !a.imageCommitted {
+	if !a.terminal {
+		a.searches.Commit(a.info, nil)
 		a.imageCounter.Commit(a.info)
-		a.imageCommitted = true
 	}
 	if a.usage.CompletionTokens == 0 {
 		if output := a.outputText.String(); output != "" {
@@ -122,12 +128,11 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	if info == nil || info.StreamStatus == nil || event == nil {
 		return
 	}
-	var responseStatus string
-	if event.Response != nil {
-		_ = common.Unmarshal(event.Response.Status, &responseStatus)
-	}
+	failure := event.FailureType()
 	switch {
-	case event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error" || responseStatus == "failed":
+	case failure == dto.ResponsesEventCancelled:
+		info.StreamStatus.MarkCancelled()
+	case failure != "":
 		code, errorType := event.Code, ""
 		if event.Response != nil {
 			if oaiErr := event.Response.GetOpenAIError(); dto.NamesAnUpstreamError(oaiErr) {
@@ -138,15 +143,13 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 			}
 		}
 		info.StreamStatus.MarkFailed(code, errorType, 0)
-	case event.Type == "response.incomplete" || responseStatus == "incomplete":
+	case event.Type == "response.incomplete" || event.Response.StatusString() == "incomplete":
 		reason := ""
 		if event.Response != nil && event.Response.IncompleteDetails != nil {
 			reason = event.Response.IncompleteDetails.Reason
 		}
 		info.StreamStatus.MarkIncomplete(reason)
-	case event.Type == "response.cancelled" || event.Type == "response.canceled" || responseStatus == "cancelled":
-		info.StreamStatus.MarkCancelled()
-	case event.Type == "response.completed" || event.Type == "response.done" || responseStatus == "completed":
+	case event.Type == "response.completed" || event.Type == "response.done" || event.Response.StatusString() == "completed":
 		info.StreamStatus.MarkCompleted()
 	}
 }

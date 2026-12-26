@@ -103,8 +103,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(err)
 			return
 		}
-		if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
-			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+		if streamResponse.IsTerminal() || streamResponse.IsFailure() {
 			sr.Done()
 		}
 	}, helper.WithProtocolTerminalRequired())

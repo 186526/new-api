@@ -86,7 +86,7 @@ func (w *responsesLifecycleWriter) Write(p []byte) (int, error) {
 
 func (w *responsesLifecycleWriter) Flush() {
 	w.ResponseRecorder.Flush()
-	if !strings.Contains(w.Body.String(), w.needle) || w.body == nil {
+	if !strings.Contains(w.Body.String(), w.needle) {
 		return
 	}
 	<-w.body.waiting
@@ -118,8 +118,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 		cancel            bool
 		cancelBeforeFlush bool
 		closeEOF          bool
-		eof               bool
-		scannerError      bool
+		readErr           error
 		priorError        bool
 		failWrite         int
 		failFlush         bool
@@ -138,11 +137,13 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 		{name: "delimiter write failure", event: "response.completed", responseStatus: "completed", failWrite: 3, wantEnd: relaycommon.StreamEndReasonHandlerStop, wantError: true},
 		{name: "flush failure", event: "response.completed", responseStatus: "completed", failFlush: true, wantEnd: relaycommon.StreamEndReasonHandlerStop, wantError: true},
 		{name: "protocol error before completion", event: "response.completed", responseStatus: "completed", priorError: true, cancel: true, wantEnd: relaycommon.StreamEndReasonClientGone, wantError: true},
-		{name: "upstream read failure before handler returns", event: "response.completed", responseStatus: "completed", scannerError: true, wantEnd: relaycommon.StreamEndReasonScannerErr, wantError: true},
-		{name: "done with failed response", event: "response.done", responseStatus: "failed", eof: true, wantEnd: relaycommon.StreamEndReasonEOF, wantError: true},
+		{name: "upstream read failure before handler returns", event: "response.completed", responseStatus: "completed", readErr: io.ErrUnexpectedEOF, wantEnd: relaycommon.StreamEndReasonScannerErr, wantError: true},
+		{name: "done with failed response", event: "response.done", responseStatus: "failed", readErr: io.EOF, wantEnd: relaycommon.StreamEndReasonEOF, wantError: true},
+		{name: "done with failed response without upstream EOF", event: "response.done", responseStatus: "failed", wantEnd: relaycommon.StreamEndReasonDone, wantError: true},
 		// An incomplete with no reason is a failure: the log reads the same
 		// predicate ClassifyRelayOutcome does, and it counts that shape as one.
-		{name: "done with incomplete response", event: "response.done", responseStatus: "incomplete", eof: true, wantEnd: relaycommon.StreamEndReasonEOF, wantError: true},
+		{name: "done with incomplete response", event: "response.done", responseStatus: "incomplete", readErr: io.EOF, wantEnd: relaycommon.StreamEndReasonEOF, wantError: true},
+		{name: "done with incomplete response without upstream EOF", event: "response.done", responseStatus: "incomplete", wantEnd: relaycommon.StreamEndReasonDone, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := fmt.Sprintf(`{"type":%q,"response":{"status":%q,"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12},"output":[{"id":"img_1","type":"image_generation_call","status":"completed","result":"image-data"}]}}`, tc.event, tc.responseStatus)
@@ -153,19 +154,21 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			if tc.priorError {
 				sse = "data: invalid JSON\n\n" + sse
 			}
-			body := &responsesLifecycleBody{data: strings.NewReader(sse), waiting: make(chan struct{}), closed: make(chan struct{}), closeErr: io.ErrClosedPipe}
+			body := &responsesLifecycleBody{
+				data: strings.NewReader(sse), waiting: make(chan struct{}), closed: make(chan struct{}),
+				readErr: tc.readErr, closeErr: io.ErrClosedPipe,
+			}
 			if tc.closeEOF {
 				body.closeErr = io.EOF
-			}
-			if tc.scannerError {
-				body.readErr = io.ErrUnexpectedEOF
 			}
 			t.Cleanup(func() { require.NoError(t, body.Close()) })
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
+			// The scanner and terminal callback race to set the first end reason.
+			// For EOF and read errors, let the scanner finish before the flush returns.
 			writer := &responsesLifecycleWriter{
 				ResponseRecorder: httptest.NewRecorder(), body: body, needle: payload + "\n\n",
-				cancelBeforeFlush: tc.cancelBeforeFlush, waitForCleanup: tc.cancel || tc.scannerError,
+				cancelBeforeFlush: tc.cancelBeforeFlush, waitForCleanup: tc.cancel || body.readErr != nil,
 				failWrite: tc.failWrite, writeErr: errors.New("downstream write failed"),
 			}
 			if tc.cancel {
@@ -173,11 +176,6 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			}
 			if tc.failFlush {
 				writer.flushErr = writer.writeErr
-			}
-			var upstream io.ReadCloser = body
-			if tc.eof {
-				upstream = io.NopCloser(strings.NewReader(sse))
-				writer.body = nil
 			}
 			c, _ := gin.CreateTestContext(writer)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
@@ -187,7 +185,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
 			}
 			info.SetEstimatePromptTokens(7)
-			resp := &http.Response{StatusCode: http.StatusOK, Body: upstream, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: body, Header: http.Header{"Content-Type": {"text/event-stream"}}}
 			usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
@@ -212,12 +210,10 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			if tc.failFlush {
 				assert.ErrorIs(t, info.StreamStatus.EndError(), writer.flushErr)
 			}
-			if !tc.eof {
-				select {
-				case <-body.closed:
-				default:
-					t.Fatal("upstream body was not closed")
-				}
+			select {
+			case <-body.closed:
+			default:
+				t.Fatal("upstream body was not closed")
 			}
 		})
 	}

@@ -169,7 +169,10 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 			items = collectToolSurchargeItem(items, name, count, summary.ModelName)
 		}
 	}
+	// The upgrade restores Chat mode before settlement. Responses already
+	// accounted for every search, including an explicitly reported zero.
 	if relayInfo.RelayMode != relayconstant.RelayModeResponses &&
+		relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
 		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
 	}

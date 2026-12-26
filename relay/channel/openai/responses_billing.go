@@ -20,32 +20,24 @@ import (
 // on their own response.output_item.done events. raw is the wire bytes the
 // answer was parsed from: a JSON body, or the terminal frame of an event stream.
 //
-// The two sources are merged by kind, never by the whole category of tools. A
-// buffered stream's answer is rebuilt from the events that carried text and tool
-// arguments, so it can hold reasoning, message and function items but never a
-// web_search_call, file_search_call or image_generation_call. Treating "the
-// answer has a tool item" as "the answer has every tool item" dropped each
-// streamed search as soon as the answer held one priced function call.
-//
-// The rule is therefore: an item of a kind the answer already carries is taken
-// from the answer, which is the complete list there; a kind the answer omits is
-// read from the stream. The answer is authoritative for a kind whatever
-// identities the streamed copies carry — the repository's Azure fixture repeats
-// three anonymous web_search_call items across both sources, and a stream may
-// equally repeat three that carry ids against an answer that strips them. In
-// both shapes the answer's three are the bill, not six.
-//
-// Images are handed to one counter regardless of source. The counter already
-// deduplicates by id, call_id and payload hash, and it rejects an item whose
-// payload was stripped, so the streamed copy of a completed image still bills
-// when the terminal frame repeats it without its result.
+// A terminal answer can omit streamed tools. Merge file searches and
+// functions by kind, web searches by stable identity, and images by identity
+// or payload hash (a stripped terminal image must not erase a delivered one).
 func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []dto.ResponsesOutput, raw []byte) {
+	collector := ResponsesBillingCollector{streamed: streamed, raw: raw}
+	collector.settle(info, answer)
+}
+
+func (c *ResponsesBillingCollector) settle(info *relaycommon.RelayInfo, answer []dto.ResponsesOutput) {
 	if info == nil {
 		return
 	}
-
+	streamed := c.streamed
 	answerKinds := make(map[string]int, len(answer))
 	for _, item := range answer {
+		if item.Type == dto.BuildInCallWebSearchCall {
+			continue
+		}
 		countBillableToolItem(info, item)
 		if kind := billableToolKind(item); kind != "" {
 			answerKinds[kind]++
@@ -53,6 +45,10 @@ func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []
 	}
 	seenStreamed := make(map[string]struct{}, len(streamed))
 	for _, item := range streamed {
+		if item.Type == dto.BuildInCallWebSearchCall {
+			c.searches.Observe(&item, nil)
+			continue
+		}
 		if !isBillableToolItem(item) {
 			continue
 		}
@@ -65,7 +61,8 @@ func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []
 		countBillableToolItem(info, item)
 		rememberIdentity(seenStreamed, item)
 	}
-	info.ApplyVendorToolUsage(raw)
+	c.searches.Commit(info, answer)
+	info.ApplyVendorToolUsage(c.raw)
 
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	for i := range answer {
@@ -79,8 +76,6 @@ func AccumulateResponsesBilling(info *relaycommon.RelayInfo, answer, streamed []
 
 func countBillableToolItem(info *relaycommon.RelayInfo, item dto.ResponsesOutput) {
 	switch item.Type {
-	case dto.BuildInCallWebSearchCall:
-		info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
 	case dto.BuildInCallFileSearchCall:
 		info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
 	case dto.BuildInCallFunctionCall:
@@ -94,8 +89,6 @@ func countBillableToolItem(info *relaycommon.RelayInfo, item dto.ResponsesOutput
 // are two kinds, the same function reported twice is one.
 func billableToolKind(item dto.ResponsesOutput) string {
 	switch item.Type {
-	case dto.BuildInCallWebSearchCall:
-		return dto.BuildInCallWebSearchCall
 	case dto.BuildInCallFileSearchCall:
 		return dto.BuildInCallFileSearchCall
 	case dto.BuildInCallFunctionCall:
@@ -149,8 +142,10 @@ func itemIdentityKeys(item dto.ResponsesOutput) []string {
 // as they arrive and therefore never hold the whole answer.
 type ResponsesBillingCollector struct {
 	streamed []dto.ResponsesOutput
+	searches relaycommon.ResponsesSearchUsage
 	answer   *dto.OpenAIResponsesResponse
 	raw      []byte
+	terminal bool
 }
 
 // Observe feeds one decoded event together with its wire bytes. Only the
@@ -158,21 +153,27 @@ type ResponsesBillingCollector struct {
 // items (merged from the per-item events) or reads usage, which the terminal
 // frame carries. A reader that reads neither would need its own event here.
 func (c *ResponsesBillingCollector) Observe(event *dto.ResponsesStreamResponse, raw []byte) {
-	if c == nil || event == nil {
+	if c == nil || event == nil || c.terminal {
 		return
 	}
-	switch event.Type {
-	case dto.ResponsesOutputTypeItemDone:
-		if event.Item != nil {
-			c.streamed = append(c.streamed, *event.Item)
-		}
-	case "response.completed", "response.done", "response.incomplete":
-		if c.answer != nil {
-			return
-		}
+	if event.IsTerminal() || event.IsFailure() {
+		c.terminal = true
 		c.answer = event.Response
 		c.raw = raw
+		return
 	}
+	if event.Type != dto.ResponsesOutputTypeItemDone || event.Item == nil {
+		return
+	}
+	item := *event.Item
+	if item.ID == "" {
+		item.ID = event.ItemID
+	}
+	if item.Type == dto.BuildInCallWebSearchCall {
+		c.searches.Observe(&item, event.OutputIndex)
+		return
+	}
+	c.streamed = append(c.streamed, item)
 }
 
 // Accumulate settles the counters observed so far into info.
@@ -184,12 +185,12 @@ func (c *ResponsesBillingCollector) Accumulate(info *relaycommon.RelayInfo) {
 	if c.answer != nil {
 		answer = c.answer.Output
 	}
-	AccumulateResponsesBilling(info, answer, c.streamed, c.raw)
+	c.settle(info, answer)
 }
 
 func isBillableToolItem(item dto.ResponsesOutput) bool {
 	switch item.Type {
-	case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
+	case dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
 		return true
 	}
 	return false

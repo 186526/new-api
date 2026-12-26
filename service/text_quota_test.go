@@ -1480,6 +1480,23 @@ func TestCalculateTextToolCallSurchargeKeepsSearchPreviewFallbackWithCustomFunct
 	assert.True(t, expected.Equal(surcharge), "got %s want %s", surcharge, expected)
 }
 
+func TestChatUpgradedToResponsesDoesNotInferPreviewSearch(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for _, reported := range []int{0, 1, 2} {
+		info := &relaycommon.RelayInfo{
+			RelayMode:       relayconstant.RelayModeChatCompletions,
+			RelayFormat:     types.RelayFormatOpenAI,
+			OriginModelName: "gpt-4o-search-preview",
+		}
+		info.AppendRequestConversion(types.RelayFormatOpenAIResponses)
+		info.SetBillableToolCount(dto.BuildInToolWebSearchPreview, reported)
+		summary := &textQuotaSummary{ModelName: info.OriginModelName, GroupRatio: 1}
+		charge := calculateTextToolCallSurcharge(ctx, info, summary)
+		expected := decimal.NewFromFloat(25.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Mul(decimal.NewFromInt(int64(reported)))
+		require.True(t, charge.Equal(expected), "reported %d, paid %s, expected %s", reported, charge, expected)
+	}
+}
+
 func TestCalculateTextToolCallSurchargeDoesNotInferSearchForResponses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())

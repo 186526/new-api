@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/186526/new-api/common"
@@ -190,4 +191,43 @@ func TestHookSearchSharesChatSession(t *testing.T) {
 	require.Equal(t, constant.ToolsSearchModel, logs[0].ModelName)
 	require.Equal(t, 5000, logs[0].Quota)
 	require.NotEqual(t, logs[0].RequestId, logs[1].RequestId)
+}
+
+func TestHookSearchSurvivesChannelRetry(t *testing.T) {
+	engine, _, token := setupMCPToolGateway(t)
+	bindSessionSearchHook(t, token)
+	upstream, calls := newMCPToolUpstream(t)
+	insertMCPToolChannel(t, upstream)
+	chat := insertHookChatChannel(t)
+	previous, retries := user_hook.Get(), common.RetryTimes
+	t.Cleanup(func() {
+		user_hook.Publish(previous)
+		common.RetryTimes = retries
+	})
+	common.RetryTimes = 1
+	user_hook.Publish(user_hook.Setting{Enabled: true, AllowSearch: true})
+	_, err := websearchrequest.InvalidateWebSearchCache(t.Context(), websearchrequest.CacheSelection{Scope: "forward", Query: "hook-session"})
+	require.NoError(t, err)
+	var attempts atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"type":"server_error","message":"retry"}}`))
+	}))
+	t.Cleanup(first.Close)
+	channel := model.Channel{
+		Name: "first", Type: constant.ChannelTypeOpenAI, Key: "fixturekey", BaseURL: &first.URL,
+		Group: "default", Models: "hook-large", Status: common.ChannelStatusEnabled, Priority: new(int64(10)),
+	}
+	require.NoError(t, channel.Insert())
+	response := postHookChat(t, engine, token.Key)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.EqualValues(t, 1, attempts.Load())
+	require.Len(t, chat, 1)
+	require.Len(t, calls, 1)
+	requireHookBalances(t, token, 6000)
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ? AND model_name = ?", model.LogTypeConsume, constant.ToolsSearchModel).Count(&count).Error)
+	require.EqualValues(t, 1, count)
 }

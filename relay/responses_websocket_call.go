@@ -321,11 +321,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				// Usage and request routing must see the original upstream frame.
 				incoming = restoreResponsesWSClientFrame(restorer, incoming, event.Type)
 			}
-			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
-				if event.Response != nil {
-					s.lastResponseID = event.Response.ID
-				}
+			if event.IsTerminal() || event.IsFailure() {
+				s.lastResponseID = responseID
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				state.terminal = &incoming
 				ConsumeResponsesQuota(c, info, accumulator.Finish())

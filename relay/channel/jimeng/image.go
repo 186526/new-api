@@ -1,11 +1,11 @@
 package jimeng
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 
+	"github.com/186526/new-api/common"
 	relaycommon "github.com/186526/new-api/relay/common"
 	"github.com/186526/new-api/relaykit/dto"
 	"github.com/186526/new-api/relaykit/types"
@@ -29,35 +29,43 @@ type ImageResponse struct {
 	TimeElapsed string `json:"time_elapsed"`
 }
 
-func responseJimeng2OpenAIImage(_ *gin.Context, response *ImageResponse, info *relaycommon.RelayInfo) *dto.ImageResponse {
+func responseJimeng2OpenAIImage(response *ImageResponse, info *relaycommon.RelayInfo) (*dto.ImageResponse, int64) {
 	imageResponse := dto.ImageResponse{
 		Created: info.StartTime.Unix(),
 	}
 
+	var base64s, urls int64
 	for _, base64Data := range response.Data.BinaryDataBase64 {
+		if base64Data != "" {
+			base64s++
+		}
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			B64Json: base64Data,
 		})
 	}
 	for _, imageUrl := range response.Data.ImageUrls {
+		if imageUrl != "" {
+			urls++
+		}
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			Url: imageUrl,
 		})
 	}
 
-	return &imageResponse
+	// A URL and a Base64 payload may describe the same image.
+	return &imageResponse, max(base64s, urls)
 }
 
 // jimengImageHandler handles the Jimeng image generation response
 func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
+	defer service.CloseResponseBodyGracefully(resp)
 	var jimengResponse ImageResponse
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	service.CloseResponseBodyGracefully(resp)
 
-	err = json.Unmarshal(responseBody, &jimengResponse)
+	err = common.Unmarshal(responseBody, &jimengResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -73,8 +81,8 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 	}
 
 	// Convert Jimeng response to OpenAI format
-	fullTextResponse := responseJimeng2OpenAIImage(c, &jimengResponse, info)
-	jsonResponse, err := json.Marshal(fullTextResponse)
+	imageResponse, count := responseJimeng2OpenAIImage(&jimengResponse, info)
+	jsonResponse, err := common.Marshal(imageResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
@@ -86,5 +94,6 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 
+	info.UpdateImageCount(count)
 	return &dto.Usage{}, nil
 }

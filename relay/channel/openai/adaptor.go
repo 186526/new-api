@@ -97,8 +97,14 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
-	if info.ChannelType == constant.ChannelTypeAzure && info.RelayMode == relayconstant.RelayModeResponses {
-		info.VendorToolUsage = azureResponsesToolUsage
+	if info.RelayMode == relayconstant.RelayModeResponses {
+		switch info.ChannelType {
+		case constant.ChannelTypeAzure:
+			info.VendorToolUsage = azureResponsesToolUsage
+		case constant.ChannelTypeOpenAI:
+			info.WebSearchBillingKey = info.WebSearchToolKey()
+			info.VendorToolUsage = responsesWebSearchUsage(info.WebSearchBillingKey)
+		}
 	}
 
 	// initialize ThinkingContentInfo when thinking_to_content is enabled
