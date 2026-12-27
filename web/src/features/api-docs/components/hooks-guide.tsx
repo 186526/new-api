@@ -79,7 +79,7 @@ export function HooksGuide(props: { embedded?: boolean } = {}) {
         <p className='text-muted-foreground max-w-2xl text-sm leading-relaxed'>
           {t('hooksGuide.subtitle', {
             defaultValue:
-              'Write TypeScript rules in hook.ts. Each event runs matching rules once, in order.',
+              'Write TypeScript rules for gateway Hook scripts. Each event runs matching rules once, in order.',
           })}
         </p>
       </header>
@@ -112,7 +112,25 @@ function OverviewSection() {
       <p className='text-muted-foreground'>
         {t('hooksGuide.overview.body', {
           defaultValue:
-            'A script can read a request, change it, refuse it, answer it itself, or inspect the answer on its way back. Administrators write scripts under Settings → General → Hook scripts. Users write scripts under Profile → Hook scripts and bind one to an API key.',
+            'A script can read a request, change it, refuse it, answer it itself, or inspect the answer on its way back.',
+        })}
+      </p>
+      <p className='text-muted-foreground'>
+        {t('hooksGuide.overview.adminEntry', {
+          defaultValue:
+            'Administrators edit the global script at Console → Admin → Gateway Hook. The same page opens from Console → Admin → System Settings → Gateway Hook → Hook scripts.',
+        })}
+      </p>
+      <p className='text-muted-foreground'>
+        {t('hooksGuide.overview.userPage', {
+          defaultValue:
+            'Users create scripts at Console → General → User Hook. A user script takes effect only after it is bound to an API key under API Keys.',
+        })}
+      </p>
+      <p className='text-muted-foreground'>
+        {t('hooksGuide.overview.modelSettings', {
+          defaultValue:
+            'Reasoning tail models, text tool-call recovery, stream repeat detection and the local fetch user agent remain under Console → Admin → System Settings → Models → Model request handling.',
         })}
       </p>
       <HookCode
@@ -124,6 +142,12 @@ function OverviewSection() {
   })
   .addHook(it => { it.model = 'deepseek-v4.1-flash' })`}
       />
+      <p className='text-muted-foreground'>
+        {t('hooksGuide.overview.editorSetup', {
+          defaultValue:
+            'An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles a rule before it stores it. The editor contains Monaco with types.global.d.ts and types.user.d.ts, so the rules do not require a hook.ts file on disk.',
+        })}
+      </p>
       <p>{t('hooksGuide.session')}</p>
     </HookSection>
   )
@@ -300,7 +324,7 @@ function PlaygroundSection() {
     <HookSection
       id='playground'
       title={t('hooksGuide.playground.title', {
-        defaultValue: 'Trying a script in the Playground',
+        defaultValue: 'Trying a temporary Hook in the Playground',
       })}
     >
       <PlaygroundNote />

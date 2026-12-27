@@ -53,9 +53,9 @@ export function PlaygroundNote() {
   const { t } = useTranslation()
   return (
     <p className='text-muted-foreground'>
-      {t('hooksGuide.playground.body', {
+      {t('hooksGuide.playground.temporaryCheck', {
         defaultValue:
-          'In the Playground chat, Temporary hook runs a draft against the request it is about to send. The run calls /pg/hookjs/test with the user limits, stores nothing and charges nothing, and the answer shows the action, the body and any span a redaction script found.',
+          'In the Playground chat, Temporary hook runs a draft against the request it is about to send. The test calls /pg/hookjs/test with the user limits, stores nothing and charges nothing, and shows the action, body and matched redaction spans.',
       })}
     </p>
   )

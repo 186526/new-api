@@ -7404,12 +7404,6 @@
     {
       "rule": "cjk",
       "locale": "ja",
-      "key": "hooksGuide.overview.body",
-      "han": "設定"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ja",
       "key": "hooksGuide.permissions.capability",
       "han": "機能"
     },

@@ -1,88 +1,115 @@
 # 使用 TypeScript 编写网关 Hook
 
-管理员在系统设置中保存脚本，用户把脚本绑定到自己的 API 密钥。Playground 的临时脚本通过 `POST /pg/hookjs/test` 试运行。开发时在 `hook.ts` 里注册规则，编辑器按权限加载类型声明。脚本不需要导入模块。
+网关 Hook 用 TypeScript 规则读取、修改或拒绝请求，也可以检查响应、流式终态和脱敏结果。用户 Hook 绑定到 API 密钥后生效，管理员 Hook 对本网关的业务请求生效。
 
-## 根据本次会话的实际消费切换模型
+## 两个入口
 
-示例中的两个模型名需要替换成分组和密钥允许的模型。用户改写模型还需要管理员开启 `user_hook.allow_model_rewrite`。
+- 用户：**控制台 → 常规 → 用户 Hook** 创建脚本，再到 **API 密钥** 绑定。未绑定的脚本不影响请求。
+- 管理员：**控制台 → 管理员 → 网关 Hook** 编辑全局脚本。系统设置的 **网关 Hook → Hook 脚本** 打开同一页面。
+- 推理尾模型、文本工具调用恢复、流重复检测和本地抓取 User-Agent 位于 **控制台 → 管理员 → 系统设置 → 模型 → 模型请求处理**。
+
+管理员脚本保存在 `global.hookjs` 的 `fields[].script`。保存接口会先编译规则，再写入配置。在线编辑器加载 `types.global.d.ts` 或 `types.user.d.ts`，外部编辑器也使用相同权限的声明文件。
+
+## 执行顺序与权限
+
+请求进入网关后，先运行用户脚本，再运行管理员脚本。管理员规则能看到用户脚本修改后的草稿。响应返回时顺序相反，用户脚本最后看到管理员脚本处理过的回答。
+
+最终模型仍受 API 密钥、用户分组、虚拟模型和协议限制。模型改写发生在选渠和计价之前，网关会重新检查权限。已绑定模型的 WebSocket 连接不会因为脚本改写而换成另一个模型。
+
+用户脚本只能收紧管理员定义的权限。请求头改写、渠道绑定和路由提示等能力需要管理员开启对应选项，越权修改会被忽略并记录原因。
+
+## 注册规则与事件
+
+脚本顶层用 `request.on()` 注册匹配条件，用 `where()` 添加条件，用 `addHook()` 注册同步或异步处理函数。每个事件按注册顺序运行，每条规则最多运行一次。
 
 ```ts
-request.on({ family: 'conversation', model: 'gpt-6.3-astra' })
+request
+  .on({ family: 'conversation', model: 'gpt-6.3-astra' })
   .where((_, ctx) => {
     const usage = ctx.session?.usage
-    return usage !== undefined &&
+    return (
+      usage !== undefined &&
       (usage.costUsd >= 5 || usage.totalTokens >= 500_000)
+    )
   })
-  .addHook(it => { it.model = 'deepseek-v4.1-flash' })
+  .addHook(it => {
+    it.model = 'deepseek-v4.1-flash'
+  })
 ```
 
-`on` 按字段值匹配，`where` 可以继续添加条件，`addHook` 注册同步或异步处理函数。每个事件按注册顺序执行，每条规则最多运行一次。后续条件读取前面规则修改过的草稿。请在脚本顶层完成注册。在处理函数中修改草稿，或返回类型声明允许的动作。拒绝请求可以返回 `{action:'reject', status:403, message:'...'}`。
+示例中的模型需要替换为分组和密钥允许的名称。用户脚本改写模型时，还需要管理员开启 `user_hook.allow_model_rewrite`。
 
-网关按原始分组、模型和空键的顺序选择管理员脚本。请求先执行用户脚本，再执行管理员脚本。最终模型受密钥、分组、虚拟模型和协议限制，之后网关选择插件和渠道并计价。已绑定模型的 WebSocket 连接保留模型约束。响应按相反顺序执行。
-
-## 请求和响应使用相同的路由信息
-
-`family`、`operation`、`protocol` 分别标识请求家族、操作和线上协议，定义在 [RelayKit](../relaykit/README.md)。对话规则可以使用 `messages`、`temperature` 和 `max_tokens` 等统一字段。图片、音频、向量、重排、审核、实时、任务、决策及工具分别有独立的字段。只访问模型和路由时，沙箱不加载消息。请求正文或解析后的视图超过 1 MiB 时，脚本仍可按模型匹配和改写，访问完整消息会抛出异常。文件保留在宿主，表单只提供允许修改的文本字段。没有修改时保留原始请求。
-
-| 事件 | 触发条件和可用操作 |
+| 事件 | 使用方式 |
 | --- | --- |
-| `request` | 入站请求可改写字段或返回路由提示、策略、拒绝和合成回答。用户不能改写请求头。 |
-| `upstream.request` | 管理员绑定渠道的 `upstream_request` 模式在转换后运行。可以改正文、非凭据的自定义 X-* 头及目标路径和查询，主机和方法由网关确定。硬预算生效时保留计价模型。 |
-| `upstream.error` | 管理员的 `upstream_error` 模式可以返回 `pass`、`retry` 或带消息的 `fail`。 |
-| `response` | 对话的只读 `messages` 提供统一消息视图。完整的非流式 JSON 回答可以修改 `body`、响应头或拒绝。用户只能设置 X-Hook-* 头。超过 1 MiB 的回答直接发送。拒绝已生成的回答不会撤销费用。 |
-| `stream` 和 `stream.frame` | 前者观察流结束原因、用量等终态，可返回 `annotate`。只有显式注册后者时，网关才把数据帧交给脚本。原始帧见 `data`，可识别的帧还提供 `phase`、`type`、`index` 和 `text`。观察不改变输出与结算。 |
-| `redaction` | 密钥脱敏策略中的 `hook_script_key` 指向检测脚本。规则检查 `items` 并向 `matches` 添加范围。替换由网关完成，检测失败时拒绝发送。 |
+| `request` | 读取或改写入站请求，返回拒绝、直接回答、策略或路由提示。 |
+| `upstream.request` | 管理员渠道脚本在协议转换后修改正文、自定义请求头、目标路径和查询参数。 |
+| `upstream.error` | 管理员渠道脚本决定放行、重试或终止上游错误。 |
+| `response` | 检查非流式回答，可以修改正文或响应头。 |
+| `stream` | 观察结束原因、终态和用量，返回 `annotate` 写入日志说明。 |
+| `stream.frame` | 在规则明确注册时处理每个数据帧。未注册的脚本不会接收逐帧内容。 |
+| `redaction` | 检查脱敏项并返回需要隐藏的 UTF-16 区间。 |
 
-`ctx.request` 提供只读请求信息。每个脚本的 `ctx.state` 在当前逻辑请求内传递，需可序列化为 JSON 对象，最多 64 KiB。实例池会复用 JavaScript 全局变量，请勿在全局变量保存请求数据。管理员可从 `ctx.config` 读取配置。用户的 `hookUtils` 只提供 SHA-256 和 Base64 编解码。
+`family`、`operation` 和 `protocol` 分别表示请求家族、操作和线上协议。对话规则可以使用统一的消息、采样和工具字段。只有访问模型与路由时，沙箱不会加载完整消息。大于 1 MiB 的正文仍可按路由匹配和改写，读取完整消息会抛出异常。没有改写时，网关保留原始请求。
 
-## 会话用量来自已结算的业务请求
+`ctx.state` 在当前逻辑请求内传递，需要是 JSON 对象，最大 64 KiB。实例池会复用 JavaScript 全局变量，不要在全局变量中保存请求数据。管理员脚本可以读取 `ctx.config`。用户脚本只能使用基础编解码与哈希工具。
 
-网关在鉴权后按用户、密钥、原始分组及可靠会话标识确定归属。Playground 使用独立身份。客户端可发送 `X-Session-Id` 或 `metadata.session_id`。完整优先顺序见 [identity.go](../service/cachebreakdiff/identity.go)，其中还包含 Claude Code、MCP、线程和亲和标识。跨模型、跨协议复用同一范围。没有可靠标识或读取失败时 `ctx.session` 为 `undefined`，新会话的各项为零。
+## 使用会话累计用量
 
-| `ctx.session.usage` 字段 | 含义 |
+`ctx.session.usage` 只读，汇总已经结算的同一会话请求。网关按用户、密钥、原始分组和可靠会话标识确定归属。客户端可以提供 `X-Session-Id` 或 `metadata.session_id`，其余识别方式见 [identity.go](../service/cachebreakdiff/identity.go)。
+
+| 字段 | 含义 |
 | --- | --- |
-| `requests` | 已结算的逻辑请求数。子调用与主调用共享一次计数。 |
-| `quota`、`costUsd` | 实际扣费和退款后的净额度、按对应换算比例累计的美元金额。 |
-| `inputTokens`、`outputTokens`、`totalTokens` | 归一化输入、输出及两者之和。 |
-| `cacheReadTokens`、`cacheWriteTokens` | 输入中的缓存读取和写入明细，计算总数时无需再相加。 |
+| `requests` | 已结算的逻辑请求数。子调用与主请求只计一次。 |
+| `quota`、`costUsd` | 退款后的净额度和累计费用。 |
+| `inputTokens`、`outputTokens`、`totalTokens` | 归一化 token 用量及总量。 |
+| `cacheReadTokens`、`cacheWriteTokens` | 缓存读取和写入的明细。 |
 
-统计从部署后开始，独立于脚本开关、诊断和日志留存。关闭脚本后仍写入统计，省略脚本快照查询。快照不会包含并发在途的预留额度。强制限制使用[请求策略中的硬预算](gateway-intelligence.md)。
+新会话从零开始。没有可靠会话标识或统计读取失败时，`ctx.session` 为 `undefined`。统计不包含正在并发执行、尚未结算的预留额度。需要阻止并发请求突破上限时，使用[请求策略中的硬预算](gateway-intelligence.md)。
 
-异步任务保留提交时的会话归属。开启批次计费时，批次按最终结算结果计入用量。关闭批次计费或没有 Redis 时，管理员节点仍从上游读取批次输出，统计成功行的 token。轮询期限和失败处理见[批次接口](endpoint-coverage.md#批次接口)。
+异步任务完成后归入提交时的会话。Playground 有独立的身份范围，不能读取线上用户会话的累计费用。
 
-主库以结算操作标识去重并保存事件及汇总。SQL 退款凭据保留原会话和额度换算比例，恢复退款时在同一事务内登记实际保留的费用。
+## 调用网关工具
 
-读取会应用尚未汇总的事件，`model.SessionUsageStore.Reconcile` 可根据已保存的事件重建汇总。数据库暂时失败时，网关会重试写入，进程内最多保留 4096 条待补记录，同会话读取时再次补写。资金提交和事件首次落库之间的进程退出可能造成漏记，汇总重建只能恢复已经持久化的事件。
-
-## 网关工具沿用调用方权限
-
-`ctx.tools.search`、`ctx.tools.fetch`、`ctx.tools.safeguard` 的参数对应 [MCP 工具](mcp-server.md)。只有入站业务请求可以调用。管理员和用户都受调用方工具权限、分组、预算及网关网络策略约束。管理员需按需开启 `user_hook.enabled` 和默认关闭的 `user_hook.allow_search`、`user_hook.allow_fetch`、`user_hook.allow_safeguard`。模型改写、合成回答和渠道过滤分别受 `allow_model_rewrite`、`allow_respond` 和 `allow_routing_hints` 管理。
+`ctx.tools.search`、`ctx.tools.fetch` 和 `ctx.tools.safeguard` 的参数与 [MCP 工具](mcp-server.md)相同。工具只在入站业务请求阶段可用。
 
 ```ts
-request.on({family:'conversation'}).addHook(async (_, ctx) => {
-  const page = await ctx.tools.fetch({url:'https://example.org/', max_chars:1024})
+request.on({ family: 'conversation' }).addHook(async (_, ctx) => {
+  const page = await ctx.tools.fetch({
+    url: 'https://example.org/',
+    max_chars: 1024,
+  })
   ctx.state.title = page.title
 })
 ```
 
-每次脚本执行最多调用 3 次，工具等待总预算为 15 秒，单次参数和结果各不超过 64 KiB。工具在原请求内独立结算，渠道重试不重放入站脚本。工具不可用、超时或失败时 Promise 被拒绝。草稿调用只返回模拟结果，不产生工具费用。
+调用受原调用方的工具权限、分组、预算和网关网络策略限制。管理员使用用户 Hook 时，需要开启 `user_hook.enabled`，并按需开启 `user_hook.allow_search`、`user_hook.allow_fetch` 和 `user_hook.allow_safeguard`。其他用户能力的开关分别是 `allow_model_rewrite`、`allow_respond` 和 `allow_routing_hints`。
 
-具有根管理员权限的调用方可向 `PUT /api/option/batch` 提交以下配置，同时启用用户脚本、模型改写和搜索。只需按费用降级模型时可省略搜索选项。渠道、用户和密钥原有的权限限制仍然生效。
+每次执行最多调用 3 次工具，总等待预算为 15 秒，单次参数与结果各不超过 64 KiB。工具调用单独结算，渠道重试不会重放入站脚本。超时会拒绝 Promise，草稿测试只返回模拟结果，不产生费用。
 
-```json
-{
-  "options": [
-    {"key": "user_hook.enabled", "value": true},
-    {"key": "user_hook.allow_model_rewrite", "value": true},
-    {"key": "user_hook.allow_search", "value": true}
-  ]
-}
+## 编辑器与沙箱
+
+管理员通过 `PUT /api/option/hookjs` 保存 Hook 配置。用户脚本保存在 `user_hooks`，使用 `revision` 防止覆盖他人修改。Monaco 提供严格类型检查。修改 `web/scripts/hook-types.d.ts.in` 后，从仓库根目录运行 `node web/scripts/generate-hook-types.mjs` 更新在线声明。
+
+Go 版 esbuild 将 TypeScript 转换为 JavaScript。QuickJS 运行在 wazero 的 WASI 沙箱中，通过受控宿主函数执行异步工具调用。管理员实例内存上限为 64 MiB，默认执行时间 200 毫秒。用户实例内存上限为 16 MiB，执行时间 100 毫秒，源码上限 32 KiB。每个进程最多驻留 64 个用户脚本，并同时执行 8 个用户调用。
+
+构建时启用 `hookjs_wasi`。重建沙箱时使用 Emscripten 7.0.1 运行 `sh pkg/hookjs/wasm/build.sh`。Hook 契约测试使用以下命令。
+
+```bash
+go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/... ./service/redaction/... ./service/mcp/...
 ```
 
-## 编辑器与运行环境
+## 在 Playground 试运行
 
-管理员保存接口 `PUT /api/option/hookjs` 在发布前检查语法，失败时返回字段和行号。用户脚本保存在 `user_hooks`，使用 `revision` 控制并发修改。Monaco 提供严格类型检查。外部 IDE 只需加载对应权限的 `types.global.d.ts` 或 `types.user.d.ts`。修改 `web/scripts/hook-types.d.ts.in` 后从仓库根目录运行 `node web/scripts/generate-hook-types.mjs`，同步编辑器与下载接口的声明。
+Playground 聊天中的 **临时 Hook** 可以对即将发出的请求试运行草稿。测试通过 `POST /pg/hookjs/test` 执行，遵守用户级限制，不保存脚本，也不产生费用。结果显示处理方式、返回内容和脱敏命中的区间。
 
-Go 版 esbuild 将 TypeScript 转成 JavaScript。QuickJS 在 wazero 的 WASI 沙箱执行，通过宿主函数完成受控调用，随后继续执行 Promise。管理员实例内存上限为 64 MiB，默认执行时间 200 毫秒。用户实例为 16 MiB 和 100 毫秒，源码上限 32 KiB，每进程最多驻留 64 个用户脚本和并发执行 8 个用户调用。工具等待单独计时。
+## 故障排查
 
-构建时启用 `hookjs_wasi`。重建沙箱时使用 Emscripten 7.0.1 执行 `sh pkg/hookjs/wasm/build.sh`。从仓库根目录运行 `go test -tags hookjs_wasi ./pkg/hookjs/... ./middleware/... ./service/redaction/... ./service/mcp/...` 检查脚本契约。
+| 现象 | 处理 |
+| --- | --- |
+| 保存时提示语法错误 | 按编辑器标出的字段和行号修改后重新保存。 |
+| 用户脚本绑定后没有执行 | 确认脚本已启用并绑定到当前 API 密钥。 |
+| 模型改写没有生效 | 检查最终模型是否在密钥、分组和虚拟模型允许的范围内。 |
+| 工具调用被拒绝 | 检查对应 `user_hook.allow_*` 开关、调用方权限和请求阶段。 |
+| 回答直接返回被拒绝 | 管理员尚未开启 `allow_respond`。 |
+| 脚本超时或超出内存 | 减少循环、复制的大段正文和临时对象。 |
+| 流式帧没有被脚本接收 | 确认规则显式注册了 `stream.frame`。 |
