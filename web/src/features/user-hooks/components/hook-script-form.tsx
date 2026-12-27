@@ -43,9 +43,11 @@ export function UserHookScriptForm(props: {
   guardrails: UserHookGuardrails
   form: UseFormReturn<UserHookFormValues>
   compileLine?: number
+  idPrefix?: string
 }) {
   const { t } = useTranslation()
   const id = useId()
+  const nameId = props.idPrefix ? `${props.idPrefix}-name` : `${id}-name`
   const script = useWatch({ control: props.form.control, name: 'script' })
   const mode = useWatch({ control: props.form.control, name: 'mode' })
   const enabled = useWatch({ control: props.form.control, name: 'enabled' })
@@ -85,17 +87,17 @@ export function UserHookScriptForm(props: {
       </SideDrawerSection>
       <div className='grid gap-4 sm:grid-cols-2'>
         <Field data-invalid={!!errors.name}>
-          <FieldLabel htmlFor={`${id}-name`}>{t('Name')}</FieldLabel>
+          <FieldLabel htmlFor={nameId}>{t('Name')}</FieldLabel>
           <Input
-            id={`${id}-name`}
+            id={nameId}
             maxLength={128}
-            aria-describedby={errors.name ? `${id}-name-error` : undefined}
+            aria-describedby={errors.name ? `${nameId}-error` : undefined}
             aria-invalid={!!errors.name}
             {...props.form.register('name')}
           />
           {errors.name?.message && (
             <FieldDescription
-              id={`${id}-name-error`}
+              id={`${nameId}-error`}
               role='alert'
               className='text-destructive'
             >

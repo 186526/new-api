@@ -22,7 +22,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -31,6 +30,7 @@ import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { Toaster } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
 import { api } from '@/lib/api'
 
 import { UserHooksCard } from '..'
@@ -38,10 +38,10 @@ import { UserHooksCard } from '..'
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({
   lng: 'en',
-  resources: { en: { translation: {} } },
+  resources: { en: { translation: en.translation } },
 })
 
-const guardrails = {
+const guardrailsValue = {
   available: true,
   max_scripts: 10,
   max_script_bytes: 32768,
@@ -52,7 +52,7 @@ const guardrails = {
   runtime_bundled: true,
 }
 
-function renderCard(): void {
+function renderCard(guardrails?: typeof guardrailsValue): void {
   render(
     <QueryClientProvider
       client={
@@ -60,7 +60,7 @@ function renderCard(): void {
       }
     >
       <I18nextProvider i18n={i18n}>
-        <UserHooksCard />
+        <UserHooksCard guardrails={guardrails} />
         <Toaster />
       </I18nextProvider>
     </QueryClientProvider>
@@ -89,7 +89,7 @@ test('creates a script from the visible form and updates the list', async () => 
   ]
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/hooks/guardrails') {
-      return { data: { success: true, data: guardrails } }
+      return { data: { success: true, data: guardrailsValue } }
     }
     if (url === '/api/user/hooks') {
       return { data: { success: true, data: { hooks } } }
@@ -140,7 +140,7 @@ test('creates a script from the visible form and updates the list', async () => 
     expect(nameInputs[0]).toHaveValue('')
   })
   await user.type(screen.getByRole('textbox', { name: 'Name' }), 'New guard')
-  await user.click(screen.getByRole('button', { name: 'Save script' }))
+  await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
 
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -157,7 +157,7 @@ test('does not render or request scripts when guardrails are unavailable', async
   const get = vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
-      data: { ...guardrails, available: false },
+      data: { ...guardrailsValue, available: false },
     },
   })
 
@@ -170,7 +170,55 @@ test('does not render or request scripts when guardrails are unavailable', async
   expect(get).toHaveBeenCalledTimes(1)
 })
 
-test('filters scripts by name and distinguishes no matches from an empty list', async () => {
+test('opens the API key page from the empty script list', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/hooks') {
+      return { data: { success: true, data: { hooks: [] } } }
+    }
+    throw new Error(`unexpected request ${url}`)
+  })
+  const assign = vi.fn()
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...window.location, assign },
+  })
+
+  renderCard(guardrailsValue)
+
+  await user.click(
+    await screen.findByRole('button', { name: 'Go to API Keys' })
+  )
+  expect(assign).toHaveBeenCalledWith('/keys')
+})
+
+test('uses the guardrails passed by the page without fetching them twice', async () => {
+  const hook = {
+    id: 7,
+    name: 'Policy guard',
+    description: 'Checks incoming requests',
+    mode: 'gateway',
+    enabled: true,
+    revision: 1,
+    bound_tokens: 0,
+    created_time: 1,
+    updated_time: 1,
+  }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/hooks') {
+      return { data: { success: true, data: { hooks: [hook] } } }
+    }
+    throw new Error(`unexpected request ${url}`)
+  })
+
+  renderCard(guardrailsValue)
+
+  expect(await screen.findByText('Policy guard')).toBeVisible()
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(get).toHaveBeenCalledWith('/api/user/hooks')
+})
+
+test('shows the editor for a new draft when scripts exist', async () => {
   const user = userEvent.setup()
   const hook = {
     id: 7,
@@ -183,40 +231,18 @@ test('filters scripts by name and distinguishes no matches from an empty list', 
     created_time: 1,
     updated_time: 1,
   }
-  const hooks = [hook]
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/hooks/guardrails') {
-      return { data: { success: true, data: guardrails } }
-    }
     if (url === '/api/user/hooks') {
-      return { data: { success: true, data: { hooks } } }
+      return { data: { success: true, data: { hooks: [hook] } } }
     }
     return { data: { success: true, data: hook } }
   })
 
-  const view = render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <I18nextProvider i18n={i18n}>
-        <UserHooksCard />
-      </I18nextProvider>
-    </QueryClientProvider>
-  )
-  await screen.findByText('Policy guard')
-  const list = within(screen.getByRole('list', { name: 'Script list' }))
-  const search = screen.getByRole('searchbox', { name: 'Search by name' })
-  await user.type(search, 'missing')
-  expect(await screen.findByText('No scripts match')).toBeVisible()
-  expect(list.queryByText('Policy guard')).not.toBeInTheDocument()
+  renderCard(guardrailsValue)
 
-  hooks.length = 0
-  view.unmount()
-  renderCard()
-  expect(await screen.findByText('No scripts')).toBeVisible()
-  expect(screen.queryByText('No scripts match')).not.toBeInTheDocument()
+  expect(await screen.findByText('Policy guard')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'New script' }))
+  expect(await screen.findByRole('textbox', { name: 'Name' })).toHaveValue('')
 })
 
 test('updates an edited script with its loaded revision', async () => {
@@ -235,7 +261,7 @@ test('updates an edited script with its loaded revision', async () => {
   }
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/hooks/guardrails') {
-      return { data: { success: true, data: guardrails } }
+      return { data: { success: true, data: guardrailsValue } }
     }
     if (url === '/api/user/hooks') {
       return { data: { success: true, data: { hooks: [hook] } } }
@@ -261,7 +287,7 @@ test('updates an edited script with its loaded revision', async () => {
       value: 'function requestHook(input) { return { action: "rewrite" } }',
     },
   })
-  await user.click(screen.getByRole('button', { name: 'Save script' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
 
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith(

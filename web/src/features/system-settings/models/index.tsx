@@ -22,12 +22,8 @@ import {
   AUTO_EFFORT_KEY,
   defaultAutoReasoningPolicy,
 } from './auto-reasoning-policy'
-import { defaultGatewayHookSettings } from './gateway-hook-defaults'
-import {
-  MODELS_DEFAULT_SECTION,
-  getModelsSectionContent,
-  getModelsSectionMeta,
-} from './section-registry.tsx'
+import { MODEL_HOOK_DEFAULTS } from './model-hook-settings-defaults'
+import { modelSettingsRegistry } from './section-registry.tsx'
 
 const defaultModelSettings: ModelSettings = {
   [AUTO_EFFORT_KEY]: JSON.stringify(defaultAutoReasoningPolicy),
@@ -73,7 +69,8 @@ const defaultModelSettings: ModelSettings = {
   'group_ratio_setting.group_special_usable_group': '{}',
   'model_deployment.ionet.api_key': '',
   'model_deployment.ionet.enabled': false,
-  ...defaultGatewayHookSettings,
+  ...MODEL_HOOK_DEFAULTS,
+  'global.hookjs': '{"fields":[]}',
 }
 
 export function ModelSettings() {
@@ -81,9 +78,9 @@ export function ModelSettings() {
     <SettingsPage
       routePath='/_authenticated/system-settings/models/$section'
       defaultSettings={defaultModelSettings}
-      defaultSection={MODELS_DEFAULT_SECTION}
-      getSectionContent={getModelsSectionContent}
-      getSectionMeta={getModelsSectionMeta}
+      defaultSection={modelSettingsRegistry.defaultSection}
+      getSectionContent={modelSettingsRegistry.getSectionContent}
+      getSectionMeta={modelSettingsRegistry.getSectionMeta}
     />
   )
 }

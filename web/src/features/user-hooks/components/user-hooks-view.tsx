@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { FileCode2 } from 'lucide-react'
+import { AlertCircle, FileCode2, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +31,14 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -60,6 +68,8 @@ export interface UserHooksViewProps {
   guardrails: UserHookGuardrails
   hooks: UserHookSummary[]
   hooksLoading: boolean
+  hooksError: boolean
+  onRetryHooks: () => void
   selectedId: number | null
   onSelectedIdChange: (id: number | null) => void
   form: UseFormReturn<UserHookFormValues>
@@ -67,8 +77,32 @@ export interface UserHooksViewProps {
   onResetDraft: () => void
   onSaveNew: (values: UserHookFormValues) => Promise<UserHookDetail>
   onSaved: (hook: UserHookDetail) => void
+  loadHookList: () => Promise<void>
   defaults: UserHookFormValues
   loadRevision: number
+}
+
+function ScriptLoadError(props: { onRetry: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant='icon'>
+          <AlertCircle />
+        </EmptyMedia>
+        <EmptyTitle>{t('hooks.user.listUnavailable')}</EmptyTitle>
+        <EmptyDescription>
+          {t('hooks.user.listUnavailableHelp')}
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button variant='outline' onClick={props.onRetry}>
+          <RefreshCw data-icon='inline-start' />
+          {t('Retry')}
+        </Button>
+      </EmptyContent>
+    </Empty>
+  )
 }
 
 export function UserHooksView(props: UserHooksViewProps) {
@@ -85,8 +119,7 @@ export function UserHooksView(props: UserHooksViewProps) {
   const baselineRef = useRef(JSON.stringify(props.defaults))
   const lastLoadRevision = useRef(props.loadRevision)
   const [revision, setRevision] = useState<number>()
-  const dirty = JSON.stringify(props.form.watch()) !== baselineRef.current
-  const unsaved = dirty && !savePending
+  const unsaved = JSON.stringify(props.form.watch()) !== baselineRef.current
   const saveFallback = t('Could not save the script')
 
   useEffect(() => {
@@ -189,6 +222,108 @@ export function UserHooksView(props: UserHooksViewProps) {
     }
   }
 
+  function renderList() {
+    return (
+      <div className='grid gap-6 xl:grid-cols-[300px_minmax(0,1fr)]'>
+        <UserHookScriptList
+          hooks={props.hooks}
+          selectedId={selectedId}
+          count={props.hooks.length}
+          limit={props.guardrails.max_scripts}
+          loading={props.hooksLoading}
+          busy={busy || deleting}
+          onSelect={(id) => void selectScript(id)}
+          onCreate={props.onCreateDraft}
+          onCopy={() => void copyScript()}
+          onDelete={() => void requestDelete()}
+          onToggle={(hook, enabled) => void toggleScript(hook, enabled)}
+        />
+        <form
+          className='min-w-0 border-t pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-6'
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveScript()
+          }}
+          noValidate
+          onKeyDown={(event) => {
+            if (
+              event.key === 'Enter' &&
+              event.target instanceof HTMLInputElement
+            ) {
+              event.preventDefault()
+            }
+          }}
+        >
+          <UserHookScriptForm
+            guardrails={props.guardrails}
+            idPrefix='user-hook'
+            form={props.form}
+            compileLine={scriptErrorLine}
+          />
+          <Button
+            type='button'
+            disabled={savePending || busy}
+            className='mt-4'
+            onClick={() => void saveScript()}
+          >
+            {savePending ? t('Saving...') : t('Save script')}
+          </Button>
+          <UserHooksTestPanel
+            form={props.form}
+            onErrorLine={setScriptErrorLine}
+            onSave={() => void saveScript()}
+            onReset={props.onResetDraft}
+            dirty={unsaved}
+            timeoutMs={props.guardrails.timeout_ms}
+          />
+        </form>
+      </div>
+    )
+  }
+
+  function renderEmpty() {
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant='icon'>
+            <FileCode2 />
+          </EmptyMedia>
+          <EmptyTitle>{t('hooks.user.empty.title')}</EmptyTitle>
+          <EmptyDescription>
+            {t('hooks.user.empty.description')}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className='flex-row flex-wrap justify-center'>
+          <Button onClick={createFirstScript}>
+            <FileCode2 data-icon='inline-start' />
+            {t('New script')}
+          </Button>
+          <Button
+            variant='outline'
+            onClick={() => {
+              window.location.assign('/keys')
+            }}
+          >
+            {t('Go to API Keys')}
+          </Button>
+        </EmptyContent>
+      </Empty>
+    )
+  }
+
+  function renderScriptArea() {
+    if (props.hooksError) {
+      return <ScriptLoadError onRetry={props.onRetryHooks} />
+    }
+    if (props.hooks.length > 0) return renderList()
+    return renderEmpty()
+  }
+
+  function createFirstScript() {
+    props.onCreateDraft()
+    document.querySelector<HTMLInputElement>('#user-hook-name')?.focus()
+  }
+
   async function requestDelete() {
     if (selectedId === null) return
     setBusy(true)
@@ -273,6 +408,7 @@ export function UserHooksView(props: UserHooksViewProps) {
           setRevision(hook.revision)
           props.onSelectedIdChange(hook.id)
           props.onSaved(hook)
+          void props.loadHookList()
           saved = true
         } catch (error) {
           const line = hookErrorLine(error)
@@ -304,61 +440,7 @@ export function UserHooksView(props: UserHooksViewProps) {
           </div>
         </div>
       </CardHeader>
-      <CardContent>
-        <div className='grid gap-6 xl:grid-cols-[300px_minmax(0,1fr)]'>
-          <UserHookScriptList
-            hooks={props.hooks}
-            selectedId={selectedId}
-            count={props.hooks.length}
-            limit={props.guardrails.max_scripts}
-            loading={props.hooksLoading}
-            busy={busy || deleting}
-            onSelect={(id) => void selectScript(id)}
-            onCreate={props.onCreateDraft}
-            onCopy={() => void copyScript()}
-            onDelete={() => void requestDelete()}
-            onToggle={(hook, enabled) => void toggleScript(hook, enabled)}
-          />
-          <form
-            className='min-w-0 border-t pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-6'
-            onSubmit={(event) => {
-              event.preventDefault()
-              void saveScript()
-            }}
-            noValidate
-            onKeyDown={(event) => {
-              if (
-                event.key === 'Enter' &&
-                event.target instanceof HTMLInputElement
-              ) {
-                event.preventDefault()
-              }
-            }}
-          >
-            <UserHookScriptForm
-              guardrails={props.guardrails}
-              form={props.form}
-              compileLine={scriptErrorLine}
-            />
-            <Button
-              type='button'
-              disabled={savePending || busy}
-              className='mt-4'
-              onClick={() => void saveScript()}
-            >
-              {savePending ? t('Saving...') : t('Save script')}
-            </Button>
-            <UserHooksTestPanel
-              form={props.form}
-              onErrorLine={setScriptErrorLine}
-              onSave={() => void saveScript()}
-              onReset={props.onResetDraft}
-              dirty={unsaved}
-              timeoutMs={props.guardrails.timeout_ms}
-            />
-          </form>
-        </div>
-      </CardContent>
+      <CardContent>{renderScriptArea()}</CardContent>
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={(open) => {

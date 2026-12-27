@@ -134,6 +134,7 @@ Commits follow the prefixes already in history (`fix:`, `refactor:`, `docs:`, `s
 | `image-limit.md` | `relay/common/image_limit.go`, `relay/image_limit.go`, or any code that counts images in a request |
 | `websearch.md` | `service/websearch/`, the five search and fetch routes, or `tools-search` / `tools-fetch` |
 | `playground.md` | a `/pg` route, the playground group header, or a playground workbench |
+| `gateway replay` | a `/api/replays` route, `service/replay/`, replay capture in gateway policy, or a replay workbench. Read `docs/gateway-replay.md`. |
 | `systemone.md` | the System One contract, `relay/systemone_*`, or `relaykit/systemone/` |
 | `region-lease.md` | `REGION_LEASE_ENABLED`, `model/region_pool.go`, `model/quota_reserve.go`, or the user and token quota ledgers |
 | `process-lifecycle.md` | `SERVER_ROLE`, `REGION`, `main.go`'s startup or shutdown path, `middleware/draining.go`, or error-log persistence (`ERROR_LOG_ENABLED`) |
@@ -168,10 +169,10 @@ Commits follow the prefixes already in history (`fix:`, `refactor:`, `docs:`, `s
 ## Fork-owned contracts
 
 - `docs/gateway-hooks.md` covers TypeScript rules, QuickJS/WASI, tool permissions, and generated declarations. Use `node web/scripts/generate-hook-types.mjs` after editing `web/scripts/hook-types.d.ts.in`. Run `go test -tags hookjs_wasi ./pkg/hookjs/... ./service/redaction/... ./middleware/... ./relay/... ./controller/... ./model/...`.
-- `service/session_usage*.go` captures reliable session identity before routing and records net settlement even with Hooks off. Keep independent child charges and one root request count. `model/session_usage*.go` uses the primary database. Hard limits and replay policy are in `docs/gateway-intelligence.md`.
+- `service/session_usage*.go` captures reliable session identity before routing and records net settlement even with Hooks off. Keep independent child charges and one root request count. `model/session_usage*.go` uses the primary database. Hard limits and gateway policy defaults are in `docs/gateway-intelligence.md`; snapshot capture, offline and live replay, and reports are in `docs/gateway-replay.md`.
 - `relaykit/README.md` documents IR, conversion diagnostics and protocol-specific loss handling. Preserve unknown Claude members, breakpoint budgets, tool pairing and the order in `relaykit/relayconvert/internal/pipeline`. See `docs/responses-compaction.md` for compact triggers and encrypted carry.
 - `docs/mcp-server.md` describes search, fetch and Safeguard. `docs/claude-server-search.md` covers hosted calls. Preserve single charging across retries and the Playground-only server tool trace. See `docs/fetch-paging.md`, `docs/fetch-code.md` and `docs/fetch-eval.md` before changing extraction.
 - `docs/plugin-api/v1.md` and `v1.d.ts` define the public task plugin API. Preserve third-party v1 plugins and provider-specific behavior.
-- `web/src/features/api-docs/` owns client routing, protocol examples, the MCP and Hook guides, filter and command search. Preserve legacy hashes and `/docs/hooks`. Keep `/pg` group resolution, tool paging and System One interfaces in sync with `.agents/rules/playground.md`.
+- `web/src/features/api-docs/` owns client routing, protocol examples, the Replay and Hook guides, filter and command search. Preserve the `/docs` anchors `#replay` and `#hooks`, plus the `/docs/hooks` alias. Keep `/pg` group resolution, tool paging and System One interfaces in sync with `.agents/rules/playground.md`.
 - Locale key changes follow `.agents/skills/i18n-translate/SKILL.md` and `bun run i18n:sync`. Keep all seven locales synchronized.
 - The parent repository owns `kubernetes/new-api/deploys/` and `kubernetes/new-api/monitoring/`, including the Grafana dashboard and Prometheus alerts. Release rules above apply to the gitlink and image tags.

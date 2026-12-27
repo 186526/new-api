@@ -1,3 +1,21 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
@@ -17,7 +35,6 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
-import { markServerErrorHandled } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -30,22 +47,13 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import type { UpdateOptionResponse } from '../types'
-import { HookJSEditor } from './hookjs-editor'
+import type { ModelHookSettingsDefaults } from './model-hook-settings-defaults'
 
-export type GatewayHookFormValues = {
+export type ModelHookSettingsValues = {
   effortTailModelIDs: string
   textToolCallRecovery: string
   streamRepeatDetection: boolean
   localFetchUserAgent: string
-  hookjs: string
-}
-
-export type GatewayHookDefaults = {
-  'global.effort_tail_model_ids': string
-  'global.text_tool_call_recovery': string
-  'general_setting.stream_repeat_detection': boolean
-  'websearch_setting.local_fetch_user_agent': string
-  'global.hookjs': string
 }
 
 type PolicyDraft = {
@@ -56,37 +64,36 @@ type PolicyDraft = {
 }
 
 function formattedJSON(raw: string, fallback: string): string {
-  const trimmed = (raw ?? '').trim()
-  if (!trimmed) {
-    return fallback
-  }
+  const trimmed = raw.trim()
+  if (!trimmed) return fallback
   try {
     return JSON.stringify(JSON.parse(trimmed), null, 2)
   } catch {
-    // Keep the stored text so the administrator sees what the server holds
-    // and the save reports the parse error instead of losing the value.
     return trimmed
   }
 }
 
 function parseStringList(raw: string): string {
   try {
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.join('\n') : raw
+    const value: unknown = JSON.parse(raw)
+    return Array.isArray(value) ? value.join('\n') : raw
   } catch {
     return raw
   }
 }
 
-function stringListToJSON(text: string): string {
-  const entries = text
-    .split(/[\n,]+/)
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-  return JSON.stringify(entries)
+function stringListToJSON(value: string): string {
+  return JSON.stringify(
+    value
+      .split(/[\n,]+/)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  )
 }
 
-function toFormValues(defaults: GatewayHookDefaults): GatewayHookFormValues {
+function toFormValues(
+  defaults: ModelHookSettingsDefaults
+): ModelHookSettingsValues {
   return {
     effortTailModelIDs: parseStringList(
       defaults['global.effort_tail_model_ids']
@@ -95,46 +102,37 @@ function toFormValues(defaults: GatewayHookDefaults): GatewayHookFormValues {
       defaults['global.text_tool_call_recovery'],
       '{"enabled":false,"all_channels":true}'
     ),
-    streamRepeatDetection: Boolean(
-      defaults['general_setting.stream_repeat_detection']
-    ),
-    localFetchUserAgent:
-      defaults['websearch_setting.local_fetch_user_agent'] ?? '',
-    hookjs: defaults['global.hookjs'] || '{"fields":[]}',
+    streamRepeatDetection: defaults['general_setting.stream_repeat_detection'],
+    localFetchUserAgent: defaults['websearch_setting.local_fetch_user_agent'],
   }
 }
 
-function parsePolicyDraft(raw: string): PolicyDraft {
-  const parsed: unknown = JSON.parse(raw)
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+function parsePolicyDraft(raw: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(raw)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('The recovery policy must be a JSON object.')
   }
-  return parsed as PolicyDraft
+  return value as PolicyDraft
 }
 
-export function GatewayHookSection(props: {
-  defaultValues: GatewayHookDefaults
+export function ModelHookSettingsCard(props: {
+  defaultValues: ModelHookSettingsDefaults
 }) {
   const { t } = useTranslation()
   const initial = useMemo(
     () => toFormValues(props.defaultValues),
     [props.defaultValues]
   )
-  const form = useForm<GatewayHookFormValues>({ defaultValues: initial })
+  const form = useForm<ModelHookSettingsValues>({ defaultValues: initial })
   const { reset } = form
+
   useEffect(() => {
     reset(toFormValues(props.defaultValues), { keepDirtyValues: true })
-  }, [reset, props.defaultValues])
+  }, [props.defaultValues, reset])
 
   const save = useMutation({
-    mutationFn: async (values: GatewayHookFormValues) => {
-      parsePolicyDraft(values.textToolCallRecovery)
-      let hookjs: unknown
-      try {
-        hookjs = JSON.parse(values.hookjs)
-      } catch {
-        throw new Error(t('The Hook setting is not valid JSON.'))
-      }
+    mutationFn: async (values: ModelHookSettingsValues) => {
+      const recovery = parsePolicyDraft(values.textToolCallRecovery)
       const response = await api.put<UpdateOptionResponse>(
         '/api/option/batch',
         {
@@ -145,9 +143,7 @@ export function GatewayHookSection(props: {
             },
             {
               key: 'global.text_tool_call_recovery',
-              value: JSON.stringify(
-                parsePolicyDraft(values.textToolCallRecovery)
-              ),
+              value: JSON.stringify(recovery),
             },
             {
               key: 'general_setting.stream_repeat_detection',
@@ -157,7 +153,6 @@ export function GatewayHookSection(props: {
               key: 'websearch_setting.local_fetch_user_agent',
               value: values.localFetchUserAgent.trim(),
             },
-            { key: 'global.hookjs', value: JSON.stringify(hookjs) },
           ],
         }
       )
@@ -168,33 +163,22 @@ export function GatewayHookSection(props: {
   const submit = form.handleSubmit(async (values) => {
     try {
       await save.mutateAsync(values)
+      form.reset(values)
+      toast.success(t('Setting updated successfully'))
     } catch (cause) {
-      markServerErrorHandled(cause)
       toast.error(getServerErrorMessage(cause, t('Failed to update setting')))
-      return
     }
-    form.reset(values)
-    toast.success(t('Setting updated successfully'))
   })
 
   return (
-    <SettingsSection title={t('Gateway hooks')}>
+    <SettingsSection title={t('Model request handling')}>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Scripts run in a sandbox. requestHook changes or refuses a request before it goes upstream. responseHook rewrites one complete answer. A streamed answer can be observed only when it ends.'
+          'These options affect request handling outside gateway Hook scripts.'
         )}
       </p>
       <Form {...form}>
         <SettingsForm onSubmit={submit} noValidate>
-          <HookJSEditor
-            control={form.control}
-            name='hookjs'
-            label={t('Hook scripts')}
-            description={t(
-              'Each key matches a group, then a model, then the empty key as the fallback.'
-            )}
-          />
-
           <SettingsControlGroup>
             <FormField
               control={form.control}
@@ -259,7 +243,6 @@ export function GatewayHookSection(props: {
               )}
             />
           </SettingsControlGroup>
-
           <FormField
             control={form.control}
             name='streamRepeatDetection'
@@ -279,14 +262,14 @@ export function GatewayHookSection(props: {
                     onCheckedChange={field.onChange}
                   />
                 </FormControl>
-                <FormMessage />
               </FormItem>
             )}
           />
-
           <SettingsPageFormActions
             onSave={() => void submit()}
+            onReset={() => reset()}
             isSaving={save.isPending}
+            isResetDisabled={!form.formState.isDirty}
           />
         </SettingsForm>
       </Form>

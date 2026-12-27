@@ -49,6 +49,14 @@ type SettingsPageProps<
     settings: TSettings,
     raw: SystemOption[] | undefined
   ) => TSettings
+  useSettingsQuery?: () => SettingsQuery
+}
+
+type SettingsQuery = {
+  data: { data: SystemOption[] } | undefined
+  isLoading: boolean
+  isError: boolean
+  refetch: () => unknown
 }
 
 type SettingsPageFrameProps = {
@@ -110,9 +118,10 @@ export function SettingsPage<
   extraArgs,
   loadingMessage = 'Loading settings...',
   resolveSettings,
+  useSettingsQuery = useSystemOptions,
 }: SettingsPageProps<TSettings, TSectionId, TExtraArgs>) {
   const { t } = useTranslation()
-  const { data, isLoading, isError, refetch } = useSystemOptions()
+  const { data, isLoading, isError, refetch } = useSettingsQuery()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const params = useParams({ from: routePath as any })
   const activeSection = (params?.section ?? defaultSection) as TSectionId

@@ -21,7 +21,6 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { UserHooksCard } from '@/features/user-hooks'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -82,9 +81,6 @@ export function Profile() {
                 {canConfigureSidebar && <SidebarModulesCard />}
               </div>
             </div>
-          </CardStaggerItem>
-          <CardStaggerItem>
-            <UserHooksCard />
           </CardStaggerItem>
         </CardStaggerContainer>
       </div>

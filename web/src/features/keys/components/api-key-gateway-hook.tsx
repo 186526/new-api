@@ -53,7 +53,9 @@ export function ApiKeyGatewayHook(props: ApiKeyGatewayHookProps) {
         <Button
           variant='link'
           size='sm'
-          render={<a href={new URL('/profile', window.location.origin).href} />}
+          render={
+            <a href={new URL('/user-hooks', window.location.origin).href} />
+          }
         >
           {t('Manage scripts')}
         </Button>

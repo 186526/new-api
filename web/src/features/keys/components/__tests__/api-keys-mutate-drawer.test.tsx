@@ -786,7 +786,10 @@ describe('API key gateway Hook', () => {
     changeInput(getControlByLabel('Name'), 'gateway-hook')
     expect(
       await screen.findByRole('button', { name: 'Manage scripts' })
-    ).toHaveAttribute('href', new URL('/profile', window.location.origin).href)
+    ).toHaveAttribute(
+      'href',
+      new URL('/user-hooks', window.location.origin).href
+    )
     const gatewayHook = await screen.findByRole('combobox', {
       name: 'keys.role.gatewayHook',
     })

@@ -25,9 +25,11 @@ import {
 } from '@tanstack/react-router'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
 
 import { SearchProvider } from '@/context/search-provider'
+import en from '@/i18n/locales/en.json'
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
@@ -36,7 +38,12 @@ import { CommandMenu } from '../command-menu'
 import { Search } from '../search'
 
 const adminEntries = ['Channels', 'Models', 'Users', 'Redemption Codes']
-const superAdminEntries = ['System Info', 'Task Plugins', 'System Settings']
+const superAdminEntries = [
+  'System Info',
+  'Task Plugins',
+  'Gateway Hook',
+  'System Settings',
+]
 
 // jsdom lacks the Web Animations API the menu's scroll area waits on.
 const getAnimationsDescriptor = Object.getOwnPropertyDescriptor(
@@ -45,6 +52,7 @@ const getAnimationsDescriptor = Object.getOwnPropertyDescriptor(
 )
 
 beforeAll(() => {
+  i18next.addResourceBundle('en', 'translation', en.translation)
   Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
     configurable: true,
     value: () => [],
@@ -112,6 +120,20 @@ test('regular users only find their own console pages in search', async () => {
   for (const entry of [...adminEntries, ...superAdminEntries]) {
     expect(entries).not.toContain(entry)
   }
+})
+
+test('search finds both Hook pages for a regular user', async () => {
+  const entries = await searchEntriesFor(ROLE.USER)
+
+  expect(entries).toContain('User Hook')
+  expect(entries).not.toContain('Gateway Hook')
+})
+
+test('search finds User Hook and Gateway Hook for a super administrator', async () => {
+  const entries = await searchEntriesFor(ROLE.SUPER_ADMIN)
+
+  expect(entries).toContain('User Hook')
+  expect(entries).toContain('Gateway Hook')
 })
 
 test('admins find admin pages in search but not super admin pages', async () => {

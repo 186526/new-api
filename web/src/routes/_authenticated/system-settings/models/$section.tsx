@@ -19,10 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { ModelSettings } from '@/features/system-settings/models'
-import {
-  MODELS_DEFAULT_SECTION,
-  MODELS_SECTION_IDS,
-} from '@/features/system-settings/models/section-registry.tsx'
+import { modelSettingsRegistry } from '@/features/system-settings/models/section-registry.tsx'
 
 export const Route = createFileRoute(
   '/_authenticated/system-settings/models/$section'
@@ -35,6 +32,14 @@ export const Route = createFileRoute(
         replace: true,
       })
     }
+    if (params.section === 'hooks') {
+      throw redirect({
+        to: '/system-settings/hooks/$section',
+        params: { section: 'scripts' },
+        replace: true,
+        statusCode: 308,
+      })
+    }
     if (params.section === 'routing-reliability') {
       throw redirect({
         to: '/system-settings/request-policies/$section',
@@ -42,11 +47,11 @@ export const Route = createFileRoute(
         replace: true,
       })
     }
-    const validSections = MODELS_SECTION_IDS as unknown as string[]
+    const validSections = modelSettingsRegistry.sectionIds as readonly string[]
     if (!validSections.includes(params.section)) {
       throw redirect({
         to: '/system-settings/models/$section',
-        params: { section: MODELS_DEFAULT_SECTION },
+        params: { section: modelSettingsRegistry.defaultSection },
       })
     }
   },

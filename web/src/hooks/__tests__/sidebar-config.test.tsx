@@ -18,20 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, renderHook } from '@testing-library/react'
+import i18next from 'i18next'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { checkIsActive } from '@/components/layout/lib/url-utils'
+import type { NavGroup } from '@/components/layout/types'
 import {
   parseSidebarModulesAdmin,
   serializeSidebarModulesAdmin,
 } from '@/features/system-settings/maintenance/config'
+import en from '@/i18n/locales/en.json'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { useSidebarConfig } from '../use-sidebar-config'
 import { useSidebarData } from '../use-sidebar-data'
 
 beforeEach(() => {
+  i18next.addResourceBundle('en', 'translation', en.translation)
   vi.stubGlobal('localStorage', {
     getItem: () => null,
     setItem: () => undefined,
@@ -45,7 +50,20 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function sidebarItems(navGroups: NavGroup[]) {
+  return navGroups.flatMap((group) =>
+    group.items.flatMap((item) =>
+      'items' in item && item.items ? item.items : [item]
+    )
+  )
+}
+
+function sidebarFor(
+  admin?: object,
+  user?: object,
+  canConfigure = true,
+  role = ROLE.SUPER_ADMIN
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -55,7 +73,7 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
   useAuthStore.getState().auth.setUser({
     id: 1,
     username: 'alice',
-    role: 1,
+    role,
     permissions: { sidebar_settings: canConfigure },
     sidebar_modules: user ? JSON.stringify(user) : '',
   })
@@ -129,9 +147,7 @@ describe('audit log sidebar entry', () => {
     config.console.audit = false
     const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
     const { result } = sidebarFor(saved)
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
+    const titles = sidebarItems(result.current).map((item) => item.title)
     expect(titles).not.toContain('Audit Logs')
     expect(titles).toContain('Usage Logs')
   })
@@ -173,10 +189,84 @@ describe('audit log sidebar entry', () => {
 
   it('hiding Usage Logs does not hide the independently configured Audit Logs entry', () => {
     const { result } = sidebarFor({ console: { enabled: true, log: false } })
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
+    const titles = sidebarItems(result.current).map((item) => item.title)
     expect(titles).not.toContain('Usage Logs')
     expect(titles).toContain('Audit Logs')
   })
+})
+
+describe('user hook sidebar entry', () => {
+  it('shows User Hook under the console by default', () => {
+    const { result } = sidebarFor()
+    const general = result.current.find((group) => group.id === 'general')
+    expect(general?.items.map((item) => item.title)).toContain('User Hook')
+    expect(
+      general?.items.find((item) => item.title === 'User Hook')
+    ).toHaveProperty('url', '/user-hooks')
+  })
+
+  it.each([
+    [{ console: { enabled: true, userHook: false } }, undefined],
+    [{ console: { enabled: false, userHook: true } }, undefined],
+    [undefined, { console: { enabled: true, userHook: false } }],
+  ])('admin or user disablement hides User Hook (%j, %j)', (admin, user) => {
+    const { result } = sidebarFor(admin, user)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'User Hook')
+    ).toBe(false)
+  })
+})
+
+describe('Hook sidebar entries', () => {
+  it('shows User Hook and Gateway Hook for legacy configurations', () => {
+    const { result } = sidebarFor(
+      {
+        console: { enabled: true, log: true },
+        admin: { enabled: true, setting: true },
+      },
+      {
+        console: { enabled: true, log: true },
+        admin: { enabled: true, setting: true },
+      }
+    )
+    const items = sidebarItems(result.current)
+    expect(items).toContainEqual(
+      expect.objectContaining({ title: 'User Hook', url: '/user-hooks' })
+    )
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        title: 'Gateway Hook',
+        url: '/system-settings/hooks/scripts',
+      })
+    )
+  })
+
+  it.each([
+    [{ console: { enabled: true, userHook: false } }, undefined],
+    [{ console: { enabled: false } }, { console: { userHook: true } }],
+    [undefined, { console: { enabled: true, userHook: false } }],
+  ])('hides User Hook from admin and user settings (%j, %j)', (admin, user) => {
+    const { result } = sidebarFor(admin, user)
+    expect(
+      sidebarItems(result.current).some((item) => item.title === 'User Hook')
+    ).toBe(false)
+  })
+
+  it.each([
+    [{ admin: { enabled: true, hook: false } }, undefined],
+    [{ admin: { enabled: false } }, { admin: { hook: true } }],
+    [undefined, { admin: { enabled: true, hook: false } }],
+  ])(
+    'hides Gateway Hook from admin and user settings (%j, %j)',
+    (admin, user) => {
+      const { result } = sidebarFor(admin, user)
+      expect(
+        sidebarItems(result.current).some(
+          (item) => item.title === 'Gateway Hook'
+        )
+      ).toBe(false)
+    }
+  )
 })

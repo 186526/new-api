@@ -20,14 +20,10 @@ import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import { ClaudeSettingsCard } from './claude-settings-card'
-import { defaultGatewayHookSettings } from './gateway-hook-defaults'
-import {
-  GatewayHookSection,
-  type GatewayHookDefaults,
-} from './gateway-hook-section'
 import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
+import { MODEL_HOOK_SECTION } from './model-hook-settings-section'
 import { ReasoningSettingsCard } from './reasoning-settings-card'
 
 function formatJsonForEditor(value: string, fallback: string) {
@@ -40,7 +36,7 @@ function formatJsonForEditor(value: string, fallback: string) {
   }
 }
 
-const MODELS_SECTIONS = [
+const modelSectionsBeforeHook = [
   {
     id: 'global',
     titleKey: 'Global Model Configuration',
@@ -138,42 +134,6 @@ const MODELS_SECTIONS = [
     ),
   },
   {
-    id: 'hooks',
-    titleKey: 'Gateway hooks',
-    build: (settings: ModelSettings) => {
-      // defaultModelSettings lists every key this page reads, so the stored
-      // value is hydrated here; gateway-hook-defaults holds the shapes a fresh
-      // install gets before the options arrive.
-      const hookSettings = settings as ModelSettings &
-        Partial<GatewayHookDefaults>
-      return (
-        <GatewayHookSection
-          defaultValues={{
-            'global.effort_tail_model_ids':
-              hookSettings['global.effort_tail_model_ids'] ??
-              defaultGatewayHookSettings['global.effort_tail_model_ids'],
-            'global.text_tool_call_recovery':
-              hookSettings['global.text_tool_call_recovery'] ??
-              defaultGatewayHookSettings['global.text_tool_call_recovery'],
-            'general_setting.stream_repeat_detection':
-              hookSettings['general_setting.stream_repeat_detection'] ??
-              defaultGatewayHookSettings[
-                'general_setting.stream_repeat_detection'
-              ],
-            'websearch_setting.local_fetch_user_agent':
-              hookSettings['websearch_setting.local_fetch_user_agent'] ??
-              defaultGatewayHookSettings[
-                'websearch_setting.local_fetch_user_agent'
-              ],
-            'global.hookjs':
-              hookSettings['global.hookjs'] ??
-              defaultGatewayHookSettings['global.hookjs'],
-          }}
-        />
-      )
-    },
-  },
-  {
     id: 'model-deployment',
     titleKey: 'Model Deployment',
     build: (settings: ModelSettings) => (
@@ -185,19 +145,23 @@ const MODELS_SECTIONS = [
       />
     ),
   },
-] as const
+]
 
-export type ModelSectionId = (typeof MODELS_SECTIONS)[number]['id']
+const modelSections = [...modelSectionsBeforeHook, MODEL_HOOK_SECTION] as const
+
+export type ModelSectionId = (typeof modelSections)[number]['id']
 
 const modelsRegistry = createSectionRegistry<ModelSectionId, ModelSettings>({
-  sections: MODELS_SECTIONS,
+  sections: modelSections,
   defaultSection: 'global',
   basePath: '/system-settings/models',
   urlStyle: 'path',
 })
 
-export const MODELS_SECTION_IDS = modelsRegistry.sectionIds
-export const MODELS_DEFAULT_SECTION = modelsRegistry.defaultSection
-export const getModelsSectionNavItems = modelsRegistry.getSectionNavItems
-export const getModelsSectionContent = modelsRegistry.getSectionContent
-export const getModelsSectionMeta = modelsRegistry.getSectionMeta
+export const modelSettingsRegistry = {
+  sectionIds: modelsRegistry.sectionIds,
+  defaultSection: modelsRegistry.defaultSection,
+  getSectionNavItems: modelsRegistry.getSectionNavItems,
+  getSectionContent: modelsRegistry.getSectionContent,
+  getSectionMeta: modelsRegistry.getSectionMeta,
+}

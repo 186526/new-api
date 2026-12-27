@@ -22,6 +22,7 @@ import {
   Box,
   ClipboardList,
   CreditCard,
+  FileCode2,
   FileText,
   FlaskConical,
   Key,
@@ -111,6 +112,11 @@ export function useSidebarData(): SidebarData {
             configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
             icon: ListTodo,
           },
+          {
+            title: t('console.userHookTitle'),
+            url: '/user-hooks',
+            icon: FileCode2,
+          },
         ],
       },
       {
@@ -176,9 +182,19 @@ export function useSidebarData(): SidebarData {
             requiredRole: ROLE.SUPER_ADMIN,
           },
           {
+            title: t('Gateway Hook'),
+            url: '/system-settings/hooks/scripts',
+            icon: FileCode2,
+            requiredRole: ROLE.SUPER_ADMIN,
+          },
+          {
             title: t('System Settings'),
             url: '/system-settings/site',
-            activeUrls: ['/system-settings'],
+            activeUrls: [
+              '/system-settings',
+              '/system-settings/hooks',
+              '/system-settings/hooks/scripts',
+            ],
             icon: Settings,
             requiredRole: ROLE.SUPER_ADMIN,
           },

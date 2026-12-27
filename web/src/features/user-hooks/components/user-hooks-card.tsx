@@ -29,7 +29,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { getUserHookGuardrails, listUserHooks } from '../api'
 import { getUserHookSchema } from '../lib'
 import { hookErrorCode, saveNewScript, scriptValues } from '../lib/actions'
-import type { UserHookDetail, UserHookFormValues } from '../types'
+import type {
+  UserHookDetail,
+  UserHookFormValues,
+  UserHookGuardrails,
+} from '../types'
 import { UserHooksView } from './user-hooks-view'
 
 const BLANK_SCRIPT = `request.on().addHook(() => ({ action: 'pass' }))`
@@ -44,14 +48,15 @@ function newDraft(): UserHookFormValues {
   }
 }
 
-export function UserHooksCard() {
+export function UserHooksCard(props: { guardrails?: UserHookGuardrails }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const guardrailsQuery = useQuery({
+  const ownedGuardrailsQuery = useQuery({
     queryKey: ['user-hook-guardrails'],
     queryFn: async () => requireServerSuccess(await getUserHookGuardrails()),
+    enabled: props.guardrails === undefined,
   })
-  const guardrails = guardrailsQuery.data?.data
+  const guardrails = props.guardrails ?? ownedGuardrailsQuery.data?.data
   const hooksQuery = useQuery({
     queryKey: ['user-hooks'],
     queryFn: async () => requireServerSuccess(await listUserHooks()),
@@ -139,13 +144,15 @@ export function UserHooksCard() {
     }
   }, [])
 
-  if (guardrailsQuery.isPending) return null
   if (!guardrails?.available) return null
   return (
     <UserHooksView
       guardrails={guardrails}
       hooks={hooks}
       hooksLoading={hooksQuery.isPending}
+      hooksError={hooksQuery.isError}
+      onRetryHooks={() => void hooksQuery.refetch()}
+      loadHookList={() => hooksQuery.refetch().then(() => undefined)}
       selectedId={selectedId}
       onSelectedIdChange={setSelectedId}
       form={form}

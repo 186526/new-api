@@ -21,6 +21,7 @@ import {
   Box,
   Route,
   CreditCard,
+  FileCode2,
   Layout,
   Settings,
   Shield,
@@ -31,7 +32,8 @@ import {
 import { getAuthSectionNavItems } from '@/features/system-settings/auth/section-registry.tsx'
 import { getBillingSectionNavItems } from '@/features/system-settings/billing/section-registry.tsx'
 import { getContentSectionNavItems } from '@/features/system-settings/content/section-registry.tsx'
-import { getModelsSectionNavItems } from '@/features/system-settings/models/section-registry.tsx'
+import { hookSettingsRegistry } from '@/features/system-settings/hooks/section-registry'
+import { modelSettingsRegistry } from '@/features/system-settings/models/section-registry.tsx'
 import { getOperationsSectionNavItems } from '@/features/system-settings/operations/section-registry.tsx'
 import { getPolicySectionNavItems } from '@/features/system-settings/request-policies/section-registry'
 import { getSecuritySectionNavItems } from '@/features/system-settings/security/section-registry.tsx'
@@ -70,7 +72,12 @@ function getSystemSettingsNavGroups(t: TFunction): NavGroup[] {
         {
           title: t('Models'),
           icon: Box,
-          items: getModelsSectionNavItems(t),
+          items: modelSettingsRegistry.getSectionNavItems(t),
+        },
+        {
+          title: t('Gateway Hook'),
+          icon: FileCode2,
+          items: hookSettingsRegistry.getSectionNavItems(t),
         },
         {
           title: t('Request policies'),

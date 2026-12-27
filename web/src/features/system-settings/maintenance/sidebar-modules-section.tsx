@@ -114,6 +114,10 @@ export function SidebarModulesSection({
         title: t('Audit Logs'),
         description: t('Login, security and access records'),
       },
+      userHook: {
+        title: t('console.userHookTitle'),
+        description: t('console.userHookDescription'),
+      },
       midjourney: {
         title: t('Drawing logs'),
         description: t('History of MjProxy-style image tasks.'),
@@ -157,6 +161,10 @@ export function SidebarModulesSection({
       setting: {
         title: t('System settings'),
         description: t('Advanced platform configuration.'),
+      },
+      hook: {
+        title: t('Gateway Hook'),
+        description: t('hooks.scripts.manageGlobal'),
       },
       subscription: {
         title: t('Subscription Management'),
