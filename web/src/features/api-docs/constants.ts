@@ -319,6 +319,16 @@ export function protocolIdFromHash(hash: string): ApiProtocolId | null {
   return API_PROTOCOLS.find((protocol) => protocol.id === id)?.id ?? null
 }
 
+/** The standalone guides below the protocol sections, in page order. */
+export type ApiGuideAnchor = 'replay' | 'hooks'
+
+export const API_GUIDE_ANCHORS: ApiGuideAnchor[] = ['replay', 'hooks']
+
+/** Whether a page anchor names one of the standalone guides. */
+export function isGuideAnchor(anchor: string): anchor is ApiGuideAnchor {
+  return (API_GUIDE_ANCHORS as string[]).includes(anchor)
+}
+
 export const SAMPLE_LANGUAGES: ApiSampleLanguage[] = ['curl', 'python']
 
 export const SAMPLE_LANGUAGE_LABELS: Record<ApiSampleLanguage, string> = {

@@ -162,7 +162,7 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 
 [RelayKit](./relaykit/README.md) provides request, response, and streaming conversion between the four text protocols. Available features depend on the channel, upstream model, and conversion path; protocol-specific tools and fields may not map exactly. WebSocket support also requires a compatible upstream and channel configuration.
 
-The [gateway policy and replay guide](./docs/gateway-intelligence.md) covers virtual models, request budgets, conditional fetches, upstream health, cache diagnostics, and administrator replay.
+The [gateway policy guide](./docs/gateway-intelligence.md) covers virtual models, request budgets, conditional fetches, upstream health and cache diagnostics. The [administrator replay guide](./docs/gateway-replay.md) covers snapshot capture, offline comparison, live channel replay and cross-version checks.
 
 This README describes the current source tree. Check the release notes for the version you deploy.
 

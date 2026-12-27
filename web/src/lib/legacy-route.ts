@@ -72,6 +72,9 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   }
 
   const pathname = normalizeLegacyPath(source.pathname)
+  if (pathname === '/docs/hooks') {
+    return '/docs#hooks'
+  }
   if (pathname === '/login') {
     return buildTargetHref('/sign-in', source)
   }

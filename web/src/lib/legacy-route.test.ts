@@ -39,6 +39,7 @@ describe('legacy frontend route migration', () => {
       '/console/midjourney': '/usage-logs/drawing',
       '/console/task': '/usage-logs/task',
       '/console/chat/42': '/chat/42',
+      '/docs/hooks': '/docs#hooks',
     }
 
     for (const [source, target] of Object.entries(routes)) {

@@ -20,11 +20,13 @@ import type { TFunction } from 'i18next'
 import { useSyncExternalStore } from 'react'
 
 import {
+  API_GUIDE_ANCHORS,
   API_PROTOCOLS,
   CLIENT_ROUTES,
   clientRouteAnchor,
   type ApiClientRoute,
   type ApiClientRouteId,
+  type ApiGuideAnchor,
   type ApiProtocolDoc,
   type ApiProtocolId,
 } from '../constants'
@@ -43,7 +45,7 @@ export type DocsCommand = {
   /** Protocol section the result scrolls to. */
   anchor: ApiProtocolId
   /** A section the page opens instead of the protocol one, scrolls included. */
-  to?: 'hooks'
+  to?: ApiGuideAnchor
   /**
    * Names a reader types that the label does not contain: the identifiers of
    * the wire contract, and the clients that speak it. Kept out of the label so
@@ -158,26 +160,57 @@ function endpointCommands(
   })
 }
 
-// The Hook guide is a section outside the protocol groups, so the page opens
-// it through its own handler, which clears a hiding filter first.
-function guideCommand(t: TFunction): DocsCommand {
-  const label = t('apiDocs.nav.hooks', { defaultValue: 'Hook script guide' })
-  return {
-    id: 'guide:hooks',
-    kind: 'guide',
-    label,
+// The guides are sections outside the protocol groups, so the page opens
+// them through its own handler, which clears a hiding filter first.
+const GUIDE_COMMANDS: Record<
+  ApiGuideAnchor,
+  { detail: string; keywords: string[] }
+> = {
+  replay: {
+    detail: 'docs#replay',
+    keywords: [
+      'replay',
+      'snapshot',
+      'snapshots',
+      'shadow',
+      'shadow_quota',
+      'sample_percent',
+      'warmup',
+      'ttft',
+      'baseline',
+    ],
+  },
+  hooks: {
     detail: 'docs#hooks',
-    anchor: 'openai-chat',
-    to: 'hooks',
     keywords: [
       'hook',
       'hooks',
       'hookjs',
+      'typescript',
       'requestHook',
       'responseHook',
       'redactHook',
+      'user-hooks',
     ],
-  }
+  },
+}
+
+function guideCommands(t: TFunction): DocsCommand[] {
+  return API_GUIDE_ANCHORS.map((anchor) => {
+    const label =
+      anchor === 'replay'
+        ? t('apiDocs.nav.replay', { defaultValue: 'Replay guide' })
+        : t('apiDocs.nav.hooks', { defaultValue: 'Hook script guide' })
+    return {
+      id: `guide:${anchor}`,
+      kind: 'guide',
+      label,
+      detail: GUIDE_COMMANDS[anchor].detail,
+      anchor: 'openai-chat',
+      to: anchor,
+      keywords: [label, ...GUIDE_COMMANDS[anchor].keywords],
+    }
+  })
 }
 
 function clientCommand(t: TFunction, route: ApiClientRoute): DocsCommand {
@@ -235,7 +268,7 @@ export function buildCommandIndex(
     {
       kind: 'guide',
       label: t('apiDocs.palette.guides', { defaultValue: 'Guides' }),
-      commands: [guideCommand(t)],
+      commands: guideCommands(t),
     },
   ]
 }

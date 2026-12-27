@@ -182,6 +182,61 @@ describe('DocsCommandPalette', () => {
     expect(clients.join('\n')).toContain('Claude Code and Anthropic SDK')
   })
 
+  it.each([
+    ['replay', 'Replay guide'],
+    ['snapshot', 'Replay guide'],
+    ['shadow', 'Replay guide'],
+    ['hook', 'Hook script guide'],
+    ['TypeScript', 'Hook script guide'],
+  ])('finds the guide named by %s', async (query, label) => {
+    renderDocsPage()
+    await screen.findByRole('main')
+
+    await searchDocs(query)
+
+    expect(optionsIn('Guides').map((option) => option.textContent)).toEqual([
+      expect.stringContaining(label),
+    ])
+  })
+
+  it.each([
+    ['user-hooks', 'Hook script guide'],
+    ['typescript', 'Hook script guide'],
+  ])('finds the Hook script guide by %s', async (query, label) => {
+    renderDocsPage()
+    await screen.findByRole('main')
+
+    await searchDocs(query)
+
+    expect(optionsIn('Guides').map((option) => option.textContent)).toEqual([
+      expect.stringContaining(label),
+    ])
+  })
+
+  it('opens the Replay guide in the URL hash and scrolls to it', async () => {
+    const scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => undefined)
+    const { router } = renderDocsPage()
+    const main = await screen.findByRole('main')
+
+    const { user } = await searchDocs('snapshot')
+    await user.click(
+      optionsIn('Guides').find((option) =>
+        option.textContent?.includes('Replay guide')
+      ) ?? optionsIn('Guides')[0]
+    )
+
+    await waitFor(() => expect(router.state.location.hash).toBe('replay'))
+    const replay = await within(main).findByRole('heading', {
+      level: 2,
+      name: 'Replay guide',
+    })
+    await waitFor(() =>
+      expect(scrollIntoView.mock.contexts).toContain(replay.closest('header'))
+    )
+  })
+
   it('reports when nothing in the docs matches the query', async () => {
     renderDocsPage()
     await screen.findByRole('main')

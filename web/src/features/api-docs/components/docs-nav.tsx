@@ -25,7 +25,11 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { cn } from '@/lib/utils'
 
-import type { ApiProtocolGroup, ApiProtocolId } from '../constants'
+import type {
+  ApiGuideAnchor,
+  ApiProtocolGroup,
+  ApiProtocolId,
+} from '../constants'
 import type { SupportedEndpointMap } from '../lib/command-index'
 import { groupTitle, protocolTitle } from '../lib/copy'
 import { DocsCommandPalette } from './docs-command-palette'
@@ -52,10 +56,10 @@ type DocsNavProps = {
    * because the page owns the protocol filter a hidden section has to clear.
    */
   onOpenSection: (anchor: ApiProtocolId) => void
-  /** Opens the Hook guide section below the protocols. */
-  onOpenGuide?: () => void
-  /** The protocol filter hides the guide, as it hides protocol sections. */
-  hideHooks?: boolean
+  /** Opens one guide section below the protocols. */
+  onOpenGuide?: (anchor: ApiGuideAnchor) => void
+  /** The protocol filter hides the guides, as it hides protocol sections. */
+  hideGuides?: boolean
   supportedEndpoint?: SupportedEndpointMap
 }
 
@@ -129,7 +133,7 @@ export function DocsNav(props: DocsNavProps) {
           </div>
         ))}
 
-        {!props.hideHooks && (
+        {!props.hideGuides && (
           <div className='border-t pt-3'>
             <p className='text-muted-foreground mb-2 px-2 text-xs font-medium tracking-wide uppercase'>
               {t('apiDocs.nav.gateway', { defaultValue: 'Gateway' })}
@@ -139,7 +143,18 @@ export function DocsNav(props: DocsNavProps) {
                 <button
                   type='button'
                   className={cn(GUIDE_LINK_CLASS, 'w-full text-start')}
-                  onClick={() => props.onOpenGuide?.()}
+                  onClick={() => props.onOpenGuide?.('replay')}
+                >
+                  {t('apiDocs.nav.replay', {
+                    defaultValue: 'Replay guide',
+                  })}
+                </button>
+              </li>
+              <li>
+                <button
+                  type='button'
+                  className={cn(GUIDE_LINK_CLASS, 'w-full text-start')}
+                  onClick={() => props.onOpenGuide?.('hooks')}
                 >
                   {t('apiDocs.nav.hooks', {
                     defaultValue: 'Hook script guide',
@@ -155,7 +170,7 @@ export function DocsNav(props: DocsNavProps) {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         onOpenSection={props.onOpenSection}
-        onOpenGuide={() => props.onOpenGuide?.()}
+        onOpenGuide={props.onOpenGuide}
         supportedEndpoint={props.supportedEndpoint}
       />
     </nav>

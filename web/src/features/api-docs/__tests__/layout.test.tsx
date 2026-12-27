@@ -363,6 +363,43 @@ it('shows the Hook guide below the protocols and scrolls to it from the director
   ).toBeInTheDocument()
 })
 
+it('shows the Replay guide above the Hook guide and opens it from the directory', async () => {
+  const scrollIntoView = vi
+    .spyOn(HTMLElement.prototype, 'scrollIntoView')
+    .mockImplementation(() => undefined)
+  const user = userEvent.setup()
+  renderDocs()
+
+  const main = await screen.findByRole('main')
+  const directory = within(main).getByRole('navigation', {
+    name: 'Protocol navigation',
+  })
+  await user.click(
+    within(directory).getByRole('button', { name: 'Replay guide' })
+  )
+
+  const replay = await within(main).findByRole('heading', {
+    level: 2,
+    name: 'Replay guide',
+  })
+  await waitFor(() =>
+    expect(scrollIntoView.mock.contexts).toContain(replay.closest('header'))
+  )
+  const hooks = within(main).getByRole('heading', {
+    level: 2,
+    name: 'Gateway Hook guide',
+  })
+  expect(
+    replay.compareDocumentPosition(hooks) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(
+    within(main).getByRole('heading', { name: 'Turn on snapshots' })
+  ).toBeInTheDocument()
+  expect(
+    within(main).getByText(/captures 1% of reliable sessions/)
+  ).toBeInTheDocument()
+})
+
 it('hides the Hook guide while the reader filters to model protocols', async () => {
   const user = userEvent.setup()
   renderDocs()
@@ -377,6 +414,12 @@ it('hides the Hook guide while the reader filters to model protocols', async () 
     within(directory).queryByRole('button', { name: 'Hook script guide' })
   ).not.toBeInTheDocument()
   expect(
+    within(directory).queryByRole('button', { name: 'Replay guide' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(main).queryByRole('heading', { level: 2, name: 'Replay guide' })
+  ).not.toBeInTheDocument()
+  expect(
     within(main).queryByRole('heading', {
       level: 2,
       name: 'Gateway Hook guide',
@@ -384,7 +427,7 @@ it('hides the Hook guide while the reader filters to model protocols', async () 
   ).not.toBeInTheDocument()
 })
 
-it('links all six topics and documents each MCP capability', async () => {
+it('links all seven topics and documents each MCP capability', async () => {
   renderDocs({ hash: 'mcp' })
   const main = await screen.findByRole('main')
   const nav = within(main).getByRole('navigation', { name: 'API Reference' })
@@ -394,6 +437,7 @@ it('links all six topics and documents each MCP capability', async () => {
     '#model-group-heading',
     '#tools-group-heading',
     '#mcp',
+    '#replay',
     '#hooks',
   ])
   for (const tool of ['web_search', 'web_fetch', 'safeguard_classifier']) {

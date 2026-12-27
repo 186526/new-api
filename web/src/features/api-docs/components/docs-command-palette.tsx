@@ -31,7 +31,7 @@ import {
 } from '@/components/ui/command'
 import { isModalPanelOpen, keyLandsInTextField } from '@/lib/keyboard'
 
-import type { ApiProtocolId } from '../constants'
+import type { ApiGuideAnchor, ApiProtocolId } from '../constants'
 import {
   buildCommandIndex,
   highlightSection,
@@ -49,8 +49,8 @@ type DocsCommandPaletteProps = {
    * section exists.
    */
   onOpenSection: (anchor: ApiProtocolId) => void
-  /** Opens the Hook guide section, which the page scrolls to below the protocols. */
-  onOpenGuide?: () => void
+  /** Opens one guide section, which the page scrolls to below the protocols. */
+  onOpenGuide?: (anchor: ApiGuideAnchor) => void
   supportedEndpoint?: SupportedEndpointMap
 }
 
@@ -153,8 +153,8 @@ export function DocsCommandPalette(props: DocsCommandPaletteProps) {
                   command={command}
                   onOpen={() => {
                     onOpenChange(false)
-                    if (command.to === 'hooks') {
-                      props.onOpenGuide?.()
+                    if (command.to) {
+                      props.onOpenGuide?.(command.to)
                       return
                     }
                     props.onOpenSection(command.anchor)

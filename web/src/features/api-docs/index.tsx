@@ -35,13 +35,17 @@ import { McpTools } from './components/mcp-tools'
 import { ProtocolFilterBar } from './components/protocol-filter-bar'
 import { ProtocolSection } from './components/protocol-section'
 import { QuickStart } from './components/quick-start'
+import { ReplayGuide } from './components/replay-guide'
 import { SystemOneBodyExample } from './components/systemone-body-example'
 import {
   ALPHA_SEARCH_ENDPOINT_TYPE,
+  API_GUIDE_ANCHORS,
   API_PROTOCOLS,
   groupsForFilter,
+  isGuideAnchor,
   isProtocolVisible,
   protocolIdFromHash,
+  type ApiGuideAnchor,
   type ApiProtocolFilter,
   type ApiProtocolId,
 } from './constants'
@@ -49,9 +53,7 @@ import type { SupportedEndpointMap } from './lib/command-index'
 import { groupSummary, groupTitle } from './lib/copy'
 import { pickModelsByProtocol, resolveBaseUrl } from './lib/models'
 
-const HOOKS_ANCHOR = 'hooks'
-
-type DocsAnchor = ApiProtocolId | typeof HOOKS_ANCHOR
+type DocsAnchor = ApiProtocolId | ApiGuideAnchor
 
 export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { t } = useTranslation()
@@ -59,12 +61,14 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   const { auth } = useAuthStore()
   const hash = useLocation({ select: (location) => location.hash })
   const navigate = useNavigate()
-  const anchoredProtocol: DocsAnchor | null =
-    hash.replace(/^#/, '') === 'hooks' ? HOOKS_ANCHOR : protocolIdFromHash(hash)
+  const hashAnchor = hash.replace(/^#/, '')
+  const anchoredProtocol: DocsAnchor | null = isGuideAnchor(hashAnchor)
+    ? hashAnchor
+    : protocolIdFromHash(hash)
   const [filter, setFilter] = useState<ApiProtocolFilter>('all')
   const [pendingAnchor, setPendingAnchor] = useState<DocsAnchor | null>(null)
   const [seenAnchor, setSeenAnchor] = useState<DocsAnchor | null>(null)
-  const hooksHidden = filter === 'model'
+  const guidesHidden = filter === 'model'
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   // A hash names one protocol. Reset the filter only when that protocol is
@@ -73,9 +77,9 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   // from outside must not land on a section the filter removed.
   if (anchoredProtocol !== seenAnchor) {
     setSeenAnchor(anchoredProtocol)
-    if (anchoredProtocol === HOOKS_ANCHOR) {
-      if (hooksHidden) setFilter('all')
-      setPendingAnchor(HOOKS_ANCHOR)
+    if (anchoredProtocol && isGuideAnchor(anchoredProtocol)) {
+      if (guidesHidden) setFilter('all')
+      setPendingAnchor(anchoredProtocol)
     } else if (anchoredProtocol) {
       if (!isProtocolVisible(filter, anchoredProtocol)) setFilter('all')
       setPendingAnchor(anchoredProtocol)
@@ -85,7 +89,8 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
   useEffect(() => {
     if (!pendingAnchor) return
     if (
-      pendingAnchor !== HOOKS_ANCHOR &&
+      pendingAnchor &&
+      !isGuideAnchor(pendingAnchor) &&
       !isProtocolVisible(filter, pendingAnchor)
     ) {
       return
@@ -114,14 +119,17 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
     [filter, hash, navigate]
   )
 
-  const openGuide = useCallback(() => {
-    if (filter === 'model') setFilter('all')
-    if (hash.replace(/^#/, '') !== HOOKS_ANCHOR) {
-      void navigate({ to: '/docs', hash: HOOKS_ANCHOR })
-      return
-    }
-    setPendingAnchor(HOOKS_ANCHOR)
-  }, [filter, hash, navigate])
+  const openGuide = useCallback(
+    (anchor: ApiGuideAnchor) => {
+      if (filter === 'model') setFilter('all')
+      if (hashAnchor !== anchor) {
+        void navigate({ to: '/docs', hash: anchor })
+        return
+      }
+      setPendingAnchor(anchor)
+    },
+    [filter, hashAnchor, navigate]
+  )
 
   const groups = useMemo(() => groupsForFilter(filter), [filter])
   // The page is public, and `/api/pricing` needs a session: asking for it while
@@ -165,7 +173,13 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
               ['model-group-heading', t('apiDocs.palette.protocols')],
               ['tools-group-heading', t('apiDocs.gatewayTools')],
               ['mcp', t('apiDocs.filter.service')],
-              ['hooks', 'Hooks'],
+              ...API_GUIDE_ANCHORS.map((guide) => [
+                guide,
+                t(`apiDocs.nav.${guide}`, {
+                  defaultValue:
+                    guide === 'replay' ? 'Replay guide' : 'Hook script guide',
+                }),
+              ]),
             ].map(([id, label]) => (
               <Link
                 key={id}
@@ -190,8 +204,8 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
         <div className='grid grid-cols-1 gap-8 pt-8 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10'>
           <DocsNav
             groups={groups}
-            hideHooks={hooksHidden}
-            onOpenGuide={() => openGuide()}
+            hideGuides={guidesHidden}
+            onOpenGuide={openGuide}
             onOpenSection={openSection}
             supportedEndpoint={endpointMap as SupportedEndpointMap}
           />
@@ -252,14 +266,17 @@ export function ApiDocs(props: { initialGroup?: string } = {}) {
               </section>
             ))}
 
-            {!hooksHidden && (
+            {!guidesHidden && (
               <section
                 aria-label={t('apiDocs.nav.gateway', {
                   defaultValue: 'Gateway',
                 })}
                 className='border-t pt-12'
               >
-                <HooksGuide embedded />
+                <div className='flex flex-col gap-12'>
+                  <ReplayGuide />
+                  <HooksGuide embedded />
+                </div>
               </section>
             )}
           </div>
