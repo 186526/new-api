@@ -18,22 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
-import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getUserHookGuardrails, listUserHooks } from '../api'
 import { getUserHookSchema } from '../lib'
-import { hookErrorCode, saveNewScript, scriptValues } from '../lib/actions'
-import type {
-  UserHookDetail,
-  UserHookFormValues,
-  UserHookGuardrails,
-} from '../types'
+import type { UserHookFormValues, UserHookGuardrails } from '../types'
 import { UserHooksView } from './user-hooks-view'
 
 const BLANK_SCRIPT = `request.on().addHook(() => ({ action: 'pass' }))`
@@ -62,15 +55,11 @@ export function UserHooksCard(props: { guardrails?: UserHookGuardrails }) {
     queryKey: ['user-hooks'],
     queryFn: async () => requireServerSuccess(await listUserHooks()).data,
     enabled: !!guardrails?.available,
+    retry: false,
+    meta: { errorToast: false, redirectOnServerError: false },
   })
   const hooks = hooksQuery.data?.hooks ?? []
-  const maxScripts = guardrails?.max_scripts ?? 0
   const maxScriptBytes = guardrails?.max_script_bytes ?? 32768
-  const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [loadRevision, setLoadRevision] = useState(0)
-  const requestController = useRef<AbortController | null>(null)
-  const mounted = useRef(true)
   const schema = useMemo(
     () => getUserHookSchema(t, maxScriptBytes),
     [t, maxScriptBytes]
@@ -80,70 +69,14 @@ export function UserHooksCard(props: { guardrails?: UserHookGuardrails }) {
     defaultValues: newDraft(),
   })
 
-  function createDraft() {
-    if (hooks.length >= maxScripts || saving) return
-    requestController.current?.abort()
-    setSelectedId(null)
-    form.reset(newDraft())
-  }
-
-  function resetDraft() {
-    requestController.current?.abort()
-    setLoadRevision((revision) => revision + 1)
-  }
-
-  async function save(values: UserHookFormValues): Promise<UserHookDetail> {
-    setSaving(true)
-    const controller = new AbortController()
-    requestController.current?.abort()
-    requestController.current = controller
-    try {
-      const saved = await saveNewScript(
-        values,
-        AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(Math.max(guardrails?.timeout_ms ?? 500, 15_000)),
-        ])
-      )
-      if (!mounted.current) return saved
-      setSaving(false)
-      setSelectedId(saved.id)
-      form.reset(scriptValues(saved))
-      await queryClient.invalidateQueries({
-        queryKey: ['user-hooks', 'detail', saved.id],
-      })
-      await queryClient.invalidateQueries({ queryKey: ['user-hooks'] })
-      await queryClient.invalidateQueries({
+  async function refreshScripts(): Promise<void> {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['user-hooks'] }),
+      queryClient.invalidateQueries({
         queryKey: ['token-redaction-hook-scripts'],
-      })
-      toast.success(t('Script saved'))
-      return saved
-    } catch (error) {
-      if (!mounted.current) throw error
-      if (hookErrorCode(error) === 'user_hook_revision_conflict') {
-        setLoadRevision((revision) => revision + 1)
-        toast.error(t('Script was changed elsewhere. Reload it and try again.'))
-        setSelectedId(null)
-        await queryClient.invalidateQueries({ queryKey: ['user-hooks'] })
-        throw error
-      }
-      handleServerError(error, t('Could not save the script'))
-      throw error
-    } finally {
-      if (requestController.current === controller) {
-        requestController.current = null
-      }
-      if (mounted.current) setSaving(false)
-    }
+      }),
+    ])
   }
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      requestController.current?.abort()
-    }
-  }, [])
 
   if (!guardrails?.available) return null
   return (
@@ -153,22 +86,9 @@ export function UserHooksCard(props: { guardrails?: UserHookGuardrails }) {
       hooksLoading={hooksQuery.isPending}
       hooksError={hooksQuery.isError}
       onRetryHooks={() => void hooksQuery.refetch()}
-      loadHookList={() => hooksQuery.refetch().then(() => undefined)}
-      selectedId={selectedId}
-      onSelectedIdChange={setSelectedId}
       form={form}
-      onCreateDraft={createDraft}
-      onSaveNew={save}
       defaults={newDraft()}
-      onResetDraft={resetDraft}
-      onSaved={(hook) => {
-        setSelectedId(hook.id)
-        void queryClient.invalidateQueries({ queryKey: ['user-hooks'] })
-        void queryClient.invalidateQueries({
-          queryKey: ['token-redaction-hook-scripts'],
-        })
-      }}
-      loadRevision={loadRevision}
+      onScriptsChanged={refreshScripts}
     />
   )
 }

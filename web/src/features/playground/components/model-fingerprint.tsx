@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
+import { FingerprintIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ZodError } from 'zod'
 
+import { PromptInputButton } from '@/components/ai-elements/prompt-input'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -162,14 +164,14 @@ function FingerprintDialog(props: FingerprintProps) {
         'Dubias sends three requests at normal rates. They may use different channels.'
       )}
       trigger={
-        <Button
-          type='button'
-          variant='ghost'
-          size='sm'
+        <PromptInputButton
+          aria-label={t('Model fingerprint')}
+          title={t('Model fingerprint')}
+          className='text-muted-foreground hover:text-foreground'
           disabled={!props.model || props.disabled}
         >
-          {t('Model fingerprint')}
-        </Button>
+          <FingerprintIcon size={16} />
+        </PromptInputButton>
       }
       open={open}
       onOpenChange={(next) => (next ? setOpen(true) : close())}

@@ -115,7 +115,7 @@ export async function setScriptEnabled(
 }
 
 export async function removeScript(id: number, force: boolean): Promise<void> {
-  await deleteUserHookRequest(id, force)
+  requireServerSuccess(await deleteUserHookRequest(id, force))
 }
 
 export function deleteConflictTokens(

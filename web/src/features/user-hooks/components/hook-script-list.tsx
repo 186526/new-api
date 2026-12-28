@@ -84,6 +84,7 @@ function HookScriptListBody(props: {
                 type='button'
                 className='focus-visible:ring-ring flex w-full min-w-0 flex-col gap-2 text-left outline-none focus-visible:ring-2'
                 aria-pressed={selected}
+                disabled={props.busy}
                 onClick={() => props.onSelect(hook.id)}
               >
                 <span className='flex min-w-0 items-center gap-2'>
@@ -185,7 +186,7 @@ export function UserHookScriptList(props: {
           type='button'
           size='sm'
           variant='outline'
-          disabled={props.busy || props.selectedId === null}
+          disabled={props.busy || !canCreate || props.selectedId === null}
           onClick={props.onCopy}
         >
           <Copy aria-hidden />

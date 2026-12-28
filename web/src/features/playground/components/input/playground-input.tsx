@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -37,6 +37,7 @@ import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
+  children?: ReactNode
   config: PlaygroundConfig
   onSubmit: (text: string) => void
   onStop?: () => void
@@ -63,6 +64,7 @@ interface PlaygroundInputProps {
 }
 
 export function PlaygroundInput({
+  children,
   config,
   onSubmit,
   onStop,
@@ -133,7 +135,9 @@ export function PlaygroundInput({
                 onClearMessages={onClearMessages}
                 onParameterEnabledChange={onParameterEnabledChange}
                 parameterEnabled={parameterEnabled}
-              />
+              >
+                {children}
+              </PlaygroundInputTools>
             }
           />
         </PromptInputFooter>

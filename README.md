@@ -254,7 +254,9 @@ Pin an image version from [Releases](https://github.com/QuantumNous/new-api/rele
 
 Super administrators can enable [User Hook](docs/gateway-hooks.md) under **Console → Admin → Gateway Hook**. Select the allowed groups before saving. An empty list allows every group. **Hook scripts** opens the global script editor.
 
-In Playground → Chat, select a model and group, open **Model fingerprint**, and click **Start**. The gateway bills up to three normal chat requests and ranks the replies locally with [Dubias](docs/playground-dubias.md). A match is an estimate within the reference bank and cannot verify the upstream model's identity.
+Open **User Hook → New script** to edit and test a draft before saving. Bind the saved script to an API key to use it.
+
+In Playground → Chat, select a model and group, open **Model fingerprint** from the lower-left toolbar, and click **Start**. The gateway bills up to three normal chat requests and ranks the replies locally with [Dubias](docs/playground-dubias.md). A match is an estimate within the reference bank and cannot verify the upstream model's identity.
 
 See [replay isolation](docs/gateway-replay.md) for the dedicated Redis requirement and read-only transition window, [account invitations](docs/invitations.md) for the opt-in registration flow, [cache attribution and alerts](docs/gateway-intelligence.md) for opt-in hourly notifications, and [gateway operations](docs/gateway-operations.md) for reconciliation, tracing, and plugin limits. The [verification report](docs/gateway-acceptance.md) covers local test results and outstanding release checks. Upgrade the migration owner before other instances. Leave new registration flows off until all nodes understand the pending account states.
 

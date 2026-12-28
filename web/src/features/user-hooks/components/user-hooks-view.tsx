@@ -45,6 +45,8 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   deleteConflictTokens,
   hookErrorLine,
+  hookErrorCode,
+  saveNewScript,
   loadScript,
   removeScript,
   scriptValues,
@@ -70,16 +72,9 @@ export interface UserHooksViewProps {
   hooksLoading: boolean
   hooksError: boolean
   onRetryHooks: () => void
-  selectedId: number | null
-  onSelectedIdChange: (id: number | null) => void
   form: UseFormReturn<UserHookFormValues>
-  onCreateDraft: () => void
-  onResetDraft: () => void
-  onSaveNew: (values: UserHookFormValues) => Promise<UserHookDetail>
-  onSaved: (hook: UserHookDetail) => void
-  loadHookList: () => Promise<void>
   defaults: UserHookFormValues
-  loadRevision: number
+  onScriptsChanged: () => Promise<void>
 }
 
 function ScriptLoadError(props: { onRetry: () => void }) {
@@ -115,11 +110,12 @@ export function UserHooksView(props: UserHooksViewProps) {
   const [deleting, setDeleting] = useState(false)
   const [scriptErrorLine, setScriptErrorLine] = useState<number>()
   const [savePending, setSavePending] = useState(false)
-  const selectedId = props.selectedId
-  const baselineRef = useRef(JSON.stringify(props.defaults))
-  const lastLoadRevision = useRef(props.loadRevision)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [draftVersion, setDraftVersion] = useState(0)
+  const baselineRef = useRef(props.defaults)
   const [revision, setRevision] = useState<number>()
-  const unsaved = JSON.stringify(props.form.watch()) !== baselineRef.current
+  const unsaved =
+    JSON.stringify(props.form.watch()) !== JSON.stringify(baselineRef.current)
   const saveFallback = t('Could not save the script')
 
   useEffect(() => {
@@ -130,49 +126,40 @@ export function UserHooksView(props: UserHooksViewProps) {
   }, [props.form, scriptErrorLine])
 
   useEffect(() => {
-    if (props.loadRevision === lastLoadRevision.current) return
-    lastLoadRevision.current = props.loadRevision
-    if (selectedId === null) {
-      if (deleteTarget) return
-      props.form.reset(props.defaults)
-      baselineRef.current = JSON.stringify(props.defaults)
-      setRevision(undefined)
-      return
-    }
-    let active = true
-    void loadScript(selectedId)
-      .then((hook) => {
-        if (!active) return
-        props.form.reset(scriptValues(hook))
-        baselineRef.current = JSON.stringify(scriptValues(hook))
-        setRevision(hook.revision)
-        setScriptErrorLine(undefined)
-      })
-      .catch((error) => {
-        if (active) handleServerError(error, t('Could not load the script'))
-      })
-    return () => {
-      active = false
-    }
-  }, [
-    props.loadRevision,
-    props.form,
-    props.defaults,
-    selectedId,
-    deleteTarget,
-    t,
-  ])
+    if (draftVersion > 0) props.form.setFocus('name')
+  }, [draftVersion, props.form])
+
+  function resetEditor(hook?: UserHookDetail) {
+    const values = hook ? scriptValues(hook) : props.defaults
+    props.form.reset(values)
+    baselineRef.current = values
+    setSelectedId(hook?.id ?? null)
+    setRevision(hook?.revision)
+    setScriptErrorLine(undefined)
+    setDraftVersion(0)
+  }
+
+  function createDraft(values = props.defaults) {
+    props.form.reset(values)
+    baselineRef.current = props.defaults
+    setSelectedId(null)
+    setRevision(undefined)
+    setScriptErrorLine(undefined)
+    setDraftVersion((version) => version + 1)
+  }
+
+  function resetDraft() {
+    if (busy || savePending || deleting) return
+    if (selectedId === null) createDraft()
+    else void selectScript(selectedId)
+  }
 
   async function selectScript(id: number) {
     setBusy(true)
     try {
-      const hook = await loadScript(id)
-      const values = scriptValues(hook)
-      props.form.reset(values)
-      baselineRef.current = JSON.stringify(values)
-      setRevision(hook.revision)
-      props.onSelectedIdChange(hook.id)
-      setScriptErrorLine(undefined)
+      resetEditor(
+        await loadScript(id, AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS))
+      )
     } catch (error) {
       handleServerError(error, t('Could not load the script'))
     } finally {
@@ -184,15 +171,15 @@ export function UserHooksView(props: UserHooksViewProps) {
     if (selectedId === null) return
     setBusy(true)
     try {
-      const hook = await loadScript(selectedId)
+      const hook = await loadScript(
+        selectedId,
+        AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
+      )
       const values: UserHookFormValues = {
         ...scriptValues(hook),
         name: `${hook.name} ${t('Copy')}`,
       }
-      props.form.reset(values)
-      baselineRef.current = JSON.stringify(values)
-      setRevision(undefined)
-      props.onSelectedIdChange(null)
+      createDraft(values)
     } catch (error) {
       handleServerError(error, t('Could not copy the script'))
     } finally {
@@ -203,17 +190,23 @@ export function UserHooksView(props: UserHooksViewProps) {
   async function toggleScript(hook: UserHookSummary, enabled: boolean) {
     setBusy(true)
     try {
-      const saved = await setScriptEnabled(
-        hook,
-        enabled,
-        AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
-      )
+      const signal = AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
+      const saved =
+        selectedId === hook.id && revision !== undefined
+          ? await saveChangedScript(
+              hook.id,
+              { ...baselineRef.current, enabled },
+              revision,
+              signal
+            )
+          : await setScriptEnabled(hook, enabled, signal)
       const values = scriptValues(saved)
       if (selectedId === saved.id) {
-        props.form.reset(values)
-        baselineRef.current = JSON.stringify(values)
+        props.form.setValue('enabled', saved.enabled)
+        baselineRef.current = values
         setRevision(saved.revision)
       }
+      await props.onScriptsChanged()
       toast.success(t('Script updated'))
     } catch (error) {
       handleServerError(error, t('Could not update the script'))
@@ -223,23 +216,36 @@ export function UserHooksView(props: UserHooksViewProps) {
   }
 
   function renderList() {
+    const hasScripts = props.hooks.length > 0
     return (
-      <div className='grid gap-6 xl:grid-cols-[300px_minmax(0,1fr)]'>
-        <UserHookScriptList
-          hooks={props.hooks}
-          selectedId={selectedId}
-          count={props.hooks.length}
-          limit={props.guardrails.max_scripts}
-          loading={props.hooksLoading}
-          busy={busy || deleting}
-          onSelect={(id) => void selectScript(id)}
-          onCreate={props.onCreateDraft}
-          onCopy={() => void copyScript()}
-          onDelete={() => void requestDelete()}
-          onToggle={(hook, enabled) => void toggleScript(hook, enabled)}
-        />
+      <div
+        className={
+          hasScripts
+            ? 'grid gap-6 xl:grid-cols-[300px_minmax(0,1fr)]'
+            : 'min-w-0'
+        }
+      >
+        {hasScripts && (
+          <UserHookScriptList
+            hooks={props.hooks}
+            selectedId={selectedId}
+            count={props.hooks.length}
+            limit={props.guardrails.max_scripts}
+            loading={props.hooksLoading}
+            busy={busy || deleting || savePending}
+            onSelect={(id) => void selectScript(id)}
+            onCreate={() => createDraft()}
+            onCopy={() => void copyScript()}
+            onDelete={() => void requestDelete()}
+            onToggle={(hook, enabled) => void toggleScript(hook, enabled)}
+          />
+        )}
         <form
-          className='min-w-0 border-t pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-6'
+          className={
+            hasScripts
+              ? 'min-w-0 border-t pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-6'
+              : 'min-w-0'
+          }
           onSubmit={(event) => {
             event.preventDefault()
             void saveScript()
@@ -271,10 +277,9 @@ export function UserHooksView(props: UserHooksViewProps) {
           <UserHooksTestPanel
             form={props.form}
             onErrorLine={setScriptErrorLine}
-            onSave={() => void saveScript()}
-            onReset={props.onResetDraft}
+            onReset={resetDraft}
             dirty={unsaved}
-            timeoutMs={props.guardrails.timeout_ms}
+            timeoutMs={HOOK_SERVICE_TIMEOUT_MS}
           />
         </form>
       </div>
@@ -294,7 +299,10 @@ export function UserHooksView(props: UserHooksViewProps) {
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent className='flex-row flex-wrap justify-center'>
-          <Button onClick={createFirstScript}>
+          <Button
+            onClick={() => createDraft()}
+            disabled={props.guardrails.max_scripts <= 0}
+          >
             <FileCode2 data-icon='inline-start' />
             {t('New script')}
           </Button>
@@ -315,20 +323,23 @@ export function UserHooksView(props: UserHooksViewProps) {
     if (props.hooksError) {
       return <ScriptLoadError onRetry={props.onRetryHooks} />
     }
-    if (props.hooks.length > 0) return renderList()
+    if (props.hooksLoading) {
+      return <p role='status'>{t('Loading scripts...')}</p>
+    }
+    if (props.hooks.length || draftVersion || selectedId !== null) {
+      return renderList()
+    }
     return renderEmpty()
-  }
-
-  function createFirstScript() {
-    props.onCreateDraft()
-    document.querySelector<HTMLInputElement>('#user-hook-name')?.focus()
   }
 
   async function requestDelete() {
     if (selectedId === null) return
     setBusy(true)
     try {
-      const hook = await loadScript(selectedId)
+      const hook = await loadScript(
+        selectedId,
+        AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
+      )
       setBoundTokens([])
       setDeleteTarget(hook)
     } catch (error) {
@@ -347,7 +358,10 @@ export function UserHooksView(props: UserHooksViewProps) {
     setDeleting(true)
     try {
       await removeScript(deleteTarget.id, force)
-      finishDelete()
+      closeDelete()
+      resetEditor()
+      await props.onScriptsChanged()
+      toast.success(t('Script deleted'))
     } catch (error) {
       const remaining = deleteConflictTokens(error)
       if (remaining) {
@@ -366,25 +380,8 @@ export function UserHooksView(props: UserHooksViewProps) {
     setBoundTokens([])
   }
 
-  function finishDelete(): void {
-    toast.success(t('Script deleted'))
-    closeDelete()
-    props.onSelectedIdChange(null)
-    setRevision(undefined)
-    const values: UserHookFormValues = {
-      name: '',
-      description: '',
-      mode: 'gateway',
-      enabled: true,
-      script: props.defaults.script,
-    }
-    props.form.reset(values)
-    baselineRef.current = JSON.stringify(values)
-  }
-
-  async function saveScript(forceNew = false): Promise<boolean> {
-    if (savePending) return false
-    let saved = false
+  async function saveScript(): Promise<void> {
+    if (savePending || busy || deleting) return
     setScriptErrorLine(undefined)
     setSavePending(true)
     try {
@@ -393,36 +390,25 @@ export function UserHooksView(props: UserHooksViewProps) {
           toast.error(t('Reload the script and try again.'))
           return
         }
-        try {
-          const hook =
-            forceNew || selectedId === null
-              ? await props.onSaveNew(values)
-              : await saveChangedScript(
-                  selectedId,
-                  values,
-                  revision ?? 0,
-                  AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
-                )
-          props.form.reset(scriptValues(hook))
-          baselineRef.current = JSON.stringify(scriptValues(hook))
-          setRevision(hook.revision)
-          props.onSelectedIdChange(hook.id)
-          props.onSaved(hook)
-          void props.loadHookList()
-          saved = true
-        } catch (error) {
-          const line = hookErrorLine(error)
-          if (line) {
-            setScriptErrorLine(line)
-            return
-          }
-          handleServerError(error, saveFallback)
-        }
+        const signal = AbortSignal.timeout(HOOK_SERVICE_TIMEOUT_MS)
+        const hook =
+          selectedId === null
+            ? await saveNewScript(values, signal)
+            : await saveChangedScript(selectedId, values, revision ?? 0, signal)
+        resetEditor(hook)
+        await props.onScriptsChanged()
+        toast.success(t('Script saved'))
       })()
+    } catch (error) {
+      if (hookErrorCode(error) === 'user_hook_revision_conflict') {
+        toast.error(t('Script was changed elsewhere. Reload it and try again.'))
+        return
+      }
+      setScriptErrorLine(hookErrorLine(error))
+      handleServerError(error, saveFallback)
     } finally {
       setSavePending(false)
     }
-    return saved
   }
 
   return (

@@ -31,7 +31,7 @@ export const SAMPLE_HOOK_BODY = JSON.stringify(
 )
 
 export const SAMPLE_TEXT =
-  'Contact alice@example.invalid with key sk-abcdefghijklmnopqrstuvwxyz0123'
+  '你好🙂 联系 alice@example.invalid，密钥 sk-abcdefghijklmnopqrstuvwxyz0123'
 
 export function getUserHookSchema(t: TFunction, maxBytes: number) {
   return z.object({
@@ -39,12 +39,16 @@ export function getUserHookSchema(t: TFunction, maxBytes: number) {
       .string()
       .trim()
       .min(1, t('Enter a script name'))
-      .max(128, t('Script name must be at most 128 bytes')),
+      .refine(
+        (name) => new TextEncoder().encode(name).length <= 128,
+        t('Script name must be at most 128 bytes')
+      ),
     description: z.string(),
     mode: z.enum(['gateway', 'redact']),
     enabled: z.boolean(),
     script: z
       .string()
+      .refine((script) => script.trim().length > 0, t('Required'))
       .refine(
         (script) => new TextEncoder().encode(script).length <= maxBytes,
         t('Script exceeds {{size}} bytes', { size: maxBytes })
@@ -61,7 +65,7 @@ export function testBodyError(
   mode: UserHookTestMode,
   t: TFunction
 ): string | undefined {
-  if (mode === 'redact') return undefined
+  if (mode !== 'request') return undefined
   try {
     parseHookTestBody(text)
     return undefined
@@ -75,17 +79,17 @@ export function buildHookTestRequest(
   mode: UserHookTestMode,
   text: string
 ): UserHookTestRequest {
-  const parsed = parseHookTestBody(text)
-  if (
-    mode === 'request' &&
-    parsed !== null &&
-    typeof parsed === 'object' &&
-    'stream' in parsed &&
-    typeof parsed.stream === 'boolean'
-  ) {
-    return { mode, script, body: parsed, stream: parsed.stream }
+  if (mode !== 'request') return { mode, script, body: {} }
+  const body = parseHookTestBody(text)
+  const request: UserHookTestRequest = { mode, script, body }
+  if (!body || typeof body !== 'object') return request
+  if ('stream' in body && typeof body.stream === 'boolean') {
+    request.stream = body.stream
   }
-  return { mode, script, body: parsed }
+  if ('model' in body && typeof body.model === 'string') {
+    request.model = body.model
+  }
+  return request
 }
 
 export function formatHookTestResult(result: unknown): string {

@@ -76,14 +76,16 @@ export async function updateUserHook(
   return response.data
 }
 
-export function deleteUserHookRequest(
+export async function deleteUserHookRequest(
   id: number,
   force: boolean
 ): Promise<unknown> {
   const query = force ? '?force=true' : ''
-  return api.delete(`/api/user/hooks/${id}${query}`, {
+  const response = await api.delete<unknown>(`/api/user/hooks/${id}${query}`, {
     skipErrorHandler: true,
+    timeout: 15_000,
   })
+  return response.data
 }
 
 export async function testUserHook(

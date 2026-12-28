@@ -22,6 +22,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -70,6 +71,95 @@ function renderCard(guardrails?: typeof guardrailsValue): void {
 afterEach(() => {
   vi.restoreAllMocks()
   cleanup()
+})
+
+test('opens and focuses the first draft before saving, then refreshes the list', async () => {
+  const user = userEvent.setup()
+  const saved = {
+    name: 'First',
+    id: 1,
+    mode: 'gateway',
+    enabled: true,
+    description: '',
+    revision: 1,
+    bound_tokens: 0,
+    script: 'request.on().addHook(() => ({ action: "pass" }))',
+  }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data: { hooks: [] } } })
+    .mockResolvedValue({ data: { success: true, data: { hooks: [saved] } } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: saved } })
+  renderCard(guardrailsValue)
+  await user.click(await screen.findByRole('button', { name: 'New script' }))
+  const name = await screen.findByRole('textbox', { name: 'Name' })
+  expect(name).toHaveFocus()
+  expect(post).not.toHaveBeenCalled()
+  await user.type(name, saved.name)
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText('1 / 10')).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('button', { name: /First/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+})
+
+test('refreshes toggles, rejects failed deletes and can recreate the last script', async () => {
+  const user = userEvent.setup()
+  let hook = {
+    name: 'First',
+    id: 1,
+    mode: 'gateway',
+    enabled: true,
+    description: '',
+    revision: 1,
+    bound_tokens: 0,
+    script: 'export default {}',
+  }
+  let deleted = false
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/user/hooks' ? { hooks: deleted ? [] : [hook] } : hook,
+    },
+  }))
+  vi.spyOn(api, 'put').mockImplementation(async () => {
+    hook = { ...hook, enabled: false, revision: 2 }
+    return { data: { success: true, data: hook } }
+  })
+  vi.spyOn(api, 'delete')
+    .mockResolvedValueOnce({
+      data: { success: false, message: 'Write failed' },
+    })
+    .mockImplementation(async () => {
+      deleted = true
+      return { data: { success: true } }
+    })
+  renderCard(guardrailsValue)
+  await user.click(await screen.findByRole('switch', { name: 'Enable First' }))
+  await waitFor(() =>
+    expect(
+      screen.getByRole('switch', { name: 'Enable First' })
+    ).not.toBeChecked()
+  )
+  await user.click(screen.getByRole('button', { name: /First/ }))
+  async function confirmDelete() {
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Delete',
+      })
+    )
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  }
+  await confirmDelete()
+  expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('First')
+  await confirmDelete()
+  await waitFor(() => expect(screen.queryByText('First')).toBeNull())
+  await user.click(screen.getByRole('button', { name: 'New script' }))
+  expect(await screen.findByRole('textbox', { name: 'Name' })).toHaveFocus()
 })
 
 test('creates a script from the visible form and updates the list', async () => {

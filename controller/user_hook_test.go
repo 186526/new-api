@@ -83,6 +83,7 @@ type userHookPayload struct {
 		Id         int    `json:"id"`
 		Script     string `json:"script"`
 		Revision   int64  `json:"revision"`
+		Enabled    *bool  `json:"enabled"`
 		Available  bool   `json:"available"`
 		MaxScripts int    `json:"max_scripts"`
 		Hooks      []struct {
@@ -164,6 +165,38 @@ func TestUserHookCreateListGetAndGuardrails(t *testing.T) {
 	guardrails := decodeUserHookPayload(t, recorder).Data
 	assert.True(t, guardrails.Available)
 	assert.Equal(t, 10, guardrails.MaxScripts)
+}
+
+func TestUserHookPreservesDisabledOnCreateAndUpdate(t *testing.T) {
+	setupUserHookTestDB(t)
+	draft := map[string]any{
+		"name": "Example", "mode": model.UserHookModeGateway,
+		"script": `request.on().addHook(() => ({ action: 'pass' }))`,
+	}
+	method, path := http.MethodPost, "/api/user/hooks"
+	var id int
+	for _, enabled := range []bool{false, true, false} {
+		draft["enabled"] = enabled
+		body, err := json.Marshal(draft)
+		require.NoError(t, err)
+		ctx, recorder := userHookTestContext(t, method, path, string(body), 7)
+		if id == 0 {
+			CreateUserHook(ctx)
+		} else {
+			setUserHookId(ctx, id)
+			UpdateUserHook(ctx)
+		}
+		payload := decodeUserHookPayload(t, recorder)
+		require.True(t, payload.Success, recorder.Body.String())
+		require.NotNil(t, payload.Data.Enabled)
+		assert.Equal(t, enabled, *payload.Data.Enabled)
+		id = payload.Data.Id
+		persisted, err := model.GetUserHook(7, id)
+		require.NoError(t, err)
+		assert.Equal(t, enabled, persisted.Enabled)
+		draft["revision"] = payload.Data.Revision
+		method, path = http.MethodPut, fmt.Sprintf("/api/user/hooks/%d", id)
+	}
 }
 
 func TestUserHookCreateRefusesInvalidInputAndForeignScripts(t *testing.T) {

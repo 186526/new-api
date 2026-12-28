@@ -48,9 +48,6 @@ vi.mock('@/features/playground/components/replay/replay-workbench', () => ({
 vi.mock('@/features/playground/components/chat/playground-chat', () => ({
   PlaygroundChat: () => <p>chat panel</p>,
 }))
-vi.mock('@/features/playground/components/input/playground-input', () => ({
-  PlaygroundInput: () => <p>input</p>,
-}))
 vi.mock('@/features/playground/components/playground-tools', () => ({
   PlaygroundTools: (props: { group: string; endpoint: string }) => {
     useEffect(() => {
@@ -182,6 +179,19 @@ describe('Playground shell', () => {
     renderShell('mode=replay&replay_id=abc')
     expect(await screen.findByText('chat panel')).toBeVisible()
     expect(screen.queryByRole('tab', { name: 'Replay' })).toBeNull()
+  })
+  it('keeps tabs scrollable and groups chat actions in the input', async () => {
+    renderShell()
+    expect(await screen.findByRole('tablist')).toHaveClass(
+      'no-scrollbar',
+      'overflow-x-auto'
+    )
+    for (const name of ['Model fingerprint', 'Temporary hook']) {
+      const action = screen.getByRole('button', { name })
+      expect(action.closest('form')).toBeTruthy()
+      expect(action.querySelector('svg')).toBeTruthy()
+      expect(action).toHaveAttribute('type', 'button')
+    }
   })
   it('renders the three mode triggers', async () => {
     renderShell()

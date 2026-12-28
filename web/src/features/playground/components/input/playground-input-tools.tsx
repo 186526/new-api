@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { GlobeIcon, PaperclipIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -44,6 +44,7 @@ import type { ParameterEnabled, PlaygroundConfig } from '../../types'
 import { PlaygroundParameterPanel } from './playground-parameter-panel'
 
 type PlaygroundInputToolsProps = {
+  children?: ReactNode
   config: PlaygroundConfig
   disabled?: boolean
   hasMessages?: boolean
@@ -60,6 +61,7 @@ type PlaygroundInputToolsProps = {
 }
 
 export function PlaygroundInputTools({
+  children,
   config,
   disabled,
   hasMessages = false,
@@ -92,7 +94,7 @@ export function PlaygroundInputTools({
 
   return (
     <>
-      <PromptInputTools className='bg-background/70 border-border/60 rounded-lg border p-1 shadow-xs'>
+      <PromptInputTools className='bg-background/70 border-border/60 flex-wrap rounded-lg border p-1 shadow-xs'>
         <Tooltip>
           <DropdownMenu>
             <TooltipTrigger
@@ -156,6 +158,8 @@ export function PlaygroundInputTools({
             </p>
           </TooltipContent>
         </Tooltip>
+
+        {children}
 
         <PlaygroundParameterPanel
           config={config}

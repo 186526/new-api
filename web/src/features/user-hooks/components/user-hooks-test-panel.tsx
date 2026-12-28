@@ -49,10 +49,26 @@ import {
 import { testDuration, testFailure, testResponseLine } from '../lib/actions'
 import type { UserHookFormValues, UserHookTestMode } from '../types'
 
+const SAMPLE_RESPONSE = JSON.stringify(
+  {
+    id: 'chatcmpl-sample',
+    object: 'chat.completion',
+    model: 'gpt-4o-mini',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: 'pong' },
+        finish_reason: 'stop',
+      },
+    ],
+  },
+  null,
+  2
+)
+
 export function UserHooksTestPanel(props: {
   form: UseFormReturn<UserHookFormValues>
   onErrorLine: (line: number | undefined) => void
-  onSave: () => void
   onReset: () => void
   dirty: boolean
   timeoutMs: number
@@ -61,6 +77,7 @@ export function UserHooksTestPanel(props: {
   const id = useId()
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<UserHookTestMode>('request')
+  const sample = mode === 'response' ? SAMPLE_RESPONSE : SAMPLE_TEXT
   const [body, setBody] = useState(SAMPLE_HOOK_BODY)
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState<string>()
@@ -70,7 +87,7 @@ export function UserHooksTestPanel(props: {
   const [bodyError, setBodyError] = useState<string>()
   const mounted = useRef(false)
   const requestController = useRef<AbortController | null>(null)
-  const modes: UserHookTestMode[] = ['request', 'response', 'observe', 'redact']
+  const modes: UserHookTestMode[] = ['request', 'response', 'redact']
 
   useEffect(() => {
     mounted.current = true
@@ -80,22 +97,32 @@ export function UserHooksTestPanel(props: {
     }
   }, [])
 
-  async function runTest() {
+  function clearTest() {
     setError(undefined)
     setErrorLine(undefined)
     setBodyError(undefined)
     props.onErrorLine(undefined)
     setResult(undefined)
+  }
+
+  async function runTest() {
+    clearTest()
+    const script = props.form.getValues('script')
+    if (!script.trim()) {
+      setError(t('Required'))
+      return
+    }
+    const invalid = testBodyError(body, mode, t)
+    if (invalid) {
+      setBodyError(invalid)
+      return
+    }
     setPending(true)
     const controller = new AbortController()
     requestController.current = controller
     const timeout = window.setTimeout(() => controller.abort(), props.timeoutMs)
     try {
-      const request = buildHookTestRequest(
-        props.form.getValues('script'),
-        mode,
-        body
-      )
+      const request = buildHookTestRequest(script, mode, body)
       const response = await testUserHook(request, {
         signal: controller.signal,
       })
@@ -166,7 +193,7 @@ export function UserHooksTestPanel(props: {
           <div className='flex flex-col gap-3 border-t p-3'>
             {props.dirty && (
               <div className='bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-md p-2 text-xs'>
-                <span>{t('Save changes before running')}</span>
+                <span>{t('Unsaved changes')}</span>
                 <div className='flex gap-2'>
                   <Button
                     type='button'
@@ -175,9 +202,6 @@ export function UserHooksTestPanel(props: {
                     onClick={props.onReset}
                   >
                     {t('Discard')}
-                  </Button>
-                  <Button type='button' size='sm' onClick={props.onSave}>
-                    {t('Save script')}
                   </Button>
                 </div>
               </div>
@@ -191,10 +215,11 @@ export function UserHooksTestPanel(props: {
                     label: t(modeLabel(value)),
                   }))}
                   value={mode}
+                  disabled={pending}
                   onValueChange={(value) => {
                     if (value) {
                       setMode(value as UserHookTestMode)
-                      setBodyError(undefined)
+                      clearTest()
                     }
                   }}
                 >
@@ -216,19 +241,19 @@ export function UserHooksTestPanel(props: {
                 </FieldLabel>
                 <Textarea
                   id={`${id}-body`}
-                  value={mode === 'redact' ? t(SAMPLE_TEXT) : body}
-                  readOnly={mode === 'redact'}
+                  value={mode === 'request' ? body : sample}
+                  readOnly={mode !== 'request'}
                   className='min-h-36 font-mono text-xs'
                   aria-invalid={!!bodyError}
                   aria-describedby={
-                    mode === 'redact' ? `${id}-sample` : undefined
+                    mode !== 'request' ? `${id}-sample` : undefined
                   }
                   onChange={(event) => {
                     setBody(event.target.value)
                     if (bodyError) setBodyError(undefined)
                   }}
                 />
-                {mode === 'redact' && (
+                {mode !== 'request' && (
                   <p
                     id={`${id}-sample`}
                     className='text-muted-foreground text-xs'
@@ -248,12 +273,8 @@ export function UserHooksTestPanel(props: {
               variant='outline'
               size='sm'
               className='self-start'
-              disabled={pending || props.dirty}
-              onClick={() => {
-                const invalid = testBodyError(body, mode, t)
-                setBodyError(invalid)
-                if (!invalid) void runTest()
-              }}
+              disabled={pending}
+              onClick={() => void runTest()}
             >
               {pending ? t('Running...') : t('Run test')}
             </Button>

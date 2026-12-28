@@ -52,7 +52,23 @@ func CreateUserHook(hook *UserHook) error {
 	if hook.Revision <= 0 {
 		hook.Revision = 1
 	}
-	return DB.Create(hook).Error
+	if hook.Enabled {
+		return DB.Create(hook).Error
+	}
+	// GORM replaces false with the column default on insert. Restore the
+	// explicit choice before the new script becomes visible to other readers.
+	draft := *hook
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&draft).Error; err != nil {
+			return err
+		}
+		draft.Enabled = false
+		return tx.Model(&draft).UpdateColumn("enabled", false).Error
+	})
+	if err == nil {
+		*hook = draft
+	}
+	return err
 }
 
 func ListUserHooks(userId int) ([]UserHook, error) {

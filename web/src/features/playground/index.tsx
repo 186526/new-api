@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { CodeXmlIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
+import { PromptInputButton } from '@/components/ai-elements/prompt-input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useAuthStore } from '@/stores/auth-store'
@@ -75,7 +76,7 @@ export function Playground() {
     >
       <TabsList
         aria-label={t('Playground mode')}
-        className='mx-auto mt-3 max-w-full shrink-0 overflow-x-auto'
+        className='no-scrollbar mx-auto mt-3 max-w-full shrink-0 justify-start overflow-x-auto'
       >
         <TabsTrigger value='chat'>{t('Chat')}</TabsTrigger>
         <TabsTrigger value='tools'>{t('Tools')}</TabsTrigger>
@@ -205,24 +206,6 @@ function ChatPlayground(props: { activeUserId?: number }) {
 
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
-        <div className='mx-auto flex w-full max-w-4xl flex-wrap justify-end px-1'>
-          {props.activeUserId != null && (
-            <ModelFingerprint
-              userId={props.activeUserId}
-              model={config.model}
-              group={config.group || ownGroup || ''}
-              disabled={isGenerating || isLoadingModels}
-            />
-          )}
-          <Button
-            type='button'
-            variant='ghost'
-            size='sm'
-            onClick={() => setHookOpen(true)}
-          >
-            {t('Temporary hook')}
-          </Button>
-        </div>
         <PlaygroundInput
           config={config}
           disabled={isGenerating}
@@ -241,7 +224,24 @@ function ChatPlayground(props: { activeUserId?: number }) {
           onSubmit={handleSendMessage}
           parameterEnabled={parameterEnabled}
           hasMessages={messages.length > 0}
-        />
+        >
+          {props.activeUserId != null && (
+            <ModelFingerprint
+              userId={props.activeUserId}
+              model={config.model}
+              group={config.group || ownGroup || ''}
+              disabled={isGenerating || isLoadingModels}
+            />
+          )}
+          <PromptInputButton
+            aria-label={t('Temporary hook')}
+            title={t('Temporary hook')}
+            className='text-muted-foreground hover:text-foreground'
+            onClick={() => setHookOpen(true)}
+          >
+            <CodeXmlIcon size={16} />
+          </PromptInputButton>
+        </PlaygroundInput>
         <PlaygroundHookPanel
           open={hookOpen}
           onOpenChange={setHookOpen}
