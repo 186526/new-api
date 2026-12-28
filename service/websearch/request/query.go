@@ -105,6 +105,15 @@ type FetchMeta struct {
 	Outline    []OutlineEntry
 	// NoStore also applies to any summary derived from the page.
 	NoStore bool `json:"-"`
+	// An empty language can be an explicit decision for a local page whose URL
+	// looks like source. Only providers without a classification need URL hints.
+	localOutline localOutlineMode
+	language     string
+}
+
+// LocalLanguage reports the extractor's language and whether it classified the document.
+func (meta FetchMeta) LocalLanguage() (string, bool) {
+	return meta.language, meta.localOutline != ""
 }
 
 // Upstream is one raw answer. Family names the parser that reads Body; it is the

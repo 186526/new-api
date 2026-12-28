@@ -33,6 +33,9 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 	for index, raw := range lines {
 		masked[index] = maskLocalSource(raw, &state, style)
 	}
+	if language == "javascript" {
+		masked = localJavaScriptMaskArguments(masked)
+	}
 	var symbols []localSymbol
 	var blocks []localBlock
 	pending := localPending{symbol: -1}
@@ -104,7 +107,12 @@ func localBracedSymbols(content, language string, rules localScanRules) []localS
 					// how GNU-style C files declare every function.
 					declaration = masked[index-1] + " " + trimmed
 				}
-				if kind, ok := localBlockDeclarationAt(code, rules); ok {
+				if language == "javascript" && localCommonJSAssignment(trimmed) {
+					if exported, ok := localJavaScriptExport(masked, index); ok {
+						symbols = append(symbols, exported)
+						pending = localPending{symbol: len(symbols) - 1}
+					}
+				} else if kind, ok := localBlockDeclarationAt(code, rules); ok {
 					symbols = append(symbols, localSymbol{
 						Kind: kind, Name: localBlockDeclarationName(masked, index),
 						Depth: localContainerDepth(blocks), StartLine: lineNumber, EndLine: lineNumber,

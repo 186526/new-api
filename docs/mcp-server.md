@@ -8,7 +8,9 @@ MCP（Model Context Protocol）客户端通过同一个 Streamable HTTP 端点�
 | `web_fetch` | 必填 `url`，可选 `offset`、`max_chars`（1..400000）、`include_links`（默认 `false`） | 获取指定网页的内容，可分范围读取 |
 | `safeguard_classifier` | 必填非空数组 `tool_uses`，可选 `transcript`、`permission_mode`、`guidance` | 评估待执行的工具调用，按调用 ID 返回判定 |
 
-`web_fetch` 只给 `url` 且目标是源码文件时，返回一页大小的范围与代码大纲；大纲每条给出 `line`、`offset`、`len`，用这组 `offset`/`max_chars` 读取单个声明即可。页脚给出继续读取的 `Next` offset。参数默认值写在描述里，响应 schema 不写 JSON Schema 的 `default` 关键字。
+本地抓取器根据扩展名、源码媒体类型、脚本首行的 `#!` 解释器或展示页的语言标记识别源码。完整的单文件展示页直接返回文件名和原文，保留缩进与空行。展示页缺行、折叠、截断或仍在加载时，抓取器只会沿唯一匹配的同站原文件链接补读一次。补读不单独计费，失败时返回原页的可读内容。
+
+只给 `web_fetch` 传入 `url` 时，源码按一页大小返回。抓取器找到声明后会在大纲中列出 `line`、`offset` 和 `len`。读取单个声明时，沿用原始 `url`，把 `offset` 和 `len` 分别传给 `offset` 和 `max_chars`。继续顺序读取时使用页脚的 `Next` 偏移。参数默认值写在描述里，响应 schema 省略 JSON Schema 的 `default` 关键字。
 
 客户端将每条 JSON-RPC 2.0 消息发送到 `POST /mcp`，并在每次请求中携带 `Authorization: Bearer <API 密钥>`。请使用本站的 API 密钥。MCP 请求无需传入 `model`。搜索和抓取需要相应的 `tools-search` 和 `tools-fetch` 权限。分类器需要 `tools-safeguard` 工具权限，管理员还需启用 Safeguard 并配置可用后端。工具列表只说明服务端提供的能力，实际调用会检查密钥权限。
 

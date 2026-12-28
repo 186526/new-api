@@ -228,9 +228,12 @@ func moonshotServiceFetch(c *gin.Context, info *relaycommon.RelayInfo, channel a
 // address of its own.
 func moonshotServicePagedBody(range_ request.FragmentQuery, answer websearch.Answer, target string) string {
 	body := string(answer.Body)
-	language := request.LanguageOf(answer.Meta.FinalURL)
-	if language == "" {
-		language = request.LanguageOf(target)
+	language, classified := answer.Meta.LocalLanguage()
+	if !classified {
+		language = request.LanguageOf(answer.Meta.FinalURL)
+		if language == "" {
+			language = request.LanguageOf(target)
+		}
 	}
 	if !range_.Named || range_.MaxChars <= 0 {
 		// A bare URL is answered whole. A source file is not: it is read by

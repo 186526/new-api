@@ -1,12 +1,8 @@
 # Fetch paging
 
-`web_fetch` reads a public page with one static HTTP GET and returns its text as
-Markdown. A page longer than one answer is read in ranges, and the answer says
-where the rest of the page is, so a model reads a section at a time instead of
-receiving a body that was cut without explanation. Three interfaces serve it —
-the injected tool of a chat request, the MCP tool, and `/moonshot.service/v1/fetch`
-— and they do not all handle a long page the same way, so each claim below names
-which one it is about.
+Local Fetch uses static HTTP GET requests. It returns an article as Markdown
+or a file as decoded text. The injected chat tool, MCP, `/v1/tools/fetch` and
+`/moonshot.service/v1/fetch` all support reading the result by character range.
 
 ## Arguments
 
@@ -26,13 +22,13 @@ arguments. Only `url` is required.
 | `max_chars` | integer | How many characters the answer holds. Between 1 and 400000; a larger value is refused, not silently shortened. |
 | `include_links` | boolean | Whether the answer keeps the page's link appendix. Default false. Applies to the in-process extractor; a provider that returns its own page text ignores it. |
 
-A call that names neither `offset` nor `max_chars` is answered with the page
-exactly as it did before paging existed, so paging did not change what that
-call receives. One exception exists: a URL whose extension names a source file
-answers such a call with one page-sized range and a code outline, because a file
-is read by declaration rather than by page; `docs/fetch-code.md` states that
-behaviour. What becomes of any other whole page depends on which of three
-interfaces served the call, and the three do not behave alike:
+With neither `offset` nor `max_chars`, the injected tool, MCP and
+`/v1/tools/fetch` return one default range for a recognized source file. This
+includes extensionless scripts and single-file viewers. The first range lists
+the declarations found by the [source scanner](fetch-code.md). Moonshot
+returns the file with its title and outline, with offsets shifted by the title.
+
+For ordinary pages the response also depends on the interface.
 
 - The injected `web_fetch` of a chat request passes its result through
   `relay.limitToolResult`, which keeps the head of a result over 64 KiB
@@ -42,21 +38,20 @@ interfaces served the call, and the three do not behave alike:
 - The MCP `web_fetch` tool returns the body whole: `service/mcp/wire_tools.go`
   puts `string(answer.Body)` into the `text` content of the `tools/call` result,
   and nothing in `router/mcp-router.go`, `controller/mcp.go` or `service/mcp/`
-  applies a size limit, so a 500,000-character page is delivered as 500,000
-  characters.
+  applies a further size limit.
+- `/v1/tools/fetch` returns the extracted content and title as JSON.
 - `/moonshot.service/v1/fetch` writes the rendered body as the HTTP response and
   never calls `relay.limitToolResult` either. It reads a range from the URL's
   fragment instead of a body member, see below, so a call that names no range
   receives the page whole.
 
-A range is worth asking for on the two interfaces that read one, for two
-different reasons. On the injected tool a `max_chars` range is what keeps the
+On the injected tool a `max_chars` range is what keeps the
 truncation footer inside the 64 KiB cut, which is the difference between a model
 that knows the page continues and one that does not. On the MCP tool there is no
 cut to stay under; a range there saves the tokens a whole page spends, and the
 footer still names where the rest is.
 
-`/v1/tools/fetch` takes the same three members in its JSON body and answers the
+`/v1/tools/fetch` takes the same paging members in its JSON body and answers the
 same range. `/moonshot.service/v1/fetch` takes one body member, `url`, so its
 range travels in the URL's fragment: `#offset=24000&max_chars=24000`, with
 `#offset=N` alone reading on for one default range. A fragment with neither
@@ -73,10 +68,8 @@ undecoded and a `;` the parser would read as a separator.
 ## The byte budget behind the default range
 
 `max_chars` and `offset` are counted in characters, but the answer has a budget in
-bytes. The budget exists because of one of the three interfaces: the injected
-`web_fetch` result of a chat request is cut at 64 KiB of serialized bytes by
-`relay.limitToolResult` (`maxToolResultBytes`, `relay/server_search.go`), and that
-cut keeps the head of the content. A longer answer there loses its footer, its
+bytes. For the injected `web_fetch` tool, `relay.limitToolResult` keeps the first
+64 KiB of a serialized result (`maxToolResultBytes`, `relay/server_search.go`). A longer answer there loses its footer, its
 `Next` line and its heading outline, and the model reads a silently shortened
 page. So one answer spends at most 47 KiB (`maxPagedAnswerBytes`,
 `service/websearch/request/local_paging.go`) on the text it shows plus its
@@ -85,8 +78,7 @@ left for the JSON envelope and the page title. The slice is made below the
 interfaces that read a range — by the local fetcher for a page it extracted, and
 by `SliceFetchAnswer` in `service/websearch/server_tools.go` for any other
 provider — so every interface shares the same budget. A page
-answered whole is never trimmed, because a call that names no range is not
-sliced at all.
+answered whole skips the paging budget.
 
 The two units diverge on text that is not ASCII. A page of Chinese prose takes
 about three bytes per character; 24000 characters of it encode as 72002 bytes,
@@ -102,9 +94,7 @@ chooses it through `<title>`. It is therefore clamped at 512 characters: a page
 that names itself in a paragraph would otherwise spend the answer's budget on its
 name and push the footer past the same 64 KiB limit. A real title — a search
 result shows about 60 characters, and every title in the recorded corpus is
-shorter than 100 — is carried whole. A call that names neither `offset` nor
-`max_chars` is answered with the page untouched, so it keeps the title exactly as
-the page wrote it; a paged answer carries the clamped title.
+shorter than 100 — is carried whole. The clamp applies to paged answers.
 
 ## The truncation footer
 
@@ -140,24 +130,15 @@ repeating it there spent up to 8 KiB of every page on a block already read.
 
 ## Reading a page in ranges
 
-These steps are for the three interfaces that read a range — the injected tool of
-a chat request, the MCP tool and `/moonshot.service/v1/fetch`. The last one names
-its offset in the URL's fragment instead of a body member.
+The injected tool, MCP and `/v1/tools/fetch` take the range in the arguments.
+Moonshot takes the same range in the URL fragment.
 
-1. Call `web_fetch` with `url` and `max_chars` (24000, the default range). The
-   answer is the page when it is shorter than that, and a range plus a footer
-   when it is not. A call with only `url` asks for no range: on the injected tool
-   of a chat request the 64 KiB result limit then cuts a long answer from the
-   tail with no marker, and the model reads the surviving head as the whole page;
-   on the MCP tool the same call delivers the page entire.
-2. Read the footer for the `Next` offset and, on the answer that started the
-   document, for the heading outline. Continue by calling `web_fetch` with the
-   same `url` and that `offset`. The page is cached, so naming the offset answers
-   from the copy already read instead of fetching the URL again; a second call
-   with no offset answers the whole cached page — whole, not the first range, and
-   on the injected tool again subject to the result limit.
-3. To jump to another part of the page instead of reading on, use the offset the
-   outline names for it.
+1. Request `max_chars=24000` for an article, or use the default first range
+   for source code.
+2. Keep the original URL and use the footer's `Next` offset for the next range.
+   A fresh cache hit reuses the extracted document.
+3. To read a declaration, pass its `offset` and set `max_chars` to its `len`.
+   Use the offsets returned by the same interface, since Moonshot can add a title.
 
 One range usually holds several sections. Read the outline before asking for more,
 and fetch a range for the section the answer needs rather than reading the page
@@ -174,10 +155,11 @@ times it asks, and this limit does not apply to it.
 
 ## What the fetch does not do
 
-The fetch is one static HTTP GET. It runs no JavaScript, follows no login and
-sends no cookies, so a page that builds its body in the browser, or a page behind
-a paywall or a challenge page, returns little or nothing. A non-2xx answer is
-reported with the target's own status.
+Ordinary pages and complete files require one download. Only an incomplete
+single-file viewer with a unique matching same-site link can trigger a second
+download. Both share the timeout and byte budget and count as one Fetch.
+The fetcher runs no page scripts and performs no login. A non-2xx response
+from the requested page retains its original status.
 
 ## Where it is implemented
 
@@ -187,17 +169,18 @@ reported with the target's own status.
 - `service/websearch/request/local_paging.go` holds the slice, the byte budget,
   the footer and the heading outline.
 - `service/websearch/request/local.go` caches the whole extracted page and slices
-  it after the cache lookup, so turning a page never reads the source again. Its
-  cache key is the extraction mode: the read limit, the user agent, whether the
-  link appendix is kept, and the address without its bare `#fragment`.
+  it after the cache lookup. The extraction key includes the rules version,
+  read limit, user agent, link option and address without its bare `#fragment`.
+  `local_raw.go` keeps an optional download under that key with its actual
+  source URL. The shorter freshness lifetime applies. Neither response's
+  validator can confirm both resources.
 - `service/websearch/request/cache_admin.go` normalises a forward-scope URL the
   same way, so clearing a page with the URL a browser shows — fragment included —
   reaches the entry the fetch wrote.
 
 ## Scope
 
-Paging is read on two of the three interfaces that serve `web_fetch`, which are
-otherwise not alike:
+The last column covers ordinary pages after extraction.
 
 | Interface | Range arguments | A long page with no range |
 | --- | --- | --- |
@@ -208,7 +191,7 @@ otherwise not alike:
 
 The first two share the schema, the description and the parse in
 `service/websearch/server_tools.go`; they differ only in what the caller does
-with the answer afterwards. The third builds its own query from `url` alone
+with the answer afterwards. Moonshot builds its own query from `url` alone
 (`relay/moonshot_service_handler.go`) and renders the page as the response body.
 
 The four interfaces do not say the same thing about a continuation. The injected

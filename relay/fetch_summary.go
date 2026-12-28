@@ -93,7 +93,9 @@ func (summary fetchSummary) render(c *gin.Context, answer websearch.Answer) (web
 	if page.Type != gjson.String || strings.TrimSpace(page.Str) == "" {
 		return answer, nil
 	}
-	if summary.language == "" {
+	if language, classified := answer.Meta.LocalLanguage(); classified {
+		summary.language = language
+	} else if summary.language == "" {
 		summary.language = request.LanguageOf(answer.Meta.FinalURL)
 	}
 	if answer.Meta.NoStore || !request.SummaryMayCache(answer.Header) {

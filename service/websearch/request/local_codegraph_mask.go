@@ -87,6 +87,11 @@ func (m localMasker) stepCode(at int) (next int, stop bool) {
 		m.state.block = true
 		return at + size, false
 	}
+	if m.style.regexLiterals && m.chars[at] == '/' && localJavaScriptPatternStart(m.chars, at) {
+		end := localJavaScriptPatternEnd(m.chars, at)
+		m.blank(at, end)
+		return end, false
+	}
 	if delimiter := localSpanningDelimiter(m.chars, at, m.style.spanning); delimiter != "" {
 		size := len([]rune(delimiter))
 		m.blank(at, at+size)

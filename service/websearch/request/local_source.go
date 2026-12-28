@@ -6,17 +6,7 @@ import (
 	"strings"
 )
 
-// localSourceLanguages names a source file's language by its address extension.
-//
-// The extension is the whole rule, and it is deliberate: the fetch cache stores
-// the body and its title but not the response's media type, so a language read
-// from the media type would be known on the first fetch and lost on every answer
-// read back from the cache. The address travels with the cached body, so the same
-// request names the same language twice.
-//
-// Only languages the outline scanner reads are listed. A YAML file, a diff or a
-// stylesheet is a document whose lines are not declarations, so it keeps the
-// heading outline a page gets.
+// File extensions take precedence over interpreter and media-type hints.
 var localSourceLanguages = map[string]string{
 	".go": "go",
 	".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
@@ -52,10 +42,9 @@ const (
 )
 
 // localSourceExtension reads the lower-case extension of the last path segment.
-// A trailing slash is dropped first, so a directory-shaped address yields no
-// extension rather than naming its parent.
+// An address with a trailing slash names a directory.
 func localSourceExtension(rawPath string) string {
-	return strings.ToLower(path.Ext(strings.TrimSuffix(rawPath, "/")))
+	return strings.ToLower(path.Ext(rawPath))
 }
 
 // localSourceLanguageOf reads the language of the document a fetch answered.
@@ -68,7 +57,7 @@ func localSourceLanguageOf(target *url.URL) string {
 
 // localSourceLanguage reads the language out of a fetch address. The extension of
 // the last path segment is the whole rule: a query string or an anchor names no
-// file, and a directory-shaped address names its parent.
+// file, and a directory-shaped address names no file.
 func localSourceLanguage(target string) string {
 	finalURL, err := url.Parse(strings.TrimSpace(target))
 	if err != nil {
@@ -95,33 +84,86 @@ func localTextAddress(requested, finalURL *url.URL) *url.URL {
 	return requested
 }
 
-// localTextLanguage names the language of a text fetch.
-func localTextLanguage(requested, finalURL *url.URL) string {
-	return localSourceLanguageOf(localTextAddress(requested, finalURL))
+// File classification is stored alongside the text so a cache hit needs no
+// response headers or viewer markup to reconstruct it.
+func (view localFileView) filePage(mediaType string) localPage {
+	page := localPage{Title: view.name, Content: capLocalText(view.source), Outline: localOutlineNone}
+	extension := localSourceExtension(view.name)
+	page.Language = localSourceLanguages[extension]
+	if page.Language == "" {
+		if localMarkdownExtensions[extension] || mediaType == "text/markdown" || mediaType == "text/x-markdown" {
+			page.Outline = localOutlineHeadings
+			return page
+		}
+		if extension == "" {
+			page.Language = localFileLanguage(view, mediaType)
+		}
+	}
+	if page.Language != "" {
+		page.Outline = localOutlineCode
+	}
+	return page
 }
 
-// localTextTitle names a text fetch after the file the address names.
-func localTextTitle(requested, finalURL *url.URL) string {
-	return localSourceTitle(localTextAddress(requested, finalURL))
+func localFileLanguage(view localFileView, mediaType string) string {
+	if language := localSourceMediaTypes[mediaType]; language != "" {
+		return language
+	}
+	if mediaType != "" && mediaType != "text/plain" && !localGenericMediaType(mediaType) {
+		return ""
+	}
+	if language := localInterpreter(view.source); language != "" {
+		return language
+	}
+	label := strings.ToLower(view.language)
+	if _, known := localScanRuleTable[label]; known {
+		return label
+	}
+	if label == "golang" {
+		return "go"
+	}
+	return localSourceLanguages["."+label]
 }
 
-// localTextOutlineMode is what a text document's footer maps. The extension names
-// a source file, which is read as declarations; markdown names its own headings;
-// every other text type has neither. A page read as markup keeps its headings
-// whatever its address, because the extractor wrote them.
-func localTextOutlineMode(requested, finalURL *url.URL, mediaType string) localOutlineMode {
-	target := localTextAddress(requested, finalURL)
-	if target == nil {
-		return localOutlineNone
+func localInterpreter(text string) string {
+	if !strings.HasPrefix(text, "#!") {
+		return ""
 	}
-	extension := localSourceExtension(target.Path)
-	switch {
-	case localSourceLanguages[extension] != "":
-		return localOutlineCode
-	case localMarkdownExtensions[extension], mediaType == "text/markdown", mediaType == "text/x-markdown":
-		return localOutlineHeadings
+	line, _, _ := strings.Cut(text[:min(len(text), localTextSniffBytes)], "\n")
+	words := strings.Fields(line[2:])
+	if len(words) == 0 {
+		return ""
 	}
-	return localOutlineNone
+	name := path.Base(words[0])
+	if name == "env" {
+		words = words[1:]
+		if len(words) > 0 && words[0] == "-S" {
+			words = words[1:]
+		}
+		for len(words) > 0 && strings.Contains(words[0], "=") {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			return ""
+		}
+		name = strings.Trim(path.Base(words[0]), `'"`)
+	}
+	if version, ok := strings.CutPrefix(name, "python"); ok && strings.Trim(version, "0123456789.") == "" {
+		return "python"
+	}
+	switch name {
+	case "sh", "bash", "dash", "zsh", "ksh", "ash", "fish":
+		return "shell"
+	case "node", "nodejs", "bun":
+		return "javascript"
+	case "ts-node", "tsx":
+		return "typescript"
+	case "pypy", "pypy3":
+		return "python"
+	case "php", "swift", "dart", "scala":
+		return name
+	}
+	return ""
 }
 
 // localSourceTitle names a text fetch after its own file. A plain-text answer

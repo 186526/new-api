@@ -30,7 +30,22 @@ import (
 // reads. The decoders are closed on every path, since a flate window is live
 // memory until then.
 func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
-	body, closers, err := localContentBody(resp, limit)
+	budget := newLocalBodyBudget(limit)
+	return budget.read(resp)
+}
+
+// The page and an optional download draw from the same wire and decoded limits.
+type localBodyBudget struct {
+	wire, decoded int64
+}
+
+func newLocalBodyBudget(limit int64) localBodyBudget {
+	return localBodyBudget{wire: localMaxWireBytes(limit), decoded: limit}
+}
+
+func (budget *localBodyBudget) read(resp *http.Response) ([]byte, error) {
+	wire := &io.LimitedReader{R: resp.Body, N: budget.wire}
+	body, closers, err := localContentBody(resp, wire)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +54,10 @@ func readLocalBody(resp *http.Response, limit int64) ([]byte, error) {
 	// multi-byte character. The cut is repaired by the caller once the charset is
 	// known: trimming here ran before the decode and shortened a body in another
 	// encoding, where the same bytes are a whole character.
-	return io.ReadAll(io.LimitReader(body, limit))
+	content, err := io.ReadAll(io.LimitReader(body, budget.decoded))
+	budget.wire = wire.N
+	budget.decoded -= int64(len(content))
+	return content, err
 }
 
 // localMaxEncodingLayers is the most Content-Encoding layers one response may
@@ -79,13 +97,12 @@ var localOpenDecoder = localDecompress
 // layer. The body's own reader is capped at the wire ceiling first, so the cap
 // applies to what any decoder pulls through it. On failure the layers opened so
 // far are released before the error is returned.
-func localContentBody(resp *http.Response, limit int64) (io.Reader, []io.ReadCloser, error) {
+func localContentBody(resp *http.Response, body io.Reader) (io.Reader, []io.ReadCloser, error) {
 	encodings := localContentEncodings(resp.Header.Get("Content-Encoding"))
 	if len(encodings) > localMaxEncodingLayers {
 		return nil, nil, fmt.Errorf("websearch: decode body: %d content encodings, at most %d are read",
 			len(encodings), localMaxEncodingLayers)
 	}
-	body := io.Reader(io.LimitReader(resp.Body, localMaxWireBytes(limit)))
 	closers := make([]io.ReadCloser, 0, len(encodings))
 	// A response may name several encodings, each applied in turn; they are
 	// undone from the last one backwards.

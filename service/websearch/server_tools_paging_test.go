@@ -71,6 +71,7 @@ func TestServerFetchDescriptionStatesTheLimitsAndTheOffsetContract(t *testing.T)
 	}
 	for _, phrase := range []string{
 		"static HTTP GET only", "offset", "max_chars", "truncation footer",
+		"single-file viewer", "one same-site raw file", "shebang",
 		"in a chat request a result over the tool result limit is cut", "with no footer in what remains",
 		"an MCP client receives the page whole",
 	} {

@@ -49,16 +49,15 @@ const (
 // happens to a result in a chat request rather than as a property of the tool,
 // which would be false for an MCP client. A model reading it on either surface is
 // told to name max_chars, which is the advice that holds on both.
-const serverFetchDescription = "Fetch a public HTTP(S) web page and return its text as Markdown. " +
-	"This is a static HTTP GET only: no JavaScript is run and no login is used, so a page that builds itself in the browser may return little. " +
-	"A call with url alone returns the page as the transport allows: in a chat request a result over the tool result limit is cut, with no footer in what remains, while an MCP client receives the page whole. " +
-	"Pass max_chars on a long page to read a range, and offset to start it, both counted in characters. " +
-	"offset alone reads on from that character. " +
-	"A range on a page whose characters take many bytes may be shorter than max_chars asked for; the footer names the range the answer holds. " +
-	"For long pages that are truncated, check the truncation footer for the section outline and the next offset, then call web_fetch again with the desired offset. " +
-	"A source file (a URL ending in .go, .ts, .py, .rs and the like) answers with a code outline that names each declaration's own line, offset and len: read one declaration with that offset and max_chars instead of paging through the file. " +
-	"include_links keeps the page's appendix of links; it is off unless you ask for it, and a page read in process is the only kind it applies to. " +
-	"Do not fetch the same page repeatedly: continue with offset instead of refetching."
+const serverFetchDescription = "Fetch public HTTP(S) content as Markdown or file text. " +
+	"Uses static HTTP GET only. No JavaScript runs and no login is used. " +
+	"Local Fetch preserves the source in a single-file viewer. Only an incomplete viewer with a unique matching link can trigger a read of one same-site raw file. " +
+	"With url alone, a recognized source file (by extension, shebang, media type or viewer language) returns a first range with a code outline when declarations are found. " +
+	"Read a declaration using its offset and len as offset and max_chars. " +
+	"For ordinary pages with url alone, in a chat request a result over the tool result limit is cut, with no footer in what remains, while an MCP client receives the page whole. " +
+	"Pass max_chars on long pages. Both offset and max_chars count characters. offset alone reads one range from there. " +
+	"A byte limit can shorten a range. Follow the truncation footer's next offset or choose a section from the outline. " +
+	"include_links requests the link appendix for locally extracted articles and defaults to false."
 
 func ServerToolDefinitions() []dto.ToolCallRequest {
 	return []dto.ToolCallRequest{

@@ -27,7 +27,10 @@ func localScannedSymbols(content, language string) []localSymbol {
 	if localLooksMinified(content) {
 		return nil
 	}
-	if language == "python" {
+	switch language {
+	case "shell":
+		return localShellSymbols(content, rules)
+	case "python":
 		return localIndentedSymbols(content, rules)
 	}
 	return localBracedSymbols(content, language, rules)

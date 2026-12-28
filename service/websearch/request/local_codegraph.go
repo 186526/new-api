@@ -192,7 +192,11 @@ func buildLocalOutlineBlock(outline localOutline, offsets localLineOffsets, offs
 		}
 		line += " | line=" + strconv.Itoa(symbol.StartLine) +
 			" offset=" + strconv.Itoa(offset+offsetShift) + " len=" + strconv.Itoa(length) + "\n"
-		if out.Len()+len(line) > maxCodeOutlineBytes {
+		size := out.Len() + len(line)
+		if remaining := len(outline.Symbols) - index - 1; remaining > 0 {
+			size += len(moreDeclarations(remaining))
+		}
+		if size > maxCodeOutlineBytes {
 			out.WriteString(moreDeclarations(len(outline.Symbols) - index))
 			break
 		}

@@ -9,21 +9,19 @@ what the outline costs.
 ## What is read as text
 
 The fetcher chooses a reader by the response's media type. HTML is parsed and
-rendered to Markdown. Every other text type is passed through after charset
-decoding and the character cap:
-
-- `text/plain`, `text/markdown`, JSON, XML, RSS, Atom, YAML and CSV;
-- a source file's own media type: `text/typescript`, `application/javascript`,
-  `text/css`, `text/x-go`, `text/x-python`, `text/x-sql`, `text/x-patch`,
-  `application/toml` and the rest of `localTextMediaTypes`
-  (`service/websearch/request/local_media.go`).
+checked for a single-file view before ordinary pages are rendered to Markdown.
+Text files keep their whitespace after charset decoding and the character cap.
+The accepted media types include plain text, Markdown, JSON, XML, RSS, Atom,
+YAML, CSV and source types such as `text/typescript`, `application/javascript`,
+`text/x-go`, `text/x-sh` and `text/x-python`. See `localTextMediaTypes` and
+`localSourceMediaTypes` in `service/websearch/request/local_media.go`.
 
 A body whose header names `application/octet-stream` is decided by its bytes:
 the first 512 bytes are checked for a NUL or a C0 control character, and a body
 without one is served as text (`localLooksLikeText`, `local_source.go`). A body
 with no `Content-Type` at all is read as markup, which is right for a page; when
-its address names a source file and its bytes are text, it is served as text
-instead, because the HTML parser eats a generic's angle brackets. A PDF, an image
+its bytes look like text and either the address identifies code or the first
+line names a known interpreter, the file reader preserves literal angle brackets. A PDF, an image
 or an archive keeps its own answer (`localResponseKind`, `local_response.go`).
 
 A text answer carries a title taken from the address — the last path segment, or
@@ -43,24 +41,50 @@ so every segment after `blob` is kept and the raw host resolves the branch; an
 address with a `/tree/` segment, a trailing slash or a non-GitHub host is left as
 it is.
 
-## The outline a footer carries
+## The extractor recognizes file views by structure
 
-A text document's footer maps one of three things, decided by the address's
-extension (`localTextOutlineMode`):
+`local_code_view.go` looks for one main code area with evidence such as a file
+name, language label, sequential line numbers or a file action. Independent prose,
+multiple examples, directory listings and comparisons keep the Markdown renderer.
+Login, challenge and refusal checks still apply. The viewer rules use no host or
+path patterns.
 
-| Address | Footer |
+`local_file_view_lines.go` reads text nodes in preformatted blocks, nested
+highlighting, line elements and two-column tables. It keeps decoded entities,
+tabs, blank lines and trailing spaces. Only layout line numbers, generated hints
+and placeholder separators are removed. A complete file returns its name and
+text without fences or a link appendix, even with `include_links` enabled.
+
+An incomplete view can report loading, folding, truncation or missing lines.
+`local_raw_link.go` resolves a unique visible raw or download link against the
+final page URL. The link and its redirects must identify the same filename,
+use HTTP(S) without credentials, keep HTTPS on secure pages and stay within
+the same registrable domain. The protected HTTP client makes at most one
+additional download, with the time and byte budgets left by the first request.
+`local_raw.go` accepts a complete text response. A failure returns the original
+readable page uncached. An empty page remains an error. The download stays
+inside the original Fetch call and adds no separate charge.
+
+## The extractor chooses the outline once
+
+`localFileView.filePage` in `local_source.go` selects the outline before caching.
+The final file extension takes precedence, with the requested extension used
+when a redirect loses it. Extensionless files can carry an explicit source
+media type, a first-line interpreter such as `#!/bin/sh`, `#!/usr/bin/env bash`
+or `#!/usr/bin/env -S python3 -u`, or a supported viewer language label.
+Ordinary keywords do not establish a language.
+
+| Document | Footer |
 | --- | --- |
-| a source extension (`.go`, `.ts`, `.py`, `.rs`, `.java`, `.c`, `.cpp`, `.cs`, `.php`, `.sh`, `.swift`, `.scala`, `.dart`, …) | a code outline |
-| `.md` or `.markdown`, or the media type `text/markdown` | the heading outline a page gets |
-| anything else | no outline |
+| Recognized source | Code outline when declarations are found |
+| Rendered article, Markdown file or Markdown media type | Heading outline |
+| Other plain text, JSON and CSV | No outline |
 
-A `.txt` file, a JSON body and a CSV export get no outline: a `#` at the start of
-a line there is the document's own text, and listing those lines as sections
-filled the footer with a table of contents of comments. An extracted HTML page
-keeps its heading outline whatever its address, because the extractor wrote those
-headings.
+The local cache stores the language and outline mode with the body. Moonshot
+and summaries use the classification carried by `FetchMeta.LocalLanguage`.
+This also preserves the heading outline for articles served at code-like URLs.
 
-The code outline is written as one entry per declaration:
+The code outline lists one entry per declaration.
 
 ```
 Code outline (go, 887 lines, 32903 chars). line is a landmark only: read one with offset and max_chars.
@@ -77,15 +101,25 @@ as `max_chars`. The `line` value is the line the declaration starts on, printed
 as a landmark for a reader; it is not a reading coordinate, so nothing is
 converted from it.
 
-The outline is bounded at 80 entries and 8 KiB. A file with more declarations is
-read as a page: its outline would name a list rather than the code.
+The text and structured outline share a limit of 80 entries. The 8 KiB text
+budget includes the count of omitted declarations.
 
 ## Finding a declaration
 
-The scan is tolerant rather than exact. A fetch reads whatever bytes the target
-served, including a file cut at the read limit or a snippet pasted without its
-package clause, and a grammar-based parser rejects the whole document on the first
-syntax error.
+The scanner uses the original text to count character offsets even when the
+download ends inside a declaration. It locates declarations by line. Several
+declarations on one line can share a range or be omitted.
+
+`local_codegraph_shell.go` tracks quotes, command substitutions, parameter
+expansions and here documents. The `#` in `${value##pattern}` and `${#value}`
+belongs to the expansion. Lines inside `<<EOF`, `<<'EOF'` and `<<-EOF` stay out
+of the function list.
+
+`local_codegraph_javascript.go` keeps declarations in immediately invoked
+module wrappers and includes async and ordinary functions and arrows assigned
+directly to `exports.name`, `module.exports.name` or `module.exports`. It skips
+callbacks and references to existing functions. It masks regular expressions
+and parameter groups so braces in patterns and defaults cannot end a function.
 
 `local_codegraph_mask.go` blanks every comment and string literal in place, so a
 brace or a keyword inside one is not read as code. A quote is a literal only where
@@ -152,7 +186,7 @@ keyword table does not name answers no outline either.
 
 ## The first answer to a bare URL
 
-A source file read through the injected tool or MCP with no `offset` and no
+A source file read through the injected tool, MCP or `/v1/tools/fetch` with no `offset` and no
 `max_chars` is answered with one page-sized range and the outline
 (`localAnswersWithOutline`, `local.go`). Handing the file over whole would either
 pass the tool result limit — whose cut keeps the head and drops the outline — or

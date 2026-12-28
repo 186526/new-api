@@ -16,36 +16,44 @@ import (
 // transport, so this is a function of a response rather than of a request.
 func localReadResponse(body []byte, contentType string, requested, finalURL *url.URL, mode localFetchMode) (localPage, error) {
 	mediaType := common.MediaTypeOf(contentType)
-	kind := localResponseKind(mediaType, body, localTextAddress(requested, finalURL))
+	address := localTextAddress(requested, finalURL)
+	kind := localResponseKind(mediaType, body, address)
 	switch kind {
 	case localMediaHTML:
 		document := localTrimCappedBody(decodeLocalHTML(body, contentType), len(body), int64(mode.limit))
-		page, err := extractLocalDocument(document, finalURL, mode.keepLinks)
+		page, err := extractLocalDocument(document, finalURL, mode.keepLinks, len(body) >= mode.limit)
 		if err != nil {
 			return localPage{}, err
 		}
 		page.FinalURL = localAddressOf(finalURL)
 		return page, nil
 	case localMediaText:
-		text := capLocalText(string(localTrimCappedBody(decodeLocalText(body, contentType), len(body), int64(mode.limit))))
-		if strings.TrimSpace(text) == "" {
-			return localPage{}, abstract.ErrEmptyContent
+		decoded := localTrimCappedBody(decodeLocalText(body, contentType), len(body), int64(mode.limit))
+		page, err := localTextPage(decoded, mediaType, address)
+		if err != nil {
+			return localPage{}, err
 		}
-		// A plain-text answer carries no <title>, so the address names the document
-		// and the address's extension names its language. Both travel on the page
-		// into the cache, because a later range is sliced out of the cached body and
-		// no header is read again. The title, the language and the outline mode name
-		// the requested address when the redirect dropped the file extension; the
-		// address the fetch finished at is still where it finished.
-		return localPage{
-			Title:    localTextTitle(requested, finalURL),
-			Content:  text,
-			Outline:  localTextOutlineMode(requested, finalURL, mediaType),
-			Language: localTextLanguage(requested, finalURL),
-			FinalURL: localAddressOf(finalURL),
-		}, nil
+		page.FinalURL = localAddressOf(finalURL)
+		return page, nil
 	}
 	return localPage{}, fmt.Errorf("%w: %s", abstract.ErrUnsupportedContentType, mediaType)
+}
+
+func localTextPage(decoded []byte, mediaType string, address *url.URL) (localPage, error) {
+	text := string(decoded)
+	if strings.TrimSpace(text) == "" {
+		return localPage{}, abstract.ErrEmptyContent
+	}
+	// A hostname can supply the title, but its suffix never identifies code.
+	view := localFileView{source: text}
+	if address != nil && address.Path != "" && !strings.HasSuffix(address.Path, "/") {
+		view.name = localSourceTitle(address)
+	}
+	page := view.filePage(mediaType)
+	if page.Title == "" {
+		page.Title = localSourceTitle(address)
+	}
+	return page, nil
 }
 
 // localAddressOf writes a URL as the address a fetch reports, or "" when there is
@@ -62,13 +70,15 @@ func localAddressOf(target *url.URL) string {
 // application/octet-stream, still served a document, and the bytes and the
 // address's extension say so.
 func localResponseKind(mediaType string, body []byte, address *url.URL) localMediaKind {
-	if mediaType == "" && localSourceLanguageOf(address) != "" && localLooksLikeText(body) {
-		// A source file with no type at all would otherwise be read as markup, and
-		// an HTML parser eats a generic's angle brackets.
-		return localMediaText
+	if mediaType == "" && localLooksLikeText(body) {
+		// Parsing untyped code as HTML would eat a generic's angle brackets.
+		prefix := strings.TrimPrefix(string(body[:min(len(body), localTextSniffBytes)]), "\uFEFF")
+		if localSourceLanguageOf(address) != "" || localInterpreter(prefix) != "" {
+			return localMediaText
+		}
 	}
 	kind := localMediaKindOf(mediaType)
-	if kind == localMediaUnknown && localUntypedBodyIsText(mediaType, body) {
+	if kind == localMediaUnknown && localGenericMediaType(mediaType) && localLooksLikeText(body) {
 		// A server that names its file application/octet-stream still served the
 		// file, and a code host does that for several extensions. The bytes decide,
 		// and they decide only where the header says nothing.

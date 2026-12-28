@@ -17,18 +17,16 @@ import (
 // appendix, which is what every caller of the in-process fetcher received before
 // the appendix became optional.
 func extractLocalHTML(body []byte, pageURL *url.URL) (localPage, error) {
-	return extractLocalDocument(body, pageURL, true)
+	return extractLocalDocument(body, pageURL, true, false)
 }
 
-// extractLocalDocument turns a page into markdown. The extractor is deliberately
-// small: it drops the elements that never hold an article body, picks the
-// densest container the page marks as one, removes the named chrome blocks
-// inside it, and renders the text of what remains.
+// extractLocalDocument checks for an intact file before Markdown rendering
+// removes the layout and whitespace that distinguish it from an article.
 //
 // keepLinks decides whether the page's link appendix is written. A caller that
 // asked for the body alone skips collecting the links as well as writing them,
 // because a scan of every anchor is work whose result is then discarded.
-func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localPage, error) {
+func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks, capped bool) (localPage, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return localPage{}, fmt.Errorf("websearch: parse html: %w", err)
@@ -36,8 +34,36 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 
 	// The title is read from the document, before any subtree is chosen or
 	// pruned: <title> sits in <head>, which is never part of the body.
-	title := localDocumentTitle(doc, pageURL)
+	facts := localPageFacts{page: localPage{Title: localDocumentTitle(doc, pageURL)}, markup: body, structure: readLocalDocumentShape(doc)}
+	// Login detection needs the original heading above a credential field.
+	if facts.structure.credential || capped {
+		return renderLocalDocument(doc, pageURL, keepLinks, facts)
+	}
+	view, isFile := detectLocalFileView(doc, pageURL)
+	if isFile && !view.incomplete {
+		page := view.filePage("")
+		if page.Title == "" {
+			page.Title = facts.page.Title
+		}
+		return page, facts.checkAccess(pageURL, page.Content)
+	}
+	// Inspect the toolbar before pruning. The download waits until the
+	// rendered document has passed the ordinary challenge and login checks.
+	if isFile && view.incomplete {
+		facts.page.rawTarget = view.rawTarget(doc, pageURL)
+	}
+	return renderLocalDocument(doc, pageURL, keepLinks, facts)
+}
 
+func (facts localPageFacts) checkAccess(pageURL *url.URL, content string) error {
+	facts.page.Content = content
+	if reason, blocked := localSoftBlock(facts); blocked {
+		return localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
+	}
+	return nil
+}
+
+func renderLocalDocument(doc *html.Node, pageURL *url.URL, keepLinks bool, facts localPageFacts) (localPage, error) {
 	roots := findLocalContentRoots(doc)
 	if len(roots) == 0 {
 		return localPage{}, abstract.ErrEmptyContent
@@ -53,13 +79,6 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	// A page may keep its data in a table beside its article rather than inside
 	// it, and choosing the article leaves the table out of the answer.
 	extraTables := collectLocalTablesBesideTheBody(doc, roots, pageURL)
-	// The page's own shape is read from the parsed tree before any chrome is
-	// pruned, which is what the shape describes: a `<form>` is chrome the extractor
-	// drops, and the credential field it holds exists only in the markup. The score
-	// is handed the rendering before the link appendix is written, because the
-	// appendix writes `## Links` and `## Site navigation` of its own and a rule that
-	// counts headings over the finished page counts the appendix.
-	shape := readLocalDocumentShape(doc)
 
 	var out strings.Builder
 	for _, root := range roots {
@@ -73,17 +92,8 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	}
 	appendLocalTables(&out, extraTables, pageURL)
 	rendered := renderLocalMarkdown(out.String())
-	// A challenge or a login wall answers 200 and puts the real page behind a
-	// script this extractor never runs, so what it renders is the gate's own
-	// caption. The guard sits in this function because it is the one step both
-	// the fetch and a replay of the stages meet, so the two cannot disagree
-	// about the same bytes.
-	if reason, blocked := localSoftBlock(localPageFacts{
-		page:      localPage{Title: title, Content: rendered},
-		markup:    body,
-		structure: shape,
-	}); blocked {
-		return localPage{}, localSoftBlockError{URL: localBaseURL(pageURL), Reason: reason}
+	if err := facts.checkAccess(pageURL, rendered); err != nil {
+		return localPage{}, err
 	}
 	// The appendix is decided against the whole rendered body and joined before
 	// the cap. Capping first let the appendix push the answer past the bound, and
@@ -95,11 +105,12 @@ func extractLocalDocument(body []byte, pageURL *url.URL, keepLinks bool) (localP
 	if keepLinks {
 		appendix = renderLocalLinkAppendix(pageLinks, rendered)
 	}
-	content := capLocalTextKeepingTail(rendered, appendix)
-	if content == "" {
+	facts.page.Content = capLocalTextKeepingTail(rendered, appendix)
+	if facts.page.Content == "" && facts.page.rawTarget == nil {
 		return localPage{}, abstract.ErrEmptyContent
 	}
-	return localPage{Title: title, Content: content, Outline: localOutlineHeadings}, nil
+	facts.page.Outline = localOutlineHeadings
+	return facts.page, nil
 }
 
 // localTitleSeparators are what a page puts between its own name and the site's

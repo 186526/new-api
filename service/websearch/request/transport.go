@@ -50,10 +50,8 @@ var errForwardResponseTooLarge = errors.New("websearch: upstream response exceed
 // reads. Header is kept because a native pass-through returns the upstream's own
 // headers to the client.
 //
-// Outline and Language are what a fetched page's footer needs to describe the
-// document. They are stored rather than derived, because the response that named
-// the document's type is gone by the time a later range reads the entry: the
-// address names the file, and the address is not part of the entry.
+// Outline and Language keep the extractor's decision across range reads.
+// A file's final address alone cannot identify its interpreter or viewer.
 type forwardEntry struct {
 	StatusCode  int    `json:"status_code"`
 	ContentType string `json:"content_type"`

@@ -51,7 +51,7 @@ const localBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWe
 
 // localRequestHeaders are the headers a browser sends ahead of the body. The
 // Accept list prefers HTML because the extractor parses it, and the encoding
-// list is what the fetch decodes itself in readLocalBody.
+// list is what the fetch decodes itself in local_body.go.
 var localRequestHeaders = [][2]string{
 	{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7"},
 	{"Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"},
@@ -132,7 +132,10 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 	}
 	// The address the fetch finished at is stored with the body, so a range read
 	// back from the cache reports the same address the first read did.
-	meta := FetchMeta{FinalURL: entry.FinalURL, NoStore: entry.publication != nil && entry.publication.noStore}
+	meta := FetchMeta{
+		FinalURL: entry.FinalURL, NoStore: entry.publication != nil && entry.publication.noStore,
+		localOutline: localOutlineMode(entry.Outline), language: entry.Language,
+	}
 	// The Moonshot route reads one range out of the rendered markdown itself, so
 	// this requester hands it the whole page: slicing here would cut a range of a
 	// range, and the renderer still has to write the title over it.
@@ -162,9 +165,9 @@ func (r localRequester) Fetch(ctx context.Context, channel abstract.ChannelConte
 		maxChars = DefaultPagingMaxChars
 	}
 	sliced := pagedPage(entry.localPage(), pagingRange{offset: offset, maxChars: maxChars, surface: query.Surface})
-	sliced.Meta.NoStore = meta.NoStore
+	sliced.Meta.NoStore, sliced.Meta.FinalURL = meta.NoStore, meta.FinalURL
+	sliced.Meta.localOutline, sliced.Meta.language = meta.localOutline, meta.language
 	meta = sliced.Meta
-	meta.FinalURL = entry.FinalURL
 	return Upstream{
 		Family:     websearch_setting.ProviderLocal,
 		StatusCode: entry.StatusCode,
@@ -201,7 +204,7 @@ type localFetchMode struct {
 }
 
 func (mode localFetchMode) cacheKey(target string) string {
-	return fmt.Sprintf("%d\x00%s\x00%t\x00%s", mode.limit, mode.userAgent, mode.keepLinks, target)
+	return fmt.Sprintf("file-view-v1\x00%d\x00%s\x00%t\x00%s", mode.limit, mode.userAgent, mode.keepLinks, target)
 }
 
 // localFetchTarget is the address a fetch reads and caches. A bare #fragment is
@@ -323,19 +326,14 @@ func (download localDownload) read(ctx context.Context, client *http.Client, pre
 		return forwardEntry{}, notSent(fmt.Errorf("websearch: invalid fetch url: %q", target))
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, localFetchTimeout)
+	callCtx, cancel := context.WithTimeoutCause(ctx, localFetchTimeout, errLocalFetchTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return forwardEntry{}, notSent(err)
 	}
-	for _, header := range localRequestHeaders {
-		req.Header.Set(header[0], header[1])
-	}
-	// The agent is mode.userAgent rather than a fresh read of the settings, so the
-	// page that is stored is the page this mode's key names.
-	req.Header.Set("User-Agent", mode.userAgent)
+	mode.setHeaders(req)
 
 	if download.revalidate && previous.FinalURL == target {
 		setLocalValidators(req, previous.Header)
@@ -353,11 +351,19 @@ func (download localDownload) read(ctx context.Context, client *http.Client, pre
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return forwardEntry{}, localFetchStatusError{URL: download.requested, StatusCode: resp.StatusCode}
 	}
-	return download.extract(resp, parsed)
+	return download.extract(callCtx, client, resp, parsed)
 }
 
-func (download localDownload) extract(resp *http.Response, parsed *url.URL) (forwardEntry, error) {
-	body, err := readLocalBody(resp, int64(download.mode.limit))
+func (mode localFetchMode) setHeaders(req *http.Request) {
+	for _, header := range localRequestHeaders {
+		req.Header.Set(header[0], header[1])
+	}
+	req.Header.Set("User-Agent", mode.userAgent)
+}
+
+func (download localDownload) extract(ctx context.Context, client *http.Client, resp *http.Response, parsed *url.URL) (forwardEntry, error) {
+	budget := newLocalBodyBudget(int64(download.mode.limit))
+	body, err := budget.read(resp)
 	if err != nil {
 		return forwardEntry{}, err
 	}
@@ -376,16 +382,23 @@ func (download localDownload) extract(resp *http.Response, parsed *url.URL) (for
 	if err != nil {
 		return forwardEntry{}, err
 	}
-	entry := forwardEntry{
+	entry := download.validated(page.entry(), resp, false)
+	if page.rawTarget == nil {
+		return entry, nil
+	}
+	raw := localRawRead{origin: finalURL, target: page.rawTarget, budget: budget}
+	return download.completeView(ctx, client, raw, entry)
+}
+
+func (page localPage) entry() forwardEntry {
+	return forwardEntry{
 		StatusCode: http.StatusOK, ContentType: "text/markdown; charset=utf-8",
 		Body: []byte(page.Content), Title: page.Title, Outline: string(page.Outline),
 		Language: page.Language, FinalURL: page.FinalURL,
 	}
-	return download.validated(entry, resp, false), nil
 }
 
-// localPage is one page the in-process fetcher read: its body rendered as
-// markdown, and the document title the body no longer carries.
+// localPage holds either a rendered article or a decoded file with its title.
 //
 // Outline and Language are what a footer needs to describe the document, and they
 // are stored with the body rather than read from the response: a later range is
@@ -401,6 +414,8 @@ type localPage struct {
 	Outline  localOutlineMode
 	Language string
 	FinalURL string
+	// Only resolved during the initial download, never stored in the cache.
+	rawTarget *url.URL
 }
 
 // localUserAgent is the agent the fetch names itself with. An operator value

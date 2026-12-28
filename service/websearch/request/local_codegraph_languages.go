@@ -20,12 +20,13 @@ type localSourceStyle struct {
 	// spanningEscapes is a backslash escaping the delimiter of a multi-line
 	// string, which every language here except Go's raw literal does.
 	spanningEscapes bool
+	regexLiterals   bool
 }
 
 var localSourceStyles = map[string]localSourceStyle{
 	"go":         {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'"},
 	"typescript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'", spanningEscapes: true},
-	"javascript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'", spanningEscapes: true},
+	"javascript": {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{"`"}, quotes: "\"'", spanningEscapes: true, regexLiterals: true},
 	"rust":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", quotes: "\"", lifetimeQuotes: true},
 	"java":       {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},
 	"kotlin":     {lineComment: "//", blockOpen: "/*", blockClose: "*/", spanning: []string{`"""`}, quotes: "\"'", spanningEscapes: true},

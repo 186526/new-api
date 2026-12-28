@@ -4,14 +4,11 @@ import (
 	"strings"
 )
 
-// localUntypedBodyIsText reports whether a body whose header names a type the
-// fetcher cannot read is still a document. It answers only for a type that makes
-// no claim about the body's shape; a PDF, an image or an archive keeps its own
-// answer.
-func localUntypedBodyIsText(mediaType string, body []byte) bool {
+// Generic download types need a text sniff before they can be served.
+func localGenericMediaType(mediaType string) bool {
 	switch mediaType {
 	case "application/octet-stream", "application/download", "application/unknown", "binary/octet-stream":
-		return localLooksLikeText(body)
+		return true
 	}
 	return false
 }
@@ -32,10 +29,6 @@ const (
 // document served as JSON, XML, a feed, a CSV export or a YAML file is the page
 // itself, and answering that the type is unsupported told a reader the URL had no
 // readable content when the whole document was there.
-//
-// A source file is served under its language's own type by several hosts and
-// CDNs: unpkg answers text/typescript, jsDelivr answers application/javascript.
-// Those are text, and refusing them told a reader a .d.ts had nothing in it.
 var localTextMediaTypes = map[string]bool{
 	"text/plain": true, "text/markdown": true, "text/x-markdown": true,
 	"application/json": true, "text/json": true,
@@ -44,19 +37,21 @@ var localTextMediaTypes = map[string]bool{
 	"application/x-yaml": true, "application/yaml": true,
 	"text/yaml": true, "text/x-yaml": true,
 	"text/csv": true, "text/tab-separated-values": true,
-	"text/typescript": true, "application/typescript": true,
-	"text/javascript": true, "application/javascript": true,
-	"application/x-javascript": true, "text/ecmascript": true,
-	"application/ecmascript": true, "text/css": true,
-	"text/x-go": true, "text/x-python": true, "text/x-rust": true,
-	"text/x-java": true, "text/x-c": true, "text/x-c++": true,
-	"text/x-csharp": true, "text/x-ruby": true, "text/x-php": true,
-	"application/x-sh": true, "application/x-httpd-php": true,
-	"text/x-sql": true, "application/sql": true, "text/x-swift": true,
-	"text/x-kotlin": true, "text/x-scala": true, "text/x-lua": true,
+	"text/css": true, "text/x-ruby": true,
+	"text/x-sql": true, "application/sql": true, "text/x-lua": true,
 	"text/x-perl": true, "text/x-diff": true, "text/x-patch": true,
 	"application/toml": true, "text/toml": true,
 	"application/graphql": true, "application/x-tex": true, "application/x-latex": true,
+}
+
+var localSourceMediaTypes = map[string]string{
+	"text/typescript": "typescript", "application/typescript": "typescript",
+	"text/javascript": "javascript", "application/javascript": "javascript",
+	"application/x-javascript": "javascript", "text/ecmascript": "javascript", "application/ecmascript": "javascript",
+	"text/x-go": "go", "text/x-python": "python", "text/x-rust": "rust", "text/x-java": "java",
+	"text/x-c": "c", "text/x-c++": "cpp", "text/x-csharp": "csharp", "text/x-php": "php", "application/x-httpd-php": "php",
+	"application/x-sh": "shell", "text/x-sh": "shell", "application/x-shellscript": "shell", "text/x-shellscript": "shell",
+	"text/x-swift": "swift", "text/x-kotlin": "kotlin", "text/x-scala": "scala",
 }
 
 // localMediaKindOf reports how a body of the media type is read. An empty type is
@@ -66,7 +61,7 @@ func localMediaKindOf(mediaType string) localMediaKind {
 	switch {
 	case mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "":
 		return localMediaHTML
-	case localTextMediaTypes[mediaType]:
+	case localTextMediaTypes[mediaType] || localSourceMediaTypes[mediaType] != "":
 		return localMediaText
 	// The same documents served under a +json, +xml or +yaml suffix are read the
 	// same way; the suffix is the type's own statement that it is a structured
