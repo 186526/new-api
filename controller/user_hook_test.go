@@ -114,6 +114,34 @@ func createUserHookThroughHandler(t *testing.T, userId int, name, mode, script s
 	return payload.Data.Id
 }
 
+func TestUserHookGuardrailsDistinguishDisabledAndExcludedGroups(t *testing.T) {
+	previous := user_hook.Get()
+	t.Cleanup(func() { user_hook.Publish(previous) })
+	for _, test := range []struct {
+		name               string
+		enabled, available bool
+		groups             []string
+	}{
+		{"disabled", false, false, nil},
+		{"excluded", true, false, []string{"vip"}},
+		{"permitted", true, true, []string{"default"}},
+		{"unrestricted", true, true, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			user_hook.Publish(user_hook.Setting{Enabled: test.enabled, AllowedGroups: test.groups})
+			ctx, recorder := userHookTestContext(t, http.MethodGet, "/api/user/hooks/guardrails", "", 7)
+			GetUserHookGuardrails(ctx)
+			var result struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &result))
+			assert.Equal(t, test.enabled, result.Data["enabled"])
+			assert.Equal(t, test.available, result.Data["available"])
+			assert.NotContains(t, result.Data, "allowed_groups")
+		})
+	}
+}
+
 func TestUserHookCreateListGetAndGuardrails(t *testing.T) {
 	setupUserHookTestDB(t)
 	first := createUserHookThroughHandler(t, 7, "gateway draft", model.UserHookModeGateway, userHookTestScript)

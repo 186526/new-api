@@ -18,11 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
+import { hookSettingsRegistry } from '@/features/system-settings/hooks/section-registry'
+
 export const Route = createFileRoute('/_authenticated/system-settings/hooks/')({
   beforeLoad: () => {
     throw redirect({
       to: '/system-settings/hooks/$section',
-      params: { section: 'scripts' },
+      params: { section: hookSettingsRegistry.defaultSection },
       replace: true,
     })
   },

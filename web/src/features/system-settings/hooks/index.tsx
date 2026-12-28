@@ -16,17 +16,42 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
+
+import { buttonVariants } from '@/components/ui/button'
+
 import { SettingsPage } from '../components/settings-page'
 import { defaultAdminHookSettings } from './defaults'
 import { hookSettingsRegistry } from './section-registry'
 
 export function HookSettings() {
+  const { t } = useTranslation()
+
   return (
     <SettingsPage
       routePath='/_authenticated/system-settings/hooks/$section'
       defaultSettings={defaultAdminHookSettings}
       defaultSection={hookSettingsRegistry.defaultSection}
-      getSectionContent={hookSettingsRegistry.getSectionContent}
+      getSectionContent={(activeSection, settings) => {
+        const section = activeSection === 'scripts' ? 'user-hooks' : 'scripts'
+        return (
+          <>
+            <Link
+              to='/system-settings/hooks/$section'
+              params={{ section }}
+              className={buttonVariants({
+                variant: 'outline',
+                size: 'sm',
+                className: 'self-start',
+              })}
+            >
+              {t(hookSettingsRegistry.getSectionMeta(section).titleKey)}
+            </Link>
+            {hookSettingsRegistry.getSectionContent(activeSection, settings)}
+          </>
+        )
+      }}
       getSectionMeta={hookSettingsRegistry.getSectionMeta}
     />
   )

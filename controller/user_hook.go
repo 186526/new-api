@@ -3,7 +3,6 @@ package controller
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,15 +58,15 @@ func userHookGroup(c *gin.Context) string {
 // userHookAvailable reports whether the administrator turned user Hook scripts
 // on for group.
 func userHookAvailable(group string) bool {
-	settings := user_hook.Get()
-	return settings.Enabled && (len(settings.AllowedGroups) == 0 || slices.Contains(settings.AllowedGroups, group))
+	return user_hook.AvailableFor(group)
 }
 
 // GetUserHookGuardrails answers what the current user may do with Hook scripts.
 func GetUserHookGuardrails(c *gin.Context) {
 	settings := user_hook.Get()
 	common.ApiSuccess(c, gin.H{
-		"available":           userHookAvailable(userHookGroup(c)),
+		"enabled":             settings.Enabled,
+		"available":           settings.AvailableFor(userHookGroup(c)),
 		"max_scripts":         settings.MaxScriptsPerUser,
 		"max_script_bytes":    settings.MaxScriptBytes,
 		"timeout_ms":          settings.TimeoutMs,

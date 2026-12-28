@@ -253,7 +253,7 @@ describe('Hook sidebar entries', () => {
     expect(items).toContainEqual(
       expect.objectContaining({
         title: 'Gateway Hook',
-        url: '/system-settings/hooks/scripts',
+        url: '/system-settings/hooks/user-hooks',
       })
     )
   })

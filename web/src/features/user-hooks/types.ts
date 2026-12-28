@@ -22,6 +22,7 @@ type UserHookMode = 'gateway' | 'redact'
 
 export interface UserHookGuardrails {
   available: boolean
+  enabled?: boolean
   max_scripts: number
   max_script_bytes: number
   timeout_ms: number

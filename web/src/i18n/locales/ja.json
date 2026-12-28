@@ -8816,8 +8816,8 @@
     "console.userHookTitle": "ユーザー Hook",
     "console.userHookDescription": "API キーに紐付ける Hook スクリプトを作成してテストします。",
     "hooks.scripts.manageGlobal": "グローバルなリクエスト Hook スクリプトを管理します。",
-    "hooks.user.availability": "ユーザー Hook は有効になっていません",
-    "hooks.user.availabilityHelp": "管理担当者に「コンソール → 管理 → ゲートウェイ Hook → ユーザー Hook」での有効化を依頼してください。",
+    "hooks.user.availability": "ユーザー Hook は利用できません",
+    "hooks.user.availabilityHelp": "利用するにはスーパー管理者にお問い合わせください。",
     "hooks.user.empty.title": "スクリプトはまだありません",
     "hooks.user.empty.description": "スクリプトを作成し、API キーに関連付けてください。",
     "hooks.user.listUnavailable": "スクリプトを読み込めません",
@@ -8897,7 +8897,7 @@
     "apiDocs.replay.trouble.noBodyFix": "本文が保護対象か、脱識別化に失敗したか、2 MiB を超えたか、非対応のパスか、対応するプロトコルがありません。メタデータだけのスナップショット以外を選んでください。",
     "apiDocs.replay.trouble.channel": "チャネルが拒否された",
     "apiDocs.replay.trouble.channelFix": "結果のエラーを確認し、チャネルの有効化、対応プロトコル、キーと公開 HTTPS、記録モデルの有無を確かめます。",
-    "hooksGuide.overview.adminEntry": "管理担当者は「コンソール → 管理 → ゲートウェイ Hook → ユーザー Hook」でユーザースクリプトを有効にします。許可グループを空にするとすべてのグループが対象です。「コンソール → 管理 → システム設定 → ゲートウェイ Hook → ユーザー Hook」からも同じページを開けます。",
+    "hooksGuide.overview.adminEntry": "スーパー管理者は「コンソール → 管理 → ゲートウェイ Hook」からユーザー Hook の設定を直接開けます。許可グループを空にすると、すべてのグループが対象になります。",
     "hooksGuide.overview.userPage": "ユーザーは「コンソール → 全般 → ユーザー Hook」でスクリプトを作成します。ゲートウェイスクリプトは「API キー」の「ゲートウェイ Hook」で選択して有効にし、キーを保存すると反映されます。マスキングスクリプトはキーのマスキング設定にある「追加一致の Hook スクリプト」で選択します。",
     "hooksGuide.overview.modelSettings": "管理担当者は「コンソール → 管理 → ゲートウェイ Hook → Hook スクリプト」でグローバルスクリプトを編集します。推論末尾のモデル、テキストツール呼び出しの復元、ストリーム重複検出、ローカル取得の User-Agent は「コンソール → 管理 → システム設定 → モデル → モデルリクエスト処理」にあります。",
     "hooksGuide.overview.fields": "管理者スクリプトは global.hookjs の fields[].script に保存されます。保存用の API が書き込む前にコンパイルを実行します。オンラインエディターには types.global.d.ts と types.user.d.ts が組み込まれているため、ディスク上に hook.ts ファイルは必要ありません。",
@@ -9104,6 +9104,8 @@
     "Partial results only. Probabilities require three valid samples.": "順位のみ表示します。確率の計算には有効なサンプルが3件必要です。",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias は通常料金で3回リクエストを送信します。異なるチャネルを経由する場合があります。",
     "Samples collected {{completed}}/3": "取得済みサンプル {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "照合結果は Dubias の参照データ内での推定であり、モデルの同一性を保証しません。"
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "照合結果は Dubias の参照データ内での推定であり、モデルの同一性を保証しません。",
+    "hooks.user.disabled": "ユーザー Hook は無効です",
+    "hooks.user.groupRestricted": "所属グループではユーザー Hook を利用できません"
   }
 }

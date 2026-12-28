@@ -8816,8 +8816,8 @@
     "console.userHookTitle": "使用者 Hook",
     "console.userHookDescription": "撰寫並測試綁定 API 金鑰的 Hook 指令碼。",
     "hooks.scripts.manageGlobal": "管理全域請求 Hook 指令碼。",
-    "hooks.user.availability": "使用者 Hook 未啟用",
-    "hooks.user.availabilityHelp": "請聯絡管理員在「控制台 → 管理員 → 閘道 Hook → 使用者 Hook」中啟用。",
+    "hooks.user.availability": "使用者 Hook 暫時無法使用",
+    "hooks.user.availabilityHelp": "請聯絡超級管理員開通權限。",
     "hooks.user.empty.title": "尚未建立指令碼",
     "hooks.user.empty.description": "建立指令碼後，請在 API 金鑰頁面綁定。",
     "hooks.user.listUnavailable": "無法載入指令碼",
@@ -8897,7 +8897,7 @@
     "apiDocs.replay.trouble.noBodyFix": "內容受保護、去識別化失敗、超過 2 MiB，或請求路徑不受支援。請選擇不是僅中繼資料的快照。",
     "apiDocs.replay.trouble.channel": "渠道無法使用",
     "apiDocs.replay.trouble.channelFix": "檢查結果中的錯誤。確認渠道已啟用、協定受支援、金鑰和公開 HTTPS 位址有效，模型清單包含錄製模型。",
-    "hooksGuide.overview.adminEntry": "管理員在「控制台 → 管理員 → 閘道 Hook → 使用者 Hook」啟用使用者指令碼。允許的群組留空時對所有群組開放；從「控制台 → 管理員 → 系統設定 → 閘道 Hook → 使用者 Hook」也可開啟此頁面。",
+    "hooksGuide.overview.adminEntry": "超級管理員可從「控制台 → 管理員 → 閘道 Hook」直接進入使用者 Hook 設定。允許的群組留空時對所有群組開放。",
     "hooksGuide.overview.userPage": "使用者在「控制台 → 一般 → 使用者 Hook」建立指令碼。閘道指令碼需要在「API 金鑰」的「閘道 Hook」中選擇並啟用，儲存金鑰後才會生效。脫敏指令碼需要在金鑰脫敏設定的「附加符合的 Hook 指令碼」中選擇。",
     "hooksGuide.overview.modelSettings": "管理員在「控制台 → 管理員 → 閘道 Hook → Hook 指令碼」編輯全域指令碼。推理尾端模型、文字工具呼叫復原、串流重複偵測和本機擷取 User-Agent 仍在「控制台 → 管理員 → 系統設定 → 模型 → 模型請求處理」。",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -9104,6 +9104,8 @@
     "Partial results only. Probabilities require three valid samples.": "僅顯示排名。計算機率需要三份有效樣本。",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias 將傳送三次請求，按正常費率計費。請求可能經過不同渠道。",
     "Samples collected {{completed}}/3": "已收集樣本 {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "比對結果僅反映 Dubias 參考資料庫內的相似程度，無法確認模型身分。"
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "比對結果僅反映 Dubias 參考資料庫內的相似程度，無法確認模型身分。",
+    "hooks.user.disabled": "使用者 Hook 未啟用",
+    "hooks.user.groupRestricted": "你的群組尚未開放使用者 Hook"
   }
 }

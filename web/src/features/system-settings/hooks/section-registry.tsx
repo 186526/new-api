@@ -60,7 +60,7 @@ const hookSections = [
 type HookSectionId = (typeof hookSections)[number]['id']
 const registry = createSectionRegistry<HookSectionId, AdminHookSettings>({
   sections: hookSections,
-  defaultSection: 'scripts',
+  defaultSection: 'user-hooks',
   basePath: '/system-settings/hooks',
   urlStyle: 'path',
 })

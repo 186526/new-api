@@ -76,6 +76,15 @@ func TestWebSearchGroupPoliciesInvalidSyncKeepsPublishedRules(t *testing.T) {
 // TestUpdateOptionMapPublishesUserHookSwitch checks that a saved user_hook
 // option reaches the live policy without waiting for the reload interval.
 func TestUpdateOptionMapPublishesUserHookSwitch(t *testing.T) {
+	isolateUserHookOptions(t)
+	require.NoError(t, updateOptionMap("user_hook.enabled", "true"))
+
+	assert.Equal(t, "true", common.OptionMap["user_hook.enabled"])
+	assert.True(t, user_hook.Get().Enabled)
+}
+
+func isolateUserHookOptions(t *testing.T) {
+	t.Helper()
 	originalMap := common.OptionMap
 	savedConfigs := config.GlobalConfig.ExportAllConfigs()
 	common.OptionMap = map[string]string{}
@@ -84,9 +93,64 @@ func TestUpdateOptionMapPublishesUserHookSwitch(t *testing.T) {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfigs))
 		user_hook.UpdateAndSync()
 	})
+}
 
-	require.NoError(t, updateOptionMap("user_hook.enabled", "true"))
+func TestUserHookPolicyBatchValidation(t *testing.T) {
+	db := useFrontendOptionMigrationDB(t)
+	isolateUserHookOptions(t)
+	before := user_hook.Get()
+	for _, options := range []map[string]string{
+		{"user_hook.enabled": "true", "user_hook.allowed_groups": `["vip",42]`},
+		{"user_hook.enabled": "true", "user_hook.allowed_groups": `[null]`},
+		{"user_hook.enabled": "invalid", "user_hook.allowed_groups": `["vip"]`},
+	} {
+		require.Error(t, UpdateOptionsBulk(options))
+		requireOptionMissing(t, db, "user_hook.enabled")
+		requireOptionMissing(t, db, "user_hook.allowed_groups")
+		require.Empty(t, common.OptionMap)
+		require.Equal(t, before, user_hook.Get())
+	}
+}
 
-	assert.Equal(t, "true", common.OptionMap["user_hook.enabled"])
-	assert.True(t, user_hook.Get().Enabled)
+func TestUserHookPolicyReloadKeepsLastValidPolicy(t *testing.T) {
+	db := useFrontendOptionMigrationDB(t)
+	isolateUserHookOptions(t)
+	previousPolicy := CurrentRequestPolicy()
+	t.Cleanup(func() { require.NoError(t, publishRequestPolicy(previousPolicy)) })
+	require.NoError(t, UpdateOptionsBulk(map[string]string{
+		"user_hook.enabled": "false", "user_hook.allowed_groups": "[]",
+	}))
+	require.NoError(t, db.Save(&Option{Key: "user_hook.enabled", Value: "true"}).Error)
+	require.NoError(t, db.Save(&Option{Key: "user_hook.allowed_groups", Value: `["vip",42]`}).Error)
+	loadOptionsFromDatabase()
+	require.False(t, user_hook.Get().Enabled)
+	require.Equal(t, "false", common.OptionMap["user_hook.enabled"])
+	require.Equal(t, "[]", common.OptionMap["user_hook.allowed_groups"])
+
+	require.NoError(t, db.Save(&Option{Key: "user_hook.allowed_groups", Value: `["vip"]`}).Error)
+	loadOptionsFromDatabase()
+	require.True(t, user_hook.AvailableFor("vip"))
+	require.False(t, user_hook.AvailableFor("default"))
+}
+
+func TestUserHookPolicyBatchRollbackAndRetry(t *testing.T) {
+	db := useFrontendOptionMigrationDB(t)
+	isolateUserHookOptions(t)
+	require.NoError(t, UpdateOptionsBulk(map[string]string{
+		"user_hook.enabled": "false", "user_hook.allowed_groups": "null",
+	}))
+	require.NoError(t, db.Exec(`CREATE TRIGGER deny_groups BEFORE UPDATE ON options
+		WHEN NEW.key = 'user_hook.allowed_groups' BEGIN SELECT RAISE(ABORT, 'denied'); END`).Error)
+	policy := map[string]string{"user_hook.enabled": "true", "user_hook.allowed_groups": `["vip"]`}
+	require.ErrorContains(t, UpdateOptionsBulk(policy), "denied")
+	require.Equal(t, "false", requireOptionValue(t, db, "user_hook.enabled"))
+	require.Equal(t, "null", requireOptionValue(t, db, "user_hook.allowed_groups"))
+	require.False(t, user_hook.Get().Enabled)
+	require.Equal(t, "false", common.OptionMap["user_hook.enabled"])
+
+	require.NoError(t, db.Exec("DROP TRIGGER deny_groups").Error)
+	require.NoError(t, UpdateOptionsBulk(policy))
+	require.Equal(t, policy, common.OptionMap)
+	require.True(t, user_hook.AvailableFor("vip"))
+	require.False(t, user_hook.AvailableFor("default"))
 }

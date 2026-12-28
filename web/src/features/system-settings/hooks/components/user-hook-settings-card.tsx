@@ -17,11 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useForm, type ControllerRenderProps } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { MultiSelect } from '@/components/multi-select'
 import {
@@ -34,12 +33,9 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { getGroups } from '@/features/users/api'
-import {
-  getServerErrorMessage,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { updateSystemOption } from '../../api'
+import { useUpdateOptions } from '../../auth/use-update-options'
 import {
   SettingsForm,
   SettingsFormGrid,
@@ -201,13 +197,7 @@ export function UserHookSettingsCard(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const save = useMutation({
-    mutationFn: async (updates: ReturnType<typeof userHookOptionUpdates>) => {
-      for (const update of updates) {
-        requireServerSuccess(await updateSystemOption(update))
-      }
-    },
-  })
+  const save = useUpdateOptions()
   const groupsQuery = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()).data ?? [],
@@ -242,19 +232,20 @@ export function UserHookSettingsCard(props: {
       .map((name) => ({ label: name, value: name }))
   }, [allowedGroups, groupsQuery.data])
 
-  const submit = form.handleSubmit(async (values) => {
+  const submit = form.handleSubmit((values) => {
     const updates = userHookOptionUpdates(props.defaultValues, values)
     if (updates.length === 0) return
-    try {
-      await save.mutateAsync(updates)
-    } catch (cause) {
-      toast.error(getServerErrorMessage(cause, t('Failed to update setting')))
-      return
-    }
-    reset(values)
-    void queryClient.invalidateQueries({ queryKey: ['system-options'] })
-    void queryClient.invalidateQueries({ queryKey: ['user-hook-guardrails'] })
-    toast.success(t('Setting updated successfully'))
+    save.mutate(
+      { options: updates },
+      {
+        onSuccess: () => {
+          reset(values)
+          void queryClient.invalidateQueries({
+            queryKey: ['user-hook-guardrails'],
+          })
+        },
+      }
+    )
   })
 
   return (

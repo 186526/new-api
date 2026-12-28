@@ -17,27 +17,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { FileCode2, KeyRound, RefreshCw } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { FileCode2, KeyRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { Main } from '@/components/layout'
 import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getUserHookGuardrails } from '../api'
 import { UserHooksCard } from './user-hooks-card'
@@ -46,57 +42,36 @@ function LoadingCard() {
   return <Skeleton className='h-96 w-full rounded-xl' />
 }
 
-function ErrorCard(props: { onRetry: () => void }) {
+function UserHooksUnavailable(props: { enabled?: boolean }) {
   const { t } = useTranslation()
-  return (
-    <Card data-card-hover='false'>
-      <CardContent>
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia variant='icon'>
-              <FileCode2 />
-            </EmptyMedia>
-            <EmptyTitle>{t('hooks.user.availability')}</EmptyTitle>
-            <EmptyDescription>
-              {t('hooks.user.availabilityHelp')}
-            </EmptyDescription>
-            <p className='text-muted-foreground text-xs'>
-              {t('Console → Admin → Gateway Hook → User Hook')}
-            </p>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button variant='outline' onClick={props.onRetry}>
-              <RefreshCw data-icon='inline-start' />
-              {t('Retry')}
-            </Button>
-          </EmptyContent>
-        </Empty>
-      </CardContent>
-    </Card>
+  const canManage = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
-}
 
-function UserHooksUnavailable() {
-  const { t } = useTranslation()
+  function title(): string {
+    if (props.enabled === false) return t('hooks.user.disabled')
+    if (props.enabled === true) return t('hooks.user.groupRestricted')
+    return t('hooks.user.availability')
+  }
+
   return (
-    <Card data-card-hover='false'>
-      <CardContent>
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia variant='icon'>
-              <FileCode2 />
-            </EmptyMedia>
-            <EmptyTitle>{t('hooks.user.availability')}</EmptyTitle>
-            <EmptyDescription>
-              {t('hooks.user.availabilityHelp')}
-            </EmptyDescription>
-            <p className='text-muted-foreground text-xs'>
-              {t('Console → Admin → Gateway Hook → User Hook')}
-            </p>
-          </EmptyHeader>
-        </Empty>
-      </CardContent>
-    </Card>
+    <EmptyState
+      bordered
+      icon={FileCode2}
+      title={title()}
+      description={canManage ? undefined : t('hooks.user.availabilityHelp')}
+      action={
+        canManage ? (
+          <Link
+            to='/system-settings/hooks/$section'
+            params={{ section: 'user-hooks' }}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
+            {t('Go to settings')}
+          </Link>
+        ) : undefined
+      }
+    />
   )
 }
 
@@ -104,25 +79,30 @@ export function UserHooksPage() {
   const { t } = useTranslation()
   const guardrailsQuery = useQuery({
     queryKey: ['user-hook-guardrails'],
-    queryFn: async () => requireServerSuccess(await getUserHookGuardrails()),
+    queryFn: async () =>
+      requireServerSuccess(await getUserHookGuardrails()).data,
+    retry: false,
+    meta: { errorToast: false, redirectOnServerError: false },
   })
-  const guardrails = guardrailsQuery.data?.data
-  const hooksAvailable = guardrails?.available === true
+  const guardrails = guardrailsQuery.data
+  const hooksAvailable =
+    guardrailsQuery.isSuccess && guardrails?.available === true
   function renderContent() {
     if (guardrailsQuery.isPending) return <LoadingCard />
-    if (guardrailsQuery.isError) {
+    if (guardrailsQuery.isError || typeof guardrails?.available !== 'boolean') {
       return (
-        <ErrorCard
+        <ErrorState
+          title={t('Failed to load settings')}
           onRetry={() => {
             void guardrailsQuery.refetch()
           }}
         />
       )
     }
-    if (guardrails?.available) {
+    if (guardrails.available) {
       return <UserHooksCard guardrails={guardrails} />
     }
-    return <UserHooksUnavailable />
+    return <UserHooksUnavailable enabled={guardrails.enabled} />
   }
   return (
     <Main>

@@ -2892,6 +2892,48 @@
         ]
       }
     },
+    "/api/user/hooks/guardrails": {
+      "get": {
+        "tags": ["用户管理"],
+        "summary": "查询当前账户的用户 Hook 权限",
+        "description": "全站开关和分组权限来自同一份配置。接口不返回允许的分组列表。旧节点可能省略 enabled。",
+        "security": [{ "DashboardSession": [] }],
+        "responses": {
+          "200": {
+            "description": "请求成功后根据 data.available 判断当前用户能否使用脚本。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["available"],
+                      "properties": {
+                        "enabled": { "type": "boolean", "description": "全站是否启用用户 Hook。" },
+                        "available": { "type": "boolean", "description": "全站启用且当前账户分组有权限时为 true。" },
+                        "max_scripts": { "type": "integer" },
+                        "max_script_bytes": { "type": "integer" },
+                        "timeout_ms": { "type": "integer" },
+                        "allow_model_rewrite": { "type": "boolean" },
+                        "allow_respond": { "type": "boolean" },
+                        "allow_routing_hints": { "type": "boolean" },
+                        "allow_search": { "type": "boolean" },
+                        "allow_fetch": { "type": "boolean" },
+                        "allow_safeguard": { "type": "boolean" },
+                        "runtime_bundled": { "type": "boolean" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/user/self": {
       "get": {
         "summary": "获取当前用户信息",
@@ -6886,6 +6928,62 @@
             "Combination1243": []
           }
         ]
+      }
+    },
+    "/api/option/batch": {
+      "put": {
+        "tags": ["系统设置"],
+        "summary": "批量保存系统选项",
+        "description": "需要超级管理员权限。一次请求中的用户 Hook 开关和分组限制在同一事务中写入，提交后一起生效。user_hook.allowed_groups 使用 JSON 数组字符串，空数组允许所有分组。",
+        "security": [{ "DashboardSession": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["options"],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "value"],
+                      "properties": {
+                        "key": { "type": "string" },
+                        "value": { "oneOf": [{ "type": "boolean" }, { "type": "number" }, { "type": "string" }] }
+                      }
+                    }
+                  }
+                }
+              },
+              "example": {
+                "options": [
+                  { "key": "user_hook.enabled", "value": true },
+                  { "key": "user_hook.allowed_groups", "value": "[\"vip\"]" }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "检查 success 确认保存结果。校验或数据库写入失败时不保存本批次。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "请求体格式错误。" }
+        }
       }
     },
     "/api/option/rest_model_ratio": {

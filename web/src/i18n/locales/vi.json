@@ -8816,8 +8816,8 @@
     "console.userHookTitle": "Hook người dùng",
     "console.userHookDescription": "Viết và kiểm thử tập lệnh Hook cho khóa API.",
     "hooks.scripts.manageGlobal": "Quản lý tập lệnh Hook dùng chung cho yêu cầu.",
-    "hooks.user.availability": "Hook người dùng chưa được bật",
-    "hooks.user.availabilityHelp": "Hãy yêu cầu quản trị viên bật User Hook tại Bảng điều khiển → Quản trị → Hook cổng → Hook người dùng.",
+    "hooks.user.availability": "Hook người dùng không khả dụng",
+    "hooks.user.availabilityHelp": "Hãy liên hệ với siêu quản trị viên để được cấp quyền.",
     "hooks.user.empty.title": "Chưa có tập lệnh",
     "hooks.user.empty.description": "Tạo tập lệnh rồi liên kết với khóa API.",
     "hooks.user.listUnavailable": "Không thể tải tập lệnh",
@@ -8897,7 +8897,7 @@
     "apiDocs.replay.trouble.noBodyFix": "Nội dung được bảo vệ, ẩn dữ liệu thất bại, vượt 2 MiB hoặc đường dẫn không hỗ trợ. Chọn ảnh chụp không chỉ có siêu dữ liệu.",
     "apiDocs.replay.trouble.channel": "Kênh bị từ chối",
     "apiDocs.replay.trouble.channelFix": "Kiểm tra lỗi trong kết quả: kênh đã bật, giao thức được hỗ trợ, khóa và HTTPS hợp lệ, có mô hình đã ghi.",
-    "hooksGuide.overview.adminEntry": "Quản trị viên bật script người dùng tại Bảng điều khiển → Quản trị → Hook cổng → Hook người dùng. Để trống Allowed groups để cho phép mọi nhóm. Trang này cũng mở từ Bảng điều khiển → Quản trị → Cài đặt hệ thống → Hook cổng → Hook người dùng.",
+    "hooksGuide.overview.adminEntry": "Siêu quản trị viên mở Bảng điều khiển → Quản trị → Hook cổng để vào thẳng phần cài đặt Hook người dùng. Để trống danh sách nhóm được phép để cho phép mọi nhóm.",
     "hooksGuide.overview.userPage": "Người dùng tạo script tại Bảng điều khiển → Chung → Hook người dùng. Script Gateway chỉ có hiệu lực sau khi được chọn và bật trên một khóa API trong API Keys. Script Redaction được chọn tại Hook script for extra matches trong cài đặt che giấu của khóa.",
     "hooksGuide.overview.modelSettings": "Quản trị viên sửa script toàn cục tại Bảng điều khiển → Quản trị → Hook cổng → Script Hook. Mô hình cuối suy luận, khôi phục lệnh gọi công cụ văn bản, phát hiện lặp trong luồng và User-Agent tải cục bộ vẫn ở Bảng điều khiển → Quản trị → Cài đặt hệ thống → Mô hình → Xử lý yêu cầu mô hình.",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -9104,6 +9104,8 @@
     "Partial results only. Probabilities require three valid samples.": "Chỉ hiển thị thứ hạng. Cần ba mẫu hợp lệ để tính xác suất.",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias gửi ba yêu cầu theo mức phí thông thường. Các yêu cầu có thể đi qua các kênh khác nhau.",
     "Samples collected {{completed}}/3": "Mẫu đã thu thập {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Kết quả chỉ là ước tính trong tập tham chiếu Dubias và không xác nhận danh tính mô hình."
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Kết quả chỉ là ước tính trong tập tham chiếu Dubias và không xác nhận danh tính mô hình.",
+    "hooks.user.disabled": "Hook người dùng đang tắt",
+    "hooks.user.groupRestricted": "Nhóm của bạn không được phép dùng Hook người dùng"
   }
 }

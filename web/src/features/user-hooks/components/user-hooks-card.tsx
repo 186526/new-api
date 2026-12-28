@@ -53,16 +53,17 @@ export function UserHooksCard(props: { guardrails?: UserHookGuardrails }) {
   const queryClient = useQueryClient()
   const ownedGuardrailsQuery = useQuery({
     queryKey: ['user-hook-guardrails'],
-    queryFn: async () => requireServerSuccess(await getUserHookGuardrails()),
+    queryFn: async () =>
+      requireServerSuccess(await getUserHookGuardrails()).data,
     enabled: props.guardrails === undefined,
   })
-  const guardrails = props.guardrails ?? ownedGuardrailsQuery.data?.data
+  const guardrails = props.guardrails ?? ownedGuardrailsQuery.data
   const hooksQuery = useQuery({
     queryKey: ['user-hooks'],
-    queryFn: async () => requireServerSuccess(await listUserHooks()),
+    queryFn: async () => requireServerSuccess(await listUserHooks()).data,
     enabled: !!guardrails?.available,
   })
-  const hooks = hooksQuery.data?.data?.hooks ?? []
+  const hooks = hooksQuery.data?.hooks ?? []
   const maxScripts = guardrails?.max_scripts ?? 0
   const maxScriptBytes = guardrails?.max_script_bytes ?? 32768
   const [selectedId, setSelectedId] = useState<number | null>(null)

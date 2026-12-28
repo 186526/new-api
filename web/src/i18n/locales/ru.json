@@ -8820,8 +8820,8 @@
     "console.userHookTitle": "Hook пользователя",
     "console.userHookDescription": "Создавайте и проверяйте Hook-сценарии для ключей API.",
     "hooks.scripts.manageGlobal": "Управляйте глобальными Hook-сценариями запросов.",
-    "hooks.user.availability": "Hook пользователя отключён",
-    "hooks.user.availabilityHelp": "Попросите администратора включить User Hook в разделе «Консоль → Администрирование → Gateway Hook → User Hook».",
+    "hooks.user.availability": "Пользовательский Hook недоступен",
+    "hooks.user.availabilityHelp": "Для получения доступа обратитесь к суперадминистратору.",
     "hooks.user.empty.title": "Сценариев пока нет",
     "hooks.user.empty.description": "Создайте сценарий и привяжите его к ключу API.",
     "hooks.user.listUnavailable": "Не удалось загрузить сценарии",
@@ -8901,7 +8901,7 @@
     "apiDocs.replay.trouble.noBodyFix": "Тело защищено, не обезличено, превышает 2 MiB или путь не поддерживается. Выберите снимок с содержимым.",
     "apiDocs.replay.trouble.channel": "Канал отклонён",
     "apiDocs.replay.trouble.channelFix": "Проверьте ошибку результата: канал включён, протокол поддерживается, ключ и HTTPS действительны, модель указана в канале.",
-    "hooksGuide.overview.adminEntry": "Администратор включает пользовательские скрипты в разделе «Консоль → Администрирование → Gateway Hook → User Hook». Пустой список Allowed groups разрешает все группы. Тот же раздел открывается через «Консоль → Администрирование → Системные настройки → Gateway Hook → User Hook».",
+    "hooksGuide.overview.adminEntry": "Суперадминистраторы открывают настройки пользовательского Hook в разделе «Консоль → Администрирование → Gateway Hook». Оставьте список разрешённых групп пустым, чтобы разрешить доступ всем группам.",
     "hooksGuide.overview.userPage": "Пользователи создают скрипты в разделе «Консоль → Общие → User Hook». Скрипт Gateway начнёт работать после выбора и включения в разделе API Keys. Скрипт Redaction выбирается в параметре Hook script for extra matches в настройках маскирования ключа.",
     "hooksGuide.overview.modelSettings": "Администратор редактирует глобальный скрипт в разделе «Консоль → Администрирование → Gateway Hook → Hook scripts». Модели завершения рассуждений, восстановление текстовых вызовов инструментов, обнаружение повторов в потоке и User-Agent локальной загрузки остаются в разделе «Консоль → Администрирование → Системные настройки → Модели → Обработка запросов к моделям».",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -9108,6 +9108,8 @@
     "Partial results only. Probabilities require three valid samples.": "Доступен только рейтинг. Для расчёта вероятностей нужны три допустимых образца.",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias отправит три запроса по обычному тарифу. Они могут пройти по разным каналам.",
     "Samples collected {{completed}}/3": "Собрано образцов {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Оценки ограничены базой Dubias и не подтверждают идентичность модели."
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Оценки ограничены базой Dubias и не подтверждают идентичность модели.",
+    "hooks.user.disabled": "Пользовательский Hook отключён",
+    "hooks.user.groupRestricted": "Пользовательский Hook недоступен для вашей группы"
   }
 }

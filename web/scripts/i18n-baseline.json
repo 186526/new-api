@@ -7505,864 +7505,6 @@
     },
     {
       "rule": "cjk",
-      "locale": "ru",
-      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
-      "han": "验证码"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Add a script before you check it.",
-      "han": "请先添加脚本再检查"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Check scripts",
-      "han": "检查脚本"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Download type declaration",
-      "han": "下载类型声明"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
-      "han": "下载到脚本旁"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "The Hook scripts compile",
-      "han": "脚本编译通过"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
-      "han": "每个键依次按分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Empty uses the built-in browser user agent.",
-      "han": "留空时使用内置浏览器标识"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Gateway hooks",
-      "han": "网关"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
-      "han": "脚本运行在受限的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
-      "han": "包含"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Local fetch user agent",
-      "han": "本地抓取"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
-      "han": "流式回答开始重复时标记为不完整"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "One model per line. These models take the reasoning effort from the request tail.",
-      "han": "每行一个模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Reasoning effort tail models",
-      "han": "推理强度末尾模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Stream repeat detection",
-      "han": "流式复读检测"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "The Hook setting is not valid JSON.",
-      "han": "配置不是有效的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Batch precharge per request",
-      "han": "每个请求的批量预扣"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Breakpoints per request",
-      "han": "每个请求的断点数"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Caching and batch settlement",
-      "han": "缓存与批量结算"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
-      "han": "提示缓存断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Annotated",
-      "han": "已标注"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Blocked",
-      "han": "已拦截"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Hook observation",
-      "han": "观察"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Judge",
-      "han": "判定器"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Judge error",
-      "han": "判定失败"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Judge unavailable",
-      "han": "判定不可用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Judged",
-      "han": "已判定"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Safety judgement",
-      "han": "安全判定"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Verdict",
-      "han": "结论"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Add case",
-      "han": "添加用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Backend unavailable",
-      "han": "后端不可用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
-      "han": "两个后端各自保存模型与分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Enter an LLM model to fall back to.",
-      "han": "填写回退使用的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Enter the System One judge model.",
-      "han": "填写"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Expected flagged",
-      "han": "预期拦截"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Expected not flagged",
-      "han": "预期放行"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Expected result",
-      "han": "预期结果"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "False positive",
-      "han": "误拦"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "LLM judge group",
-      "han": "判定分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "LLM judge model",
-      "han": "判定模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Missed",
-      "han": "漏检"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Passed",
-      "han": "通过"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Remove case",
-      "han": "删除用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Self test cases",
-      "han": "自测用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "System One judge group",
-      "han": "判定分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "System One judge model",
-      "han": "判定模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "The LLM judge is selected from this group.",
-      "han": "判定器从该分组选择"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "The System One judge is selected from this group.",
-      "han": "判定器从该分组选择"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Tool arguments",
-      "han": "工具参数"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Tool name",
-      "han": "工具名称"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "{{passed}} of {{total}} cases passed",
-      "han": "个用例中"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Add cache breakpoints",
-      "han": "添加缓存断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Mark the last tool",
-      "han": "标记最后一个工具"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Mark the last system block",
-      "han": "标记最后一个系统块"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Mark the previous turn",
-      "han": "标记上一轮对话"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Reuse Gemini caches",
-      "han": "复用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Settle forwarded batches",
-      "han": "结算转发的批量请求"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Smallest marked prefix (tokens)",
-      "han": "最小标记前缀"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Gemini cache lifetime (seconds)",
-      "han": "缓存有效期"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Renew interval (minutes)",
-      "han": "续期间隔"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Gemini minimum tokens",
-      "han": "最小"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Poll interval (seconds)",
-      "han": "轮询间隔"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Stop tracking after (seconds)",
-      "han": "最长跟踪时长"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Marks a Claude prompt a client left unmarked.",
-      "han": "为客户端未标记的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Puts a breakpoint on the last tool definition.",
-      "han": "在最后一个工具定义上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Puts a breakpoint on the last system block.",
-      "han": "在最后一个系统块上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Puts a breakpoint on the second-to-last assistant turn.",
-      "han": "在倒数第二轮助手回复上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Names a cachedContents prefix in later requests.",
-      "han": "在后续请求中引用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "Charges a batch once its output file is available.",
-      "han": "批量结果文件可用后再计费"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ru",
-      "key": "hooksGuide.stage.redact.example",
-      "han": "明日"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
-      "han": "验证码"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Add a script before you check it.",
-      "han": "请先添加脚本再检查"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Check scripts",
-      "han": "检查脚本"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Download type declaration",
-      "han": "下载类型声明"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
-      "han": "下载到脚本旁"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "The Hook scripts compile",
-      "han": "脚本编译通过"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
-      "han": "每个键依次按分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Empty uses the built-in browser user agent.",
-      "han": "留空时使用内置浏览器标识"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Gateway hooks",
-      "han": "网关"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
-      "han": "脚本运行在受限的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
-      "han": "包含"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Local fetch user agent",
-      "han": "本地抓取"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
-      "han": "流式回答开始重复时标记为不完整"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "One model per line. These models take the reasoning effort from the request tail.",
-      "han": "每行一个模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Reasoning effort tail models",
-      "han": "推理强度末尾模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Stream repeat detection",
-      "han": "流式复读检测"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "The Hook setting is not valid JSON.",
-      "han": "配置不是有效的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Batch precharge per request",
-      "han": "每个请求的批量预扣"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Breakpoints per request",
-      "han": "每个请求的断点数"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Caching and batch settlement",
-      "han": "缓存与批量结算"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
-      "han": "提示缓存断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Annotated",
-      "han": "已标注"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Blocked",
-      "han": "已拦截"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Hook observation",
-      "han": "观察"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Judge",
-      "han": "判定器"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Judge error",
-      "han": "判定失败"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Judge unavailable",
-      "han": "判定不可用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Judged",
-      "han": "已判定"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Safety judgement",
-      "han": "安全判定"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Verdict",
-      "han": "结论"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Add case",
-      "han": "添加用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Backend unavailable",
-      "han": "后端不可用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
-      "han": "两个后端各自保存模型与分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Enter an LLM model to fall back to.",
-      "han": "填写回退使用的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Enter the System One judge model.",
-      "han": "填写"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Expected flagged",
-      "han": "预期拦截"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Expected not flagged",
-      "han": "预期放行"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Expected result",
-      "han": "预期结果"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "False positive",
-      "han": "误拦"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "LLM judge group",
-      "han": "判定分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "LLM judge model",
-      "han": "判定模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Missed",
-      "han": "漏检"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Passed",
-      "han": "通过"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Remove case",
-      "han": "删除用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Self test cases",
-      "han": "自测用例"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "System One judge group",
-      "han": "判定分组"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "System One judge model",
-      "han": "判定模型"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "The LLM judge is selected from this group.",
-      "han": "判定器从该分组选择"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "The System One judge is selected from this group.",
-      "han": "判定器从该分组选择"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Tool arguments",
-      "han": "工具参数"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Tool name",
-      "han": "工具名称"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "{{passed}} of {{total}} cases passed",
-      "han": "个用例中"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Add cache breakpoints",
-      "han": "添加缓存断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Mark the last tool",
-      "han": "标记最后一个工具"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Mark the last system block",
-      "han": "标记最后一个系统块"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Mark the previous turn",
-      "han": "标记上一轮对话"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Reuse Gemini caches",
-      "han": "复用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Settle forwarded batches",
-      "han": "结算转发的批量请求"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Smallest marked prefix (tokens)",
-      "han": "最小标记前缀"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Gemini cache lifetime (seconds)",
-      "han": "缓存有效期"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Renew interval (minutes)",
-      "han": "续期间隔"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Gemini minimum tokens",
-      "han": "最小"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Poll interval (seconds)",
-      "han": "轮询间隔"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Stop tracking after (seconds)",
-      "han": "最长跟踪时长"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Marks a Claude prompt a client left unmarked.",
-      "han": "为客户端未标记的"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Puts a breakpoint on the last tool definition.",
-      "han": "在最后一个工具定义上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Puts a breakpoint on the last system block.",
-      "han": "在最后一个系统块上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Puts a breakpoint on the second-to-last assistant turn.",
-      "han": "在倒数第二轮助手回复上添加断点"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Names a cachedContents prefix in later requests.",
-      "han": "在后续请求中引用"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "Charges a batch once its output file is available.",
-      "han": "批量结果文件可用后再计费"
-    },
-    {
-      "rule": "cjk",
-      "locale": "vi",
-      "key": "hooksGuide.stage.redact.example",
-      "han": "明日"
-    },
-    {
-      "rule": "cjk",
-      "locale": "ja",
-      "key": "hooks.user.availabilityHelp",
-      "han": "管理"
-    },
-    {
-      "rule": "cjk",
       "locale": "ja",
       "key": "hooksGuide.overview.adminEntry",
       "han": "管理"
@@ -8384,6 +7526,858 @@
       "locale": "ja",
       "key": "Console → Admin → Gateway Hook → User Hook",
       "han": "管理"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "ru",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.",
+      "han": "验证码"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add a script before you check it.",
+      "han": "请先添加脚本再检查"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Check scripts",
+      "han": "检查脚本"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Download type declaration",
+      "han": "下载类型声明"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Download types.d.ts next to your scripts for completion of requestHook, responseHook, hook and __hookInput in TypeScript. A save compiles with the same QuickJS build a request runs.",
+      "han": "下载到脚本旁"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The Hook scripts compile",
+      "han": "脚本编译通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Each key matches a group, then a model, then the empty key as the fallback.",
+      "han": "每个键依次按分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Empty uses the built-in browser user agent.",
+      "han": "留空时使用内置浏览器标识"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gateway hooks",
+      "han": "网关"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Hook scripts run inside a bounded QuickJS sandbox: requestHook rewrites or refuses a request before it leaves the gateway, responseHook rewrites one complete answer, and a stream is only observed at its terminal event.",
+      "han": "脚本运行在受限的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "JSON policy with enabled, all_channels, channel_ids and model_patterns. Off by default.",
+      "han": "包含"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Local fetch user agent",
+      "han": "本地抓取"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Marks a streamed answer that starts repeating itself as incomplete. Off by default.",
+      "han": "流式回答开始重复时标记为不完整"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "One model per line. These models take the reasoning effort from the request tail.",
+      "han": "每行一个模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Reasoning effort tail models",
+      "han": "推理强度末尾模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Stream repeat detection",
+      "han": "流式复读检测"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The Hook setting is not valid JSON.",
+      "han": "配置不是有效的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Batch precharge per request",
+      "han": "每个请求的批量预扣"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Breakpoints per request",
+      "han": "每个请求的断点数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Caching and batch settlement",
+      "han": "缓存与批量结算"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Prompt-cache breakpoints, Gemini cached contents and batch settlement share this page.",
+      "han": "提示缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Annotated",
+      "han": "已标注"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Blocked",
+      "han": "已拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Hook observation",
+      "han": "观察"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge",
+      "han": "判定器"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge error",
+      "han": "判定失败"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judge unavailable",
+      "han": "判定不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Judged",
+      "han": "已判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Safety judgement",
+      "han": "安全判定"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Verdict",
+      "han": "结论"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add case",
+      "han": "添加用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Backend unavailable",
+      "han": "后端不可用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Each backend keeps its own model and group. System One only accepts models registered with the systemone endpoint; the LLM backend sends one Chat completion per judgement.",
+      "han": "两个后端各自保存模型与分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Enter an LLM model to fall back to.",
+      "han": "填写回退使用的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Enter the System One judge model.",
+      "han": "填写"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected flagged",
+      "han": "预期拦截"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected not flagged",
+      "han": "预期放行"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Expected result",
+      "han": "预期结果"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "False positive",
+      "han": "误拦"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "LLM judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "LLM judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Missed",
+      "han": "漏检"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Passed",
+      "han": "通过"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Remove case",
+      "han": "删除用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Self test cases",
+      "han": "自测用例"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "System One judge group",
+      "han": "判定分组"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "System One judge model",
+      "han": "判定模型"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The LLM judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "The System One judge is selected from this group.",
+      "han": "判定器从该分组选择"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Tool arguments",
+      "han": "工具参数"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Tool name",
+      "han": "工具名称"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "{{passed}} of {{total}} cases passed",
+      "han": "个用例中"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Add cache breakpoints",
+      "han": "添加缓存断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the last tool",
+      "han": "标记最后一个工具"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the last system block",
+      "han": "标记最后一个系统块"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Mark the previous turn",
+      "han": "标记上一轮对话"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Reuse Gemini caches",
+      "han": "复用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Settle forwarded batches",
+      "han": "结算转发的批量请求"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Smallest marked prefix (tokens)",
+      "han": "最小标记前缀"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gemini cache lifetime (seconds)",
+      "han": "缓存有效期"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Renew interval (minutes)",
+      "han": "续期间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Gemini minimum tokens",
+      "han": "最小"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Poll interval (seconds)",
+      "han": "轮询间隔"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Stop tracking after (seconds)",
+      "han": "最长跟踪时长"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Marks a Claude prompt a client left unmarked.",
+      "han": "为客户端未标记的"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the last tool definition.",
+      "han": "在最后一个工具定义上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the last system block.",
+      "han": "在最后一个系统块上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Puts a breakpoint on the second-to-last assistant turn.",
+      "han": "在倒数第二轮助手回复上添加断点"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Names a cachedContents prefix in later requests.",
+      "han": "在后续请求中引用"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "Charges a batch once its output file is available.",
+      "han": "批量结果文件可用后再计费"
+    },
+    {
+      "rule": "cjk",
+      "locale": "vi",
+      "key": "hooksGuide.stage.redact.example",
+      "han": "明日"
     }
   ]
 }

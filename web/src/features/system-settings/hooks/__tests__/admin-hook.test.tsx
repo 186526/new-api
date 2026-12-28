@@ -133,12 +133,12 @@ it('turns an empty setting into one editable rule', async () => {
   expect(body.hookjs.fields[0].key).toBe('')
 })
 
-it('links the root Admin menu to the Hook page', () => {
+it('opens User Hook settings from the root Admin menu', () => {
   const { navGroups } = renderHook(() => useSidebarData()).result.current
   const adminItems = navGroups.find((group) => group.id === 'admin')?.items
   expect(
     adminItems?.find((item) => item.title === 'Gateway Hook')
-  ).toMatchObject({ url: '/system-settings/hooks/scripts' })
+  ).toMatchObject({ url: '/system-settings/hooks/user-hooks' })
   expect(
     adminItems?.find((item) => item.title === 'System Settings')?.activeUrls
   ).toEqual(['/system-settings'])

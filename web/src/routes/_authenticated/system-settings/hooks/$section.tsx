@@ -32,7 +32,7 @@ export const Route = createFileRoute(
     ) {
       throw redirect({
         to: '/system-settings/hooks/$section',
-        params: { section: 'scripts' },
+        params: { section: hookSettingsRegistry.defaultSection },
         replace: true,
       })
     }

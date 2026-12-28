@@ -183,7 +183,7 @@ export function useSidebarData(): SidebarData {
           },
           {
             title: t('Gateway Hook'),
-            url: '/system-settings/hooks/scripts',
+            url: '/system-settings/hooks/user-hooks',
             activeUrls: ['/system-settings/hooks'],
             configUrls: ['/system-settings/hooks'],
             icon: FileCode2,

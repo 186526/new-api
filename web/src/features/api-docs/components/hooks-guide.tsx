@@ -118,7 +118,7 @@ function OverviewSection() {
       <p className='text-muted-foreground'>
         {t('hooksGuide.overview.adminEntry', {
           defaultValue:
-            'Administrators turn on user scripts at Console → Admin → Gateway Hook → User Hook. Leave Allowed groups empty to admit every group. The same page opens from Console → Admin → System Settings → Gateway Hook → User Hook.',
+            'Super administrators open Console → Admin → Gateway Hook to manage User Hook. Leave Allowed groups empty to allow all groups.',
         })}
       </p>
       <p className='text-muted-foreground'>

@@ -21,7 +21,6 @@ import (
 	"github.com/186526/new-api/setting/safeguard_setting"
 	"github.com/186526/new-api/setting/system_setting"
 	"github.com/186526/new-api/setting/task_pricing_setting"
-	"github.com/186526/new-api/setting/user_hook"
 	"github.com/186526/new-api/setting/websearch_setting"
 	"gorm.io/gorm"
 )
@@ -218,10 +217,15 @@ func loadOptionsFromDatabase() {
 		return
 	}
 	passkeyOptions := make(map[string]string)
+	hooks := make(userHookOptions)
 	webSearchOptions := make(map[string]string)
 	preprocessingOptions := make(map[string]string)
 	configOptions := make(map[string]string)
 	for _, option := range options {
+		if isUserHookOption(option.Key) {
+			hooks[option.Key] = option.Value
+			continue
+		}
 		if strings.Contains(option.Key, ".") {
 			// The registered option groups write straight into their struct, so
 			// the whole set goes through LoadFromDB once after the loop.
@@ -259,7 +263,9 @@ func loadOptionsFromDatabase() {
 	safeguard_setting.UpdateAndSync()
 	cache_setting.UpdateAndSync()
 	geminicache_setting.UpdateAndSync()
-	user_hook.UpdateAndSync()
+	if err := hooks.load(); err != nil {
+		common.SysError(common.LogText("failed to update config %s: %s", "user_hook", err.Error()))
+	}
 	batch_settlement_setting.UpdateAndSync()
 	if err := refreshRequestPolicySnapshot(preprocessingOptions); err != nil {
 		common.SysError(common.LogText("invalid request policy: %s", err.Error()))
@@ -327,7 +333,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if websearch_setting.IsOption(key) {
+	if websearch_setting.IsOption(key) || isUserHookOption(key) {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -379,19 +385,27 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 	webSearchOptions := make(map[string]string)
+	hooks := make(userHookOptions)
 	for key, value := range values {
 		if websearch_setting.IsOption(key) {
 			webSearchOptions[key] = value
 		}
+		if isUserHookOption(key) {
+			hooks[key] = value
+		}
 	}
-	if len(webSearchOptions) > 0 {
+	if err := hooks.validate(); err != nil {
+		return err
+	}
+	groupedOptions := len(webSearchOptions) > 0 || len(hooks) > 0
+	if groupedOptions {
 		requestPolicyOptionMutex.Lock()
 		defer requestPolicyOptionMutex.Unlock()
 	}
 	var policySnapshot *RequestPolicySnapshot
 	for key := range values {
 		if IsRequestPolicyOption(key) {
-			if len(webSearchOptions) == 0 {
+			if !groupedOptions {
 				requestPolicyOptionMutex.Lock()
 				defer requestPolicyOptionMutex.Unlock()
 			}
@@ -429,8 +443,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if err := applyWebSearchOptions(webSearchOptions); err != nil {
 		return err
 	}
+	if err := hooks.publish(); err != nil {
+		return err
+	}
 	for k, v := range values {
-		if websearch_setting.IsOption(k) || isRequestPreprocessingOption(k) {
+		if websearch_setting.IsOption(k) || isRequestPreprocessingOption(k) || isUserHookOption(k) {
 			continue
 		}
 		if err := updateOptionMap(k, v); err != nil {
@@ -477,6 +494,9 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	if websearch_setting.IsOption(key) {
 		return applyWebSearchOptions(map[string]string{key: value})
+	}
+	if isUserHookOption(key) {
+		return userHookOptions{key: value}.load()
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
@@ -854,8 +874,6 @@ func handleConfigUpdate(key, value string) bool {
 		geminicache_setting.UpdateAndSync()
 	} else if configName == batch_settlement_setting.ConfigName {
 		batch_settlement_setting.UpdateAndSync()
-	} else if configName == "user_hook" {
-		user_hook.UpdateAndSync()
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()

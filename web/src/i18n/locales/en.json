@@ -8885,7 +8885,7 @@
     "apiDocs.replay.trouble.noBodyFix": "The body is protected, fails redaction, exceeds 2 MiB, or uses an unsupported path. Pick a snapshot that is not metadata only.",
     "apiDocs.replay.trouble.channel": "A channel is rejected",
     "apiDocs.replay.trouble.channelFix": "Check the result error. Confirm the channel is enabled, supports the protocol, has a valid key and public HTTPS address, and its models include the recorded model.",
-    "hooksGuide.overview.adminEntry": "Administrators turn on user scripts at Console → Admin → Gateway Hook → User Hook. Leave Allowed groups empty to admit every group. The same page opens from Console → Admin → System Settings → Gateway Hook → User Hook.",
+    "hooksGuide.overview.adminEntry": "Super administrators open Console → Admin → Gateway Hook to manage User Hook. Leave Allowed groups empty to allow all groups.",
     "hooksGuide.overview.userPage": "Users create scripts at Console → General → User Hook. A Gateway script takes effect only after it is selected and enabled on an API key under API Keys. A Redaction script is selected under Hook script for extra matches in the key redaction settings.",
     "hooksGuide.overview.modelSettings": "Administrators edit the global script at Console → Admin → Gateway Hook → Hook scripts. Reasoning tail models, text tool-call recovery, stream repeat detection and the local fetch user agent remain under Console → Admin → System Settings → Models → Model request handling.",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -8909,7 +8909,7 @@
     "console.userHookTitle": "User Hook",
     "console.userHookDescription": "Write and test API key Hook scripts.",
     "hooks.user.availability": "User Hook is unavailable",
-    "hooks.user.availabilityHelp": "Ask an administrator to enable user Hook at Console → Admin → Gateway Hook → User Hook.",
+    "hooks.user.availabilityHelp": "Contact a super administrator for access.",
     "hooks.user.listUnavailable": "Could not load scripts",
     "hooks.user.listUnavailableHelp": "Your saved scripts are unchanged.",
     "hooks.user.empty.title": "No scripts yet",
@@ -9109,6 +9109,8 @@
     "Partial results only. Probabilities require three valid samples.": "Partial results only. Probabilities require three valid samples.",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias sends three requests at normal rates. They may use different channels.",
     "Samples collected {{completed}}/3": "Samples collected {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Matches are estimates within the Dubias reference set and cannot confirm the model identity."
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Matches are estimates within the Dubias reference set and cannot confirm the model identity.",
+    "hooks.user.disabled": "User Hook is disabled",
+    "hooks.user.groupRestricted": "User Hook is unavailable for your group"
   }
 }

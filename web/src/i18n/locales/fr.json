@@ -8820,8 +8820,8 @@
     "console.userHookTitle": "Hook utilisateur",
     "console.userHookDescription": "Rédigez et testez les scripts Hook liés aux clés API.",
     "hooks.scripts.manageGlobal": "Gérez les scripts Hook globaux pour les requêtes.",
-    "hooks.user.availability": "Le Hook utilisateur n’est pas activé",
-    "hooks.user.availabilityHelp": "Demandez à un administrateur d’activer User Hook dans Console → Admin → Gateway Hook → User Hook.",
+    "hooks.user.availability": "Le Hook utilisateur est indisponible",
+    "hooks.user.availabilityHelp": "Contactez un super administrateur pour obtenir l’accès.",
     "hooks.user.empty.title": "Aucun script",
     "hooks.user.empty.description": "Créez un script, puis associez-le à une clé API.",
     "hooks.user.listUnavailable": "Impossible de charger les scripts",
@@ -8901,7 +8901,7 @@
     "apiDocs.replay.trouble.noBodyFix": "Le corps est protégé, non anonymisé, supérieur à 2 MiB ou utilise un chemin non pris en charge. Choisissez un instantané complet.",
     "apiDocs.replay.trouble.channel": "Un canal est refusé",
     "apiDocs.replay.trouble.channelFix": "Consultez l’erreur du résultat : canal actif, protocole pris en charge, clé et HTTPS valides, modèle enregistré présent.",
-    "hooksGuide.overview.adminEntry": "Les administrateurs activent les scripts utilisateur dans Console → Admin → Gateway Hook → User Hook. Laissez Allowed groups vide pour autoriser tous les groupes. La même page s’ouvre depuis Console → Admin → System Settings → Gateway Hook → User Hook.",
+    "hooksGuide.overview.adminEntry": "Les super administrateurs accèdent aux paramètres du Hook utilisateur via Console → Admin → Gateway Hook. Laissez la liste des groupes autorisés vide pour autoriser tous les groupes.",
     "hooksGuide.overview.userPage": "Les utilisateurs créent leurs scripts dans Console → General → User Hook. Un script Gateway prend effet lorsque vous le sélectionnez et l’activez sur une clé API dans API Keys. Un script Redaction se sélectionne dans Hook script for extra matches, dans les paramètres de masquage de la clé.",
     "hooksGuide.overview.modelSettings": "Les administrateurs modifient le script global dans Console → Admin → Gateway Hook → Hook scripts. Les modèles de fin de raisonnement, la récupération des appels d’outils texte, la détection des répétitions de flux et l’User-Agent de récupération locale restent dans Console → Admin → System Settings → Models → Model request handling.",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -9108,6 +9108,8 @@
     "Partial results only. Probabilities require three valid samples.": "Classement partiel. Trois échantillons valides sont nécessaires pour calculer les probabilités.",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias envoie trois requêtes au tarif habituel. Elles peuvent passer par des canaux différents.",
     "Samples collected {{completed}}/3": "Échantillons recueillis {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Les estimations se limitent au référentiel Dubias et ne confirment pas l’identité du modèle."
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "Les estimations se limitent au référentiel Dubias et ne confirment pas l’identité du modèle.",
+    "hooks.user.disabled": "Le Hook utilisateur est désactivé",
+    "hooks.user.groupRestricted": "Le Hook utilisateur est indisponible pour votre groupe"
   }
 }

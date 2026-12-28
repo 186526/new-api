@@ -8816,8 +8816,8 @@
     "console.userHookTitle": "用户 Hook",
     "console.userHookDescription": "编写并测试绑定 API 密钥的 Hook 脚本。",
     "hooks.scripts.manageGlobal": "管理全局请求 Hook 脚本。",
-    "hooks.user.availability": "用户 Hook 未启用",
-    "hooks.user.availabilityHelp": "请联系管理员在「控制台 → 管理员 → 网关 Hook → 用户 Hook」中启用。",
+    "hooks.user.availability": "用户 Hook 暂不可用",
+    "hooks.user.availabilityHelp": "请联系超级管理员开通权限。",
     "hooks.user.empty.title": "还没有脚本",
     "hooks.user.empty.description": "创建脚本后，请在 API 密钥页面绑定。",
     "hooks.user.listUnavailable": "无法加载脚本",
@@ -8897,7 +8897,7 @@
     "apiDocs.replay.trouble.noBodyFix": "正文属于受保护内容、脱敏失败、超过 2 MiB，或请求路径不受支持。请选择不是仅元数据的快照。",
     "apiDocs.replay.trouble.channel": "渠道不可用",
     "apiDocs.replay.trouble.channelFix": "检查结果中的错误。确认渠道已启用、协议受支持、密钥和公网 HTTPS 地址有效，模型列表包含录制模型。",
-    "hooksGuide.overview.adminEntry": "管理员在「控制台 → 管理员 → 网关 Hook → 用户 Hook」启用用户脚本。允许的分组留空时对所有分组开放；从「控制台 → 管理员 → 系统设置 → 网关 Hook → 用户 Hook」也可打开该页面。",
+    "hooksGuide.overview.adminEntry": "超级管理员从「控制台 → 管理员 → 网关 Hook」直接进入用户 Hook 设置。允许的分组留空时对所有分组开放。",
     "hooksGuide.overview.userPage": "用户在「控制台 → 常规 → 用户 Hook」创建脚本。网关脚本需要在「API 密钥」的「网关 Hook」中选择并启用，保存密钥后才会生效。脱敏脚本需要在密钥脱敏设置的「附加匹配的 Hook 脚本」中选择。",
     "hooksGuide.overview.modelSettings": "管理员在「控制台 → 管理员 → 网关 Hook → Hook 脚本」编辑全局脚本。推理尾模型、文本工具调用恢复、流重复检测和本地抓取 User-Agent 仍在「控制台 → 管理员 → 系统设置 → 模型 → 模型请求处理」。",
     "hooksGuide.overview.fields": "An administrator script is stored as a rule script in fields[].script of global.hookjs, and the save API compiles it before storing. The online editor provides Monaco with types.global.d.ts and types.user.d.ts, so no hook.ts file on disk is required.",
@@ -9104,6 +9104,8 @@
     "Partial results only. Probabilities require three valid samples.": "仅显示排名。计算概率需要三份有效样本。",
     "Dubias sends three requests at normal rates. They may use different channels.": "Dubias 将发送三次请求，按正常费率计费。请求可能经过不同渠道。",
     "Samples collected {{completed}}/3": "已采集样本 {{completed}}/3",
-    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "匹配结果仅反映 Dubias 参考库内的相似程度，无法确认模型身份。"
+    "Matches are estimates within the Dubias reference set and cannot confirm the model identity.": "匹配结果仅反映 Dubias 参考库内的相似程度，无法确认模型身份。",
+    "hooks.user.disabled": "用户 Hook 未启用",
+    "hooks.user.groupRestricted": "你所在的分组未开放用户 Hook"
   }
 }
